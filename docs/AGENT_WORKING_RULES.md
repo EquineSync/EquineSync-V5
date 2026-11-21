@@ -102,7 +102,7 @@ GitHub (`EquineSync/EquineSync-V5`: issues, PRs, CI) is the only thing both Macs
 - **Disk and memory:**
   - Tell the founder if free disk is under 20 GB.
   - No wide test runs or mutation batches under 6 GB free.
-  - Start nothing new while macOS reports memory pressure as warning or critical. From the shell, `sysctl -n kern.memorystatus_vm_pressure_level` prints `1` for normal, `2` for warning and `4` for critical (read on macOS 27.3, 21 Nov 2026). `memory_pressure` prints only the free-memory percentage, not the level. macOS grows swap as needed, so the swap figures on their own are not the signal; free disk (above) and the pressure level are.
+  - Start nothing new while macOS reports memory pressure as warning or critical. From the shell, `sysctl -n kern.memorystatus_vm_pressure_level` prints `1` for normal, `2` for warning and `4` for critical: XNU's handler converts its internal level to these notification codes (`convert_internal_pressure_level_to_dispatch_level` in `bsd/kern/kern_memorystatus_notify.c`). It read `1` on the main Mac (macOS 27.3, 21 Nov 2026). On any other Mac, check once at rest that it prints `1` before relying on it. Where it is missing, use Activity Monitor's Memory Pressure graph instead: yellow is warning, red is critical. `memory_pressure` prints only the free-memory percentage, not the level. macOS grows swap as needed, so the swap figures on their own are not the signal; free disk (above) and the pressure level are.
 - **Processes:**
   - Never use the standalone MongoDB on 27017.
   - Stop every `mongod` you start.
