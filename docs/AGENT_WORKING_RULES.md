@@ -102,7 +102,7 @@ GitHub (`EquineSync/EquineSync-V5`: issues, PRs, CI) is the only thing both Macs
 - **Disk and memory:**
   - Tell the founder if free disk is under 20 GB.
   - No wide test runs or mutation batches under 6 GB free.
-  - Start nothing while macOS reports memory pressure as warning or critical (`memory_pressure`), or while swap in use is within 300 MB of its total (`sysctl vm.swapusage`). macOS adds swap as needed, so a small or zero swap total alone is not a reason to wait.
+  - Start nothing new while macOS reports memory pressure as warning or critical (`memory_pressure`, or the Memory Pressure graph in Activity Monitor is yellow or red). macOS grows swap as needed, so the swap figures on their own are not the signal; free disk (above) and memory pressure are.
 - **Processes:**
   - Never use the standalone MongoDB on 27017.
   - Stop every `mongod` you start.
