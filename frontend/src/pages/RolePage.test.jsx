@@ -167,6 +167,7 @@ describe("a role page", () => {
     ROLES[id].page.rows.forEach((row) => {
       const section = screen.getByTestId(`role-row-${row.id}`);
       expect(within(section).getByRole("heading", { level: 2 })).toHaveTextContent(row.title);
+      row.points.forEach((point) => expect(section).toHaveTextContent(point));
       expect(within(section).getAllByRole("img")).toHaveLength(row.captures.length);
       within(section).getAllByRole("img").forEach((img) => expect(img.getAttribute("alt").length).toBeGreaterThan(40));
     });
@@ -183,7 +184,12 @@ describe("a role page", () => {
 
   test.each(WITH_PAGES)("every loop on /for/%s has its own pause button name", (id) => {
     at(ROLES[id].path);
+    // One Pause button for each capture the page names that has a loop, so a page whose loops go missing fails here.
+    const { page } = ROLES[id];
+    const keys = [page.capture, ...page.rows.flatMap((row) => row.captures.map((capture) => capture.key))];
+    const loops = keys.filter((key) => ROLE_CAPTURES[key].clip).length;
     const names = screen.queryAllByTestId("landing-capture-toggle").map((button) => button.getAttribute("aria-label"));
+    expect(names).toHaveLength(loops);
     expect(new Set(names).size).toBe(names.length);
     names.forEach((name) => expect(name).toMatch(/^Pause animation: /));
   });

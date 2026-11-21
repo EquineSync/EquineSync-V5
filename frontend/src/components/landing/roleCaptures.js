@@ -71,7 +71,7 @@ export const ROLE_CAPTURES = {
     still: providerCenterStill,
     stillWebp: providerCenterStillWebp,
     aspect: "1888 / 1006",
-    alt: "A vet's Service Provider Center: the horses shared with her and her visits, what needs her decision, and a note that she only sees the horses she has been given access to.",
+    alt: "A vet's Service Provider Center, with buttons for her recommendations and invoices, and four notes: she sees the horses shared with her and their vet and farrier records, her visit notes are read by everyone the horse's records are shared with, the barn's own billing stays with the barn, and she only sees the horses she has been given access to.",
   },
   providerRecommend: {
     clip: providerRecommendClip,
@@ -90,7 +90,7 @@ export const ROLE_CAPTURES = {
   ownerRecommendation: {
     still: ownerRecommendationStill,
     stillWebp: ownerRecommendationStillWebp,
-    alt: "The owner's phone showing the vet's recommendation for Juniper, from Dr. Amara Okafor, waiting for a decision, with Accept and Decline buttons.",
+    alt: "The owner's phone showing an exercise recommendation from Dr. Amara Okafor, hand-walking for two weeks then light trot work, waiting for a decision, with Accept and Decline buttons.",
   },
   trainerLessons: {
     still: trainerLessonsStill,
@@ -128,7 +128,7 @@ export const ROLE_CAPTURES = {
     still: riderJoinStill,
     stillWebp: riderJoinStillWebp,
     label: "a rider joining a group lesson",
-    alt: "A rider's phone: she picks the 5 December group lesson, sees four of four places available, taps Join lesson, and the page says Group lesson booked.",
+    alt: "A rider's phone showing the 5 December group lesson with Elise M.: 60 minutes, four of four places available, and a Join lesson button.",
   },
   riderPractice: {
     still: riderPracticeStill,
@@ -138,7 +138,7 @@ export const ROLE_CAPTURES = {
   ownerCare: {
     still: ownerCareStill,
     stillWebp: ownerCareStillWebp,
-    alt: "The owner's phone showing Juniper's current care instructions: senior feed, 3 lb, at 7 am and 5 pm, beet pulp soaked for 20 minutes, a hoof supplement, and Timothy hay.",
+    alt: "The owner's phone showing Juniper's current care instructions: senior feed, 3 lb, at 7 am and 5 pm, beet pulp soaked for 20 minutes, a hoof supplement, and a note that she eats slowly.",
   },
   ownerTraining: {
     still: ownerTrainingStill,

@@ -209,7 +209,7 @@ export const ROLES = {
           ],
           captures: [
             { key: "trainerShare", frame: "browser", span: 8, caption: "In the trainer's training log" },
-            { key: "ownerTraining", frame: "phone", span: 4, caption: "What the owner reads" },
+            { key: "ownerTraining", frame: "phone", span: 4, caption: "Shared notes, on an owner's phone" },
           ],
         },
         {
@@ -224,7 +224,7 @@ export const ROLES = {
           ],
           captures: [
             { key: "trainerPractice", frame: "browser", span: 8, caption: "The trainer adds to a rider's list" },
-            { key: "riderPractice", frame: "phone", span: 4, caption: "On the rider's phone" },
+            { key: "riderPractice", frame: "phone", span: 4, caption: "Another rider's list, on her phone" },
           ],
         },
       ],
@@ -244,14 +244,14 @@ export const ROLES = {
             points: [
               "Rider assessments signed against the barn's rubric", // /rider-assessments
               "Each rider's level and goals", // Lessons.jsx "Riders"
-              "Training events and shows", // /training-events, /competitions
+              "Training events and shows", // /training-events (its kinds include "show")
             ],
           },
           {
             title: "Horses and owners",
             points: [
               "Training notes the owner reads on their phone", // /my-horses/training
-              "Owner requests and each horse's care record", // /review-queue ("Owner Requests"), /horses
+              "Owner updates reviewed before they are sent, and each horse's care record", // /review-queue (trainer menu "Owner Requests": owner updates waiting for a reviewer; owner_update:review includes trainer), /horses
               "A trainer plan of your own, with lesson billing", // trainer plans (/billing/subscription; pricing "Lesson billing and revenue reports")
             ],
           },
@@ -289,16 +289,16 @@ export const ROLES = {
           id: "day",
           eyebrow: "Care, training and the arena",
           title: "Your horse's day, from the barn's own records.",
-          body: "What your horse eats, when it goes out, how its training is going and when the arena is free. Each comes from what the barn and the trainer recorded, not from a retelling.", // owner care ledger (/owner/horses/:id), /my-horses/training, /arena-schedule
+          body: "What your horse eats, when it goes out, how its training is going and, for owners, when the arena is free. Each comes from what the barn and the trainer recorded, not from a retelling.", // owner care ledger (/owner/horses/:id), /my-horses/training, /arena-schedule
           points: [
             "Current care instructions for each of your horses", // OwnerCareLedger: "Current care instructions"
             "Training sessions your trainer shares with you", // "Shared by your trainer" (POST /training/{id}/share)
-            "The barn's arena schedule, without other clients' names", // routes/backlog.py _arena_schedule_payload owner_view
+            "For owners, the barn's arena schedule without other clients' names", // routes/backlog.py _arena_schedule_payload owner_view; horse_owner only: GUARDIAN_NAVIGATION has no /arena-schedule
           ],
           captures: [
             { key: "ownerCare", frame: "phone", span: 4, caption: "Juniper's care instructions" },
             { key: "ownerTraining", frame: "phone", span: 4, caption: "Atlas's training notes" },
-            { key: "ownerSchedule", frame: "phone", span: 4, caption: "The barn's arena schedule" },
+            { key: "ownerSchedule", frame: "phone", span: 4, caption: "The arena schedule, on an owner's phone" },
           ],
         },
         {
@@ -415,7 +415,7 @@ export const ROLES = {
           ],
           captures: [
             { key: "riderPractice", frame: "phone", span: 4, caption: "On the rider's phone" },
-            { key: "trainerPractice", frame: "browser", span: 8, caption: "Where the trainer keeps it" },
+            { key: "trainerPractice", frame: "browser", span: 8, caption: "Where a trainer keeps a rider's list" },
           ],
         },
       ],
@@ -459,7 +459,7 @@ export const ROLES = {
     switcher: {
       title: "See the horses you have been granted, and nothing else.",
       points: [
-        "Visit requests from clients, accepted into your own visit list", // /service-provider/visits (ProviderVisits.jsx)
+        "Visit requests from clients, accepted into your visit list on the Provider plan", // /service-provider/visits; accepting needs pv.CAPABILITY (provider_visit_requests.py), declining does not
         "Recommendations that change nothing until the owner accepts them", // /service-provider/recommendations ("Nothing changes until it's accepted")
         "Invoices for your visits, paid through EquineSync", // /service-provider/invoices
       ],
@@ -519,7 +519,7 @@ export const ROLES = {
           {
             title: "Visits",
             points: [
-              "Visit requests from clients, to accept or decline", // /service-provider/visits
+              "Visit requests from clients, accepted on the Provider plan", // provider_visit_requests.py: accept requires pv.CAPABILITY ("client_notes"); decline is open on any plan
               "Visits planned and followed, on the Provider plan", // "Planning visits is part of the Provider plan."
               "Visit notes the horse's owner can read, on the Provider plan", // "Visit notes you save can be read by everyone a horse's records are shared with"
             ],

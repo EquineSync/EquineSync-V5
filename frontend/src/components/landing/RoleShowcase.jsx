@@ -188,10 +188,11 @@ function RolePanel({ role, hidden }) {
 }
 
 // Written out in full so Tailwind sees every class.
-// "4c" and 10 are centred, for a capture that stands alone in its row.
+// "4c" and 10 are centred, for a capture that stands alone in its row; "4c" is a
+// tall capture, so it takes half the row until the page is wide enough for a third.
 const SPAN = {
   4: "sm:col-span-4",
-  "4c": "sm:col-span-4 sm:col-start-5",
+  "4c": "sm:col-span-6 sm:col-start-4 lg:col-span-4 lg:col-start-5",
   6: "sm:col-span-6",
   8: "sm:col-span-8",
   10: "sm:col-span-10 sm:col-start-2",

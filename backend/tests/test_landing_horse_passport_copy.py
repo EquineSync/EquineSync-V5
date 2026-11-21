@@ -32,6 +32,8 @@ APP = SRC / "App.js"
 ROLE_CONTENT = SRC / "lib" / "roleShowcaseContent.js"
 ROLE_SHOWCASE = SRC / "components" / "landing" / "RoleShowcase.jsx"
 ROLE_PAGE = SRC / "pages" / "RolePage.jsx"
+# What each capture is said to show, read by anyone who cannot see it.
+ROLE_CAPTURES = SRC / "components" / "landing" / "roleCaptures.js"
 SIGNUP_PROFILE_TYPES = ROOT / "backend" / "core" / "signup_profile_types.py"
 
 
@@ -49,7 +51,7 @@ def _rendered(path: Path) -> str:
     return " ".join(re.sub(r"<[^>]*>", " ", raw.replace('{" "}', " ")).split())
 
 
-PUBLIC_PAGES = (LANDING, SECTIONS, CONTENT, ROLE_CONTENT, ROLE_SHOWCASE, ROLE_PAGE)
+PUBLIC_PAGES = (LANDING, SECTIONS, CONTENT, ROLE_CONTENT, ROLE_SHOWCASE, ROLE_PAGE, ROLE_CAPTURES)
 
 
 def _public_copy() -> str:
