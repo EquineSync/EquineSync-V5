@@ -166,6 +166,10 @@ def test_landing_keeps_the_signup_boundary():
         "Staff accounts remain invitation-based.",
     ]:
         assert phrase in text
+    # The lead, 21 Nov 2026: the heading above that paragraph carries no count. "Four public paths" stopped
+    # holding once the role switcher offered five "Join as" links; the paragraph lists who can sign up.
+    assert "Public sign-up for every role. Barn staff join by invitation." in text
+    assert "Four public paths" not in text
 
 
 def test_public_copy_makes_no_liveness_or_compliance_claim():
