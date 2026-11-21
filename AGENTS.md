@@ -64,6 +64,17 @@ docker run -d -p 127.0.0.1:27017:27017 --name mongo-dev mongo:7
 docker start mongo-dev
 ```
 
+A container keeps the port binding it was created with. If `docker port mongo-dev`
+shows `0.0.0.0:27017`, recreate it with the localhost-only binding. Its data goes with
+it, so dump anything you need first (local test data usually isn't):
+
+```bash
+docker exec mongo-dev mongodump --archive > mongo-dev-backup.archive   # only if you need the data
+docker rm -f mongo-dev
+docker run -d -p 127.0.0.1:27017:27017 --name mongo-dev mongo:7
+docker exec -i mongo-dev mongorestore --archive < mongo-dev-backup.archive  # only if you dumped
+```
+
 With that running, `MONGO_URL=mongodb://localhost:27017` works for both the
 app and the test suite.
 
