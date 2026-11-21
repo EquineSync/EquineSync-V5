@@ -174,6 +174,10 @@ async def _reached(event, task, timeout=30.0):
     if waiter in done:
         return
     waiter.cancel()
+    try:
+        await waiter  # the cancelled waiter is awaited on every failure path
+    except asyncio.CancelledError:
+        pass
     if task in done:
         task.result()  # re-raises the first owner's own failure
         raise AssertionError("the first owner finished before reaching its gate")
