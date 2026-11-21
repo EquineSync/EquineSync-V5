@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import RolePage from "./RolePage";
 import { RoleSwitcher } from "../components/landing/RoleShowcase";
 import { LandingShowcase } from "../components/landing/LandingSections";
+import { ROLE_CAPTURES } from "../components/landing/roleCaptures";
 import { ROLES, ROLE_ORDER } from "../lib/roleShowcaseContent";
 
 jest.mock("../components/Logo", () => ({ Logo: () => <span>EquineSync</span> }));
@@ -138,17 +139,25 @@ describe("the role switcher", () => {
   });
 });
 
+const WITH_PAGES = ROLE_ORDER.filter((id) => ROLES[id].page);
+const text = (parts) => parts.join("");
+
 describe("a role page", () => {
-  test("the barns page leads with its own headline and says its screens are a sample barn", () => {
-    at("/for/barns");
-    expect(screen.getByTestId("role-page-barns")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("The whole barn, on one board.");
-    expect(screen.getByTestId("role-page-functions")).toHaveTextContent("showing a sample barn. The people and horses are not real.");
+  test("the barns page and the owners and families page exist", () => {
+    expect(WITH_PAGES).toEqual(expect.arrayContaining(["barns", "owners"]));
   });
 
-  test("shows every function with its captures, each one described, under a level-2 heading", () => {
-    at("/for/barns");
-    ROLES.barns.page.rows.forEach((row) => {
+  test.each(WITH_PAGES)("/for/%s leads with its own headline and says its screens are a sample barn", (id) => {
+    at(ROLES[id].path);
+    expect(screen.getByTestId(`role-page-${id}`)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(text(ROLES[id].page.title));
+    expect(screen.getByTestId("role-page-functions")).toHaveTextContent("showing a sample barn. The people and horses are not real.");
+    expect(ROLES[id].page.captureCaption).toMatch(/Sample barn\.$/);
+  });
+
+  test.each(WITH_PAGES)("/for/%s shows every function with its captures, each one described, under a level-2 heading", (id) => {
+    at(ROLES[id].path);
+    ROLES[id].page.rows.forEach((row) => {
       const section = screen.getByTestId(`role-row-${row.id}`);
       expect(within(section).getByRole("heading", { level: 2 })).toHaveTextContent(row.title);
       expect(within(section).getAllByRole("img")).toHaveLength(row.captures.length);
@@ -156,16 +165,18 @@ describe("a role page", () => {
     });
   });
 
-  test("lists everything else for the role", () => {
-    at("/for/barns");
+  test.each(WITH_PAGES)("/for/%s lists everything else for the role, and closes on its own line", (id) => {
+    at(ROLES[id].path);
     const more = screen.getByTestId("role-page-more");
-    ROLES.barns.page.more.groups.forEach((group) => group.points.forEach((point) => expect(more).toHaveTextContent(point)));
+    ROLES[id].page.more.groups.forEach((group) => group.points.forEach((point) => expect(more).toHaveTextContent(point)));
+    // By text, not accessible name: the name computation puts a space where the <em> meets a full stop.
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings).toContain(text(ROLES[id].page.othersTitle));
   });
 
-  test("every loop on the page has its own pause button name", () => {
-    at("/for/barns");
-    const names = screen.getAllByTestId("landing-capture-toggle").map((button) => button.getAttribute("aria-label"));
-    expect(names.length).toBeGreaterThan(0);
+  test.each(WITH_PAGES)("every loop on /for/%s has its own pause button name", (id) => {
+    at(ROLES[id].path);
+    const names = screen.queryAllByTestId("landing-capture-toggle").map((button) => button.getAttribute("aria-label"));
     expect(new Set(names).size).toBe(names.length);
     names.forEach((name) => expect(name).toMatch(/^Pause animation: /));
   });
@@ -183,6 +194,14 @@ describe("a role page", () => {
     } finally {
       ROLES.barns.page.othersTitle = own;
     }
+  });
+
+  test("every capture a page or tab names exists", () => {
+    const keys = ROLE_ORDER.flatMap((id) => {
+      const { switcher, page } = ROLES[id];
+      return [switcher.capture, page?.capture, ...(page?.rows || []).flatMap((row) => row.captures.map((c) => c.key))].filter(Boolean);
+    });
+    keys.forEach((key) => expect(ROLE_CAPTURES).toHaveProperty(key));
   });
 
   test("names itself in the browser tab, and gives the old title back on leaving", () => {
@@ -209,9 +228,9 @@ describe("a role page", () => {
     expect(chosenTab()).toHaveTextContent(ROLES[pageless].tab);
   });
 
-  test("joins as the page's own role", () => {
-    at("/for/barns");
-    expect(screen.getByTestId("role-page-join")).toHaveAttribute("href", ROLES.barns.signup);
+  test.each(WITH_PAGES)("/for/%s joins as the page's own role", (id) => {
+    at(ROLES[id].path);
+    expect(screen.getByTestId("role-page-join")).toHaveAttribute("href", ROLES[id].signup);
   });
 
   test("an unknown role goes to the top of the landing page", () => {

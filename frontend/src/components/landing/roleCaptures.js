@@ -25,8 +25,32 @@ import barnStallsStill from "../../assets/landing/product/barn-stalls-still.jpg"
 import barnStallsStillWebp from "../../assets/landing/product/barn-stalls-still.webp";
 import ownerScheduleStill from "../../assets/landing/product/owner-schedule-still.jpg";
 import ownerScheduleStillWebp from "../../assets/landing/product/owner-schedule-still.webp";
+// The owners and families page: the owner Priya Raman's own account, joined to
+// the sample barn through a real owner-record invitation.
+import ownerCareStill from "../../assets/landing/product/owner-care-still.jpg";
+import ownerCareStillWebp from "../../assets/landing/product/owner-care-still.webp";
+import ownerTrainingStill from "../../assets/landing/product/owner-training-still.jpg";
+import ownerTrainingStillWebp from "../../assets/landing/product/owner-training-still.webp";
+import ownerBillStill from "../../assets/landing/product/owner-bill-still.jpg";
+import ownerBillStillWebp from "../../assets/landing/product/owner-bill-still.webp";
 
 export const ROLE_CAPTURES = {
+  ownerCare: {
+    still: ownerCareStill,
+    stillWebp: ownerCareStillWebp,
+    alt: "The owner's phone showing Juniper's current care instructions: senior feed, 3 lb, at 7 am and 5 pm, beet pulp soaked for 20 minutes, a hoof supplement, and Timothy hay.",
+  },
+  ownerTraining: {
+    still: ownerTrainingStill,
+    stillWebp: ownerTrainingStillWebp,
+    alt: "The owner's phone showing Atlas's training notes: three sessions this week, each shared by the trainer with its rating, from trot poles and a small grid to a course of eight fences and canter transitions.",
+  },
+  ownerBill: {
+    still: ownerBillStill,
+    stillWebp: ownerBillStillWebp,
+    aspect: "926 / 697",
+    alt: "An owner's bill for November: board for Juniper and Atlas, a farrier visit and three lessons, each with its service dates, then the subtotal, the service fee and the amount due, with a Pay button.",
+  },
   barnToday: {
     clip: barnTodayClip,
     still: barnTodayStill,
