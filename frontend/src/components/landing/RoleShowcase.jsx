@@ -188,7 +188,16 @@ function RolePanel({ role, hidden }) {
 }
 
 // Written out in full so Tailwind sees every class.
-const SPAN = { 4: "sm:col-span-4", 6: "sm:col-span-6", 8: "sm:col-span-8", 12: "sm:col-span-12" };
+// "4c" and 10 are centred, for a capture that stands alone in its row; "4c" is a
+// tall capture, so it takes half the row until the page is wide enough for a third.
+const SPAN = {
+  4: "sm:col-span-4",
+  "4c": "sm:col-span-6 sm:col-start-4 lg:col-span-4 lg:col-start-5",
+  6: "sm:col-span-6",
+  8: "sm:col-span-8",
+  10: "sm:col-span-10 sm:col-start-2",
+  12: "sm:col-span-12",
+};
 
 // A function of the product: the words above, its captures beneath at the
 // full width of the page (the landing showcase's layout, for the same

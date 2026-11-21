@@ -465,7 +465,7 @@ export default function Landing() {
             Join as
           </div>
           <h2 className="es-hero text-4xl md:text-5xl text-white">
-            Four public paths. Invitation-only barn roles.
+            Public sign-up for every role. Barn staff join by invitation.
           </h2>
           <p className="mt-5 text-[15px] leading-relaxed text-white/65">
             Public signup supports owners, trainers, facility owners and managers, service providers,
