@@ -166,6 +166,25 @@ def go(coro):
     return asyncio.run(coro)
 
 
+async def _reached(event, task, timeout=30.0):
+    """Wait for ``event`` while ``task`` runs; fail fast and clean up if the task
+    ends first (its exception surfaces) or neither happens before the deadline."""
+    waiter = asyncio.ensure_future(event.wait())
+    done, _ = await asyncio.wait({waiter, task}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    if waiter in done:
+        return
+    waiter.cancel()
+    if task in done:
+        task.result()  # re-raises the first owner's own failure
+        raise AssertionError("the first owner finished before reaching its gate")
+    task.cancel()
+    try:
+        await task
+    except BaseException:
+        pass
+    raise AssertionError("the first owner did not reach its gate in time")
+
+
 # ---------------------------------------------------------------------------
 # The association: closed, recorded once at creation, never on a direct claim
 # ---------------------------------------------------------------------------
@@ -372,7 +391,7 @@ def test_a_stale_owner_cannot_seal_a_claim_another_owner_took_over(env):
 
     async def scenario():
         a = asyncio.create_task(alias_run(env, row))
-        await gated.entered.wait()
+        await _reached(gated.entered, a)
         for claim in env.store.rows.values():
             claim["lease_until"] = "2000-01-01T00:00:00+00:00"
         b = await alias_run(env, row)

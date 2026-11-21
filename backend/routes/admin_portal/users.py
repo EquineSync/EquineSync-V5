@@ -539,17 +539,18 @@ def register(router, ctx) -> None:
         # a later reactivation's new sessions are never touched.
         async def revoke_sessions(attempt) -> None:
             suspended_at = (attempt.plan.get("set") or {}).get("suspended_at")
+            # The cutoff is taken before ownership is read: a token issued after a
+            # reactivation that lands between the two is newer than the cutoff.
+            now_iso = datetime.now(timezone.utc).isoformat()
             try:
                 current = await db.users.find_one({"id": user_id}, {"_id": 0, "account_status": 1, "suspended_at": 1})
                 if not suspended_at or not current or current.get("account_status") != "suspended" \
                         or current.get("suspended_at") != suspended_at:
                     return
                 # While the user is still suspended by this action no session can be
-                # minted, so every session that exists now predates the suspension:
-                # the cutoff is this moment, not the handler's entry time.
-                # ``revoked`` is the field every refresh-token reader honours (#488);
-                # the time and the reason are kept beside it for the record.
-                now_iso = datetime.now(timezone.utc).isoformat()
+                # minted, so every session issued up to the cutoff predates the
+                # suspension's end. ``revoked`` is the field every refresh-token
+                # reader honours (#488); the time and the reason are kept beside it.
                 await db.refresh_tokens.update_many(
                     {"user_id": user_id, "revoked": {"$ne": True}, "created_at": {"$lte": now_iso}},
                     {"$set": {"revoked": True,

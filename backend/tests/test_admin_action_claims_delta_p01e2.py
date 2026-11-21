@@ -202,8 +202,8 @@ class _Records:
         for row in self.rows.values():
             if all(self._ok(row, k, v) for k, v in query.items()):
                 for k, v in update.get("$set", {}).items():
-                    if k.startswith(claims.PROOF_FIELD + "."):
-                        row.setdefault("_proofs", {})[k] = v
+                    if k.startswith(claims.PROOF_FIELD + "."):  # nested, as MongoDB stores a dotted $set
+                        row.setdefault(claims.PROOF_FIELD, {})[k[len(claims.PROOF_FIELD) + 1:]] = v
                     else:
                         row[k] = v
                 self.applied += 1
@@ -213,7 +213,8 @@ class _Records:
     @staticmethod
     def _ok(row, k, v):
         if isinstance(v, dict) and "$exists" in v:
-            return (k in row.get("_proofs", {})) == bool(v["$exists"])
+            present = k.startswith(claims.PROOF_FIELD + ".") and k[len(claims.PROOF_FIELD) + 1:] in row.get(claims.PROOF_FIELD, {})
+            return present == bool(v["$exists"])
         return row.get(k) == v
 
 
@@ -224,6 +225,25 @@ class _DB:
 
 USER = {"id": "operator-d04", "platform_role": "super_admin", "role": "admin"}
 KEY = "d04-shared-key"
+
+
+async def _reached(event, task, timeout=30.0):
+    """Wait for ``event`` while ``task`` runs; fail fast and clean up if the task
+    ends first (its exception surfaces) or neither happens before the deadline."""
+    waiter = asyncio.ensure_future(event.wait())
+    done, _ = await asyncio.wait({waiter, task}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    if waiter in done:
+        return
+    waiter.cancel()
+    if task in done:
+        task.result()  # re-raises the first owner's own failure
+        raise AssertionError("the first owner finished before reaching its gate")
+    task.cancel()
+    try:
+        await task
+    except BaseException:
+        pass
+    raise AssertionError("the first owner did not reach its gate in time")
 
 
 def _expire(db):
@@ -270,7 +290,7 @@ def test_d04_an_owner_paused_in_preparation_is_fenced_after_a_takeover(monkeypat
         gate, entered = asyncio.Event(), asyncio.Event()
         names = ("prepare", "effect", "landed")
         a = asyncio.create_task(_run(db, **dict(zip(names, _insert_callbacks(db, "A", effects, gate, entered)))))
-        await entered.wait()
+        await _reached(entered, a)
         _expire(db)
         b = await _run(db, **dict(zip(("prepare", "effect", "landed"), _insert_callbacks(db, "B", effects))))
         gate.set()
@@ -304,7 +324,7 @@ def test_d04_a_taker_adopts_the_first_stored_plan_and_the_stalled_owner_applies_
         monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
         db, effects = _DB(), []
         a = asyncio.create_task(_run(db, **dict(zip(("prepare", "effect", "landed"), _insert_callbacks(db, "A", effects)))))
-        await store.entered.wait()  # A stored its plan and is writing its intent
+        await _reached(store.entered, a)  # A stored its plan and is writing its intent
         _expire(db)
         b = await _run(db, **dict(zip(("prepare", "effect", "landed"), _insert_callbacks(db, "B", effects))))
         store.gate.set()
@@ -343,7 +363,7 @@ def test_d04_an_owner_resuming_its_write_after_a_takeover_applied_it_matches_not
             return {"prepare": prepare, "effect": effect, "landed": landed}
 
         a = asyncio.create_task(_run(db, **callbacks(True)))
-        await entered.wait()  # A marked its effect and is about to write
+        await _reached(entered, a)  # A marked its effect and is about to write
         _expire(db)
         b = await _run(db, **callbacks(False))
         gate.set()

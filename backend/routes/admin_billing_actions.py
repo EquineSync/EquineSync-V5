@@ -858,7 +858,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     "owner_kind": target["kind"], "owner_id": owner.get("id")}
 
         async def effect(attempt) -> Optional[bool]:
-            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            try:
+                client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            except Exception as exc:  # setup failed before any read or write: nothing was recorded
+                logger.warning("payout backfill: Stripe client unavailable: %s", type(exc).__name__)
+                raise HTTPException(503, "Stripe is not configured on this server; nothing was recorded. Try again once it is.")
             try:
                 listing = client.v1.payouts.list(params={"limit": body.limit}, options={"stripe_account": body.account_id})
             except stripe.StripeError as exc:
@@ -1903,9 +1907,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             parsed = kyc.parse_iso(body.expires_at)
             if not parsed:
                 raise HTTPException(422, "expires_at must be an ISO-8601 timestamp")
-            if parsed <= datetime.now(timezone.utc):
-                raise HTTPException(422, "expires_at must be in the future")
             expires_at = kyc.iso(parsed)
+            # "in the future" is checked in prepare: a replay or a landed hold whose
+            # answer was lost is confirmed under its key even after it expires.
         # P01-E2 (D-08a): an eligibility override (critical under D-02 / D-05),
         # fail-closed: intent before the eligibility write; the linked outcome follows.
         # R-487-01: under a durable action identity. The new eligibility and the
@@ -1914,6 +1918,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # request that finds the hold already in place completes a landed override
         # instead of answering a fresh no-op over it.
         async def prepare() -> Dict[str, Any]:
+            if expires_at and kyc.parse_iso(expires_at) <= datetime.now(timezone.utc):
+                raise HTTPException(422, "expires_at must be in the future")
             current = await _load_kyc_target(kind, account_id)
             crow = current["row"]
             now_dt = datetime.now(timezone.utc)

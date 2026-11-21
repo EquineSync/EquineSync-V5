@@ -60,7 +60,10 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
         request: Request = None,
         creds: Optional[HTTPAuthorizationCredentials] = Depends(_security),
     ):
-        """Destructive reset to a launch-safe starter workspace."""
+        """The destructive starter-workspace reset. Refused today: after the access,
+        confirmation and step-up gates it answers 409 ``starter_reset_unavailable``
+        and records the attempt, until a writer-enforced maintenance boundary exists
+        (R-487-D06)."""
         role = None
         user = None
         if creds is not None:

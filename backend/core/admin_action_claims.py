@@ -460,12 +460,28 @@ async def exists(collection: Any, query: Dict[str, Any]) -> Optional[bool]:
 
 
 async def landed_on(collection: Any, query: Dict[str, Any], attempt: Attempt) -> Optional[bool]:
-    """Read the record's proof: True landed, False absent, None unreadable."""
+    """Read the record's proof: True landed, False absent, None unreadable or
+    not this action's (held). A proof is a mapping that names this action: the
+    canonical stamp carries ``action_id``; an alias's proof carries the same id
+    as ``audit_action_id``. A present non-mapping (null included) or a proof of
+    another action is never taken as landed."""
     try:
-        return await collection.find_one({**query, attempt.proof_path: {"$exists": True}}, {"_id": 1}) is not None
+        row = await collection.find_one(query, {"_id": 1, attempt.proof_path: 1})
     except Exception:
         logger.exception("admin action proof read failed claim=%s", attempt.claim_id)
         return None
+    if row is None:
+        return False
+    node: Any = row
+    for part in attempt.proof_path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+    if not isinstance(node, dict):
+        return None
+    if attempt.action_id in (node.get("action_id"), node.get("audit_action_id")):
+        return True
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -697,7 +713,12 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     try:
         plan = await prepare()
     except NoEffect as done:
-        await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
+        if prior_started:
+            # The desired state holds, but this action's own write was started and
+            # its proof is absent: it may still land. Held, never a success.
+            await _release(store, claim, UNCERTAIN)
+            raise _unresolved(claim, key)
+        await _release(store, claim, OPEN, no_effect=True)
         return {**done.receipt, "idempotency_key": key}
     except HTTPException:
         if prior_started and await landed(attempt):
@@ -789,8 +810,8 @@ async def _seal(store, claim: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         logger.exception("admin action seal readback failed claim=%s", claim["_id"])
         return None
     if (row and row.get("state") == SEALED and row.get("association") == claim["association"]
-            and row.get("reason") == NOT_APPLIED_REASON and row.get("effect_started_at") is None
-            and row.get("lease") is None and row.get("lease_until") is None
+            and row.get("reason") == NOT_APPLIED_REASON
+            and all(f in row and row[f] is None for f in ("effect_started_at", "lease", "lease_until"))
             and type(row.get("sealed_at")) is str and row["sealed_at"]):
         return row
     return None
@@ -830,7 +851,10 @@ async def _replay(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
         # The outcome row was lost after the effect. If it reached the store after
         # all, it is found; otherwise the resolution row (one per action) is written.
         status = await audit.outcome_status(attempt.action_id)
-        recorded = status.get("audit_outcome_recorded") is True or await audit.record_resolution(
+        # Attempts share one action id; an earlier attempt's refused outcome row
+        # never confirms the completed attempt's success.
+        own = status.get("audit_outcome_recorded") is True and status.get("audit_outcome") == claim.get("outcome")
+        recorded = own or await audit.record_resolution(
             action=ctx["action"], action_id=attempt.action_id, user=ctx["user"], request=ctx["request"],
             resource_type=ctx["resource_type"], resource_id=ctx["resource_id"],
             metadata={"claim_id": attempt.claim_id, "outcome_row_lost": True,
@@ -876,8 +900,10 @@ async def _settle_siblings(ctx: Dict[str, Any], target: str, own_id: str) -> Non
             raise _sibling_unresolved(key)
         if found:
             try:
-                await _settle(ctx, held, sibling)
+                settled = await _settle(ctx, held, sibling)
             except HTTPException:
                 raise _sibling_unresolved(key)
+            if settled.get("audit_outcome_recorded") is not True:
+                raise _sibling_unresolved(key)  # left uncertain: never act over it
         else:
             await _release(store, held, UNCERTAIN)

@@ -120,8 +120,8 @@ async def confirmed_not_applied(db_,user,receipt_row):
         if (not _association_ok(c['association'],editor,c) or c['association']!=expected
                 or list(c['association'])!=list(expected)):raise CommandEvidenceUnavailable('association')
     if c['state']!=claims.SEALED:return None
-    if ('association' not in c or c.get('reason')!=claims.NOT_APPLIED_REASON or c.get('effect_started_at') is not None
-            or c.get('lease') is not None or c.get('lease_until') is not None
+    if ('association' not in c or c.get('reason')!=claims.NOT_APPLIED_REASON
+            or any(f not in c or c[f] is not None for f in ('effect_started_at','lease','lease_until'))
             or type(c.get('sealed_at')) is not str or not 0<len(c['sealed_at'])<=64):
         raise CommandEvidenceUnavailable('seal')
     return claims.witness_of(c)
