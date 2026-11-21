@@ -53,8 +53,9 @@ function RoleHeader() {
 
 const SWITCHER = { pathname: "/", hash: "#for-your-role" };
 
-// The other roles, as links where a page exists and to the landing page's
-// switcher, opened on that role, where one does not yet.
+// The other roles, each linked to its own /for/<role> address. A role with no
+// page yet redirects from there to the landing page's switcher, opened on that
+// role, so the link works the same when it is opened in a new tab or copied.
 function OtherRoles({ current }) {
   const others = ROLE_ORDER.filter((id) => id !== current);
   return (
@@ -64,8 +65,7 @@ function OtherRoles({ current }) {
         return (
           <li key={id}>
             <Link
-              to={role.page ? role.path : SWITCHER}
-              state={role.page ? undefined : { role: id }}
+              to={role.path}
               className="tap-44 inline-flex items-center rounded-full border border-white/20 px-5 text-[13.5px] tracking-wide text-white/80 hover:text-white hover:border-equine-lavenderSoft/60 transition-colors"
             >
               {role.who}

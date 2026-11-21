@@ -168,16 +168,20 @@ describe("a role page", () => {
     expect(document.title).toBe("Before");
   });
 
-  test("links each other role to its page, or to the landing page's switcher opened on that role", () => {
+  test("links each other role to its own address, which a copied link or a new tab keeps", () => {
     at("/for/barns");
     const others = screen.getByTestId("role-page-other-roles");
     ROLE_ORDER.filter((id) => id !== "barns").forEach((id) => {
-      const link = within(others).getByRole("link", { name: ROLES[id].who });
-      expect(link).toHaveAttribute("href", ROLES[id].page ? ROLES[id].path : "/#for-your-role");
+      expect(within(others).getByRole("link", { name: ROLES[id].who })).toHaveAttribute("href", ROLES[id].path);
     });
-    fireEvent.click(within(others).getByRole("link", { name: ROLES.trainers.who }));
-    expect(screen.getByTestId("home")).toBeInTheDocument();
-    expect(chosenTab()).toHaveTextContent(ROLES.trainers.tab);
+  });
+
+  test("a role with no page yet, followed from that list, opens the landing page's switcher on that role", () => {
+    at("/for/barns");
+    const pageless = ROLE_ORDER.find((id) => !ROLES[id].page);
+    fireEvent.click(within(screen.getByTestId("role-page-other-roles")).getByRole("link", { name: ROLES[pageless].who }));
+    expect(screen.getByTestId("home")).toHaveTextContent("/#for-your-role");
+    expect(chosenTab()).toHaveTextContent(ROLES[pageless].tab);
   });
 
   test("joins as the page's own role", () => {
