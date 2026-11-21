@@ -1,7 +1,7 @@
 """Finite production-workflow tests with non-forwarding command fixtures.
 
 Runs the workflow's actual shell bodies in bash. PATH contains only local
-fixtures for curl/date/jq/seq/sleep; none invokes real commands or networking.
+fixtures for curl/date/git/jq/seq/sleep; none invokes real commands or networking.
 `python3` is a wrapper that runs only the repository's pure decision helper,
 backend/scripts/render_deploy.py (no network, isolated mode).
 All credentials, URLs, responses, timestamps and deploy identities are synthetic.
@@ -24,11 +24,25 @@ TRIGGER = "Trigger Render production deploy"
 WAIT = "Wait for Render production deploy"
 HEALTH = "Verify production health"
 WWW = "Verify www serves this release"
+ROLLBACK_PREFLIGHT = "Verify rollback prerequisites"
+ROLLBACK_SHA = "843ffd55f90237af53d28d307f0c84b905271a5e"
+ROLLBACK_FRONTEND = "8cc75e5dea9758a9ade4b1f85c820a2bde251b19"
+ROLLBACK_TAG = "refs/tags/rollback/promotion-80-843ffd55"
+ROLLBACK_CHOICE = "production-rollback-843ffd55"
+VERIFY_CHOICE = "verify-rollback-843ffd55"
 
 
-def production_steps():
-    text = WORKFLOW.read_text()
-    production = text.split("\n  production:\n", 1)[1]
+def workflow_job(name):
+    text = WORKFLOW.read_text().split("\njobs:\n", 1)[1]
+    match = re.search(r"^  " + re.escape(name) + r":\n(.*?)(?=^  [\w-]+:\n|\Z)",
+                      text, re.MULTILINE | re.DOTALL)
+    if not match:
+        raise AssertionError(f"Missing workflow job {name}")
+    return match.group(1)
+
+
+def production_steps(job="production"):
+    production = workflow_job(job)
     matches = list(re.finditer(r"^      - name: (.+)$", production, re.MULTILINE))
     steps = {}
     for i, match in enumerate(matches):
@@ -73,6 +87,12 @@ elif command == "date":
             sys.exit(1)
     else:
         sys.exit(98)
+elif command == "git":
+    tag = "refs/tags/rollback/promotion-80-843ffd55"
+    assert args == ["ls-remote", "--exit-code", "origin", tag]
+    if config.get("tag_lookup_error"):
+        sys.exit(2)
+    print(config.get("tag_sha", "843ffd55f90237af53d28d307f0c84b905271a5e") + "\t" + tag)
 elif command == "jq":
     try:
         value = json.loads(sys.stdin.read())
@@ -94,6 +114,9 @@ elif command == "curl":
         method = args[args.index("--request") + 1]
         if method == "POST":
             result = config.get("post", {"body": {"id": "dep-synthetic"}, "exit": 0})
+        elif method == "GET" and any(url.endswith("/env-vars/TRAINING_FEATURES") for url in args):
+            result = config.get("features", {"body": {"key": "TRAINING_FEATURES",
+                                                       "value": "lessons,lesson_notices"}, "exit": 0})
         elif method == "GET" and args[args.index("--url") + 1].endswith("/deploys?limit=20"):
             result = config.get("list", {"body": [], "exit": 0})
         elif method == "GET":
@@ -111,6 +134,8 @@ elif command == "curl":
             seen = sum(1 for line in (root / "calls.jsonl").read_text().splitlines()
                        if json.loads(line)["command"] == "curl" and "--request" not in json.loads(line)["args"])
             result = sequence[min(seen - 1, len(sequence) - 1)]
+        if "frontend" in config and any(url.endswith("/version.json") for url in args):
+            result = config["frontend"]
         if result.get("exit", 0):
             sys.exit(result["exit"])
         body = result["body"]
@@ -146,7 +171,7 @@ class WorkflowFixture:
         (root / "calls.jsonl").write_text("")
         self.output = root / "github-output"
         self.output.write_text("")
-        for name in ("curl", "date", "jq", "seq", "sleep"):
+        for name in ("curl", "date", "git", "jq", "seq", "sleep"):
             script = self.bin / name
             script.write_text("#!" + sys.executable + " -I\n" + STUB)
             script.chmod(0o700)
@@ -160,7 +185,9 @@ class WorkflowFixture:
             "RENDER_SERVICE_ID": "srv-synthetic", "RENDER_API_KEY": "synthetic-not-a-key",
             "HEALTH_URL": "https://readiness.invalid/api/health/ready",
             "GITHUB_REF": "refs/heads/release/production", "GITHUB_SHA": "a" * 40,
-            "GITHUB_OUTPUT": str(self.output),
+            "GITHUB_OUTPUT": str(self.output), "GITHUB_STEP_SUMMARY": str(root / "summary"),
+            "EXPECTED_DEPLOY_SHA": "a" * 40, "EXPECTED_FRONTEND_SHA": "a" * 40,
+            "PRODUCTION_TARGET": "production",
             "FRONTEND_URL": "https://www.invalid",
         }
         for key, value in (overrides or {}).items():
@@ -169,8 +196,8 @@ class WorkflowFixture:
             else:
                 self.env[key] = value
 
-    def run(self, name):
-        body = production_steps()[name][1]
+    def run(self, name, job="production"):
+        body = production_steps(job)[name][1]
         body = body.replace("${{ steps.deploy.outputs.deploy_id }}", "dep-synthetic")
         body = body.replace("${{ steps.deploy.outputs.deploy_started_at }}", START)
         if "${{" in body:
@@ -189,6 +216,158 @@ class ProductionReadinessTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="equinesync-workflow-fixture-")
         self.addCleanup(temporary.cleanup)
         return WorkflowFixture(Path(temporary.name), **kwargs)
+
+    def rollback_fixture(self, *, response=None, overrides=None):
+        version = {"commit": ROLLBACK_FRONTEND, "ref": "release/production", "vercel_env": "production"}
+        return self.fixture(response={
+            "frontend": {"body": version, "code": "200"},
+            "health": {"body": {"started_at": NEW, "release": {"commit": ROLLBACK_SHA}}, "code": "200"},
+            **(response or {}),
+        }, overrides={
+            "TARGET": ROLLBACK_CHOICE, "PRODUCTION_TARGET": ROLLBACK_CHOICE,
+            "EXPECTED_DEPLOY_SHA": ROLLBACK_SHA, "EXPECTED_FRONTEND_SHA": ROLLBACK_FRONTEND,
+            "RENDER_SERVICE_ID": "srv-d8uc4eraml3c73dd2mng",
+            "HEALTH_URL": "https://api.equine-sync.com/api/health/ready",
+            "FRONTEND_URL": "https://www.equine-sync.com", **(overrides or {}),
+        })
+
+    def test_selection_uses_only_rehearsed_tag_and_frontend(self):
+        for target in ("production", VERIFY_CHOICE, ROLLBACK_CHOICE):
+            with self.subTest(target=target):
+                ref = "refs/tags/test-workflow" if target == VERIFY_CHOICE else "refs/heads/release/production"
+                f = self.fixture(overrides={"TARGET": target, "GITHUB_REF": ref})
+                result = f.run("Resolve production build", job="resolve-production-build")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                selected = dict(line.split("=", 1) for line in f.output.read_text().splitlines())
+                if target == "production":
+                    self.assertEqual(selected, {"backend_sha": "a" * 40, "frontend_sha": "a" * 40})
+                    self.assertEqual(f.calls(), [])
+                else:
+                    self.assertEqual(selected, {"backend_sha": ROLLBACK_SHA, "frontend_sha": ROLLBACK_FRONTEND})
+                    self.assertEqual(f.calls(), [{"command": "git",
+                        "args": ["ls-remote", "--exit-code", "origin", ROLLBACK_TAG]}])
+
+    def test_changed_or_missing_rollback_tag_never_selects_a_build(self):
+        for response in ({"tag_sha": "b" * 40}, {"tag_lookup_error": True}):
+            with self.subTest(response=response):
+                f = self.rollback_fixture(response=response)
+                result = f.run("Resolve production build", job="resolve-production-build")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(f.output.read_text(), "")
+                self.assertEqual(f.calls("curl"), [])
+
+    def test_release_and_rollback_require_the_protected_branch_before_lookup(self):
+        for target in ("production", ROLLBACK_CHOICE):
+            for ref in ("refs/heads/main", "refs/tags/test-workflow"):
+                with self.subTest(target=target, ref=ref):
+                    f = self.fixture(overrides={"TARGET": target, "GITHUB_REF": ref})
+                    result = f.run("Resolve production build", job="resolve-production-build")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(f.calls(), [])
+                    self.assertEqual(f.output.read_text(), "")
+
+    def test_unusable_backend_or_frontend_sha_stops_before_dispatch(self):
+        for key in ("EXPECTED_DEPLOY_SHA", "EXPECTED_FRONTEND_SHA"):
+            for value in (None, "", "843ffd55", "z" * 40):
+                with self.subTest(key=key, value=value):
+                    f = self.rollback_fixture(overrides={key: value})
+                    result = f.run(TRIGGER)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(f.calls(), [])
+                    self.assertEqual(f.output.read_text(), "")
+
+    def test_arbitrary_target_cannot_select_a_build(self):
+        f = self.fixture(overrides={"TARGET": "b" * 40})
+        result = f.run("Resolve production build", job="resolve-production-build")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(f.output.read_text(), "")
+        self.assertEqual(f.calls(), [])
+
+    def test_production_approval_and_verify_jobs_have_distinct_routes(self):
+        workflow = WORKFLOW.read_text()
+        production = workflow_job("production")
+        verify = workflow_job("verify-rollback")
+        resolver = workflow_job("resolve-production-build")
+        guard = " ".join(production.split("if:", 1)[1].split("needs:", 1)[0].split())
+        self.assertEqual(guard, ">- github.event_name == 'workflow_dispatch' && "
+            "github.ref == 'refs/heads/release/production' && "
+            "(inputs.target == 'production' || inputs.target == 'production-rollback-843ffd55')")
+        self.assertIn("needs: resolve-production-build", production)
+        self.assertIn("environment:\n      name: production", production)
+        self.assertIn("EXPECTED_DEPLOY_SHA: ${{ needs.resolve-production-build.outputs.backend_sha }}", production)
+        self.assertIn("EXPECTED_FRONTEND_SHA: ${{ needs.resolve-production-build.outputs.frontend_sha }}", production)
+        self.assertIn("inputs.target == 'production-rollback-843ffd55' && 'production' || inputs.target", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.target == 'verify-rollback-843ffd55'", verify)
+        self.assertIn("needs: resolve-production-build", verify)
+        for job in (resolver, verify):
+            self.assertNotIn("secrets.", job)
+            self.assertNotIn("environment:", job)
+            self.assertNotIn("--request POST", job)
+        for choice in ("production", ROLLBACK_CHOICE, VERIFY_CHOICE):
+            self.assertIn("          - " + choice + "\n", workflow.split("concurrency:", 1)[0])
+        gate_d = workflow_job("gate-d-app-development")
+        self.assertIn("inputs.target == 'gate-d-app-development'", gate_d)
+        self.assertNotIn("rollback", gate_d)
+        steps = production_steps()
+        self.assertLess(list(steps).index(ROLLBACK_PREFLIGHT), list(steps).index(TRIGGER))
+        self.assertLess(list(steps).index("Enforce production branch"), list(steps).index(ROLLBACK_PREFLIGHT))
+        self.assertIn("if: inputs.target == 'production-rollback-843ffd55'", steps[ROLLBACK_PREFLIGHT][0])
+
+    def test_rollback_workflow_selects_distinct_backend_and_frontend(self):
+        # Render's POST acknowledged without an ID. The subsequent GET must match
+        # the selected rollback, even when a newer release-head deployment exists.
+        listing = [
+            {"deploy": {"id": "dep-head", "commit": {"id": "a" * 40}, "createdAt": "2026-10-24T00:00:02Z"}},
+            {"deploy": {"id": "dep-synthetic", "commit": {"id": ROLLBACK_SHA}, "createdAt": NEW}},
+        ]
+        f = self.rollback_fixture(response={"post": {"body": {}, "exit": 0}, "list": {"body": listing}})
+        for step in ("Enforce production branch", ROLLBACK_PREFLIGHT, TRIGGER, WAIT, HEALTH, WWW):
+            result = f.run(step)
+            self.assertEqual(result.returncode, 0, (step, result.stderr))
+        calls = [c["args"] for c in f.calls("curl")]
+        methods = [args[args.index("--request") + 1] if "--request" in args else "GET" for args in calls]
+        self.assertEqual(methods, ["GET", "GET", "POST", "GET", "GET", "GET", "GET"])
+        self.assertEqual(calls[0][calls[0].index("--url") + 1],
+            "https://api.render.com/v1/services/srv-d8uc4eraml3c73dd2mng/env-vars/TRAINING_FEATURES")
+        self.assertEqual(calls[1][-1], "https://www.equine-sync.com/version.json")
+        self.assertIn("--fail", calls[0])
+        self.assertIn("--fail", calls[1])
+        self.assertEqual(json.loads(calls[2][calls[2].index("--data") + 1])["commitId"], ROLLBACK_SHA)
+        self.assertNotIn("authorization", " ".join(calls[1]).lower())
+        self.assertIn("deploy_id=dep-synthetic", f.output.read_text())
+
+    def test_rollback_preflight_fails_closed_before_any_post(self):
+        correct = {"commit": ROLLBACK_FRONTEND, "ref": "release/production", "vercel_env": "production"}
+        cases = [
+            {"features": {"body": {"key": "TRAINING_FEATURES", "value": "lessons, group_lessons "}}},
+            {"features": {"body": {"key": "OTHER", "value": "lessons"}}},
+            {"features": {"body": {"key": "TRAINING_FEATURES", "value": None}}},
+            {"features": {"body": "unreadable"}},
+            {"features": {"body": {"key": "TRAINING_FEATURES", "value": "lessons"}, "exit": 22}},
+            {"frontend": {"body": {**correct, "commit": ROLLBACK_SHA}}},
+            {"frontend": {"body": {**correct, "ref": "main"}}},
+            {"frontend": {"body": {**correct, "vercel_env": "preview"}}},
+            {"frontend": {"body": {"commit": ROLLBACK_FRONTEND}}},
+            {"frontend": {"body": correct, "exit": 22}},
+        ]
+        for response in cases:
+            with self.subTest(response=response):
+                f = self.rollback_fixture(response=response)
+                result = f.run(ROLLBACK_PREFLIGHT)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(any("POST" in c["args"] for c in f.calls("curl")))
+                self.assertEqual(f.output.read_text(), "")
+
+    def test_rollback_preflight_rejects_unbound_service_or_origins_before_contact(self):
+        for key, value in (("RENDER_SERVICE_ID", "srv-other"),
+                           ("HEALTH_URL", "https://staging.invalid/api/health/ready"),
+                           ("FRONTEND_URL", "https://preview.invalid")):
+            with self.subTest(key=key):
+                f = self.rollback_fixture(overrides={key: value})
+                result = f.run(ROLLBACK_PREFLIGHT)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(f.calls(), [])
 
     def test_missing_health_target_stops_before_dispatch(self):
         for value in (None, ""):

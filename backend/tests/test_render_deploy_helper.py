@@ -7,6 +7,7 @@ backend suite so the decisions are covered in CI.
 """
 import importlib.util
 import io
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -113,12 +114,66 @@ def test_unknown_command_is_refused():
         rd.main(["deploy"], env={"GITHUB_SHA": SHA}, stdin=io.StringIO(""))
 
 
+@pytest.mark.parametrize("invalid", ["", "843ffd55", "g" * 40])
+def test_invalid_selected_revision_never_falls_back_to_workflow_revision(invalid):
+    with pytest.raises(SystemExit, match="EXPECTED_DEPLOY_SHA must be a full commit hash"):
+        rd.main(["check-commit"], env={"GITHUB_SHA": SHA, "EXPECTED_DEPLOY_SHA": invalid},
+                stdin=io.StringIO(json.dumps({"release": {"commit": SHA}})))
+
+
+def test_selected_revision_controls_deploy_lookup_and_readiness(capsys):
+    rollback = "b" * 40
+    env = {"GITHUB_SHA": SHA, "EXPECTED_DEPLOY_SHA": rollback, "DEPLOY_STARTED_AT": STARTED.isoformat()}
+    listing = [_item("dep-rollback", rollback, STARTED.isoformat()), _item("dep-head", SHA, STARTED.isoformat())]
+    assert rd.main(["select-deploy"], env=env, stdin=io.StringIO(json.dumps(listing))) == 0
+    assert capsys.readouterr().out.strip() == "dep-rollback"
+    assert rd.main(["check-commit"], env=env, stdin=io.StringIO(json.dumps({"release": {"commit": rollback}}))) == 0
+    with pytest.raises(SystemExit):
+        rd.main(["check-commit"], env=env, stdin=io.StringIO(json.dumps({"release": {"commit": SHA}})))
+
+
+@pytest.mark.parametrize("value", ["lessons,lesson_notices", "", "group_lessons_archive"])
+def test_rollback_accepts_feature_list_without_group_token(value, capsys):
+    setting = {"key": "TRAINING_FEATURES", "value": value}
+    assert rd.main(["check-rollback-features"], env={}, stdin=io.StringIO(json.dumps(setting))) == 0
+    assert capsys.readouterr().out.strip() == "Group lessons are off."
+
+
+@pytest.mark.parametrize("body", [
+    "not JSON", "null", "[]", "{}", '{"key":"TRAINING_FEATURES","value":false}',
+    '{"key":"ANOTHER_KEY","value":""}', '{"key":"TRAINING_FEATURES"}',
+    '{"key":"TRAINING_FEATURES","value":"private-marker, Group_Lessons  ,lessons"}',
+])
+def test_rollback_refuses_enabled_or_unverifiable_features_without_logging_value(body, capsys):
+    with pytest.raises(SystemExit) as exc:
+        rd.main(["check-rollback-features"], env={}, stdin=io.StringIO(body))
+    assert "private-marker" not in str(exc.value)
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("overrides,expected", [
+    ({}, 0), ({"commit": SHA}, rd.NOT_YET), ({"ref": "main"}, rd.WRONG_BRANCH),
+    ({"ref": None}, rd.NOT_YET), ({"vercel_env": None}, rd.NOT_YET),
+    ({"vercel_env": "preview"}, rd.NOT_YET), ({"vercel_env": False}, rd.NOT_YET),
+])
+def test_rollback_requires_the_paired_production_frontend(overrides, expected):
+    paired = "c" * 40
+    version = {"commit": paired, "ref": "release/production", "vercel_env": "production", **overrides}
+    env = {"GITHUB_SHA": SHA, "EXPECTED_DEPLOY_SHA": paired}
+    assert rd.main(["check-rollback-frontend"], env=env, stdin=io.StringIO(json.dumps(version))) == expected
+
+
+def test_missing_paired_frontend_pin_cannot_accept_the_dispatch_commit():
+    version = {"commit": SHA, "ref": "release/production", "vercel_env": "production"}
+    with pytest.raises(SystemExit, match="EXPECTED_DEPLOY_SHA must be a full commit hash"):
+        rd.main(["check-rollback-frontend"], env={"GITHUB_SHA": SHA}, stdin=io.StringIO(json.dumps(version)))
+
+
 # ── workflow wiring ──────────────────────────────────────────────────────
 
 def _jobs():
     text = (ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
-    gate_d, production = text.split("\n  production:\n", 1)
-    return gate_d, production
+    return text.split("\n  gate-d-app-development:\n", 1)[1].split("\n  production:\n", 1)
 
 
 def _block(job, start, end):
@@ -128,8 +183,10 @@ def _block(job, start, end):
 def test_both_jobs_look_up_a_queued_deploy_the_same_way_and_never_post_twice():
     gate_d, production = _jobs()
     start, end = 'deploy_id="$(jq -r', 'echo "deploy_id=${deploy_id}"'
-    assert _block(gate_d, start, end) == _block(production, start, end)
     lookup = _block(production, start, end)
+    # The queued-deploy algorithm stays identical; each job names its own expected SHA.
+    assert _block(gate_d, start, end) == lookup.replace("${EXPECTED_DEPLOY_SHA}", "${GITHUB_SHA}")
+    assert "EXPECTED_DEPLOY_SHA: ${{ needs.resolve-production-build.outputs.backend_sha }}" in production
     assert "python3 backend/scripts/render_deploy.py select-deploy" in lookup
     assert "--request POST" not in lookup                     # the lookup never re-sends the deploy
     assert '--url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys?limit=20"' in lookup
@@ -188,7 +245,10 @@ def test_check_frontend_cli_exit_codes(capsys):
 def test_production_waits_for_www_and_staging_does_not():
     gate_d, production = _jobs()
     step = production[production.index("- name: Verify www serves this release"):]
-    assert "python3 backend/scripts/render_deploy.py check-frontend" in step
+    assert "EXPECTED_FRONTEND_SHA: ${{ needs.resolve-production-build.outputs.frontend_sha }}" in production
+    assert 'frontend_check=check-frontend' in step
+    assert 'if [[ "$PRODUCTION_TARGET" == "production-rollback-843ffd55" ]]; then\n            frontend_check=check-rollback-frontend' in step
+    assert 'EXPECTED_DEPLOY_SHA="$EXPECTED_FRONTEND_SHA" python3 backend/scripts/render_deploy.py "$frontend_check"' in step
     assert '0) exit 0 ;;' in step                                    # a match passes
     assert '3) wrong_branch=$((wrong_branch + 1)) ;;' in step and '-ge 8 ]' in step   # wrong branch: 8 in a row fails
     assert rd.WRONG_BRANCH == 3                                      # never Python's own exit 2
