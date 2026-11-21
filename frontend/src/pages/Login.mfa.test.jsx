@@ -40,3 +40,22 @@ test("unticking remember-this-device sends false", async () => {
   fireEvent.click(screen.getByTestId("login-submit"));
   await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith("chal", "654321", false));
 });
+
+
+test("a new provisioned user reviews unchecked documents before continuing to MFA", async () => {
+  mockLogin.mockRejectedValueOnce({ response: { data: { detail: {
+    code: "legal_acceptance_required", message: "Review both documents.",
+  } } } }).mockResolvedValue({ mfa_required: true, challenge: "provisioned" });
+  render(<MemoryRouter><Login /></MemoryRouter>);
+  fireEvent.change(screen.getByTestId("login-email"), { target: { value: "admin@example.test" } });
+  fireEvent.change(screen.getByTestId("login-password"), { target: { value: "securepass1" } });
+  fireEvent.click(screen.getByTestId("login-submit"));
+  expect(await screen.findByTestId("login-accept-terms")).not.toBeChecked();
+  expect(screen.getByTestId("login-accept-privacy")).not.toBeChecked();
+  fireEvent.click(screen.getByTestId("login-accept-terms"));
+  fireEvent.click(screen.getByTestId("login-accept-privacy"));
+  fireEvent.click(screen.getByTestId("login-submit"));
+  await screen.findByTestId("login-mfa");
+  expect(mockLogin).toHaveBeenLastCalledWith("admin@example.test", "securepass1",
+    { accept_terms: true, accept_privacy: true });
+});

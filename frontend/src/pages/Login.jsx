@@ -1,3 +1,4 @@
+import AccountAgreements, { uncheckedAgreements } from "../components/AccountAgreements";
 import React, { useEffect, useRef, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useAuth } from "../context/AuthContext";
@@ -18,6 +19,8 @@ export default function Login() {
   const [password, setPassword] = useState("");
   // A session that ended because a guardian now manages this child's login says so here (lib/guardianManaged.js).
   const [err, setErr] = useState(location.state?.notice === GUARDIAN_MANAGED_MESSAGE ? GUARDIAN_MANAGED_MESSAGE : "");
+  const [needsAgreement, setNeedsAgreement] = useState(false);
+  const [agreements, setAgreements] = useState(uncheckedAgreements);
   const [loading, setLoading] = useState(false);
   const signingIn = useRef(false);
   // G1 WS-E (ES-FEAT-IDENTITY-004): second-factor step
@@ -68,12 +71,17 @@ export default function Login() {
         navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
         return;
       }
-      const u = await login(email, password);
+      const u = needsAgreement ? await login(email, password, agreements) : await login(email, password);
       if (u?.mfa_required) { signingIn.current = false; setMfa({ challenge: u.challenge }); setCode(""); return; }
       navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
     } catch (err2) {
       signingIn.current = false;
       const d = err2?.response?.data?.detail;
+      if (d?.code === "legal_acceptance_required") {
+        setNeedsAgreement(true);
+        setErr(d.message);
+        return;
+      }
       const msg =
         typeof d === "string"
           ? d
@@ -122,7 +130,7 @@ export default function Login() {
             <div>
               <label htmlFor="login-email" className="label-eyebrow block mb-2">Email</label>
               <input
-                type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
+                type="email" value={email} onChange={(e) => { setEmail(e.target.value); setNeedsAgreement(false); setAgreements(uncheckedAgreements); }} required
                 id="login-email" data-testid="login-email"
                 className="input-field min-w-0"
               />
@@ -146,6 +154,8 @@ export default function Login() {
                 </button>
               </div>
             </div>
+            {needsAgreement && !mfa && <AccountAgreements prefix="login" values={agreements}
+              onChange={(field, value) => setAgreements(previous => ({ ...previous, [field]: value }))} />}
             {mfa && (
               <div data-testid="login-mfa">
                 <label htmlFor="login-mfa-code" className="label-eyebrow block mb-2">Code from your authenticator app</label>

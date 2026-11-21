@@ -57,6 +57,8 @@ USER_SECRET_FIELDS = frozenset({
     "session_version",
     "password_reset_session_version",
     "_editor_command_proofs",
+    "signup_consent",  # May identify the guardian who accepted for a minor and their IP.
+    "signup_consent_pending",
     # P01-D (D-03): the per-request privileged-session verdict (carries the
     # session id); the admin shell gets a reduced copy from /auth/me instead.
     "_privileged_session",

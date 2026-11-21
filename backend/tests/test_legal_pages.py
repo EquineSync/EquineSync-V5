@@ -46,12 +46,12 @@ def test_public_routes_and_signup_links_point_at_the_pages():
     assert '<Route path="/terms" element={<LegalPage doc="terms" />} />' in app
     assert '<Route path="/privacy" element={<LegalPage doc="privacy" />} />' in app
     signup = SIGNUP.read_text(encoding="utf-8")
-    assert 'data-testid="signup-accept-terms"' in signup and 'data-testid="signup-accept-privacy"' in signup
-    assert 'to="/terms"' in signup and 'to="/privacy"' in signup
-    assert 'data-testid="signup-terms-link"' in signup and 'data-testid="signup-privacy-link"' in signup
-    assert "TERMS_VERSION" in signup and "PRIVACY_VERSION" in signup
-    # Opening the document must not lose the half-completed sign-up form.
-    assert signup.count('target="_blank" rel="noopener noreferrer"') >= 2
+    assert 'AccountAgreements prefix="signup" values={form} onChange={updateForm}' in signup
+    component = (SIGNUP.parents[1] / "components" / "AccountAgreements.jsx").read_text()
+    assert "LEGAL_DOCS[key]" in component and "doc.version" in component and "href={doc.path}" in component
+    assert '["terms", "privacy"]' in component
+    assert 'target="_blank" rel="noopener noreferrer"' in component
+
 
 
 def test_pages_show_the_version_and_the_draft_status_and_cover_the_register_windows():

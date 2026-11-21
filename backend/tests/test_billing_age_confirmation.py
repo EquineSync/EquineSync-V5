@@ -48,7 +48,7 @@ def invite(client, db, role, email):
         'full_name': 'Synthetic client', 'role': role, 'barn_id': 'age-barn', 'status': 'pending',
         'invited_by_id': 'age-manager', 'invited_by': 'Synthetic manager',
         'expires_at': (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
-    result = client.post('/api/invites/accept', json={'token': token, 'password': PASSWORD, 'full_name': 'Synthetic client'})
+    result = client.post('/api/invites/accept', json={"accept_terms": True, "accept_privacy": True, 'token': token, 'password': PASSWORD, 'full_name': 'Synthetic client'})
     assert result.status_code == 200, result.text
     return db.users.find_one({'id': result.json()['user']['id']}, {'_id': 0})
 

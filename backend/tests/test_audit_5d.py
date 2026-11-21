@@ -126,7 +126,7 @@ def _accept_invite_user(role):
     STATE["invite_ids"].add(cr.json()["id"])
     token = cr.json()["dev_accept_url"].split("token=", 1)[1]
     ac = requests.post(f"{API}/invites/accept",
-                       json={"token": token, "password": PW, "full_name": role}, timeout=30)
+                       json={"accept_terms": True, "accept_privacy": True, "token": token, "password": PW, "full_name": role}, timeout=30)
     assert ac.status_code == 200, ac.text
     return ac.json()
 

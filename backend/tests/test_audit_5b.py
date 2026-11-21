@@ -108,7 +108,7 @@ def _register_throwaway():
     email = f"audit5b_{uuid.uuid4().hex[:10]}@ex.com"
     STATE["emails"].add(email)
     r = requests.post(f"{API}/auth/register",
-                      json={"email": email, "password": PW, "full_name": "Audit 5B"}, timeout=30)
+                      json={"accept_terms": True, "accept_privacy": True, "email": email, "password": PW, "full_name": "Audit 5B"}, timeout=30)
     assert r.status_code == 200, r.text
     return email, r.json()
 

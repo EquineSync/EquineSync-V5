@@ -124,7 +124,7 @@ def test_register_endpoint_still_role_locked():
         "full_name": "Locked",
         "role": "admin",
     }
-    r = requests.post(f"{API}/auth/register", json=payload, timeout=15)
+    r = requests.post(f"{API}/auth/register", json={**payload, "accept_terms": True, "accept_privacy": True}, timeout=15)
     assert r.status_code == 200, r.text
     assert r.json()["user"]["role"] == "horse_owner"  # forced
 

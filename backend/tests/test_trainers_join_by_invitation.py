@@ -79,7 +79,7 @@ def test_the_barns_invitation_withdraws_the_trainers_old_request_to_that_barn(cl
                        json={"email": "old-trainer@example.com", "role": "trainer", "barn_id": BARN})
     assert made.status_code in (200, 201), made.text
     token = made.json()["dev_accept_url"].split("token=", 1)[1]
-    assert client.post("/api/invites/accept", json={"token": token, "password": "trainer-pass-123"}).status_code == 200
+    assert client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": "trainer-pass-123"}).status_code == 200
     assert db.barn_join_requests.find_one({"id": "bjr_here"})["status"] == "withdrawn"
     assert db.barn_join_requests.find_one({"id": "bjr_elsewhere"})["status"] == "pending"     # another barn's: left
 

@@ -16,12 +16,13 @@ from functools import partial
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, StrictBool, EmailStr, Field
 
 from core import audit
 from core import invite_holds
 from core.auth import hash_pwd
 from core.auth_tokens import PURPOSE_EMAIL_VERIFY, issue_token
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.communication_commands import require_active
 from core.config import email_verify_ttl_hours, is_production
 from core.invitation_operations import RESPONSE_PROJECTION
@@ -55,7 +56,9 @@ from core.minor_safety import (
     student_workflow_gate,
     under_13_guardian_profiles_enabled,
 )
-from core.tenancy import barn_filter, resolve_barn_id
+from core.tenancy import barn_filter, find_barn_doc, resolve_barn_id
+from core import signup_requirements
+from core.client_ip import client_ip
 
 
 STUDENT_MANAGER_ROLES = {"admin", "barn_manager", "trainer"}
@@ -123,6 +126,12 @@ class GuardianLinkRestrict(BaseModel):
     disputed: bool = False
     reason: str = Field(..., min_length=1, max_length=1000)
     evidence_reference: Optional[str] = Field(default=None, max_length=300)
+
+
+
+class GuardianAgreement(BaseModel):
+    accept_terms: StrictBool
+    accept_privacy: StrictBool
 
 
 class StudentIssueLoginBody(BaseModel):
@@ -268,6 +277,85 @@ async def _guard_student_workflow(
     )
 
 
+def _current_guardian_receipt(consent):
+    receipt = consent.get("signup_consent")
+    if not isinstance(receipt, dict):
+        return None
+    if (receipt.get("source") == "guardian_account_creation"
+            and receipt.get("accepted_by_user_id") == consent["guardian_user_id"]
+            and receipt.get("terms_version") == signup_requirements.TERMS_VERSION
+            and receipt.get("privacy_version") == signup_requirements.PRIVACY_VERSION):
+        return receipt
+    return None
+
+
+async def _eligible_agreement(db, student, consent):
+    gate = await _guard_student_workflow(db=db, student=student, workflow=WORKFLOW_ACCOUNT_CREATION,
+        scope_reference=consent["scope_reference"], policy_version=consent["policy_version"], action="account_terms")
+    return gate["decision"] == "allow" and consent["id"] in gate["consent_ids"]
+
+
+async def _signed_guardian_agreement(db, student, *, qualifying_ids):
+    query = {"id": {"$in": qualifying_ids}, "barn_id": student["barn_id"], "student_profile_id": student["id"],
+             "workflow": WORKFLOW_ACCOUNT_CREATION, "status": CONSENT_GRANTED}
+    for consent in await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].find(query).to_list(None):
+        receipt = _current_guardian_receipt(consent)
+        if receipt and principal_is_current(await db.users.find_one({"id": receipt["accepted_by_user_id"]}, PRINCIPAL_STATUS_PROJECTION)):
+            return receipt
+    raise HTTPException(403, "An authorized guardian must agree to the current Terms and Privacy Policy for this rider.")
+
+
+async def _invite_guardians(db, student, invite_id):
+    gate = await _guard_student_workflow(db=db, student=student, workflow=WORKFLOW_ACCOUNT_CREATION,
+        scope_reference=invite_id, policy_version="v1", action="invite_terms", consent_required=False)
+    if gate["decision"] != "allow":
+        return []
+    guardian_ids = gate["qualifying_guardian_user_ids"]
+    accounts = await db.users.find({"id": {"$in": guardian_ids}}, PRINCIPAL_STATUS_PROJECTION).to_list(None)
+    return [account["id"] for account in accounts if principal_is_current(account)]
+
+
+def _signed_invitation(invite, subject, guardians):
+    request = invite.get("guardian_legal_request") or {}
+    receipt = request.get("receipt") or {}
+    if (request.get("student_id") == subject["student_id"] and request.get("user_id") == subject["user_id"]
+            and receipt.get("source") == "guardian_invitation" and receipt.get("invite_id") == invite["id"]
+            and receipt.get("accepted_by_user_id") in guardians
+            and receipt.get("terms_version") == signup_requirements.TERMS_VERSION
+            and receipt.get("privacy_version") == signup_requirements.PRIVACY_VERSION):
+        return receipt
+    return None
+
+
+def _pending_invite(invite):
+    try:
+        expires = datetime.fromisoformat(invite["expires_at"])
+        return invite["status"] == "pending" and (expires if expires.tzinfo else expires.replace(tzinfo=timezone.utc)) > _now_utc()
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+async def guardian_invitation_receipt(db, invite, student_id, account_id):
+    student = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": student_id}) if student_id else None
+    if not student:
+        raise HTTPException(403, "A guardian must review this account with the barn.")
+    subject = {"student_id": student_id, "user_id": account_id}
+    guardians = await _invite_guardians(db, student, invite["id"])
+    receipt = _signed_invitation(invite, subject, guardians)
+    if receipt:
+        return receipt
+    if not guardians:
+        raise HTTPException(403, "Contact the barn to confirm an authorized guardian for this rider.")
+    # The normal password-verified recipient can request review. The guardian
+    # sees the barn and rider on their dashboard, without the invitation token.
+    old = invite.get("guardian_legal_request")
+    if not isinstance(old, dict) or any(old.get(k) != v for k, v in subject.items()):
+        await db.invites.update_one({"id": invite["id"], "status": "pending", "guardian_legal_request": old},
+                                    {"$set": {"guardian_legal_request": subject}})
+    raise HTTPException(403, {"code": "guardian_invitation_agreement_required",
+                              "message": "Ask your guardian to review this invitation on their dashboard. Then return here to accept."})
+
+
 async def _guardian_target_memberships(db, user_id: str, barn_id: str):
     """Current new-link target eligibility, not existing guardian STOP rights.
 
@@ -353,6 +441,95 @@ def build_router(
     new_id,
 ) -> APIRouter:
     router = APIRouter(prefix="/student-profiles", tags=["student-guardians"])
+
+    @router.get("/me/account-agreements")
+    async def guardian_account_agreements(user=Depends(get_current_user)):
+        rows = await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].find({
+            "guardian_user_id": user["id"], "workflow": WORKFLOW_ACCOUNT_CREATION,
+            "status": CONSENT_GRANTED}).to_list(None)
+        pending = []
+        for row in rows:
+            if _current_guardian_receipt(row):
+                continue
+            student = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": row["student_profile_id"], "barn_id": row["barn_id"]})
+            if student and await _eligible_agreement(db, student, row):
+                pending.append({"consent_id": row["id"], "student_id": student["id"], "name": student["display_name"]})
+        links = await db.guardian_links.find({"guardian_user_id": user["id"], "status": GUARDIAN_LINK_ACTIVE},
+                                             {"student_profile_id": 1, "_id": 0}).to_list(None)
+        students = [link["student_profile_id"] for link in links]
+        invited = await db.invites.find({"guardian_legal_request.student_id": {"$in": students}, "status": "pending"},
+            {"id": 1, "barn_id": 1, "guardian_legal_request": 1, "expires_at": 1, "status": 1}).to_list(None)
+        for invite in invited:
+            if not _pending_invite(invite):
+                continue
+            subject = invite["guardian_legal_request"]
+            student = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": subject["student_id"]})
+            if not student:
+                continue
+            guardians = await _invite_guardians(db, student, invite["id"])
+            if user["id"] in guardians and not _signed_invitation(invite, subject, guardians):
+                barn = await find_barn_doc(db, invite["barn_id"], {"_id": 0, "name": 1})
+                pending.append({"invite_id": invite["id"], "student_id": student["id"], "name": student["display_name"],
+                                "barn_name": (barn or {}).get("name") or "the inviting barn"})
+        return {"requests": pending}
+
+    @router.post("/{student_id}/invitation-agreements/{invite_id}")
+    async def accept_guardian_invitation(student_id: str, invite_id: str, body: GuardianAgreement,
+                                         request: Request, user=Depends(get_current_user)):
+        from core.student_contact_authority import mutate, unique, fence
+        link_query = {"student_profile_id": student_id, "guardian_user_id": user["id"], "status": GUARDIAN_LINK_ACTIVE}
+        link = await unique(db, "guardian_links", link_query)
+        receipt = signup_requirements.consent_record(body.model_dump(), now_iso=_iso(_now_utc()),
+            ip=client_ip(request), source="guardian_invitation")
+        if receipt is None:
+            raise HTTPException(422, "Agree to the Terms of Service and the Privacy Policy.")
+        receipt.update({"accepted_by_user_id": user["id"], "invite_id": invite_id})
+
+        async def apply(store, student):
+            invite = await unique(store, "invites", {"id": invite_id, "guardian_legal_request.student_id": student_id,
+                                                    "status": "pending"})
+            guardians = await _invite_guardians(store, student, invite_id)
+            if user["id"] not in guardians or not _pending_invite(invite):
+                raise HTTPException(403, "This agreement is unavailable.")
+            subject = invite["guardian_legal_request"]
+            if not _signed_invitation(invite, subject, guardians):
+                await fence(store, "guardian_links", await unique(store, "guardian_links", {**link_query, "barn_id": student["barn_id"]}))
+                await store.invites.update_one({"_id": invite["_id"]}, {"$set": {"guardian_legal_request.receipt": receipt}})
+            return {"ok": True}
+
+        return await mutate(db, actor=user, barn_id=link["barn_id"], student_id=student_id,
+                            apply=apply, actor_scope="guardian")
+
+    @router.post("/{student_id}/account-agreements/{consent_id}")
+    async def accept_guardian_agreement(student_id: str, consent_id: str, body: GuardianAgreement,
+                                        request: Request, user=Depends(get_current_user)):
+        from core.student_contact_authority import mutate, unique, fence
+        request_row = await unique(db, GUARDIAN_WORKFLOW_CONSENT_COLLECTION, {
+            "id": consent_id, "student_profile_id": student_id, "guardian_user_id": user["id"],
+            "workflow": WORKFLOW_ACCOUNT_CREATION, "status": CONSENT_GRANTED})
+        barn_id = request_row["barn_id"]
+        receipt = signup_requirements.consent_record(body.model_dump(), now_iso=_iso(_now_utc()),
+            ip=client_ip(request), source="guardian_account_creation")
+        if receipt is None:
+            raise HTTPException(422, "Agree to the Terms of Service and the Privacy Policy.")
+        receipt["accepted_by_user_id"] = user["id"]
+
+        async def apply(store, student):
+            consent = await unique(store, GUARDIAN_WORKFLOW_CONSENT_COLLECTION, {
+                "id": consent_id, "student_profile_id": student_id, "guardian_user_id": user["id"],
+                "barn_id": barn_id, "workflow": WORKFLOW_ACCOUNT_CREATION, "status": CONSENT_GRANTED})
+            if not await _eligible_agreement(store, student, consent):
+                raise HTTPException(403, "This agreement is unavailable.")
+            link = await unique(store, "guardian_links", {"barn_id": barn_id, "student_profile_id": student_id,
+                                                        "guardian_user_id": user["id"], "status": GUARDIAN_LINK_ACTIVE})
+            await fence(store, "guardian_links", link)
+            if not _current_guardian_receipt(consent):
+                await store[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].update_one(
+                    {"_id": consent["_id"]}, {"$set": {"signup_consent": receipt}})
+            return {"ok": True}
+
+        return await mutate(db, actor=user, barn_id=barn_id, student_id=student_id,
+                            apply=apply, actor_scope="guardian")
 
     @router.post("")
     async def create_student_profile(
@@ -787,9 +964,8 @@ def build_router(
         created only after the workflow began with a guardian's authorization
         -- enforced here against the same WORKFLOW_ACCOUNT_CREATION consent
         `/guardian-consents` already grants, not a new parallel mechanism.
-        Staff-operated like every other endpoint in this router; what proves
-        guardian involvement is the granted consent record, not who clicks
-        the button.
+        Staff issue credentials after the authorized guardian personally accepts
+        the current legal documents for this account-creation consent.
         """
         _require_student_manager(user)
         student = await _load_student_or_404(db, user, student_id)
@@ -855,12 +1031,16 @@ def build_router(
             "student_profile_id": student_id,
             "created_at": now,
         }
-        if u13_switch:
-            # Claim the profile first, on the age the gate read: an under-13
-            # recorded meanwhile (missing_ages.record_age, which requires no
-            # linked login) and this login cannot both land.
+        if requires_guardian(age_now):
+            new_user["signup_consent"] = await _signed_guardian_agreement(db, student, qualifying_ids=gate["consent_ids"])
+        else:
+            new_user["signup_consent_pending"] = True  # A staff-created adult account signs for itself.
+        if u13_switch or requires_guardian(age_now):
+            # Claim the same student revision that qualified the signer. A guardian
+            # restriction, revocation or changed age forces a fresh review.
             claimed = await db[STUDENT_PROFILE_COLLECTION].update_one(
                 {"id": student_id, "barn_id": barn_id, "linked_user_id": {"$in": [None, ""]},
+                 "guardian_safeguarding_version": student.get("guardian_safeguarding_version"),
                  "minor_status": student.get("minor_status"), "birthdate": student.get("birthdate")},
                 {"$set": {"linked_user_id": new_user_id}})
             if claimed.matched_count != 1:

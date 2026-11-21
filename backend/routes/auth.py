@@ -17,7 +17,7 @@ import uuid
 
 from fastapi import Response, APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, StrictBool
 
 from auth_security import (
     JWT_EXP_HOURS,
@@ -357,6 +357,8 @@ def should_issue_session_on_register(email_verified: bool, enforce: bool) -> boo
 
 
 class UserCreate(BaseModel):
+    accept_terms: Optional[StrictBool] = None
+    accept_privacy: Optional[StrictBool] = None
     email: EmailStr
     password: str
     full_name: str
@@ -382,6 +384,8 @@ class MfaCodeBody(BaseModel):
 
 
 class LoginBody(BaseModel):
+    accept_terms: Optional[StrictBool] = None
+    accept_privacy: Optional[StrictBool] = None
     # Use str (not EmailStr) so reserved/special-use TLDs (.test/.localhost
     # used by seed accounts + integration tests) aren't rejected upstream.
     email: str
@@ -435,12 +439,12 @@ class MarketplaceSignupBody(BaseModel):
     birthdate: Optional[str] = None
     # FD-2026-09-09-06: the four decided enrollment paths must collect
     # phone, country/state, the per-path profile fields, and consent to the
-    # terms and privacy policy (core/signup_requirements.py). Riders keep the
-    # birthdate gate only.
+    # terms and privacy policy (core/signup_requirements.py). Legacy adult riders
+    # supply their birthdate and both agreements.
     country: Optional[str] = None
     state: Optional[str] = None
-    accept_terms: Optional[bool] = None
-    accept_privacy: Optional[bool] = None
+    accept_terms: Optional[StrictBool] = None
+    accept_privacy: Optional[StrictBool] = None
     enrollment_path: Optional[str] = None
     # FD-2026-09-09-30: one of core/signup_profile_types.py's ordered types.
     # When present it decides the role, the enrollment path, the fixed
@@ -580,6 +584,10 @@ def build_router(db) -> APIRouter:
                                    resource_type="user", outcome="denied",
                                    metadata={"reason_code": gate["reason_code"], "role": PUBLIC_REGISTRATION_ROLE})
                 raise HTTPException(403, signup_birthdate.refusal_detail(gate))
+        receipt = signup_rules.consent_record(body.model_dump(), now_iso=now_iso(),
+                                              ip=client_ip(request), source="registration")
+        if receipt is None:
+            raise HTTPException(422, "Agree to the Terms of Service and the Privacy Policy.")
         user = {
             "id": new_id(),
             "email": body.email.lower(),
@@ -591,6 +599,7 @@ def build_router(db) -> APIRouter:
             # creates a barn or asks to join one (core/barn_joining.py).
             "password_hash": hash_pwd(body.password),
             "email_verified": False,
+            "signup_consent": receipt,
             "created_at": now_iso(),
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
@@ -965,6 +974,13 @@ def build_router(db) -> APIRouter:
                 403,
                 "Email not verified. Please check your inbox for the verification link.",
             )
+        # Only accounts provisioned for a different adult carry this marker.
+        agreement_versions = None
+        if user.get("signup_consent_pending"):
+            if signup_rules.missing_agreements(body.model_dump()):
+                raise HTTPException(403, {"code": "legal_acceptance_required",
+                                          "message": "Agree to the Terms of Service and the Privacy Policy to sign in."})
+            agreement_versions = [signup_rules.TERMS_VERSION, signup_rules.PRIVACY_VERSION]
         # G1 WS-E (ES-FEAT-IDENTITY-004): a second factor, when the account has one.
         if user.get("mfa_enabled"):
             # P01-D (D-03 (2)): a remembered device never substitutes for the
@@ -973,14 +989,15 @@ def build_router(db) -> APIRouter:
             if body.device_token and not privileged_session.holds_platform_role(user) \
                     and await _trusted_device_ok(user, body.device_token):
                 await audit.record(action="auth.login.mfa_trusted_device", user=user, request=request, resource_type="session", resource_id=user["id"])
-                return await _issue_session(user, request, ua, ip, amr=["pwd", "device"])
+                return await _issue_session(user, request, ua, ip, amr=["pwd", "device"], agreement_versions=agreement_versions)
             if body.device_token and privileged_session.holds_platform_role(user):
                 await audit.record(action="auth.login.mfa_device_ignored", user=user, request=request, resource_type="session",
                                    resource_id=user["id"], metadata={"reason": "platform_role_requires_second_factor"})
-            challenge = pyjwt.encode({"sub": user["id"], "purpose": "mfa", SESSION_VERSION_CLAIM: _session_epoch(user), "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
+            challenge = pyjwt.encode({"sub": user["id"], "purpose": "mfa",
+                                      **({"agreement_versions": agreement_versions} if agreement_versions else {}), SESSION_VERSION_CLAIM: _session_epoch(user), "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
             await audit.record(action="auth.login.mfa_required", user=user, request=request, resource_type="session", resource_id=user["id"])
             return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300}
-        return await _issue_session(user, request, ua, ip, amr=["pwd"])
+        return await _issue_session(user, request, ua, ip, amr=["pwd"], agreement_versions=agreement_versions)
 
     async def _trusted_device_ok(user, device_token: str) -> bool:
         """A device token skips the second factor when it verifies, names this
@@ -1017,7 +1034,7 @@ def build_router(db) -> APIRouter:
             raise HTTPException(401, "Sign in again")
         return pyjwt.encode({"sub": user["id"], "purpose": "mfa_device", SESSION_VERSION_CLAIM: user_epoch(user), "jti": jti, "iat": now, "exp": exp}, JWT_SECRET, algorithm=JWT_ALG)
 
-    async def _issue_session(user, request: Request, ua, ip, *, amr):
+    async def _issue_session(user, request: Request, ua, ip, *, amr, agreement_versions=None):
         # Founder answer 13 (9 Nov 2026): only now, with the password and any second factor proved, may the reply say
         # this login is a child's that a guardian manages; before this point it stays "Invalid credentials".
         if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
@@ -1029,6 +1046,18 @@ def build_router(db) -> APIRouter:
                     metadata={"reason": "guardian_managed", "amr": list(amr)},
                 )
                 raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
+        if user.get("signup_consent_pending"):
+            if agreement_versions != [signup_rules.TERMS_VERSION, signup_rules.PRIVACY_VERSION]:
+                raise HTTPException(403, {"code": "legal_acceptance_required",
+                                          "message": "Review the current Terms of Service and Privacy Policy at sign-in."})
+            receipt = signup_rules.consent_record({"accept_terms": True, "accept_privacy": True},
+                                                 now_iso=now_iso(), ip=ip, source="provisioned_login")
+            written = await db.users.update_one(
+                {"id": user["id"], "signup_consent_pending": True, **epoch_query(user)},
+                {"$set": {"signup_consent": receipt, "signup_consent_pending": False}})
+            if written.matched_count != 1:
+                raise HTTPException(409, "Your account changed. Sign in again.")
+            user = {**user, "signup_consent": receipt, "signup_consent_pending": False}
         # P01-D (D-03): the sign-in session is opened once, with the factors it
         # used; the access token and the refresh token both carry its claims
         # and the account's session epoch (#462).
@@ -1104,7 +1133,8 @@ def build_router(db) -> APIRouter:
         await audit.record(action="auth.mfa.success", user=user, request=request, resource_type="session", resource_id=user["id"],
                            metadata={"recovery_code_used": used_recovery, "recovery_codes_left": len(user.get("mfa_recovery_hashes") or []) - (1 if used_recovery else 0)})
         try:
-            out = await _issue_session(user, request, ua, ip, amr=["pwd", "recovery" if used_recovery else "otp"])
+            out = await _issue_session(user, request, ua, ip, amr=["pwd", "recovery" if used_recovery else "otp"],
+                                       agreement_versions=claims.get("agreement_versions"))
         except Exception:
             if used_recovery:  # the session could not be issued: the single-use code goes back
                 restored = await mfa_core.restore_recovery(db.users, user["id"], code, enrolled_at=user.get("mfa_enrolled_at"),

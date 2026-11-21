@@ -459,7 +459,7 @@ def _invite(client, monkeypatch, trainer="trainer_2", email=NEW_OWNER, password=
     made = client.post("/api/invites", headers=h(trainer), json={"email": email, "role": "horse_owner"})
     assert made.status_code in (200, 201), made.text
     token = made.json()["dev_accept_url"].split("token=", 1)[1]
-    ok(client.post("/api/invites/accept", json={"token": token, "password": password, "full_name": "Invited Owner"}))
+    ok(client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": password, "full_name": "Invited Owner"}))
 
 
 def _owned_by_invited(client, db, monkeypatch, **kwargs):

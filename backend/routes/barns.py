@@ -75,6 +75,7 @@ def build_router(*, db, get_current_user, hash_pwd, user_safe, new_id,
             "email_verified": True,
             "created_at": _now_iso(),
             "provisioned_by": user["id"],
+            "signup_consent_pending": True,  # The new admin accepts personally at first sign-in.
         }
         await db.users.insert_one(admin_user)
 

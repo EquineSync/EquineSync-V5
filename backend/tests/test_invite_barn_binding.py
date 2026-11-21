@@ -28,7 +28,7 @@ def _invite_and_accept(client, headers, email, monkeypatch):
     accept_url = r.json().get("dev_accept_url")
     assert accept_url, "tests run without a mail key, so the accept link is returned"
     token = parse_qs(urlparse(accept_url).query)["token"][0]
-    return r.json(), client.post("/api/invites/accept", json={"token": token, "password": "securepass1", "full_name": "Trainer A"})
+    return r.json(), client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": "securepass1", "full_name": "Trainer A"})
 
 
 def test_invitee_lands_in_a_barn_that_lives_only_in_the_plural_collection(client, isolated_app_database, monkeypatch):
@@ -86,7 +86,7 @@ def _invite(client, headers, email, role, monkeypatch):
 
 def _accept(client, invite_response, password="securepass1", **extra):
     token = parse_qs(urlparse(invite_response.json()["dev_accept_url"]).query)["token"][0]
-    return client.post("/api/invites/accept", json={"token": token, "password": password, "full_name": "Invited", **extra})
+    return client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": password, "full_name": "Invited", **extra})
 
 
 def test_a_new_account_added_by_a_barn_is_in_that_barn_and_is_never_offered_create_or_join(client, isolated_app_database, monkeypatch):
@@ -114,7 +114,12 @@ def test_an_account_that_signed_up_on_its_own_is_attached_to_the_barn_that_invit
     private = barn_joining.signup_workspace_fields({"id": uid})
     db.users.insert_one({"id": uid, "email": email, "full_name": "Solo", "role": "rider", "password_hash": hash_pwd("securepass1"),
                          "email_verified": True, **private})
-    accepted = _accept(client, _invite(client, admin, email, "horse_owner", monkeypatch))
+    invite = _invite(client, admin, email, "horse_owner", monkeypatch)
+    missing_date = _accept(client, invite)
+    assert missing_date.status_code == 422
+    assert missing_date.json()["detail"]["code"] == "invite_birthdate_required"
+    assert db.invites.find_one({"email": email})["status"] == "pending"
+    accepted = _accept(client, invite, birthdate="1988-07-09")
     assert accepted.status_code == 200, accepted.text
     user = db.users.find_one({"id": uid})
     assert (user["barn_id"], user["role"], user["workspace"]) == (barn_id, "horse_owner", "barn")
@@ -266,6 +271,151 @@ def test_an_existing_rider_the_barn_records_keeps_the_barn_record_not_a_claimed_
                          **barn_joining.signup_workspace_fields({"id": uid})})
     db.student_profiles.insert_one({"id": f"sp-{uid}", "barn_id": "elsewhere", "linked_user_id": uid, "minor_status": "unknown"})
     sent, _ = _rider_invite(client, db, monkeypatch, email=email)
-    assert _accept(client, sent, birthdate="1980-01-01").status_code == 200
+    assert _accept(client, sent, birthdate="1980-01-01").status_code == 403  # The barn records an unknown age; no guardian agreement exists.
     user = db.users.find_one({"id": uid})
     assert "birthdate" not in user and "minor_status" not in user
+
+
+def test_invitation_needs_both_agreements_before_membership(client, isolated_app_database, monkeypatch):
+    from core import signup_requirements as rules
+    db = isolated_app_database
+    _, manager = _seed_admin(db, "primary")
+    for existing in (False, True):
+        if existing:
+            uid, _ = _seed(db, "trainer", "primary")
+            email = db.users.find_one({"id": uid})["email"]
+        else:
+            email = "new-terms-invite@example.com"
+        invite = _invite(client, manager, email, "trainer", monkeypatch)
+        assert invite.status_code == 200, invite.text
+        token = parse_qs(urlparse(invite.json()["dev_accept_url"]).query)["token"][0]
+        body = {"token": token, "password": "securepass1", "full_name": "Invited"}
+        for choices in ({}, {"accept_terms": True}, {"accept_privacy": True}):
+            response = client.post("/api/invites/accept", json={**body, **choices})
+            assert response.status_code == 422
+            assert db.invites.find_one({"id": invite.json()["id"]})["status"] == "pending"
+            if not existing:
+                assert db.users.find_one({"email": email}) is None
+        response = client.post("/api/invites/accept", json={**body, "accept_terms": True, "accept_privacy": True})
+        assert response.status_code == 200, response.text
+        receipt = db.invites.find_one({"id": invite.json()["id"]})["signup_consent"]
+        assert receipt["terms_version"] == rules.TERMS_VERSION
+        assert receipt["privacy_version"] == rules.PRIVACY_VERSION
+        assert receipt["source"] == "invitation"
+        assert db.users.find_one({"email": email})["signup_consent"] == receipt
+
+
+def test_provisioned_barn_admin_personally_accepts_before_first_session(client, isolated_app_database):
+    from core import signup_requirements as rules
+    db = isolated_app_database
+    _, founder = _seed_admin(db, "primary")
+    creds = {"email": "new-admin-agreement@example.com", "password": "securepass1"}
+    provisioned = client.post("/api/barns", headers=founder, json={
+        "name": "New barn", "admin_email": creds["email"], "admin_password": creds["password"],
+        "admin_full_name": "New Admin", "accept_terms": True, "accept_privacy": True,
+    })
+    assert provisioned.status_code == 200, provisioned.text
+    assert not db.users.find_one({"email": creds["email"]}).get("signup_consent")
+    first = client.post("/api/auth/login", json=creds)
+    assert first.status_code == 403
+    assert first.json()["detail"]["code"] == "legal_acceptance_required"
+    assert not db.users.find_one({"email": creds["email"]}).get("signup_consent")
+    accepted = client.post("/api/auth/login", json={**creds, "accept_terms": True, "accept_privacy": True})
+    assert accepted.status_code == 200 and accepted.json().get("token"), accepted.text
+    record = db.users.find_one({"email": creds["email"]})["signup_consent"]
+    assert record["terms_version"] == rules.TERMS_VERSION
+    assert record["privacy_version"] == rules.PRIVACY_VERSION
+    assert record["source"] == "provisioned_login"
+    assert client.post("/api/auth/login", json=creds).status_code == 200
+
+
+def test_only_the_qualifying_guardian_can_accept_for_the_rider(client, isolated_app_database):
+    from core import signup_requirements as rules
+    from core.minor_safety import GUARDIAN_WORKFLOW_CONSENT_COLLECTION
+    from test_minor_account_policy import _age_birthdate
+    db = isolated_app_database
+    guardian, parent = _seed(db, "parent", "private-home")
+    outsider, other = _seed(db, "parent", "private-home")
+    _, manager = _seed(db, "admin", "primary")
+    student_id, consent_id = "agreement-student", "agreement-consent"
+    db.student_profiles.insert_one({"id": student_id, "barn_id": "primary", "minor_status": "minor_13_to_17",
+                                    "birthdate": _age_birthdate(15), "display_name": "Rider", "status": "lesson_ready"})
+    db.guardian_links.insert_one({"id": "agreement-link", "student_profile_id": student_id, "barn_id": "primary",
+                                  "guardian_user_id": guardian, "status": "active", "authority_scopes": ["ACCOUNT_CREATION"]})
+    db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].insert_one({"id": consent_id, "student_profile_id": student_id,
+        "barn_id": "primary", "guardian_user_id": guardian, "status": "granted", "workflow": "account_creation",
+        "scope_reference": "rider-login", "policy_version": "v1"})
+    url = f"/api/student-profiles/{student_id}/account-agreements/{consent_id}"
+    choices = {"accept_terms": True, "accept_privacy": True}
+    assert client.get("/api/student-profiles/me/account-agreements", headers=other).json()["requests"] == []
+    assert client.post(url, headers=other, json=choices).status_code == 404
+    assert client.post(url, headers=manager, json=choices).status_code == 404
+    assert client.post(url, headers=parent, json={**choices, "accept_terms": False}).status_code == 422
+    pending = client.get("/api/student-profiles/me/account-agreements", headers=parent)
+    assert pending.json()["requests"] == [{"consent_id": consent_id, "student_id": student_id, "name": "Rider"}]
+    result = client.post(url, headers=parent, json=choices)
+    assert result.status_code == 200, result.text
+    assert client.get("/api/student-profiles/me/account-agreements", headers=parent).json()["requests"] == []
+    source = db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].find_one({"id": consent_id})["signup_consent"]
+    assert source["accepted_by_user_id"] == guardian
+    assert source["terms_version"] == rules.TERMS_VERSION and source["privacy_version"] == rules.PRIVACY_VERSION
+    response = client.post(f"/api/student-profiles/{student_id}/issue-login", headers=manager,
+        json={"email": "approved-child@example.com", "scope_reference": "rider-login", "password": "securepass1"})
+    assert response.status_code == 200, response.text
+    assert db.users.find_one({"id": response.json()["user_id"]})["signup_consent"] == source
+
+
+def test_provisioned_account_records_agreement_only_after_its_second_factor(client, isolated_app_database):
+    from core import mfa
+    db = isolated_app_database
+    uid, _ = _seed(db, "admin", "primary", signup_consent_pending=True, mfa_enabled=True,
+                   mfa_secret=mfa.generate_secret())
+    user = db.users.find_one({"id": uid})
+    credentials = {"email": user["email"], "password": "securepass1"}
+    assert client.post("/api/auth/login", json=credentials).status_code == 403
+    challenge = client.post("/api/auth/login", json={**credentials, "accept_terms": True, "accept_privacy": True})
+    assert challenge.status_code == 200 and challenge.json()["mfa_required"], challenge.text
+    assert db.users.find_one({"id": uid}).get("signup_consent") is None
+    request = {"challenge": challenge.json()["challenge"], "code": "invalid"}
+    assert client.post("/api/auth/mfa/verify", json=request).status_code == 401
+    assert db.users.find_one({"id": uid}).get("signup_consent") is None
+    session = client.post("/api/auth/mfa/verify", json={**request, "code": mfa.totp_now(user["mfa_secret"])})
+    assert session.status_code == 200 and session.json().get("token"), session.text
+    assert db.users.find_one({"id": uid})["signup_consent"]["source"] == "provisioned_login"
+
+
+def test_guardian_acceptance_is_specific_to_this_invitation(client, isolated_app_database, monkeypatch):
+    from test_minor_account_policy import _age_birthdate
+    db = isolated_app_database
+    parent_id, parent = _seed(db, "parent", "other-home")
+    child_id, _ = _seed(db, "rider", "primary", student_profile_id="specific", birthdate=_age_birthdate(15))
+    child = db.users.find_one({"id": child_id})
+    for barn in ("barn-alpha", "barn-beta"):
+        db.barns.insert_one({"id": barn, "name": barn})
+    db.student_profiles.insert_one({"id": "specific", "linked_user_id": child_id, "barn_id": "primary",
+        "display_name": "Teen", "birthdate": _age_birthdate(15), "minor_status": "minor_13_to_17"})
+    db.guardian_links.insert_one({"id": "specific-link", "student_profile_id": "specific", "barn_id": "primary",
+        "guardian_user_id": parent_id, "status": "active", "authority_scopes": ["ACCOUNT_CREATION"]})
+    sent = []
+    for barn in ("barn-alpha", "barn-beta"):
+        _, manager = _seed_admin(db, barn)
+        invitation = _invite(client, manager, child["email"], "rider", monkeypatch)
+        assert invitation.status_code == 200, invitation.text
+        sent.append(invitation)
+        response = _accept(client, invitation)
+        assert response.status_code == 403
+    requests = client.get("/api/student-profiles/me/account-agreements", headers=parent)
+    assert {r["invite_id"] for r in requests.json()["requests"]} == {i.json()["id"] for i in sent}
+    assert all("token" not in r and "token_hash" not in r for r in requests.json()["requests"])
+    first, second = sent
+    assert {r["barn_name"] for r in requests.json()["requests"]} == {"barn-alpha", "barn-beta"}
+    target = "/api/student-profiles/specific/invitation-agreements/" + first.json()["id"]
+    granted = client.post(target, headers=parent, json={"accept_terms": True, "accept_privacy": True})
+    assert granted.status_code == 200, granted.text
+    assert _accept(client, second).status_code == 403
+    joined = _accept(client, first)
+    assert joined.status_code == 200, joined.text
+    receipt = db.invites.find_one({"id": first.json()["id"]})["signup_consent"]
+    assert receipt["invite_id"] == first.json()["id"]
+    assert receipt["accepted_by_user_id"] == parent_id
+    assert db.invites.find_one({"id": second.json()["id"]})["status"] == "pending"

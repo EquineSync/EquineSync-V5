@@ -21,8 +21,8 @@ The decided fields, verbatim:
   or individual billing identity, service area, country/state,
   credential/license field when applicable, consent.
 
-Riders are not one of the four decided paths and, without a profile type,
-keep the birthdate age gate only. Since FD-2026-09-09-30
+Riders without a profile type keep the birthdate age gate and must accept
+both legal texts. They do not need the four paths’ other profile fields. Since FD-2026-09-09-30
 (core/signup_profile_types.py) every public profile type collects the common
 fields and consent on top of its role's fields; riders over 18 and guardians
 add the facility contact. The limited individual-owner trial is the
@@ -137,13 +137,13 @@ def validate_marketplace_signup(role: str, body: Dict[str, Any], profile: Option
     vocabulary. Both empty means the path's requirements are met.
 
     Without a ``profile_type`` (the pre-FD-30 request shape) roles outside
-    the four decided paths always validate. With one (FD-2026-09-09-30),
+    the four decided paths require the two agreements only. With one (FD-2026-09-09-30),
     every type needs the common fields and consent, the FD-06 fields of its
     role except those the type waives, and the type's own fields.
     """
     ptype = profile_types.get(profile_type) if profile_type else None
     if ptype is None and role not in DECIDED_PATH_ROLES:
-        return [], {}
+        return missing_agreements(body), {}
     prof = normalize_profile(role, profile)
     if ptype is not None:
         prof = profile_types.apply_fixed_profile(ptype, prof)
@@ -153,9 +153,7 @@ def validate_marketplace_signup(role: str, body: Dict[str, Any], profile: Option
     for field in COMMON_REQUIRED:
         if not _present(body.get(field)):
             missing.append(field)
-    for field in ("accept_terms", "accept_privacy"):
-        if body.get(field) is not True:
-            missing.append(field)
+    missing.extend(missing_agreements(body))
 
     waived = set(ptype.waives_role_fields) if ptype is not None else set()
     for field, _label, allowed in PROFILE_REQUIRED.get(role, ()):
@@ -201,17 +199,22 @@ def stored_profile(role: str, profile: Optional[Dict[str, Any]],
     return out
 
 
-def consent_record(body: Dict[str, Any], *, now_iso: str, ip: Optional[str]) -> Optional[Dict[str, Any]]:
-    """What the user row keeps about the sign-up consent, or None when the
-    path did not require it (riders)."""
-    if body.get("accept_terms") is not True or body.get("accept_privacy") is not True:
+def missing_agreements(body: Dict[str, Any]) -> List[str]:
+    """Each document requires a separate affirmative choice."""
+    return [field for field in ("accept_terms", "accept_privacy") if body.get(field) is not True]
+
+
+def consent_record(body: Dict[str, Any], *, now_iso: str, ip: Optional[str],
+                   source: str = "marketplace_signup") -> Optional[Dict[str, Any]]:
+    """Record the published versions on the server at the time of acceptance."""
+    if missing_agreements(body):
         return None
     return {
         "terms_version": TERMS_VERSION,
         "privacy_version": PRIVACY_VERSION,
         "terms_accepted_at": now_iso,
         "privacy_accepted_at": now_iso,
-        "source": "marketplace_signup",
+        "source": source,
         "ip": ip,
     }
 

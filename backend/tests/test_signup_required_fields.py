@@ -4,8 +4,7 @@ The founder's decision (docs/FOUNDER_DECISIONS_2026-09-09.md) fixes what
 each of the four public paths collects at sign-up. These tests pin that the
 public ``/auth/signup`` route refuses a thinner account for horse owners,
 trainers, barn owners, and service providers, accepts the decided shape,
-stores the decided fields, and leaves the rider path (invite-first with the
-limited fallback) exactly as it was.
+stores the decided fields, and records the two legal agreements on all paths.
 
 Fake DB (the repo's in-process auth harness), no Mongo, no network.
 """
@@ -204,16 +203,48 @@ def test_limited_individual_owner_trial_is_the_horse_owner_path():
     assert row["profile"]["horse_relationship"] == "guardian"
 
 
-def test_rider_path_is_unchanged_birthdate_gate_only():
-    """Riders stay invite-first with the limited fallback; FD-06 does not add
-    fields to that path, so the 6 Sep age gate is the only rule."""
+def test_legacy_adult_rider_requires_both_agreements_and_records_current_versions():
+    """An adult rider using the old role-only payload still accepts both texts."""
     client, db = _client()
-    thin = {**BASE, "role": "rider"}
-    assert client.post("/api/auth/signup", json=thin).status_code == 422  # birthdate
-    r = client.post("/api/auth/signup", json={**thin, "birthdate": _age_birthdate(30)})
-    assert r.status_code == 200, r.text
-    assert db.users.rows[-1]["signup_consent"] is None
-    assert rules.validate_marketplace_signup("rider", thin, None) == ([], {})
+    thin = {**BASE, "role": "rider", "birthdate": _age_birthdate(30)}
+    for choices in ({}, {"accept_terms": True}, {"accept_privacy": True}):
+        response = client.post("/api/auth/signup", json={**thin, **choices})
+        assert response.status_code == 422
+        assert not db.users.rows
+
+    response = client.post("/api/auth/signup", json={**thin, "accept_terms": True, "accept_privacy": True})
+    assert response.status_code == 200, response.text
+    record = db.users.rows[-1]["signup_consent"]
+    assert record["terms_version"] == rules.TERMS_VERSION
+    assert record["privacy_version"] == rules.PRIVACY_VERSION
+    assert record["terms_accepted_at"] == record["privacy_accepted_at"]
+
+
+def test_registration_checks_both_agreements_before_creating_the_account():
+    client, db = _client()
+    for choice in ({}, {"accept_terms": True}, {"accept_privacy": True}, {"accept_terms": "yes", "accept_privacy": True}):
+        result = client.post("/api/auth/register", json={**BASE, **choice})
+        assert result.status_code == 422
+        assert not db.users.rows
+    result = client.post("/api/auth/register", json={**BASE, "accept_terms": True, "accept_privacy": True})
+    assert result.status_code == 200, result.text
+    record = db.users.rows[-1]["signup_consent"]
+    assert record["source"] == "registration"
+    assert record["terms_version"] == rules.TERMS_VERSION
+    assert record["privacy_version"] == rules.PRIVACY_VERSION
+
+
+
+@pytest.mark.parametrize(("choices", "missing"), [
+    ({"accept_terms": False, "accept_privacy": True}, ["accept_terms"]),
+    ({"accept_terms": True, "accept_privacy": False}, ["accept_privacy"]),
+    ({"accept_terms": True, "accept_privacy": True}, []),
+])
+def test_documents_need_independent_affirmative_choices(choices, missing):
+    assert rules.missing_agreements(choices) == missing
+    record = rules.consent_record(choices, now_iso="2026-11-21T12:00:00Z", ip=None)
+    assert (record is None) == bool(missing)
+
 
 
 def test_rejection_is_audited_and_writes_nothing(_quiet_audit):
@@ -234,7 +265,7 @@ def test_signup_page_collects_the_same_fields_before_creating_the_account():
                 "facility_address", "facility_role", "provider_type", "billing_identity", "credential_license"):
         assert f'name: "{key}"' in src, key
     assert 'data-testid="signup-country"' in src and 'data-testid="signup-state"' in src
-    assert 'data-testid="signup-accept-terms"' in src and 'data-testid="signup-accept-privacy"' in src
+    assert 'AccountAgreements prefix="signup" values={form} onChange={updateForm}' in src
     assert "accept_terms: form.accept_terms" in src and "accept_privacy: form.accept_privacy" in src
     # The account is created after the profile and consent step, not before it.
     assert src.index("await submitAccount()") > src.index("stepIdx === 1")

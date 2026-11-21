@@ -485,7 +485,7 @@ def test_a_second_manager_who_accepts_the_creators_invite_is_refused_too(client,
     invite = client.post("/api/invites", headers=headers, json={"email": email, "role": "barn_manager", "full_name": "Partner"})
     assert invite.status_code in (200, 201), invite.text
     token = parse_qs(urlparse(invite.json()["dev_accept_url"]).query)["token"][0]
-    accepted = client.post("/api/invites/accept", json={"token": token, "password": "securepass1", "full_name": "Partner"})
+    accepted = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": "securepass1", "full_name": "Partner"})
     assert accepted.status_code == 200, accepted.text
     partner = {"Authorization": f"Bearer {accepted.json()['token']}"}
     row = db.users.find_one({"email": email})

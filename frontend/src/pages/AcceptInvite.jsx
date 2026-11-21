@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, tokens, fmtDate } from "../lib/api";
+import AccountAgreements, { uncheckedAgreements } from "../components/AccountAgreements";
 import { Logo } from "../components/Logo";
 import { useAuth } from "../context/AuthContext";
 import { SETUP_ROUTE } from "../lib/roleLanding";
@@ -19,6 +20,10 @@ export default function AcceptInvite() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [birthdate, setBirthdate] = useState("");
+  const [needsRiderBirthdate, setNeedsRiderBirthdate] = useState(false);
+  const [guardianMessage, setGuardianMessage] = useState("");
+  const [guardianAgreement, setGuardianAgreement] = useState(false);
+  const [agreements, setAgreements] = useState(uncheckedAgreements);
   const [submitting, setSubmitting] = useState(false);
   const { setSession } = useAuth();
 
@@ -31,16 +36,17 @@ export default function AcceptInvite() {
 
   const isRider = invite?.role === "rider";
   // IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): every new account gives a date of birth.
-  const asksBirthdate = isRider || invite?.birthdate_required === true;
+  const asksBirthdate = isRider || invite?.birthdate_required === true || needsRiderBirthdate;
 
   const submit = async (e) => {
     e.preventDefault();
     if (password.length < 8) return toast.error("Password must be at least 8 characters");
     if (password !== confirm) return toast.error("Passwords don't match");
     setSubmitting(true);
+    setGuardianMessage("");
     try {
       // FF-04-R008: a rider invitation records the rider's date of birth.
-      const body = { token, password, full_name: fullName, ...(asksBirthdate && birthdate ? { birthdate } : {}) };
+      const body = { token, password, ...(guardianAgreement ? {} : agreements), full_name: fullName, ...(asksBirthdate && birthdate ? { birthdate } : {}) };
       const r = await api.post("/invites/accept", body);
       tokens.set({ token: r.data.token, refresh_token: r.data.refresh_token });
       if (setSession) setSession(r.data.user);
@@ -52,6 +58,11 @@ export default function AcceptInvite() {
       }
     } catch (e) {
       const detail = e?.response?.data?.detail;
+      if (detail?.code === "invite_birthdate_required") setNeedsRiderBirthdate(true);
+      if (detail?.code === "guardian_invitation_agreement_required") {
+        setGuardianMessage(detail.message);
+        return;
+      }
       toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
     } finally { setSubmitting(false); }
   };
@@ -133,7 +144,16 @@ export default function AcceptInvite() {
                   <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required minLength={8} data-testid="accept-confirm"
                     className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
                 </div>
-                <button disabled={submitting} data-testid="accept-submit" className="btn-primary w-full disabled:opacity-60 inline-flex items-center justify-center gap-2">
+                <label className="flex items-start gap-3 text-sm">
+                  <input type="checkbox" checked={guardianAgreement}
+                    onChange={e => { setGuardianAgreement(e.target.checked); setAgreements(uncheckedAgreements); }} />
+                  Have my guardian review this invitation or use their approval
+                </label>
+                {guardianAgreement && <p className="text-sm">Submit with your rider password to request review. Your guardian can approve this invitation on their own dashboard. Then return here to join the barn.</p>}
+                {guardianMessage && <p role="status">{guardianMessage}</p>}
+                {!guardianAgreement && <AccountAgreements prefix="invite" values={agreements}
+                  onChange={(field, value) => setAgreements(previous => ({ ...previous, [field]: value }))} />}
+                <button disabled={submitting || (!guardianAgreement && (!agreements.accept_terms || !agreements.accept_privacy))} data-testid="accept-submit" className="btn-primary w-full disabled:opacity-60 inline-flex items-center justify-center gap-2">
                   <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting up…" : "Accept & enter the barn"}
                 </button>
                 <div className="text-[11px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>

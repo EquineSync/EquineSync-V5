@@ -76,7 +76,7 @@ def test_public_sign_up_ignores_a_platform_role_in_the_request():
         **signup_fields("horse_owner"), "platform_role": "super_admin", "_privileged_session": proven_verdict(),
     })
     assert r.status_code == 200, r.text
-    r2 = client.post("/api/auth/register", json={
+    r2 = client.post("/api/auth/register", json={"accept_terms": True, "accept_privacy": True,
         "email": "reg@example.com", "password": "longenough1", "full_name": "R", "role": "admin",
         "platform_role": "platform_admin", "_privileged_session": proven_verdict(),
     })

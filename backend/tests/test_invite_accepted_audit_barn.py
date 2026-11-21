@@ -53,7 +53,7 @@ def test_an_accepted_invitation_is_filed_under_the_inviting_barn_not_the_persons
     made = client.post("/api/invites", headers=MANAGER, json={"email": KNOWN, "role": "horse_owner", "barn_id": BARN})
     assert made.status_code in (200, 201), made.text
     token = made.json()["dev_accept_url"].split("token=", 1)[1]
-    accepted = client.post("/api/invites/accept", json={"token": token, "password": "known-pass-123"})
+    accepted = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": "known-pass-123"})
     assert accepted.status_code == 200, accepted.text
 
     stored = [r for r in db.audit_log.find({"action": "invite.accepted"})]
@@ -78,7 +78,7 @@ def test_the_inviting_barn_sees_the_role_accepted_there_never_the_persons_home_r
                                                                "barn_id": BARN})
     assert made.status_code in (200, 201), made.text
     token = made.json()["dev_accept_url"].split("token=", 1)[1]
-    assert client.post("/api/invites/accept", json={"token": token, "password": "trainer-pass-123"}).status_code == 200
+    assert client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": "trainer-pass-123"}).status_code == 200
     assert db.users.find_one({"id": "known-trainer"})["role"] == "trainer"          # the home role is kept (BN4)
     stored = db.audit_log.find_one({"action": "invite.accepted"}, {"_id": 0})
     assert (stored["barn_id"], stored["actor_role"]) == (BARN, "horse_owner")
@@ -144,7 +144,7 @@ def test_a_guardian_managed_childs_refused_accept_is_filed_under_the_platform_no
                            "invited_by_id": "inviting_mgr", "invited_by": "Inviting Manager",
                            "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
 
-    refused = client.post("/api/invites/accept", json={"token": token, "password": PASSWORD})
+    refused = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD})
     assert refused.status_code == 403, refused.text
     stored = list(db.audit_log.find({"action": "invite.accept_blocked"}, {"_id": 0}))
     assert [(r["barn_id"], r["resource_id"], r["actor_user_id"]) for r in stored] == [

@@ -30,7 +30,7 @@ API = f"{BASE}/api"
 
 def _register(role="trainer", password="origPass123"):
     email = f"phase2c_{time.time_ns()}@example.com"
-    r = requests.post(f"{API}/auth/register", json={
+    r = requests.post(f"{API}/auth/register", json={"accept_terms": True, "accept_privacy": True,
         "email": email, "password": password, "full_name": "Test User", "role": role,
     }, timeout=30)
     assert r.status_code == 200, r.text

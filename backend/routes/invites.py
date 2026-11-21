@@ -15,9 +15,9 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pymongo.errors import DuplicateKeyError
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, StrictBool
 
-from core import horse_ledger_grants, leasee_grants
+from core import horse_ledger_grants, leasee_grants, signup_requirements
 from core import provider_client_requests
 from core.account_memberships import upsert_invite_membership
 from core import barn_joining
@@ -39,6 +39,8 @@ class InviteCreate(BaseModel):
 
 
 class InviteAccept(BaseModel):
+    accept_terms: Optional[StrictBool] = None
+    accept_privacy: Optional[StrictBool] = None
     token: str
     password: str
     full_name: Optional[str] = None
@@ -439,7 +441,8 @@ def build_router(
                 becomes_rider = inv.get("role") == "rider" and (
                     not account or barn_joining.in_private_workspace(account) or account.get("role") == "rider")
                 # A new account gives its date here; an existing one with no age is asked at its next sign-in.
-                asked = becomes_rider or (birthdate_required and not account)
+                existing_rider = account and account.get("role") == "rider"
+                asked = becomes_rider or existing_rider or (birthdate_required and not account)
                 if not asked or (account and (signup_birthdate.has_age(account) if birthdate_required
                                               else (account.get("minor_status") or account.get("birthdate")))):
                     return None
@@ -448,6 +451,9 @@ def build_router(
                     if await barn_records_age_for(db, account):
                         return None
                 if not body.birthdate:
+                    if existing_rider and not becomes_rider:
+                        raise HTTPException(422, {"code": "invite_birthdate_required",
+                                                  "message": "Enter your date of birth to continue with your rider account."})
                     raise HTTPException(422, "Enter your date of birth to accept a rider invitation." if becomes_rider
                                         else signup_birthdate.MISSING_MESSAGE)
                 rider_minor_status = minor_status_from_birthdate(body.birthdate)
@@ -465,6 +471,14 @@ def build_router(
                 return {"birthdate": body.birthdate, "minor_status": rider_minor_status}
 
             rider_age = None if existing_user else await rider_age_gate(None)
+            def own_acceptance():
+                receipt = signup_requirements.consent_record(body.model_dump(), now_iso=_iso(_now_utc()),
+                                                            ip=invite_ip, source="invitation")
+                if receipt is None:
+                    raise HTTPException(422, "Agree to the Terms of Service and the Privacy Policy.")
+                return receipt
+
+            _, invite_ip = await client_meta(request)
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
                     raise HTTPException(401, "Invalid email or password")
@@ -482,7 +496,9 @@ def build_router(
                     raise HTTPException(400, "Password must be at least 8 characters")
                 full_name = (body.full_name or inv.get("full_name")
                              or inv["email"].split('@')[0]).strip()
+                agreement = own_acceptance()
                 accepted_user = {
+                    "signup_consent": agreement,
                     "id": new_id(),
                     "email": inv["email"],
                     "full_name": full_name,
@@ -497,6 +513,20 @@ def build_router(
                 accepted_existing_user = False
             if accepted_existing_user:
                 rider_age = await rider_age_gate(accepted_user)
+                # An adult birthdate supplied here cannot override a child's
+                # linked barn records. Use the application's authoritative age resolution.
+                from core.minor_communication import resolve_minor_recipients
+                protected = [] if rider_age else await resolve_minor_recipients(
+                    db, barn_id=invite_barn, user_ids=[accepted_user["id"]])
+                if protected:
+                    from routes.student_guardians import guardian_invitation_receipt
+                    agreement = await guardian_invitation_receipt(db, inv, protected[0]["student_profile_id"], accepted_user["id"])
+                else:
+                    agreement = own_acceptance()
+                if not accepted_user.get("signup_consent") or accepted_user.get("signup_consent_pending"):
+                    await db.users.update_one({"id": accepted_user["id"], "signup_consent": accepted_user.get("signup_consent"),
+                                               "signup_consent_pending": accepted_user.get("signup_consent_pending")},
+                                              {"$set": {"signup_consent": agreement, "signup_consent_pending": False}})
                 if rider_age:  # only where no age is recorded yet; never overwrites one
                     written = await db.users.update_one(
                         {"id": accepted_user["id"], "minor_status": {"$in": [None, "", "unknown"]}, "birthdate": {"$in": [None, ""]}},
@@ -539,6 +569,7 @@ def build_router(
             await db.invites.update_one(
                 {"id": inv["id"]},
                 {"$set": {"status": "accepted",
+                          "signup_consent": agreement,
                           "accepted_at": _iso(_now_utc()),
                           "accepted_user_id": accepted_user["id"],
                           "accepted_existing_user": accepted_existing_user,
