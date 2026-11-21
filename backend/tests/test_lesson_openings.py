@@ -226,6 +226,22 @@ def test_staff_list_their_openings_and_the_switch_hides_everything(client, db, m
     assert opening(client, rid="lo-open-3").status_code == 404
 
 
+def test_retained_group_openings_do_not_displace_ordinary_staff_openings(client, db):
+    legacy = ok(opening(client))
+    private = ok(opening(client, rid="lo-private", start="11:00"))
+    db.lesson_openings.update_one({"id": private["id"]}, {"$set": {"group": False}})
+    template = db.lesson_openings.find_one({"id": legacy["id"]}, {"_id": 0})
+    template.update(group=True, audience={"kind": "group"}, capacity=2, eligible=[], show_names=False, start="09:00")
+    # These retained groups sort before both ordinary openings and fill the 500-row list limit.
+    db.lesson_openings.insert_many([
+        {**template, "id": f"group-{i}", "create_request_id": f"group-{i}"}
+        for i in range(500)
+    ])
+    for user in ("trainer_lo", "manager_lo"):
+        listed = ok(client.get("/api/lesson-openings", headers=h(user)))["openings"]
+        assert [row["id"] for row in listed] == [legacy["id"], private["id"]]
+
+
 def test_a_barn_local_start_uses_the_barns_zone(client, db):
     db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Chicago"}})
     ok(opening(client))
