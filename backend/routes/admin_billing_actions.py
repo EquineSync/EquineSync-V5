@@ -2317,6 +2317,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            f"{manage_through_for(paid)} (status {paid.get('status')}); end that plan before comping one.",
             })
         current = await db.subscriptions.find_one({"id": comped_plans.comp_id(target["barn_id"])}, {"_id": 0})
+        if current and current.get("barn_id") != target["barn_id"]:
+            # A comp row's id is made from its account. One found under this account's id but filed on another
+            # account must never be written back here: that account would lose its plan, and both would point at
+            # one row. A comped plan that moves to a barn takes the barn's id (core.barn_plan), so this is a
+            # backstop for a row that did not.
+            raise HTTPException(409, {
+                "code": "comp_record_on_another_account",
+                "message": "The comp record under this workspace's id is filed on another account, so a comp "
+                           "cannot be granted here without taking that account's plan. Nothing was changed. "
+                           "The record has to be repaired before a comp can be granted here: report this to "
+                           "engineering with the workspace's id.",
+            })
         if (current and current.get("status") == "active" and current.get("plan_tier_code") == tier
                 and (target["barn"] or {}).get("subscription_id") == current["id"]):
             return {"ok": True, "noop": True, "comp": _comp_view(current)}

@@ -1,0 +1,858 @@
+[
+ {
+  "file": "highlights/slate-navy-features.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "highlights/slate-navy-features.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "highlights/slate-navy-barns.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "highlights/slate-navy-barns.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "highlights/slate-navy-owners.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "highlights/slate-navy-owners.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "highlights/slate-navy-providers.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "highlights/slate-navy-providers.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "highlights/slate-navy-tips.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "highlights/slate-navy-tips.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "highlights/slate-navy-news.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "highlights/slate-navy-news.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "highlights/ice-mist-features.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "highlights/ice-mist-features.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "highlights/ice-mist-barns.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "highlights/ice-mist-barns.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "highlights/ice-mist-owners.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "highlights/ice-mist-owners.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "highlights/ice-mist-providers.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "highlights/ice-mist-providers.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "highlights/ice-mist-tips.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "highlights/ice-mist-tips.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "highlights/ice-mist-news.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "highlights/ice-mist-news.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "social/avatar-midnight-ice.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "social/avatar-midnight-ice.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "social/avatar-ice-mist.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "social/avatar-ice-mist.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "social/avatar-deep-lagoon.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "social/avatar-deep-eucalyptus.svg",
+  "background": "#446B59"
+ },
+ {
+  "file": "social/linkedin-cover-1584x396-midnight-ice.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "social/linkedin-cover-1584x396-midnight-ice.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "social/linkedin-company-cover-1128x191-midnight-ice.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "social/linkedin-company-cover-1128x191-midnight-ice.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "social/x-header-1500x500-midnight-ice.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "social/x-header-1500x500-midnight-ice.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "social/facebook-cover-1640x624-midnight-ice.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "social/facebook-cover-1640x624-midnight-ice.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "social/linkedin-cover-1584x396-ice-mist.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "social/linkedin-cover-1584x396-ice-mist.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "social/linkedin-company-cover-1128x191-ice-mist.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "social/linkedin-company-cover-1128x191-ice-mist.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "social/x-header-1500x500-ice-mist.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "social/x-header-1500x500-ice-mist.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "social/facebook-cover-1640x624-ice-mist.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "social/facebook-cover-1640x624-ice-mist.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "social/linkedin-cover-1584x396-pearl.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "social/linkedin-company-cover-1128x191-pearl.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "social/x-header-1500x500-pearl.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "social/facebook-cover-1640x624-pearl.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "print/business-card-slate-navy-front.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "print/business-card-slate-navy-front.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "print/business-card-midnight-ice-front.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "print/business-card-midnight-ice-front.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/a/slate-navy-cover-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/slate-navy-cover-1080x1350.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/a/slate-navy-cover-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/slate-navy-cover-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/a/slate-navy-inner-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/slate-navy-inner-1080x1350.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/a/slate-navy-inner-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/slate-navy-inner-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/a/slate-navy-closing-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/slate-navy-closing-1080x1350.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/a/slate-navy-closing-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/slate-navy-closing-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/a/midnight-ice-cover-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/midnight-ice-cover-1080x1350.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/a/midnight-ice-cover-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/midnight-ice-cover-1080x1080.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/a/midnight-ice-inner-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/midnight-ice-inner-1080x1350.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/a/midnight-ice-inner-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/midnight-ice-inner-1080x1080.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/a/midnight-ice-closing-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/midnight-ice-closing-1080x1350.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/a/midnight-ice-closing-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/a/midnight-ice-closing-1080x1080.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/a/frost-white-cover-1080x1350.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/a/frost-white-cover-1080x1350.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/a/frost-white-cover-1080x1080.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/a/frost-white-cover-1080x1080.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/a/frost-white-inner-1080x1350.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/a/frost-white-inner-1080x1350.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/a/frost-white-inner-1080x1080.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/a/frost-white-inner-1080x1080.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/a/frost-white-closing-1080x1350.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/a/frost-white-closing-1080x1350.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/a/frost-white-closing-1080x1080.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/a/frost-white-closing-1080x1080.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/a/ice-mist-cover-1080x1350.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/a/ice-mist-cover-1080x1350.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/a/ice-mist-cover-1080x1080.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/a/ice-mist-cover-1080x1080.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/a/ice-mist-inner-1080x1350.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/a/ice-mist-inner-1080x1350.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/a/ice-mist-inner-1080x1080.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/a/ice-mist-inner-1080x1080.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/a/ice-mist-closing-1080x1350.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/a/ice-mist-closing-1080x1350.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/a/ice-mist-closing-1080x1080.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/a/ice-mist-closing-1080x1080.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/a/pearl-cover-1080x1350.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/a/pearl-cover-1080x1080.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/a/pearl-inner-1080x1350.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/a/pearl-inner-1080x1080.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/a/pearl-closing-1080x1350.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/a/pearl-closing-1080x1080.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/a/deep-lagoon-cover-1080x1350.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/a/deep-lagoon-cover-1080x1080.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/a/deep-lagoon-inner-1080x1350.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/a/deep-lagoon-inner-1080x1080.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/a/deep-lagoon-closing-1080x1350.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/a/deep-lagoon-closing-1080x1080.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/b/slate-navy-cover-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/slate-navy-cover-1080x1350.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/b/slate-navy-cover-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/slate-navy-cover-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/b/slate-navy-inner-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/slate-navy-inner-1080x1350.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/b/slate-navy-inner-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/slate-navy-inner-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/b/slate-navy-closing-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/slate-navy-closing-1080x1350.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/b/slate-navy-closing-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/slate-navy-closing-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/b/midnight-ice-cover-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/midnight-ice-cover-1080x1350.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/b/midnight-ice-cover-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/midnight-ice-cover-1080x1080.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/b/midnight-ice-inner-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/midnight-ice-inner-1080x1350.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/b/midnight-ice-inner-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/midnight-ice-inner-1080x1080.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/b/midnight-ice-closing-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/midnight-ice-closing-1080x1350.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/b/midnight-ice-closing-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/b/midnight-ice-closing-1080x1080.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/b/frost-white-cover-1080x1350.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/b/frost-white-cover-1080x1350.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/b/frost-white-cover-1080x1080.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/b/frost-white-cover-1080x1080.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/b/frost-white-inner-1080x1350.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/b/frost-white-inner-1080x1350.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/b/frost-white-inner-1080x1080.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/b/frost-white-inner-1080x1080.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/b/frost-white-closing-1080x1350.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/b/frost-white-closing-1080x1350.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/b/frost-white-closing-1080x1080.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/b/frost-white-closing-1080x1080.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/b/ice-mist-cover-1080x1350.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/b/ice-mist-cover-1080x1350.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/b/ice-mist-cover-1080x1080.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/b/ice-mist-cover-1080x1080.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/b/ice-mist-inner-1080x1350.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/b/ice-mist-inner-1080x1350.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/b/ice-mist-inner-1080x1080.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/b/ice-mist-inner-1080x1080.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/b/ice-mist-closing-1080x1350.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/b/ice-mist-closing-1080x1350.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/b/ice-mist-closing-1080x1080.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/b/ice-mist-closing-1080x1080.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/b/pearl-cover-1080x1350.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/b/pearl-cover-1080x1080.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/b/pearl-inner-1080x1350.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/b/pearl-inner-1080x1080.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/b/pearl-closing-1080x1350.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/b/pearl-closing-1080x1080.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/b/deep-lagoon-cover-1080x1350.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/b/deep-lagoon-cover-1080x1080.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/b/deep-lagoon-inner-1080x1350.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/b/deep-lagoon-inner-1080x1080.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/b/deep-lagoon-closing-1080x1350.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/b/deep-lagoon-closing-1080x1080.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/c/slate-navy-closing-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/c/slate-navy-closing-1080x1350.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/c/slate-navy-closing-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/c/slate-navy-closing-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "carousel/c/midnight-ice-closing-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/c/midnight-ice-closing-1080x1350.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/c/midnight-ice-closing-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "carousel/c/midnight-ice-closing-1080x1080.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "carousel/c/frost-white-closing-1080x1350.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/c/frost-white-closing-1080x1350.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/c/frost-white-closing-1080x1080.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "carousel/c/frost-white-closing-1080x1080.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "carousel/c/ice-mist-closing-1080x1350.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/c/ice-mist-closing-1080x1350.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/c/ice-mist-closing-1080x1080.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "carousel/c/ice-mist-closing-1080x1080.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "carousel/c/pearl-closing-1080x1350.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/c/pearl-closing-1080x1080.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "carousel/c/deep-lagoon-closing-1080x1350.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "carousel/c/deep-lagoon-closing-1080x1080.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "stories/a-slate-navy-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "stories/a-slate-navy-1080x1920.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "stories/a-midnight-ice-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "stories/a-midnight-ice-1080x1920.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "stories/a-frost-white-1080x1920.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "stories/a-frost-white-1080x1920.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "stories/a-ice-mist-1080x1920.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "stories/a-ice-mist-1080x1920.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "stories/a-pearl-1080x1920.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "stories/a-deep-lagoon-1080x1920.svg",
+  "background": "#3A6B6C"
+ },
+ {
+  "file": "stories/b-slate-navy-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "stories/b-slate-navy-1080x1920.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "stories/b-midnight-ice-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "stories/b-midnight-ice-1080x1920.svg",
+  "background": "#233C4D"
+ },
+ {
+  "file": "stories/b-frost-white-1080x1920.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "stories/b-frost-white-1080x1920.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "stories/b-ice-mist-1080x1920.svg",
+  "background": "#DCEAF4"
+ },
+ {
+  "file": "stories/b-ice-mist-1080x1920.svg",
+  "background": "#EEF4F9"
+ },
+ {
+  "file": "stories/b-pearl-1080x1920.svg",
+  "background": "#F6F3F1"
+ },
+ {
+  "file": "stories/b-deep-lagoon-1080x1920.svg",
+  "background": "#3A6B6C"
+ }
+]

@@ -57,7 +57,8 @@ def test_register_carries_the_decided_retention_table_and_slas():
     text = _read(REGISTER)
     for needle in (
         "| Active customer records", "while the account is active",
-        "| Deleted-user export window | 30 days",
+        "| Deleted-user private-draft export | 30 days after closure",
+        "Account records are not exported after deletion",
         "| Soft-delete recovery | 30 days",
         "| Routine backups | 30 days, unless the provider's default is longer",
         "| Legal and audit records", "| 7 years |",
@@ -68,6 +69,8 @@ def test_register_carries_the_decided_retention_table_and_slas():
         "Provider offboarding |",
     ):
         assert needle in text, needle
+    # Founder 31-2 (14 Nov 2026): no export of account records after deletion; only frozen private drafts by code.
+    assert "Deleted-user export window" not in text and "within the 30-day export window" not in text
     # Honest about what is built: the retention job exists and is dry run
     # until the founder flips RETENTION_JOB_APPLY (docs/DATA_RETENTION_JOB.md).
     assert "No automated deletion or archival job exists yet" not in text
@@ -184,7 +187,11 @@ def test_repository_holds_no_stead_component():
                "frontend/src/components/stead/SteadLaunchWave.jsx", "frontend/src/components/LaunchMoment.jsx",
                "frontend/src/components/SteadLaunchWave.test.jsx",
                "backend/scripts/stead_wave_frames.py",
-               "docs/stead/STEAD_V5_1.1.0_ACCESSION.json", "docs/stead/STEAD_LAUNCH_WAVE_2026-11-08.md"}
+               "docs/stead/STEAD_V5_1.1.0_ACCESSION.json", "docs/stead/STEAD_LAUNCH_WAVE_2026-11-08.md",
+               # brand animations with Stead (founder, 17 Nov 2026: "Yes, build all"): marketing
+               # videos cut from the accessioned V0.3.1 strips, never the app or its surfaces
+               "scripts/build_brand_animations.py", "scripts/tests/test_brand_animations.py",
+               "docs/brand/marketing/animation/README.md", "docs/brand/marketing/animation/contrast.json"}
     assert set(hits) <= allowed, sorted(set(hits) - allowed)
     # the latest accession record (1.1.0) covers exactly the component
     # directory, by exact bytes; the 1.0.0 files it grew from are unchanged

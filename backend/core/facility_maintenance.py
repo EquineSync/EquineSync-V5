@@ -279,6 +279,13 @@ def capabilities(enabled: bool, user) -> Dict[str, Any]:
 
 # ---------------------------------------------------------------- people
 
+def _held_role(membership: Optional[Dict[str, Any]]) -> str:
+    """The role a second-barn membership row holds, or "" when it holds none (no key, null, empty or only spaces).
+    The same rule as core.active_barn._role_of, written here because harnesses stub core modules."""
+    role = (membership or {}).get("role")
+    return role.strip() if isinstance(role, str) else ""
+
+
 async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, Any]]:
     """This person as a current member of this barn, with the role they hold
     here: their home barn's role, or an active second-barn membership's
@@ -298,19 +305,24 @@ async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, A
     from core.barn_members import first_rows  # call time: harnesses stub core modules
     membership = (await first_rows(db, barn_id, [user_id])).get(user_id)
     # Deliberate (lead, 2 Nov): an active membership with no role is not membership; it never inherits the home role.
-    if not membership:
+    # No role means no key, null, empty or only spaces (lead, 13 Nov; #1465): a null or "" key used to fall through to
+    # the home role.
+    role = _held_role(membership)
+    if not role:
         return None
-    return {"id": row["id"], "name": name, "role": membership.get("role") or row.get("role")}
+    return {"id": row["id"], "name": name, "role": role}
 
 
-async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Dict[str, Any]]:
+async def barn_principals(db, barn_id: str, user_ids: List[Any], *, session=None) -> Dict[str, Dict[str, Any]]:
     """barn_principal for many people at once: the same rules, in one users query and one memberships
-    query instead of one or two per person. Returns {user_id: person} for those who are current members."""
+    query instead of one or two per person. Returns {user_id: person} for those who are current members.
+    ``session``: read inside the caller's transaction (a merge reads who is staff at its own snapshot)."""
     ids = list(dict.fromkeys(u for u in user_ids if isinstance(u, str) and u and len(u) <= 100))
     if not ids:
         return {}
     rows = await db.users.find({"id": {"$in": ids}}, {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1,
-                                                     "barn_id": 1, "delegated_capabilities": 1}).sort("_id", 1).to_list(None)
+                                                     "barn_id": 1, "delegated_capabilities": 1},
+                               **({"session": session} if session is not None else {})).sort("_id", 1).to_list(None)
     out: Dict[str, Dict[str, Any]] = {}
     elsewhere: Dict[str, Dict[str, Any]] = {}
     first: set = set()
@@ -328,11 +340,14 @@ async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Di
             elsewhere[row["id"]] = row
     if elsewhere:
         from core.barn_members import first_rows  # call time: harnesses stub core modules
-        for uid, m in (await first_rows(db, barn_id, elsewhere)).items():
+        for uid, m in (await first_rows(db, barn_id, elsewhere,
+                                        **({"session": session} if session is not None else {}))).items():
             row = elsewhere[uid]
-            # Deliberate, as in barn_principal: a membership with no role field is not membership here.
-            if "role" in m:
-                out[uid] = {"id": uid, "name": row.get("full_name") or "Member", "role": m.get("role") or row.get("role")}
+            # Deliberate, as in barn_principal: a membership with no role (no key, null, empty, spaces) is not
+            # membership here, and never takes the home role.
+            role = _held_role(m)
+            if role:
+                out[uid] = {"id": uid, "name": row.get("full_name") or "Member", "role": role}
     return out
 
 

@@ -112,9 +112,13 @@ async def confirm(db, user: Dict[str, Any], horse: Dict[str, Any], grant_row: Di
         update = {"status": STATUS_UPLOADED, "uploaded_at": _now_iso()}
         if stored is not None:
             update.update(storage_verified_at=update["uploaded_at"], storage_etag=stored.get("etag"))
-        await db[COLLECTION].update_one({"id": copy_id, "status": STATUS_PENDING}, {"$set": update})
+        claimed = await db[COLLECTION].update_one({"id": copy_id, "status": STATUS_PENDING}, {"$set": update})
         row = await db[COLLECTION].find_one({"id": copy_id}, {"_id": 0})
-    if row.get("status") != STATUS_UPLOADED:
+        if getattr(claimed, "matched_count", 0) != 1 and not (row and row.get("status") == STATUS_UPLOADED):
+            # This confirm did not move the copy, and no other confirm did either: the abandoned-upload sweep
+            # (FF-31-R011) claimed or removed it meanwhile. Refused, never carried on as if confirmed.
+            raise HTTPException(409, "This upload is no longer pending")
+    if not row or row.get("status") != STATUS_UPLOADED:
         raise HTTPException(409, "This upload is no longer pending")
     try:
         started = await grants.mark_agreement_in_effect(

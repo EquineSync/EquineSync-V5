@@ -185,6 +185,66 @@ def test_an_error_tells_management_the_owner_and_a_vet_with_a_grant(client, worl
     assert {n["event_id"] for n in told.values()} == {completion_id}
 
 
+def test_each_person_is_told_about_their_own_horses_only(client, world):
+    """A dose task can link horses with different owners. The bell shows each notice's title, so an owner, or a vet
+    with a grant on one horse, is told about that horse only; barn management is told about both (review of #1508)."""
+    db, people = world
+    _person(db, "dw_owner_b", "horse_owner")
+    db.horses.insert_one({"id": "h_dw_b", "barn_id": BARN, "name": "Willow", "status": "active", "created_at": _iso(),
+                          "owner_id": "dw_owner_b"})
+    db.tasks.insert_one({"id": "dose", "tenant_id": "default", "barn_id": BARN, "title": "Bute", "category": "medication",
+                         "status": "scheduled", "scheduled_at": TIME, "linked_horse_ids": ["h_dw", "h_dw_b"],
+                         "priority": "normal", "payload": {"med_name": "Bute", "dose": 2, "unit": "g"},
+                         "created_at": _iso(), "updated_at": _iso()})
+    made = _complete(client, people["groom"], outcome="issue", payload_actual={"amount": "4 g"}, notes="both")
+    assert made.status_code == 200, made.text
+    told = {n["user_id"]: n for n in _notices(db)}
+    assert told["dw_manager"]["title"] == "Medication error recorded: Bute for Comet, Willow"
+    assert sorted(told["dw_manager"]["subject_horse_ids"]) == ["h_dw", "h_dw_b"]
+    for uid, name, horse in (("dw_owner", "Comet", "h_dw"), ("dw_vet", "Comet", "h_dw"), ("dw_owner_b", "Willow", "h_dw_b")):
+        assert told[uid]["title"] == f"Medication error recorded: Bute for {name}", uid
+        assert told[uid]["subject_horse_ids"] == [horse], uid
+    assert "Willow" not in str(told["dw_owner"]) and "Comet" not in str(told["dw_owner_b"])
+
+
+def test_a_task_with_no_medicine_name_never_puts_its_own_title_in_the_notice(client, world):
+    """The task's title is free text ("Bute for Comet and Willow"), so it is never the medicine (#1508 review)."""
+    db, people = world
+    db.tasks.insert_one({"id": "dose", "tenant_id": "default", "barn_id": BARN, "title": "Bute for Comet and Willow",
+                         "category": "medication", "status": "scheduled", "scheduled_at": TIME, "linked_horse_ids": ["h_dw"],
+                         "priority": "normal", "payload": {"dose": 2, "unit": "g"}, "created_at": _iso(), "updated_at": _iso()})
+    made = _complete(client, people["groom"], outcome="issue", payload_actual={"amount": "4 g"}, notes="gave it twice")
+    assert made.status_code == 200, made.text
+    titles = {n["title"] for n in _notices(db)}
+    assert titles == {"Medication error recorded: a medication for Comet"}
+    assert all(n.get(doses.TITLE_SCOPED) is True for n in _notices(db))
+
+
+def test_a_notice_written_before_titles_were_scoped_reads_with_the_generic_title(client, world):
+    """A row from before #1508 holds one shared title naming every horse on the task; the bell's list shows the generic
+    words for it, while a scoped notice keeps its own title."""
+    db, people = world
+    _task(db)
+    made = _complete(client, people["groom"], outcome="issue", payload_actual={"amount": "4 g"}, notes="gave it twice")
+    assert made.status_code == 200, made.text
+    db.notifications.insert_one({"id": "old_dose_error", "user_id": "dw_owner", "event_type": doses.NOTICE_EVENT,
+                                 "category": doses.NOTICE_CATEGORY, "barn_id": BARN,
+                                 "title": "Medication error recorded: Bute for Comet, Willow", "summary": "x",
+                                 "occurred_at": TIME, "read_at": None, "created_at": TIME})
+    db.notifications.insert_one({"id": "old_ward_copy", "user_id": "dw_owner", "event_type": doses.NOTICE_EVENT,
+                                 "category": doses.NOTICE_CATEGORY, "barn_id": BARN, "guardian_copy_for": "ward_1",
+                                 "title": "For Amy: Medication error recorded: Bute for Comet, Willow", "summary": "x",
+                                 "occurred_at": TIME, "read_at": None, "created_at": TIME})
+    listed = client.get("/api/notifications", headers=people["owner"])
+    assert listed.status_code == 200, listed.text
+    by_id = {n["id"]: n for n in listed.json()["items"]}
+    assert by_id["old_dose_error"]["title"] == doses.GENERIC_TITLE and "Willow" not in str(by_id["old_dose_error"])
+    assert by_id["old_ward_copy"]["title"] == "For Amy: Medication error recorded"   # still says which child
+    assert "Willow" not in str(by_id["old_ward_copy"])
+    scoped = [n for n in listed.json()["items"] if n["id"] != "old_dose_error" and n["event_type"] == doses.NOTICE_EVENT]
+    assert scoped and scoped[0]["title"] == "Medication error recorded: Bute for Comet"
+
+
 def test_a_replayed_error_tells_no_one_twice(client, world):
     db, people = world
     _task(db)

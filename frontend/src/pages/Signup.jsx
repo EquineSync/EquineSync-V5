@@ -27,6 +27,7 @@ const ROLE_TO_PLAN = {
   barn_owner: "starter_barn",
 };
 const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
+
 const PLAN_TIER_TO_ROLE = {
   free: "horse_owner",
   individual_owner: "horse_owner",
@@ -41,13 +42,25 @@ const PLAN_TIER_TO_ROLE = {
   trainer_lesson_50: "trainer",
 };
 
+// Lead's ruling, 10 Nov 2026: "free" is for owners a barn invites, never a self-serve horse owner's choice at sign-up.
+// Founder's 21m: an account the server asks to pay before access (payment_required on the account sign-up just made;
+// core/paywall_gate.py decides, the page keeps no list of gated roles) chooses among the paid plans of its own role,
+// which are the only ones the server lets it finalize. A custom contract is a barn's.
+export const plansShownFor = (role, plans, paymentRequired = false) => {
+  const paid = (plans || []).filter(
+    (p) => p.contact_sales || !(LOCAL_FREE_TIERS.has(p.tier_code) || p.monthly_price_cents === 0));
+  if (role === "horse_owner") return paid;
+  if (!paymentRequired) return plans || [];
+  return paid.filter((p) => (p.contact_sales ? role === "barn_owner" : PLAN_TIER_TO_ROLE[p.tier_code] === role));
+};
+
 const ROLE_OPTIONS = [
   { id: "horse_owner", label: "Horse Owner", blurb: "Track your horse's care, billing, progress.", recommendedTier: "individual_owner" },
   { id: "rider", label: "Rider", blurb: "Log sessions, follow your training plan.", recommendedTier: "free" },
   { id: "parent", label: "Parent / Guardian", blurb: "Follow your rider's lessons and care.", recommendedTier: "free" },
-  { id: "trainer", label: "Trainer", blurb: "Start with profile review, trainer intake, and approved assigned-work visibility.", recommendedTier: "trainer_no_lesson", pending: true },
-  { id: "barn_owner", label: "Barn Owner / Manager", blurb: "Run a full operation under one roof.", recommendedTier: "starter_barn", pending: true },
-  { id: "service_provider", label: "Service Provider", blurb: "Connect with barns that need your craft.", recommendedTier: "service_provider_free", pending: true },
+  { id: "trainer", label: "Trainer", blurb: "Start with trainer intake and assigned-work visibility.", recommendedTier: "trainer_no_lesson" },
+  { id: "barn_owner", label: "Barn Owner / Manager", blurb: "Run a full operation under one roof.", recommendedTier: "starter_barn" },
+  { id: "service_provider", label: "Service Provider", blurb: "Connect with barns that need your craft.", recommendedTier: "service_provider_free" },
 ];
 
 const buildPlanFeatureRows = (plan) => {
@@ -300,9 +313,12 @@ export default function Signup() {
   const initialEnrollmentIsRole = ROLE_OPTIONS.some((r) => r.id === initialEnrollmentRole);
   const resolvedInitialRole = initialIsRole ? initialRole : initialEnrollmentIsRole ? initialEnrollmentRole : "";
   const requestedTierRole = PLAN_TIER_TO_ROLE[requestedTier];
+  // A link naming the free plan for a horse owner falls back to the owner plan (lead's ruling, 10 Nov 2026; the
+  // server refuses it too).
   const initialTierFromQuery = requestedTier &&
     PLAN_ORDER.includes(requestedTier) &&
-    (!requestedTierRole || requestedTierRole === resolvedInitialRole)
+    (!requestedTierRole || requestedTierRole === resolvedInitialRole) &&
+    !(resolvedInitialRole === "horse_owner" && LOCAL_FREE_TIERS.has(requestedTier))
     ? requestedTier
     : "";
   const initialTier = selectedEnrollment?.limitedAccess
@@ -337,6 +353,9 @@ export default function Signup() {
   // created (the endpoint requires auth). Falls back to an empty array, which
   // hides the catalog UI and lets the user proceed on Free.
   const [plans, setPlans] = useState([]);
+  // What the server said of the account this page just created: it must pay before it reaches the product.
+  const [paymentRequired, setPaymentRequired] = useState(false);
+  const shownPlans = plansShownFor(form.role, plans, paymentRequired);
   const [err, setErr] = useState("");
   // Where someone else can act on a refusal, kept with the words it belongs to, so it never shows under another error.
   const [errNext, setErrNext] = useState(null);
@@ -438,6 +457,7 @@ export default function Signup() {
       }
       tokens.set({ token: data.token, refresh_token: data.refresh_token });
       setSession(data.user);
+      setPaymentRequired(data.user?.payment_required === true);
       return data;
     } catch (e) {
       setErr(describeSignupError(e?.response?.data?.detail));
@@ -505,7 +525,10 @@ export default function Signup() {
       }
       navigate("/dashboard");
     } catch (e) {
-      setErr(e?.response?.data?.detail || "Could not start checkout.");
+      // A refusal's detail is a sentence, or {code, message} (the checkout-in-flight 409s): an object rendered as
+      // a child would take the page down.
+      const detail = e?.response?.data?.detail;
+      setErr((typeof detail === "string" && detail) || (typeof detail?.message === "string" && detail.message) || "Could not start checkout.");
     } finally {
       setSubmitting(false);
     }
@@ -1062,6 +1085,12 @@ export default function Signup() {
                 a provider who joined through an invite upgrades without one. Cancel from your account anytime — invited
                 owner portal access stays free.
               </p>
+              {paymentRequired && !nativeShell && !selectedPlanForTier?.contact_sales && (
+                <p className="text-white/80 text-[14px] -mt-5 mb-8" data-testid="signup-card-before-access">
+                  You will be asked for a card at checkout before you can use EquineSync. It is not charged until the
+                  14-day trial ends.
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="signup-plan-grid">
                 {plans.length === 0 && (
@@ -1069,7 +1098,7 @@ export default function Signup() {
                     Loading plans…
                   </div>
                 )}
-                {plans.map((p) => {
+                {shownPlans.map((p) => {
                   const selected = tier === p.tier_code;
                   const isFree = LOCAL_FREE_TIERS.has(p.tier_code) || p.monthly_price_cents === 0;
                   const isContactSales = !!p.contact_sales;

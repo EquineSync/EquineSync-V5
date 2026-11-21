@@ -10,8 +10,9 @@ account id the owner-billing code already derives from the user id), where
 barn scope isolates it from everyone. From there it can:
 
 * **create a barn**: a new ``barns`` row, with the creator as its manager;
-* **ask to join a barn**: a request the barn's management approves or
-  declines. Nothing about the barn is visible until they approve.
+* **join a barn by its invitation**: founder, 15 Nov 2026 (21n): "No profile type may ask to join a barn. Invites
+  work one way and that is the originate from the barn". So nobody asks to join any more. A request made before that
+  stays as it was written: the barn may decline it and the person may withdraw it, but it can no longer be approved.
 
 Accounts that already exist are not moved.
 """
@@ -20,6 +21,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime, timezone
+import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -33,8 +35,23 @@ from core import transition_editor_commands as te
 COLLECTION = "barn_join_requests"
 WORKSPACE_PRIVATE = "private"
 WORKSPACE_BARN = "barn"
-# Staff roles (groom, working student, manager) come by the barn's own invite.
-JOINABLE_ROLES = frozenset({"horse_owner", "rider", "parent", "trainer"})
+# Who may ASK to join a barn (the one place this rule lives): nobody. Founder 15 Nov 2026 (21n), first for trainers
+# ("only invites go from Barn -> Trainer"), then for every role (11:20Z): "No profile type may ask to join a barn.
+# Invites work one way and that is the originate from the barn".
+JOINABLE_ROLES: frozenset = frozenset()
+# The roles 21n took off JOINABLE_ROLES. Only the WORDS below follow this set (who may ask is JOINABLE_ROLES alone):
+# a barn owner, who never could ask (20b-1 is unanswered), is not told "barns add trainers by invitation".
+INVITED_SINCE_21N = frozenset({"trainer"})
+# The words for every account asking (refused) or reading where it stands, whatever its role (lead, 15 Nov 2026), and
+# for a barn shown an old request it can no longer approve.
+JOIN_BY_INVITATION = "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email."
+APPROVE_REFUSED = "Barns add trainers by invitation. Invite this trainer by email instead."
+# Lead, 15 Nov 2026 (after review of #1479): for anyone else the words name nothing about the person's account, so the
+# barn never learns how they stand elsewhere.
+APPROVE_REFUSED_OTHER = "This request can no longer be approved. Invite them by email instead."
+OLD_REQUEST = "This barn can no longer approve a trainer's request. Ask them to invite you by email."
+# Lead, 15 Nov 2026: the person's own words in the same case.
+OLD_REQUEST_OTHER = "This barn can no longer approve this request. Ask them to invite you by email."
 CREATOR_ROLES = frozenset({"barn_owner", "trainer", "horse_owner"})
 FACILITY_TYPES = ("boarding", "training", "lesson", "private", "breeding", "rehab", "show")
 
@@ -97,11 +114,64 @@ async def search_barns(db, query: str) -> List[Dict[str, Any]]:
     return [_barn_card(b) for b in rows if _is_real_barn(b)][:10]
 
 
+logger = logging.getLogger(__name__)
+NOT_CREATED = "Your barn was not created, and nothing was saved. Please try again."
+
+
+class BarnNotCreated(Exception):
+    """Barn creation is KNOWN not to have happened: it failed before its commit point, or its transaction did not
+    commit. A verified outcome, not an unknown one (lead, 14 Nov 2026): the person is where they were, the marker a
+    registered command left on their row is cleared, and they can create their barn on the next try. The caller says
+    so: the route answers 503, and the editor command releases its receipt as not applied. Only a commit MongoDB
+    could not confirm stays held."""
+
+
+async def _not_created(db, user: Dict[str, Any], error: BaseException, barn_id: str) -> None:
+    """Raise ``BarnNotCreated``, once the person's own row shows it. "Nothing happened" is said only when it is so:
+    the failure's own account of itself is not enough (a commit can land and its error still carry no "unknown"
+    label, or the read that judges an unknown commit can fail in its turn; independent review, 14 Nov 2026). In
+    every other case the original failure is raised and the outcome stays held.
+
+    - Under a registered command: the marker is cleared with a filter that matches only a person still in their
+      private workspace and still carrying this command's marker. A creation that committed moved them and unset
+      it, so the clear matches nothing.
+    - On the plain route there is no marker: the person's row is read, and must show them still in their private
+      workspace and not in this barn."""
+    marker = te.CURRENT.get()
+    if marker:
+        try:
+            cleared = await db.users.update_one(
+                {"id": user["id"], "workspace": WORKSPACE_PRIVATE, "pending_barn_create_id": marker},
+                {"$unset": {"pending_barn_create_id": "", "barn_creation_intent": ""}})
+        except Exception:
+            raise error
+        if cleared.matched_count != 1:
+            raise error
+    else:
+        # The second of two overlapping requests lands here too: refused inside its transaction (409, the source
+        # changed) because the person had already moved. Its row shows them in a barn, so its own refusal is what
+        # is raised, not "try again".
+        from core import barn_plan
+        try:
+            placed = await barn_plan.where_the_person_is(db, user["id"])
+        except Exception:
+            raise error
+        if placed.get("workspace") != WORKSPACE_PRIVATE or placed.get("barn_id") == barn_id:
+            raise error
+    logger.warning("barn creation for user %s did not happen (%s); nothing was saved and it may be tried again",
+                   user.get("id"), type(error).__name__)
+    raise BarnNotCreated() from error
+
+
 async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type: Optional[str], timezone_name: Optional[str]) -> Dict[str, Any]:
     _require_private(user)
     role = barn_scope.role_of(user)
     if role not in CREATOR_ROLES:
         raise HTTPException(403, "This kind of account joins a barn; it does not create one")
+    from core import paywall_gate
+    refusal = paywall_gate.barn_creation_refusal(user)      # the route and the editor command ask first; this is the last word
+    if refusal:
+        raise HTTPException(403, refusal)
     if _is_minor(user):
         raise HTTPException(403, "A barn is created by an adult account")
     name = (name or "").strip()
@@ -119,15 +189,42 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
     chosen_zone = {"timezone": zone} if barn_clock.valid_timezone(zone) else {}
     if te.CURRENT.get():
         await te.update_one(db, 'users', {'id': user['id'], 'workspace': WORKSPACE_PRIVATE}, {'$set': {'pending_barn_create_id': te.CURRENT.get(), 'barn_creation_intent': {'command_id': next(iter(te.canonical_marker({}))), 'barn_id': barn_id}}})
-    await write_barn_profile(db, barn_id, {
+    from core import barn_plan
+    update = {"barn_id": barn_id, "role": "barn_manager", "workspace": WORKSPACE_BARN,
+              "previous_workspace_id": user.get("barn_id"), "created_barn_as_role": role, "joined_barn_at": now}
+    # Still in their private workspace, on either path: of two overlapping requests the second then matches nothing
+    # and aborts, where it used to move the person on to a second barn and leave their plan on the first.
+    moved_in = {"id": user["id"], "workspace": WORKSPACE_PRIVATE,
+                **({"pending_barn_create_id": te.CURRENT.get()} if te.CURRENT.get() else {})}
+    change = {"$set": update, "$unset": {"pending_barn_create_id": ""}}
+    plan = None
+    profile = {
         "name": name, "facility_type": kind, "disciplines": [], "address": "",
         **chosen_zone,
         "contact_email": user.get("email") or "", "contact_phone": "", "logo_url": "", "banner_url": "",
         "status": "active", "created_by": user.get("id"), "created_at": now, "source": "self_serve_signup",
-    })
-    update = {"barn_id": barn_id, "role": "barn_manager", "workspace": WORKSPACE_BARN,
-              "previous_workspace_id": user.get("barn_id"), "created_barn_as_role": role, "joined_barn_at": now}
-    await te.update_one(db, "users", {"id": user["id"], **({"workspace": WORKSPACE_PRIVATE, "pending_barn_create_id": te.CURRENT.get()} if te.CURRENT.get() else {})}, {"$set": update, "$unset": {"pending_barn_create_id": ""}})
+    }
+
+    async def moved(session):
+        # The person first: a request that finds them already moved stops before it writes a barn.
+        await te.update_one_in_session(db, "users", moved_in, change, session)
+        await write_barn_profile(db, barn_id, profile, session=session)
+    try:
+        # The commit point. The barn's own record, the person's move into it, and a barn plan this person bought
+        # before the barn existed (core.barn_plan) are one transaction: all of it happened, or none of it did. The
+        # barn's record is inside it so a creation that does not commit leaves no barn for anyone to find.
+        if barn_plan.transactional(db):
+            plan = await barn_plan.move_into_barn(db, user["id"], barn_id, moved)
+        else:
+            await write_barn_profile(db, barn_id, profile)
+    except Exception as error:
+        if barn_plan.commit_unknown(error) or not barn_plan.transactional(db):
+            raise          # not known: the outcome stays held, as before
+        await _not_created(db, user, error, barn_id)
+    if barn_plan.transactional(db):
+        await barn_plan.finish(db, user["id"], plan)
+    else:
+        await te.update_one(db, "users", moved_in, change)
     await db[COLLECTION].update_many({"user_id": user["id"], "status": "pending"},
                                      {"$set": {"status": "withdrawn", "decided_at": now}})
     await backfill_account_memberships_from_users(db, users=[{**user, **update}])
@@ -139,7 +236,7 @@ async def request_to_join(db, user: Dict[str, Any], *, barn_id: str, message: Op
     _require_private(user)
     role = barn_scope.role_of(user)
     if role not in JOINABLE_ROLES:
-        raise HTTPException(403, "This kind of account joins a barn by the barn's own invitation")
+        raise HTTPException(403, JOIN_BY_INVITATION)
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0})
     if not _is_real_barn(barn):
         raise HTTPException(404, "Barn not found")
@@ -174,20 +271,67 @@ async def my_access(db, user: Dict[str, Any]) -> Dict[str, Any]:
     private = in_private_workspace(user)
     role = barn_scope.role_of(user)
     barn = None if private else await db.barns.find_one({"id": user.get("barn_id")}, {"_id": 0})
-    mine = await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)
+    mine = [_with_approvable(r, own_request_note(r, user), user) for r in await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)]
+    from core import paywall_gate
+    cannot_create = paywall_gate.barn_creation_refusal(user) if private else None
     return {
         "workspace": WORKSPACE_PRIVATE if private else WORKSPACE_BARN,
         "barn": _barn_card(barn) if barn else None,
-        "can_create_barn": private and role in CREATOR_ROLES and not _is_minor(user),
+        "can_create_barn": private and role in CREATOR_ROLES and not _is_minor(user) and not cannot_create,
+        # Why a horse owner is offered no barn to create, in the server's words (the screen shows these, never its own).
+        "cannot_create_barn_note": cannot_create["message"] if cannot_create else None,
         "can_request_to_join": private and role in JOINABLE_ROLES,
+        # A person in their private workspace who may not ask: the screen says a barn must invite them.
+        "joins_by_invitation": private and role not in JOINABLE_ROLES,
+        # The words for it, for every account on its own (the screen shows these, never its own).
+        "join_by_invitation_note": JOIN_BY_INVITATION if private and role not in JOINABLE_ROLES else None,
         "facility_types": list(FACILITY_TYPES),
         "requests": mine,
     }
 
 
+def _may_approve(row: Dict[str, Any], asker: Optional[Dict[str, Any]]) -> bool:
+    """A request may be approved only while the role it was made with and the person's role now may both still ask
+    (a rider who asked and has since become a trainer elsewhere joins by invitation too), and while the person is still
+    in their private workspace: one who has since joined a barn another way (an owner-record link, a horse move,
+    another barn's invitation) would otherwise fail after the claim (reviews of #1479). With no account to read, only
+    the request's role is judged; decide refuses after the claim as before."""
+    if row.get("role") not in JOINABLE_ROLES:
+        return False
+    return asker is None or (barn_scope.role_of(asker) in JOINABLE_ROLES and in_private_workspace(asker))
+
+
+def _trainer_words(row: Dict[str, Any], asker: Optional[Dict[str, Any]]) -> bool:
+    """The one rule for the words a request that can no longer be approved gets: the trainer words when the request's
+    role or the person's role now is one 21n took off (INVITED_SINCE_21N); otherwise words that name nothing about the
+    person's account (lead, 15 Nov 2026)."""
+    return row.get("role") in INVITED_SINCE_21N or (asker is not None and barn_scope.role_of(asker) in INVITED_SINCE_21N)
+
+
+def approve_refusal(row: Dict[str, Any], asker: Optional[Dict[str, Any]]) -> str:
+    """The barn's words for a request it can no longer approve."""
+    return APPROVE_REFUSED if _trainer_words(row, asker) else APPROVE_REFUSED_OTHER
+
+
+def own_request_note(row: Dict[str, Any], asker: Optional[Dict[str, Any]]) -> str:
+    """The person's own words for their request the barn can no longer approve."""
+    return OLD_REQUEST if _trainer_words(row, asker) else OLD_REQUEST_OTHER
+
+
+def _with_approvable(row: Dict[str, Any], note: str, asker: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """A request as a screen shows it: whether the barn may still approve it, and, when not, the words for whoever
+    reads it. A request is never rewritten."""
+    approvable = _may_approve(row, asker)
+    return {**row, "approvable": approvable, **({} if approvable else {"not_approvable_note": note})}
+
+
 async def list_for_barn(db, user: Dict[str, Any]) -> Dict[str, Any]:
     barn_scope.require_barn_management(user)
-    rows = await db[COLLECTION].find({"barn_id": user.get("barn_id")}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    found = await db[COLLECTION].find({"barn_id": user.get("barn_id")}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    asking = sorted({r.get("user_id") for r in found if r.get("status") == "pending" and r.get("user_id")})
+    askers = {u["id"]: u for u in await db.users.find({"id": {"$in": asking}}, {"_id": 0, "id": 1, "role": 1, "workspace": 1}).to_list(None)} if asking else {}
+    rows = [_with_approvable(r, approve_refusal(r, askers.get(r.get("user_id"))), askers.get(r.get("user_id")))
+            for r in found]
     return {"pending": [r for r in rows if r.get("status") == "pending"],
             "answered": [r for r in rows if r.get("status") != "pending"][:50]}
 
@@ -199,6 +343,13 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, approve: bool, re
         raise HTTPException(404, "Request not found")
     if row.get("status") != "pending":
         raise HTTPException(409, "This request has already been answered")
+    # Before anything is claimed (lead, 15 Nov 2026): a request from a role that may no longer ask (a trainer's, made
+    # before 21n), or from someone no longer in their private workspace, cannot be approved. Decline and the person's
+    # own withdraw still work.
+    if approve:
+        asker = await db.users.find_one({"id": row.get("user_id")}, {"_id": 0, "id": 1, "role": 1, "workspace": 1})
+        if not _may_approve(row, asker):
+            raise HTTPException(409, approve_refusal(row, asker))
     await te.claim_join(db, row)
     now = _now()
     decision = {"decided_at": now, "decided_by_user_id": user.get("id"), "decided_by_name": user.get("full_name") or user.get("email")}

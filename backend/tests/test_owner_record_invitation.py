@@ -532,3 +532,138 @@ def test_undoing_the_link_hands_waiting_requests_back_to_who_decides_now(client,
     assert client.post("/api/owners/own_rec/unlink", headers=_admin()).status_code == 200
     assert _told(db, "r002_maker", rid), "the profile's manager decides again, and is told"
     assert db.horse_identity_requests.find_one({"id": rid})["notification"].get("via") == "profile_manager"
+
+
+def _join_requests(db):
+    """Pat's own request to join this barn, Pat's to another barn, and someone else's to this barn, all pending."""
+    db.barn_join_requests.insert_many([
+        {"id": "bjr_pat_here", "user_id": PAT, "barn_id": BARN, "status": "pending", "requested_role": "horse_owner"},
+        {"id": "bjr_pat_other", "user_id": PAT, "barn_id": "other_barn", "status": "pending", "requested_role": "horse_owner"},
+        {"id": "bjr_someone", "user_id": "someone_else", "barn_id": BARN, "status": "pending", "requested_role": "rider"},
+    ])
+
+
+def _status(db, rid):
+    return db.barn_join_requests.find_one({"id": rid}, {"_id": 0, "status": 1, "decided_at": 1})
+
+
+def test_joining_by_an_owner_invitation_withdraws_the_persons_own_request_to_that_barn(client, isolated_app_database):
+    """The lead, 15 Nov 2026, after 21n (#1479): accepting answers the person's own request to join that barn, so it does
+    not linger, as a barn's invitation now does. Their request to another barn, and anyone else's, stay as they are."""
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    _join_requests(db)
+    assert _accept(client, _token(_invite(client))).json()["joined_barn"] is True
+    here = _status(db, "bjr_pat_here")
+    assert here["status"] == "withdrawn" and here["decided_at"]
+    assert _status(db, "bjr_pat_other")["status"] == "pending"
+    assert _status(db, "bjr_someone")["status"] == "pending"
+
+
+def test_an_account_in_another_barn_gaining_this_one_withdraws_its_request_here_too(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)   # Pat's account belongs to "pat_home"; this barn is added
+    _join_requests(db)
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    assert _status(db, "bjr_pat_here")["status"] == "withdrawn"
+    assert _status(db, "bjr_pat_other")["status"] == "pending"
+
+
+def test_an_earlier_decided_request_to_that_barn_is_left_as_it_was(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    db.barn_join_requests.insert_one({"id": "bjr_pat_declined", "user_id": PAT, "barn_id": BARN, "status": "declined",
+                                      "decided_at": "2026-10-01T00:00:00+00:00", "requested_role": "horse_owner"})
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    assert _status(db, "bjr_pat_declined") == {"status": "declined", "decided_at": "2026-10-01T00:00:00+00:00"}
+
+
+def test_a_failed_withdrawal_never_fails_the_acceptance(client, isolated_app_database, monkeypatch):
+    """Withdrawing the stale request is clean-up: if it fails, the person stays linked and a member, the invitation is
+    accepted, and the request is simply left pending (an independent review of #1487)."""
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    _join_requests(db)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("join requests store unavailable")
+
+    monkeypatch.setattr(links, "withdraw_own_join_requests", broken)
+    accepted = _accept(client, _token(_invite(client)))
+    assert accepted.status_code == 200 and accepted.json()["joined_barn"] is True
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") == PAT
+    assert db[links.COLLECTION].find_one({"owner_record_id": "own_rec"})["status"] == links.ACCEPTED
+    assert _status(db, "bjr_pat_here")["status"] == "pending"
+
+
+@pytest.mark.parametrize("role", ["trainer", "rider", "service_provider"])
+def test_an_owner_invitation_never_overwrites_the_accounts_role(client, isolated_app_database, role):
+    """The lead, 15 Nov 2026 (before HLC_FEATURES=owner_invitations goes on): only an account that is already a horse
+    owner, or has no role yet, moves into the barn. A trainer, rider or provider keeps their role and private workspace
+    and gains the barn as an added owner membership; the record is linked as for anyone."""
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    db.users.update_one({"id": PAT}, {"$set": {"role": role}})
+    accepted = client.post("/api/owner-invitations/accept", json={"token": _token(_invite(client))},
+                           headers=_headers(PAT, role))
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["joined_barn"] is True
+    user = db.users.find_one({"id": PAT})
+    assert (user["role"], user["barn_id"], user["workspace"]) == (role, f"acct_owner_{PAT}", "private")
+    assert "joined_via_invite_id" not in user
+    [row] = _memberships(db)
+    assert (row["role"], row["membership_status"], row["is_primary"]) == ("horse_owner", "active", False)
+    assert db.owners.find_one({"id": "own_rec"})["linked_user_id"] == PAT
+
+
+def test_an_account_with_no_role_yet_moves_in_as_the_owner(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    db.users.update_one({"id": PAT}, {"$unset": {"role": ""}})
+    assert _accept(client, _token(_invite(client))).json()["joined_barn"] is True
+    user = db.users.find_one({"id": PAT})
+    assert (user["role"], user["barn_id"], user["workspace"]) == ("horse_owner", BARN, "barn")
+    [row] = _memberships(db)
+    assert row["is_primary"] is True
+
+
+def test_a_fourth_invitation_to_one_address_in_a_day_is_refused_writing_nothing_and_a_failed_send_counts_for_nothing(
+        client, isolated_app_database, monkeypatch):
+    """The lead, 15 Nov 2026 (owner_invitations check 7, before promotion 78): with the R1 limits as shipped (three mails
+    to one address in 24 hours, #1461), a send the mail provider refuses is given back; three sends are accepted; the
+    fourth is refused before anything is written, and the invitation already sent stays the live one."""
+    import mailer
+    for name in ("OUTBOUND_INVITE_ADDRESS_CAP", "OUTBOUND_INVITE_PERSON_CAP", "OUTBOUND_INVITE_BARN_CAP",
+                 "OUTBOUND_INVITE_NEVER_PAID_CAP", "OUTBOUND_INVITE_WINDOW_HOURS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    db = isolated_app_database
+    _world(db)
+    real_send = mailer.send
+
+    async def provider_refuses(**kwargs):
+        return {"status": "error"}
+
+    monkeypatch.setattr(mailer, "send", provider_refuses)
+    failed = _invite(client)
+    assert failed.status_code == 200 and failed.json()["sent"] == "error"   # refused by the provider: given back
+    monkeypatch.setattr(mailer, "send", real_send)
+    for _ in range(3):                                                     # so three more still go out
+        assert _invite(client).status_code == 200
+    live = db[links.COLLECTION].find_one({"owner_record_id": "own_rec", "status": links.PENDING}, {"_id": 0})
+    rows, sent = db[links.COLLECTION].count_documents({"owner_record_id": "own_rec"}), len(_audits(db, "owner_record.invitation_sent"))
+
+    fourth = _invite(client)
+    assert fourth.status_code == 429, fourth.text
+    detail = fourth.json()["detail"]
+    assert detail["code"] == "invitation_mail_limit" and detail["scope"] == "address"
+    assert 0 < int(fourth.headers["Retry-After"]) <= 24 * 3600
+    # Nothing written: no new invitation, the live one not revoked or replaced, no audit row.
+    assert db[links.COLLECTION].count_documents({"owner_record_id": "own_rec"}) == rows
+    assert db[links.COLLECTION].find_one({"id": live["id"]}, {"_id": 0})["status"] == links.PENDING
+    assert len(_audits(db, "owner_record.invitation_sent")) == sent

@@ -12,7 +12,7 @@ import re
 import json
 from html import escape
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -66,7 +66,7 @@ def _expense_report_rows(records):
             if not amount.is_finite() or amount != amount.to_integral_value() or abs(amount) > _REPORT_MAX_CENTS: raise ValueError()
             if not re.fullmatch(r"[A-Z]{3}", row["currency"]): raise ValueError()
             row["amount_cents"] = int(amount)
-        except (InvalidOperation, ValueError, TypeError):
+        except (ArithmeticError, ValueError, TypeError):  # InvalidOperation and Overflow (a stored "1e999999") alike
             row["collection_hold"] = "Expense amount or currency needs review."
         rows.append(row)
     return rows
@@ -126,6 +126,7 @@ def _now_iso() -> str:
 class FeatureRecordIn(BaseModel):
     data: Dict[str, Any] = Field(default_factory=dict)
     reason: Optional[str] = Field(None, max_length=500)   # a dose record's correction says why (C59); others ignore it
+    seen_updated_at: Optional[str] = Field(None, max_length=64)   # FF-36-R005: the expense version a correction was made from; others ignore it
 
 
 class ExpenseReviewIn(BaseModel):
@@ -134,6 +135,7 @@ class ExpenseReviewIn(BaseModel):
 
 class FeatureArchiveIn(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)
+    seen_updated_at: Optional[str] = Field(None, max_length=64)   # FF-36-R005: the expense version an archive was made from
 
 
 class CustomReportIn(BaseModel):
@@ -1013,6 +1015,14 @@ MEDICATION_LOG_OUTCOMES = frozenset({"administered", "missed", "held"})
 MEDICATION_LOG_STATUSES = frozenset({"scheduled"}) | MEDICATION_LOG_OUTCOMES
 
 
+def _check_medication_log_horse_name(module_key: str, sent: Dict[str, Any]) -> None:
+    """A Health Care Logs record names its horse in text. A list or an object would match no horse by name, so the
+    urgent hold and the fence could not read it (the lead, 15 Nov 2026): refused."""
+    name = sent.get("horse_name") if isinstance(sent, dict) else None
+    if module_key == MEDICATION_LOG_MODULE and name is not None and not isinstance(name, str):
+        raise HTTPException(422, "The horse's name must be text")
+
+
 def _check_medication_log_status(module_key: str, sent: Dict[str, Any]) -> None:
     """A status a request sends must be one of the four, exactly: another word would never count as a dose record."""
     status = sent.get("status") if isinstance(sent, dict) else None
@@ -1036,6 +1046,58 @@ def _was_dose_record(module_key: str, existing: Dict[str, Any]) -> bool:
     return module_key == MEDICATION_LOG_MODULE and (
         _is_dose_record(module_key, existing.get("data"))
         or any(existing.get(key) for key in ("recorded_by", "recorded_at", "corrections")))
+
+
+async def _meet_the_dose_hold(db, user: Dict[str, Any], barn_id: str, module_key: str, data: Dict[str, Any],
+                              existing: Optional[Dict[str, Any]] = None) -> None:
+    """C65 (the lead, 15 Nov 2026): recording a Health Care Logs dose as administered, by creating it that way or by
+    changing a record that was not, meets the urgent-instruction hold exactly as marking its task done would (409
+    ``instruction_review_required``). The horse is found by ``health_module_fence.horses_named_by``, before and after
+    the change, so renaming the record within one change never releases one. A dose not given (missed, held), a plan, and an edit of a
+    dose already given are not held, unless the edit points it at another horse, which is held on that horse. The administered time is typed, not a device's report, so it excuses nothing."""
+    if module_key != MEDICATION_LOG_MODULE:
+        return
+    from core import care_instruction_reviews as cir
+    status = lambda row: str(((row or {}).get("data") or {}).get("status") or "").strip().lower()
+    if not cir.enabled() or status({"data": data}) != "administered":
+        return
+    top = {k: (existing or {}).get(k) for k in ("horse_id", "horse_ids")}
+    given_before = status(existing) == "administered"
+    owed: List[Set[str]] = []
+
+    async def fallback() -> Set[str]:   # every horse here that could hold this worker, read once per request
+        if not owed:
+            owed.append(set(await cir.urgent_horses_of(db, barn_id, user.get("id"))))
+        return owed[0]
+    renamed = not existing or not health_fence.same_name((existing.get("data") or {}).get("horse_name"), data.get("horse_name"))
+    # Decided on the name and a server id alone: a client id naming no horse can't stand in for a match (CodeRabbit).
+    ids = await health_fence.horses_named_by(db, barn_id, {**top, "data": data}, client_ids=False)
+    if not ids and (not given_before or renamed):
+        # A name that matches no horse fails closed (the lead): every horse here that could hold this worker. A dose
+        # already given only meets it when its name is changed, since otherwise the edit points it at no new horse.
+        ids = set(await fallback())
+    ids |= health_fence.client_horse_ids(data)
+    # Decided on the stored name and server id alone too: the stored record's client id can't stand in for a match.
+    before = await health_fence.horses_named_by(db, barn_id, existing, client_ids=False) if existing else set()
+    if existing and not given_before and not before:
+        # The stored name matched no horse either, so it could be any horse that holds this worker: becoming a dose
+        # given meets them all, whatever the new name says (CodeRabbit on #1509). A dose already given is left out:
+        # taking an uncertain set away below could release a horse that holds them.
+        before = set(await fallback())
+    if existing:
+        before |= health_fence.client_horse_ids(existing.get("data"))
+    # A dose already given is held only on a horse the edit points it at (the independent review, 15 Nov 2026): it is
+    # then a dose given on that horse. Otherwise the horses before and after the change both count.
+    ids = ids - before if given_before else ids | before
+    if not ids:
+        return
+    try:
+        await cir.require_reviewed(db, user, barn_id, sorted(ids), "done")
+    except HTTPException as refusal:   # a dose, not a task: the same hold in words true of a dose
+        detail = refusal.detail if isinstance(refusal.detail, dict) else {}
+        if refusal.status_code == 409 and detail.get("code") == "instruction_review_required":
+            raise HTTPException(409, {**detail, "message": cir.DOSE_HOLD_MESSAGE}) from None
+        raise
 
 
 def _changed_keys(previous: Dict[str, Any], data: Dict[str, Any]) -> List[str]:
@@ -2115,6 +2177,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "expenses":
             result["expense_report"] = _financial_report_summary([], _expense_report_rows(records[:500]),
                 as_of=datetime.now(timezone.utc).date(), truncated=len(records) > 500)
+            if _expense_corrections_on():
+                result["corrections_enabled"] = True  # FF-36-R005: the screen offers Correct; off, the response is unchanged
         return result
 
     @router.post("/feature-modules/{module_key}/records")
@@ -2135,8 +2199,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         _validate_record(mod, data)
         async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
             _check_medication_log_status(module_key, body.data)
+            _check_medication_log_horse_name(module_key, body.data)
             _require_finite_numbers(mod, data)
             await health_fence.check_new(db, user, mod["collection"], barn_id, data)
+            await _meet_the_dose_hold(db, user, barn_id, module_key, data)   # writes no record when it refuses
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
@@ -2216,6 +2282,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                                                previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
         _check_medication_log_status(module_key, body.data)
+        _check_medication_log_horse_name(module_key, body.data)
         _require_finite_numbers(mod, body.data)
         if fence:
             fence.check_change(existing.get("data") or {}, data)
@@ -2224,11 +2291,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         dose_fields = _dose_correction(module_key, existing, data, user, body.reason, now=now)
         if module_key == MEDICATION_LOG_MODULE and not _changed_keys(existing.get("data") or {}, data):
             return existing  # nothing changed: nothing written, nothing to explain
+        await _meet_the_dose_hold(db, user, existing["barn_id"], module_key, data, existing)   # before any write
         expense_fields = None
         from core import expense_corrections
         if module_key == "expenses" and (_expense_corrections_on() or expense_corrections.carries_state(existing)):
             # FF-36-R005: a change needs a reason; the first-recorded values and every correction are kept.
             # An expense that already carries that state keeps the rule with the switch off.
+            # A correction names the version it was made from, so it never stacks on one the person did not see.
+            expense_corrections.require_seen_version(existing, body.seen_updated_at, "correction")
             expense_fields = expense_corrections.correction_fields(existing, data, user, body.reason, now=now)
             if not expense_fields:
                 return existing  # nothing changed: nothing written, nothing to explain
@@ -2350,6 +2420,20 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         expected = _expected_record_version(module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
+        expense_reason = None
+        if module_key == "expenses":
+            # FF-36-R005 (founder 12 Nov 2026): a reason for removing an expense is optional but recommended; a reason
+            # given is kept with the expense and, through the archived record, in the audit entry. The switch is read
+            # once, so the checks below and the write agree.
+            from core import expense_corrections
+            if _expense_corrections_on():
+                # An archive names the version it was made from, as a correction does, so it never removes (or writes
+                # a reason against) a version the person did not see.
+                expense_corrections.require_seen_version(existing, body.seen_updated_at if body else None, "archive")
+                expense_reason = expense_corrections.removal_reason(body.reason if body else None)
+            elif expense_corrections.removal_reason(body.reason if body else None):
+                # With the switch off a reason would not be kept: refuse, rather than archive and drop what was typed.
+                raise HTTPException(409, expense_corrections.REASON_NOT_KEPT)
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
@@ -2370,6 +2454,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             fields["archive_reason"] = why
             fields["corrections"] = [*(existing.get("corrections") or []), dose_corrections.entry(
                 existing, fields, user, action="archived", reason=why, at=fields["archived_at"], keys=["archived_at"])]
+        if expense_reason:
+            fields["archive_reason"] = expense_reason
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
             fields["ended_reason"] = (getattr(request.state, "editor_end_reason", None)
@@ -3092,6 +3178,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         elif role not in ("admin", "barn_manager", "trainer"):
             raise HTTPException(403, "Permission denied")
         rows = await db.owner_media_updates.find(q, {"_id": 0}).sort("created_at", -1).to_list(100)
+        if role in ("horse_owner", "parent"):
+            # FF-31-R009 (F5a-1, founder 3e-3): the previous owner's media stay theirs after a sale.
+            # Owner records linked to the reader say who owns now and never exempt (lead, 16 Nov 22:03Z); a horse a
+            # parent reaches only as a verified guardian is judged as their wards.
+            from core import ownership_period
+            guarded, wards = [], []
+            if role == "parent":
+                from core import care_item_instructions as cii
+                guarded = await cii.guardian_horse_ids(db, user, q["barn_id"])
+                wards = sorted(await cii.guardian_ward_ids(db, user)) if guarded else []
+            rows = await ownership_period.legacy_media_readable(db, rows, reader_ids=[user.get("id")], owner_links=owner_ids,
+                                                                guarded_horses=guarded, wards=wards)
         return rows
 
     @router.get("/owner-portal/forms")

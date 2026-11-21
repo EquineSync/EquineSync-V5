@@ -67,8 +67,11 @@ def create_token(user_id: str, role: str, barn_id: Optional[str] = None, session
 # checked that mark on a request, so an unreviewed account held its role's
 # full authority in the barn public signups land in. Until approved (or once
 # rejected) such an account reaches only what it needs to finish signing up.
+# Founder, 12 Nov 2026: new sign-ups in these roles are no longer held, so
+# they start "active" and never meet this guard. It stays for accounts an
+# admin rejects and for accounts that were pending before that decision.
 PENDING_ROLE_STATUSES = frozenset({"pending_review", "rejected"})
-_REVIEWED_ROLES = frozenset({"trainer", "barn_owner", "service_provider"})  # routes/auth.MARKETPLACE_PENDING_REVIEW_ROLES
+_REVIEWED_ROLES = frozenset({"trainer", "barn_owner", "service_provider"})  # the roles held for review before 12 Nov 2026
 _PENDING_ALLOWED_PATH_PARTS = (
     "/auth/", "-intake/", "/guardian/", "/rider/", "/account", "/support", "/subscriptions",
     "/billing/subscription", "/notifications",

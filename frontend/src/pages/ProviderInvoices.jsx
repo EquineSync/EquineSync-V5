@@ -260,6 +260,7 @@ export default function ProviderInvoices() {
     } finally { setSaving(false); }
   };
   const recurringAction = async (tpl, action) => {
+    const current = capture();
     try {
       if (!await editor.execute(action === "end" ? "delete_recurring" : action, { target_id: tpl.id, payload: {} })) return;
       const r = await api.get("/service-provider/recurring-invoices", requestConfig);

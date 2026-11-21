@@ -100,11 +100,17 @@ def with_offset(value, zone):
 
 
 async def family_lessons(db, user, rows):
+    from core import lesson_openings, lesson_group_vacancies as vacancies
+    groups_visible = lesson_openings._group_on()
+    group_rules = vacancies.available()
     rows = [row for row in rows if not row.get('deleted_at')]
     zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
     # An arena move changes the Facilities booking, not the lesson (FF-15-R007).
     arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), rows)
     return [{k: row.get(k) for k in FAMILY_LESSON_FIELDS}
+            | ({'group': True} if groups_visible and vacancies.is_group(row) else {})
+            | ({'group_cancel_policy': 'waitlist' if row.get('group_waitlist_entry_id') else 'direct'}
+               if group_rules and vacancies.is_group(row) else {})
             | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
             | {'start_time': with_offset(row.get('start_time'), zone), 'status': family_status(row), 'completed': bool(row.get('completed')),
                # FF-15-R010 slice 4 (lead, 3 Nov): the booking state (a stop shows "stopped", never why) and attendance.
@@ -145,9 +151,10 @@ async def workspace(db, user):
         allowances.append({'id': 'package:' + row['id'], 'rider_id': row['rider_id'], 'kind': 'package_credits',
             'label': row.get('package_name') or 'Lesson package', 'total': row['lesson_credits_total'],
             'remaining': projection['available_credits'],
-            # FF-14-R006: when the credits expire, as the buyer accepted; None means never.
-            'expires_at': row.get('credit_expires_at') if row.get('credit_expiry') else None,
-            'expired': bool(row.get('credit_expiry')) and not package_terms.usable_for(row, None)})
+            # FF-14-R006: when the credits expire, as the buyer accepted; None means never, and so does
+            # terms not in force (bought while credit expiry was off, or it is off now).
+            'expires_at': row.get('credit_expires_at') if package_terms.in_force(row) else None,
+            'expired': not package_terms.usable_for(row, None)})  # always usable when not in force
     student_riders = {r['student_profile_id']: r['id'] for r in riders if r.get('student_profile_id')}
     agreements = await db.trainer_billing_agreements.find(barn_filter(user, {'status': 'active', '$or': [
         {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},

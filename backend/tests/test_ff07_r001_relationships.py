@@ -131,7 +131,10 @@ def test_a_reader_who_does_not_act_sees_owners_and_custodians_only_and_no_minor_
     assert owner["person"] == {"name": None, "kind": "owner", "withheld": "a minor co-owner"}
     assert all("id" not in i["person"] and "role" not in i["person"] for i in items)   # names and kinds only
     full = _read(db, fd27.MANAGER).json()["items"]                         # a grantor role here sees everything
-    assert _by(full, "provider") and _by(full, "owner")[0]["person"]["id"] == "kid-owner"
+    # The lead, 15 Nov 2026 (with the move gap): by name and the role the record gives, no account id unless the
+    # reader acts as the owner.
+    assert _by(full, "provider") and _by(full, "owner")[0]["person"]["id"] is None
+    assert _by(full, "owner")[0]["person"]["role"] == "owner" and _by(full, "owner")[0]["person"]["name"]
     mine = _read(db, r001.KID).json()["items"]                             # the minor sees their own name
     assert _by(mine, "owner")[0]["person"]["name"] == "Kit"
 
@@ -286,13 +289,16 @@ def test_a_provider_is_named_and_never_given_by_account_id():
     for who in (fd27.OWNER, fd27.MANAGER):
         items = _read(db, who).json()["items"]
         providers = {p["source_record"]: p for p in _by(items, "provider")}
-        assert providers[f"grant:{gid}"]["person"] == {"id": None, "name": "Vic", "role": "veterinarian"}, who
+        # The lead, 15 Nov 2026: a reader who does not act as the owner reads the role the record gives, and a
+        # ledger grant records none; the owner side keeps the provider's own.
+        role = "veterinarian" if who is fd27.OWNER else None
+        assert providers[f"grant:{gid}"]["person"] == {"id": None, "name": "Vic", "role": role}, who
         assert providers[f"grant:{pending.json()['grant']['id']}"]["person"] == {
             "id": None, "name": None, "role": None, "invited_as": "n…@x.test"}, who
         assert providers["provider_assignment:pa-1"]["person"] == {"id": None, "name": "Fay", "role": "farrier"}, who
-        assert providers["provider_assignment:pa-2"]["person"] == {
-            "id": None, "name": "Cedar Shoeing", "role": "service_provider"}, who
+        assert providers["provider_assignment:pa-2"]["person"] == {   # the assignment's category, for the barn
+            "id": None, "name": "Cedar Shoeing", "role": "service_provider" if who is fd27.OWNER else "farrier"}, who
         assert {"vet-1", "farrier-1"}.isdisjoint(_strings(list(providers.values()))), who
         assert len({p["source_record"] for p in providers.values()}) == len(providers) == 4, who
         (owner,) = _by(items, "owner", "current")
-        assert owner["person"]["id"] == "owner-1", who
+        assert owner["person"]["id"] == ("owner-1" if who is fd27.OWNER else None), who

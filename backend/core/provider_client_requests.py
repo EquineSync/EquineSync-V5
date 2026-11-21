@@ -21,6 +21,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from fastapi import HTTPException
+
 from core import horse_ledger_grants as hlg
 from core import leasee_grants as fd08
 
@@ -100,6 +102,65 @@ def view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     return out
 
 
+# P2 (lead, 12 Nov 2026, option B): what the provider who sent a request may read of it. Until the owner answers a
+# provider must not learn, by body, status or timing, whether the address has an account, or its name or id, and a
+# declined request keeps the name hidden too: the provider typed the address and needs nothing more from someone who
+# said no. The delivery record (mail, held recipients, delivery policy) never reaches the provider in any state.
+# An allowlist, so a field added to the row later is not shown by default. ``updated_at`` is left out: attaching a
+# request to an account that signs up moves it, and the provider's own changes have their own times.
+PROVIDER_FIELDS = ("id", "owner_email", "status", "message", "provider_category", "horse_ids",
+                   "created_at", "expires_at", "decided_at", "cancelled_at")
+
+
+def provider_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    out = {k: row[k] for k in PROVIDER_FIELDS if k in row}
+    if out.get("status") == STATUS_PENDING and is_expired(row, now):
+        out["status"] = STATUS_EXPIRED
+    if row.get("status") == STATUS_APPROVED:
+        out["owner_name"] = row.get("owner_name")   # the owner chose to share; their grants name them anyway
+    return out
+
+
+def declined_summary(row: Dict[str, Any]) -> str:
+    """The provider's notice of a decline: the address they typed, never the owner's name (option B)."""
+    return f"Your request to {row.get('owner_email') or 'a client'} to see their horses' records was declined."
+
+
+DUPLICATE_MESSAGE = "You already have a pending request with this client."
+NOT_WRITTEN_MESSAGE = "This request was not saved. Send it again."
+OWN_ADDRESS_MESSAGE = "That is your own address."
+
+
+class RefusedBeforeWrite(HTTPException):
+    """A refusal from create_request's own checks (the provider's plan, their own address, a pending duplicate), raised
+    before the mail is counted and before anything is written. The same status, words and headers as the refusal it
+    wraps, so the plain route answers as before; the editor reads it as nothing saved
+    (core/provider_editor_commands.register_create)."""
+
+
+class RequestNotWritten(Exception):
+    """The request's insert met a duplicate key: its id was taken by an earlier row, so this request wrote nothing
+    (routes/provider_client_requests.create_request has already given its mail count back). The editor reads it as
+    nothing saved (core/provider_editor_commands.register_create); the earlier row is not this request."""
+
+
+async def check_can_send(db, provider: Dict[str, Any], email: str, now: Optional[datetime] = None) -> str:
+    """Refuse a request this provider may not send, the same way for every address: their own address (422), or a
+    live pending request to the same address (409). Reads only this provider's own rows, never whether the address
+    has an account. Returns the normalised address. The cap on mail to typed addresses is the shared outbound-invite
+    limiter (core/outbound_invites), spent by the route after this check."""
+    current = now or now_utc()
+    email = (email or "").strip().lower()
+    if email == (provider.get("email") or "").strip().lower():
+        raise HTTPException(422, OWN_ADDRESS_MESSAGE)
+    pending = await db[COLLECTION].find(
+        {"provider_user_id": provider["id"], "owner_email": email, "status": STATUS_PENDING},
+        {"_id": 0, "id": 1, "expires_at": 1}).to_list(length=50)
+    if any(not is_expired(row, current) for row in pending):
+        raise HTTPException(409, DUPLICATE_MESSAGE)
+    return email
+
+
 async def owner_horses(db, owner: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The horses this user owns, by the same fields the grant model uses."""
     uid = owner.get("id")
@@ -141,7 +202,8 @@ async def approve(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse_ids: 
             continue
         doc = await hlg.grant(db, horse=horse, grantor=owner, grantor_kind="owner", category="provider",
                               grantee=provider, grantee_email=provider.get("email"), redactions=[],
-                              ends_at=None, note=f"Approved client request {row['id']}", request=request, now=current)
+                              ends_at=None, note=f"Approved client request {row['id']}", request=request, now=current,
+                              brought_in_via="client_request")
         grant_ids.append(doc["id"])
     ts = iso(current)
     await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {

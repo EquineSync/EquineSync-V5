@@ -59,6 +59,10 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
         elif isinstance(expected, dict) and "$exists" in expected:  # P01-E2 (R-487-D03): fenced writes
             if (actual is not None) != bool(expected["$exists"]):
                 return False
+        elif isinstance(expected, dict) and "$nin" in expected:
+            # As MongoDB: a missing field is not in the list, so it matches.
+            if actual in expected["$nin"]:
+                return False
         elif isinstance(actual, list):
             if expected not in actual:
                 return False
@@ -195,6 +199,7 @@ class _FakeDB:
         self.account_subscriptions = _Collection([])
         self.subscription_payment_ledger = _Collection([])
         self.account_memberships = _Collection([])  # the Provider trial's invite read (FF-35-R002)
+        self.checkout_in_flight = _Collection([])   # the checkout route's memory of a Checkout in flight
     def __getitem__(self, name):
         return getattr(self, name)
 

@@ -199,7 +199,7 @@ def _invite_app(db, sent):
         return {"status": "sent", "id": "m"}
 
     async def track(*_a, **_k):
-        return None
+        await asyncio.sleep(0.02)   # as production's analytics write does: the after-response send may run meanwhile
     admin = {"id": "boss", "role": "barn_manager", "barn_id": BARN, "full_name": "Bo Ss"}
     app = FastAPI()
     app.include_router(invites.build_router(
@@ -216,6 +216,8 @@ async def _invite(db, email):
     sent = []
     async with _invite_app(db, sent) as api:
         made = await api.post("/api/invites", json={"email": email, "role": "rider", "full_name": "Tia Rider"})
+    from core import invite_holds
+    await invite_holds.drain()   # with C47 on, the send runs after the response
     assert made.status_code in (200, 201), made.text
     return sent
 
@@ -225,14 +227,14 @@ def _holds_no_credential(mail):
     return not any(needle in words for needle in ("token", "accept-invite", "http://", "https://", "accept_url"))
 
 
-def test_an_invited_minor_keeps_the_link_and_their_guardian_gets_a_link_free_notice():
+def test_an_invited_minor_gets_no_link_and_their_guardian_gets_a_link_free_notice():
+    """The silent hold (founder 29; lead, 15 Nov 2026): no invitation goes to a minor's address."""
     async def check(db):
         sent = await _invite(db, "teen@example.com")
-        by_to = {m["to"]: m for m in sent}
-        assert sorted(by_to) == ["mom@example.com", "teen@example.com"]
-        assert "accept-invite?token=" in by_to["teen@example.com"]["variables"]["accept_url"]
-        notice = by_to["mom@example.com"]
+        assert [m["to"] for m in sent] == ["mom@example.com"]
+        notice = sent[0]
         assert "variables" not in notice and notice["subject"] == "Tia was invited to Sunny Barn"
+        assert "The invitation was not sent to Tia" in notice["text"] and "joins through a parent or guardian" in notice["text"]
         assert _holds_no_credential(notice)
     _world(check)
 
@@ -246,30 +248,30 @@ def test_the_notice_names_the_child_by_first_name_only():
     _world(check)
 
 
-def test_an_under_13_invitee_keeps_the_link_too():
+def test_an_under_13_invitee_is_held_too_and_the_notice_never_says_they_can_accept():
     async def check(db):
         await db.users.update_one({"id": "teen"}, {"$set": {"birthdate": "2018-05-01", "minor_status": "under_13"}})
         await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {"birthdate": "2018-05-01", "minor_status": "under_13"}})
         sent = await _invite(db, "teen@example.com")
-        assert sorted(m["to"] for m in sent) == ["mom@example.com", "teen@example.com"]
-        assert _holds_no_credential(next(m for m in sent if m["to"] == "mom@example.com"))
+        assert [m["to"] for m in sent] == ["mom@example.com"]
+        assert _holds_no_credential(sent[0]) and "accept" not in sent[0]["text"].lower()
     _world(check)
 
 
-def test_the_invite_still_reaches_a_minor_with_no_deliverable_guardian():
-    """The one exception to "nothing reaches a minor alone" (lead ruling 3 Nov 2026, in docs/MINOR_MESSAGING_RULES.md;
-    on the founder's C47 sign-off list): the invite goes, with its link, and there is no one to tell."""
+def test_a_minor_with_no_deliverable_guardian_gets_no_invitation_either():
+    """The silent hold replaces the 3 Nov exception: with no one to tell, nothing goes at all."""
     async def check(db):
         sent = await _invite(db, "teen@example.com")
-        assert [m["to"] for m in sent] == ["teen@example.com"]
-        assert "accept-invite?token=" in sent[0]["variables"]["accept_url"]
+        assert sent == []
+        row = await db.invites.find_one({"email": "teen@example.com"})
+        assert row["held_for_guardian"] is True and [s["status"] for s in row["sends"]] == ["held_for_guardian"]
     _world(check, guardian=False)
 
 
-def test_the_rules_doc_names_the_invite_as_the_exception():
+def test_the_rules_doc_says_no_invitation_goes_to_a_minor():
     from pathlib import Path
     rules = (Path(__file__).resolve().parents[2] / "docs" / "MINOR_MESSAGING_RULES.md").read_text(encoding="utf-8")
-    assert "The invite is the one exception" in rules
+    assert "no invitation goes to a minor's address, at any age" in rules and "The invite is the one exception" not in rules
 
 
 @pytest.mark.parametrize("email", ["adult@example.com", "nobody@example.com"])
@@ -484,11 +486,14 @@ def test_a_guardian_invite_and_a_resent_invite_tell_the_guardians_without_a_link
         sent = []
         async with _invite_app(db, sent) as api:
             made = await api.post("/api/invites", json={"email": "teen@example.com", "role": "rider", "full_name": "Tia Rider"})
+            from core import invite_holds
+            await invite_holds.drain()
             again = await api.post(f"/api/invites/{made.json()['id']}/resend")
+            await invite_holds.drain()
         assert again.status_code in (200, 201), again.text
         to_mom = [m for m in sent if m["to"] == "mom@example.com"]
         assert len(to_mom) == 2 and all(_holds_no_credential(m) for m in to_mom)
-        assert sum(1 for m in sent if m["to"] == "teen@example.com" and "accept_url" in (m.get("variables") or {})) == 2
+        assert not [m for m in sent if m["to"] == "teen@example.com"]   # held on create and on resend
     _world(check)
 
 

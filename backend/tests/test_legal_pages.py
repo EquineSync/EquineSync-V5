@@ -61,12 +61,23 @@ def test_pages_show_the_version_and_the_draft_status_and_cover_the_register_wind
         assert needle in page, needle
     # The privacy text states the decided retention windows (register §2) and
     # the minor communication posture, and never claims things that are not built.
-    for needle in ("export your records for 30 days", "restored by an admin for 30 days",
-                   "irreversible deletion completes within 90 days unless a legal hold applies",
+    for needle in ("Download them before you delete your account; afterwards, email support@equine-sync.com",
+                   "Download your records before you delete; afterwards, email support@equine-sync.com",
+                   "restored by an admin for 30 days",
+                   # 3e5-4 (founder, 15 Nov 2026): the page says what is true today; the 90-day removal is not
+                   # switched on, and production keeps monthly and yearly backups.
+                   "removing them 90 days after deletion is being built and is not yet switched on",
+                   "A legal hold stops an account being deleted",
                    "kept for seven years", "routed to the guardian, or copied to the guardian",
                    "We do not sell personal data", "Stripe Connected Accounts"):
         assert needle in page, needle
-    for forbidden in ("payments are live", "signatures are live", "SMS is live", "certified"):
+    # Founder 31-2 (14 Nov 2026): no export after deletion; download first, then email support.
+    for forbidden in ("payments are live", "signatures are live", "SMS is live", "certified",
+                      "export your records for 30 days", "30-day export window",
+                      "irreversible deletion completes within 90 days", "irreversible deletion within 90 days",
+                      "Routine backups are kept for 30 days",
+                      # CodeRabbit on #1529: a held deletion is refused, not queued (routes/account.py HELD_MESSAGE).
+                      "the deletion then waits until the hold is lifted"):
         assert forbidden not in page, forbidden
 
 
@@ -98,8 +109,8 @@ def test_privacy_policy_answers_the_store_forms_and_keeps_the_carrier_language()
         # minors
         "does not knowingly create an account for a child under 13", "guardian-only messaging under 13, guardian copy from 13 to 17",
         # retention and deletion
-        "Routine backups are kept for 30 days", "Crash reports in Sentry are kept for 90 days",
-        "10. Deleting your account", "Settings, Account, Delete account", "acknowledge deletion requests within 5 business days",
+        "Backups of our database are kept for up to a year", "daily copies for 7 days, weekly copies for 4 weeks, monthly copies for 12 months and one yearly copy", "(the photo's stored image file is not yet deleted)", "When you ask to delete your account, unless a legal hold covers it, your name", "If a legal hold covers your account, it can't be deleted until the hold is lifted; ask again once it is lifted, or contact support@equine-sync.com with questions.", "Crash reports in Sentry are kept for 90 days",
+        "10. Deleting your account", "Settings, Your data, Delete account", "acknowledge deletion requests within 5 business days",
         # rights, security, transfers
         "data portability", "encrypted in transit", "processed in the United States",
     ):
@@ -131,3 +142,16 @@ def test_doc_records_the_versioning_rule_and_the_legal_review_gate():
     for needle in ("TERMS_VERSION", "PRIVACY_VERSION", "legalVersions.js", "core/signup_requirements.py",
                    "draft_pending_legal_review", "legal review", "/terms", "/privacy"):
         assert needle in doc, needle
+
+
+def test_terms_payments_section_states_the_cancellation_rule():
+    """Founder 31-3 (14 Nov 2026; the 12 Nov refund rule): cancelling stops renewal, the plan runs to the end of the
+    period, and the time left is not refunded. It belongs to the Terms' Payments section, not anywhere on the page."""
+    page = PAGE.read_text(encoding="utf-8")
+    terms = page[page.index("const TERMS_SECTIONS"):page.index("const PRIVACY_SECTIONS")]
+    payments = terms[terms.index('["4. Payments"'):terms.index('["5. Acceptable use"')]
+    for needle in ("Cancelling stops it renewing", "keeps working until the end of the period already paid for",
+                   "the time left in that period is not refunded",
+                   "Deleting your account cancels a card plan at once, and the time left is not refunded either",
+                   "cancelled in that store, under its rules"):
+        assert needle in payments, needle

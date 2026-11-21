@@ -45,8 +45,8 @@ def test_private_dashboard_empty_states_are_role_specific_not_placeholder_notes(
     for expected in [
         "Lessons assigned to you will appear here with rider, horse, time, and focus notes.",
         "Active horse goals and progression plans will appear here once assigned.",
-        "Facility-approved horse access will appear here with only the context needed for care.",
-        "Visit notes you author will appear here for facility review and follow-up.",
+        "Horses you are given access to will appear here, with only the records shared with you.",
+        "Visit notes you author will appear here, for you and everyone the horse's records are shared with.",
         "No tasks in this group right now.",
     ]:
         assert expected in text

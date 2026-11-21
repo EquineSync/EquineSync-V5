@@ -32,6 +32,12 @@ def _purchase(pid="tpp_1", *, remaining=3, at_expiry="forfeit", refund_form=None
     return row
 
 
+@pytest.fixture(autouse=True)
+def _expiry_on(monkeypatch):
+    """Credit expiry acts only while TRAINING_FEATURES names packages and credit_expiry (16 Nov 2026)."""
+    monkeypatch.setenv("TRAINING_FEATURES", "packages,credit_expiry")
+
+
 def _scenario(callback):
     async def run():
         client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
@@ -118,7 +124,8 @@ def test_nothing_left_and_unreadable_are_recorded_once_so_the_sweep_stops(_requi
     async def check(db):
         await db.trainer_package_purchases.insert_many([
             _purchase("tpp_empty", remaining=0, status="depleted"),
-            _purchase("tpp_bad", credit_expiry_unreadable=True, credit_expiry=None, credit_expires_at=None),
+            # Expiring terms that activation could not read.
+            _purchase("tpp_bad", credit_expiry_unreadable=True, credit_expires_at=None),
             _purchase("tpp_bad_form", at_expiry="refund", refund_form="gift_card")])
         assert (await X.apply_expiry(db, "tpp_empty", now=NOW))["outcome"] == X.NOTHING_LEFT
         assert (await _row(db, "tpp_empty"))["expiry_outcome"] == X.NOTHING_LEFT

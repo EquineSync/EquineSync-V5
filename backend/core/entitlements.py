@@ -68,6 +68,14 @@ def is_entitlement_active_status(value: str | None) -> bool:
     return normalize_subscription_status(value) in ENTITLEMENT_ACTIVE_STATUSES
 
 
+def is_user_row_status_active(value: str | None) -> bool:
+    """Whether a status on a *user row* grants a paid plan. Unlike a ``subscriptions`` row, whose missing status has
+    always read "active" (``normalize_subscription_status``, which the subscription readers rely on), a user row
+    grants only on a recorded status: a row with a paid plan code and no status is not paid (lead, 13 Nov 2026,
+    after a production count found no row it turns off)."""
+    return bool(str(value or "").strip()) and is_entitlement_active_status(value)
+
+
 def normalize_plan_code(value: str | None) -> str:
     """Return the canonical plan_code for a legacy tier/lookup code."""
     raw = (value or "").strip().lower()

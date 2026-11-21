@@ -410,6 +410,7 @@ class TaskEngine:
         await self.db.task_events.create_index([("tenant_id", 1), ("subject_horse_ids", 1), ("occurred_at", -1)])
         await self.db.task_events.create_index([("tenant_id", 1), ("actor_user_id", 1), ("occurred_at", -1)])
         await self.db.task_events.create_index([("tenant_id", 1), ("event_type", 1), ("occurred_at", -1)])
+        await self.db.task_events.create_index("id")   # the bell list reads a page's events by id on every poll
         # Phase-B: indexes for engine-projected health collections
         await self.db.vet_records.create_index([("horse_id", 1), ("date", -1)])
         await self.db.vet_records.create_index([("linked_task_id", 1)])
@@ -860,7 +861,7 @@ class TaskEngine:
     async def complete_task(self, task_id: str, body: CompleteBody, user: dict,
                             tenant_id: str = DEFAULT_TENANT_ID, *, turnout_review=None,
                             server_minted_key: bool = False) -> dict:
-        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": resolve_barn_id(user)}, {"category": 1, "linked_horse_ids": 1, "window_start": 1, "scheduled_at": 1})
+        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": resolve_barn_id(user)}, {"category": 1, "linked_horse_ids": 1, "window_start": 1, "scheduled_at": 1, "id": 1, "template_id": 1})
         from core import care_instruction_reviews  # FF-08-R005 / C65: an unreviewed urgent change holds "done"
         if category_row and care_instruction_reviews.enabled() and not await self.db.task_completions.find_one(
                 {"task_id": task_id, "tenant_id": tenant_id, "client_completion_id": body.client_completion_id}, {"_id": 1}):
@@ -1195,6 +1196,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         created_count = await engine.materialize_template(created)
         return {"template": created, "materialized": created_count}
 
+    def _ended_double(duplicate_of: Any) -> HTTPException:
+        from core.horse_merge_same_work import ended_double_refusal
+        return ended_double_refusal(duplicate_of)
+
     @router.patch("/task-templates/{tpl_id}")
     async def update_template(tpl_id: str, body: TaskTemplateIn, user=Depends(get_current_user),
                               _active=Depends(enforce_active_facility)):
@@ -1206,6 +1211,11 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             raise HTTPException(404, "Template not found")
         if "care_instruction_binding_id" in existing:
             raise HTTPException(409, "Care instruction templates require a participating revision writer")
+        if existing.get("duplicate_of") and existing.get("active") is False and body.active:
+            # 21k: a horse merge paused this as an exact double of the kept horse's own schedule. An edit (whose
+            # active defaults to True) would restart the double, so it is refused; an edit keeping it paused is fine
+            # (the lead's review of #1531, 17 Nov 2026).
+            raise _ended_double(existing["duplicate_of"])
         updates = body.model_dump()
         from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
         updates["payload_defaults"] = care_rehab_limits.check_authored_limits(
@@ -1219,7 +1229,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             op["$inc"] = {"revision": 1}
             if not updates.get("dtstart"):
                 updates["dtstart"] = existing.get("dtstart")
-        await db.task_templates.update_one(scope, op)
+        # The write holds the condition too, so a merge pausing this as a double after the read above still stands.
+        not_an_ended_double = {"$or": [{"duplicate_of": {"$exists": False}}, {"active": {"$ne": False}}]} if body.active else {}
+        written = await db.task_templates.update_one({**scope, **not_an_ended_double}, op)
+        if written.matched_count == 0:
+            now_row = await db.task_templates.find_one(scope, {"_id": 0, "duplicate_of": 1})
+            if not now_row:
+                raise HTTPException(404, "Template not found")
+            raise _ended_double(now_row.get("duplicate_of"))
         # Re-materialize future, untouched occurrences.
         # Delete future scheduled (not yet started) tasks; preserve any that
         # are in_progress/completed/skipped/cancelled or have a completion.
@@ -1728,6 +1745,12 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         if not owner:
             return {**_page(timeline_order([*items, *joined]), span, cap, unread), "barn_timezone": zone.key}
         from core import care_note_release
+        # A task's own title is free text that can name horses and people (core/task_event_scope; lead, 16 Nov 2026):
+        # an event naming a horse this reader may not read loses it, and the category's label stands in, as it does
+        # for a category owners never saw.
+        from core import task_event_scope
+        items = await task_event_scope.strip_unreadable(db, user["id"], barn_id, items, horse_field="subject_horse_ids",
+                                                        own=await barn_scope.own_horse_ids(db, user, barn_id))
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
         out = _page(timeline_order([*(owner_timeline_view(e, show_notes=notes and wide) for e in items), *joined]),
                     span, cap, unread)

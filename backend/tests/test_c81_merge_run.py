@@ -114,7 +114,11 @@ def test_a_one_per_horse_record_moves_only_if_the_kept_horse_has_none(client, is
     db.horse_care_profiles.insert_one({"id": "kept", "barn_id": BARN, "horse_id": "h_dup"})
     db.care_instruction_heads.insert_many([{"id": "h1", "barn_id": BARN, "horse_id": "h_dup"}, {"id": "h2", "barn_id": BARN, "horse_id": "h_main"}])
     db.care_instruction_changes.insert_one({"id": "c1", "barn_id": BARN, "horse_id": "h_dup"})
+    db.horse_profile_creators.insert_one({"id": "creator", "barn_id": BARN, "horse_id": "h_dup"})   # outside the unit
     _finish(client, _merge(client).json()["run"]["id"])
+    assert db.horse_profile_creators.find_one({"id": "creator"})["horse_id"] == "h_main"   # the kept horse had none
+    # The kept horse has a head but no plan: the plan comes across, the other head and its change stay, and the arrival
+    # is recorded on the kept horse (the lead, 12 Nov 2026, option b; test_merge_care_plan_unit).
     assert db.horse_care_profiles.find_one({"id": "kept"})["horse_id"] == "h_main"
     assert db.care_instruction_heads.find_one({"id": "h1"})["horse_id"] == "h_dup"
     assert db.care_instruction_changes.find_one({"id": "c1"})["horse_id"] == "h_dup"   # moves whole or not at all
@@ -285,6 +289,9 @@ def test_the_history_says_how_many_moved_and_what_was_left():
     assert item["payload_snapshot"]["title"] == "Records moved from the merged profile: 12, 2 left for someone to sort out"
 
 
+# Reference fields only, outside lessons and training (their checks) and tasks and task templates, which 21k compares
+# with the kept horse's work (horse_merge_same_work.READS; tests/test_merge_same_work.py keeps their text out of the
+# journal, the preview and the logs). A staff note and a roster are never read beyond the reference.
 def test_a_staff_note_moves_by_its_reference_and_its_text_is_never_read(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)
@@ -305,6 +312,7 @@ def test_a_staff_note_moves_by_its_reference_and_its_text_is_never_read(client, 
     assert "c81-private-text" not in str(list(db.horse_merge_move_items.find({})))
 
 
+# The same exception as above: only tasks and task templates are read past their references (21k).
 def test_a_roster_keeps_everything_beside_the_reference_and_its_needs_are_never_read(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)

@@ -229,7 +229,7 @@ def _request_view(row: Dict[str, Any], *, for_owner: bool = False) -> Dict[str, 
                                    else SUCCESSOR_GETS[:1]),   # a provider an owner names reads records only with it
             "successor_does_not_get": list(SUCCESSOR_DOES_NOT_GET),
             # the grant accepting would issue: no end date until the owner revokes it (P3a), these redactions
-            "grant_terms": _terms(row.get("redactions") or [])}
+            "grant_terms": _terms(hlg.provider_hides(row.get("redactions") or []))}
 
 
 def _terms(redactions: List[str]) -> Dict[str, Any]:
@@ -242,7 +242,10 @@ async def _issued_redactions(db, row: Dict[str, Any], horse: Dict[str, Any], suc
     provider sees through the least redacted of their grants, so this keeps accepting from opening anything up, on the
     reads that count a row from a barn the horse left (the ledger view) and on those that don't."""
     grants = await provider_grants(db, successor)
-    return sorted({*(row.get("redactions") or []), *grant_redactions(grants, horse["id"], horse.get("barn_id")),
+    # Under provider_identity_shown (5c) the departing provider's owner-identity hide isn't carried (a new provider grant
+    # shows the owner), but what is hidden from the successor now stays hidden: existing hides stay (founder 20g).
+    return sorted({*hlg.provider_hides(row.get("redactions") or []),
+                   *grant_redactions(grants, horse["id"], horse.get("barn_id")),
                    *grant_redactions(grants, horse["id"])})
 
 
@@ -613,7 +616,7 @@ async def _held_on_terms(db, row: Dict[str, Any], horse: Dict[str, Any], success
          "grantee_user_id": successor_id, "granted_by_user_id": user_id, "status": hlg.STATUS_ACTIVE},
         {"_id": 0, "id": 1, "status": 1, "ends_at": 1, "redactions": 1, "barn_id": 1})
     if held and hlg.effective_status(held) == hlg.STATUS_ACTIVE and not held.get("ends_at") \
-            and set(row.get("redactions") or []) <= set(held.get("redactions") or []) \
+            and set(hlg.provider_hides(row.get("redactions") or [])) <= set(held.get("redactions") or []) \
             and held.get("barn_id") in (None, "", horse.get("barn_id")):
         return held["id"]
     return None
@@ -684,7 +687,7 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
                                       category=hlg.CATEGORY_PROVIDER, grantee=successor, grantee_email=None,
                                       redactions=redactions, ends_at=None,
                                       note=f"Handover from {row.get('predecessor_name') or 'the previous provider'}",
-                                      request=request)
+                                      request=request, carried=True, brought_in_via="succession")
             except Exception:   # release the claim, so the owner can try again
                 await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING, "version": claimed},
                                               {"$set": {"status": PENDING}, "$inc": {"version": 1}})
@@ -801,7 +804,7 @@ async def name(db, user: Dict[str, Any], request_id: str, provider_id: Any, *, r
                                   category=hlg.CATEGORY_PROVIDER, grantee=named, grantee_email=None,
                                   redactions=await _issued_redactions(db, row, horse, named), ends_at=None,
                                   note=f"Named to take over from {row.get('predecessor_name') or 'the previous provider'}",
-                                  request=request)
+                                  request=request, carried=True, brought_in_via="succession")
             grant_id = doc["id"]
     except Exception:
         # Not handed over: nobody is named, so this owner, or another, can name again. Only this call's claim.

@@ -1,0 +1,101 @@
+"""What a barn reader of the audit log sees (the lead, 12 Nov 2026, ruling on #1405's review and on #1428's; the
+founder, 21i, 15 Nov 2026).
+
+``GET /api/audit-logs`` returns a barn's audit rows to its admins and managers. Rows are never rewritten (audit is
+append-only): what changes is what a barn reader is shown. A platform reader (any platform role, support included)
+still sees the full record.
+
+For a barn reader:
+
+- The dormancy revoke reasons read as written (founder, 21i: "guardian's reason may be shown"). A guardian ending a
+  dormant provider's access for a minor owner records ``guardian_revoked_dormant_provider`` on
+  ``ledger_grant.revoked``, filed in the grant's barn (core/horse_ledger_grants.revoke): the horse's barn when the
+  grant was made, which a later facility move does not change. (Ending a grant from the access route or a removal
+  approval is filed under the horse's barn now instead, #1500; ``reason_rows_outside_barn_clause`` still withholds such
+  a row from a barn that did not write the grant.) Only that barn's admins and managers read its audit
+  log (``audit:read`` is not delegable, core/delegation.DELEGABLE_CAPABILITIES). A barn reader is served such a row
+  only when its grant's barn is the reader's own (``reason_rows_outside_barn_clause``). #1428 showed both codes as "Removed";
+  that is reversed here only. The ledger views (core/provider_dormancy.shown_reasons) still mask them for barn staff,
+  share holders and co-owners.
+- ``MINOR_ID_KEYS`` are dropped: ``on_behalf_of`` on ``provider_dormancy.owner_revoked`` maps each horse to the minor
+  a guardian acted for.
+- ``HIDDEN_BY_ACTION`` keys are dropped from that action's metadata. ``provider_client_request.created`` is recorded
+  in the sending provider's workspace with ``owner_user_id`` and ``awaiting_signup`` (and, before P2, the
+  ``mail_status`` that read "not_sent" for a held minor); a provider's own practice staff must not learn from them
+  whether a client's address has an account, or its id (P2, the lead, 12 Nov 2026). ``ROWS_HIDDEN_FROM_BARN`` are
+  left out of a barn reader's query altogether.
+
+For the guardian flows, that is the whole claim: the minor's id. A barn's own
+managers may still learn from other fields that a horse's owner is a minor and that a guardian acted (the actor fields
+on a guardian's rows, ``acting_for_minor`` on ``provider_visit.words_shared``, the ``asker_no_longer_speaks`` reason
+on a guardian's closed visit request). The barn already holds that: its staff set riders' minor status, and its
+shared-words views show ``acting_for_minor`` by design (the lead, 12 Nov 2026). tests/test_audit_barn_view.py drives
+the guardian flows and pins exactly what a barn reader is served, those known limits included.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List
+
+from core.permissions import is_platform_admin
+
+MINOR_ID_KEYS = frozenset({"on_behalf_of"})
+
+HIDDEN_BY_ACTION = {"provider_client_request.created": frozenset({"owner_user_id", "awaiting_signup", "mail_status"}),
+                    # R1(b): whether the person who accepted an invitation already had an account (lead, 13 Nov 2026).
+                    "invite.accepted": frozenset({"existing_user"})}
+
+# Rows a barn reader is not served at all. Before P2 a minor's delivery_resolved row for a client request was filed
+# in the provider's workspace; its existence said the address was a minor's account. New ones are filed with the
+# platform; these are the ones already written (audit rows are never rewritten).
+ROWS_HIDDEN_FROM_BARN = (
+    {"action": "minor_communication.delivery_resolved", "resource_type": "provider_client_request"},
+)
+
+
+async def reason_rows_outside_barn_clause(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The ``$nor`` entry that serves a barn reader a dormancy revoke row only when its grant's barn is the reader's own
+    barn (the lead, 15 Nov 2026: a row whose barn can't be decided is shown to no barn reader). An allowlist: a grant
+    with no barn (its row is filed by ``core/audit.record``'s fallback under the acting guardian's own barn, or
+    ``primary``), a grant since deleted or changed, or one that can't be read, all leave the row out. Decided from the
+    grants, so rows already written are covered; bounded by one barn's dormancy revocations; in the query, so the
+    total counts only what is served. An empty list for a platform reader."""
+    if is_platform_admin(user):
+        return []
+    from core import horse_ledger_grants as hlg
+    from core.provider_dormancy import DORMANCY_REASONS
+    from core.tenancy import barn_filter
+    reasons = {"$in": list(DORMANCY_REASONS)}
+    try:
+        placed = await db[hlg.COLLECTION].distinct(
+            "id", {"barn_id": barn_filter(user)["barn_id"], "revoke_reason": reasons})
+    except Exception:  # noqa: BLE001 - fail closed: no barn reader reads a reason whose grant can't be read
+        logging.getLogger(__name__).warning("audit barn view: grants unreadable; dormancy reasons left out", exc_info=True)
+        placed = []
+    return [{"action": "ledger_grant.revoked", "metadata.reason": reasons, "resource_id": {"$nin": placed}}]
+
+
+def hidden_rows_clause(user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The ``$nor`` entries that leave out ROWS_HIDDEN_FROM_BARN for a barn reader; none for a platform reader. In
+    the query, so the total counts only what the reader is served."""
+    return [] if is_platform_admin(user) else [dict(row) for row in ROWS_HIDDEN_FROM_BARN]
+
+
+def _shown(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _shown(v) for k, v in value.items() if k not in MINOR_ID_KEYS}
+    if isinstance(value, list):
+        return [_shown(v) for v in value]
+    return value
+
+
+def shown(item: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """An audit row as this reader may see it: whole for a platform reader; for a barn reader, its metadata with the
+    minor-id keys and the action's hidden keys dropped. A copy: the stored row is unchanged."""
+    if is_platform_admin(user) or not isinstance(item.get("metadata"), (dict, list)):
+        return item
+    metadata = _shown(item["metadata"])
+    hidden = HIDDEN_BY_ACTION.get(item.get("action"))
+    if hidden and isinstance(metadata, dict):
+        metadata = {k: v for k, v in metadata.items() if k not in hidden}
+    return {**item, "metadata": metadata}

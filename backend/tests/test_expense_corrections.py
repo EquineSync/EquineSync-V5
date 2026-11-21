@@ -10,7 +10,9 @@ from __future__ import annotations
 import html
 import io
 import json
+import re
 import uuid
+import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime, timezone
 
@@ -54,9 +56,18 @@ def _create(client, who, **data):
     return made.json()
 
 
-def _patch(client, who, record_id, data, reason=None):
+_CURRENT = object()
+
+
+def _patch(client, who, record_id, data, reason=None, seen=_CURRENT):
+    """Correct the version the page shows now, as the page would, unless ``seen`` names another (``None``: none)."""
+    if seen is _CURRENT:
+        listed = client.get("/api/feature-modules/expenses", headers=who)
+        rows = listed.json().get("records", []) if listed.status_code == 200 else []
+        seen = next((row.get("updated_at") for row in rows if row.get("id") == record_id), None)
     return client.patch(f"{RECORDS}/{record_id}", headers=who,
-                        json={"data": data, **({"reason": reason} if reason is not None else {})})
+                        json={"data": data, **({"reason": reason} if reason is not None else {}),
+                              **({"seen_updated_at": seen} if seen is not None else {})})
 
 
 def _stored(db, record_id):
@@ -202,7 +213,7 @@ def test_only_finance_writers_review_and_another_barns_expense_is_not_found(clie
 def test_an_archived_expense_cannot_be_reviewed(client, barn, on):
     db, people = barn
     made = _create(client, people["manager"])
-    assert client.request("DELETE", f"{RECORDS}/{made['id']}", headers=people["manager"]).status_code == 200
+    assert _remove(client, people["manager"], made["id"]).status_code == 200
     assert _review(client, db, people["manager"], made["id"]).status_code == 404
 
 
@@ -264,6 +275,32 @@ def test_an_absurd_original_amount_reads_unavailable_and_breaks_nothing(client, 
     assert _report_row(client, people["manager"], record_id)["original_amount_cents"] is None
     assert client.get("/api/reports/backlog-dashboard", headers=people["manager"]).status_code == 200
     assert client.post("/api/integrations/quickbooks/export", headers=people["manager"], json={}).status_code == 200
+
+
+# Stored outside the API (the API's finite check reads these as infinity and refuses them): Decimal(...) * 100 passes
+# the context's largest exponent and raises decimal.Overflow, which is not an InvalidOperation.
+@pytest.mark.parametrize("raw", ["1e999998", "1e999999", "-1e999999"])
+def test_a_current_amount_past_the_decimal_range_is_held_and_breaks_nothing(client, barn, monkeypatch, raw):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)   # report reads are not switched
+    record_id = f"exp_{uuid.uuid4().hex}"
+    db.expenses.insert_one({"id": record_id, "barn_id": BARN, "data": {**EXPENSE, "amount": raw}, "created_at": _iso()})
+    listing = client.get("/api/feature-modules/expenses", headers=people["manager"])
+    assert listing.status_code == 200, listing.text
+    row = next(r for r in listing.json()["expense_report"]["expense_rows"] if r["id"] == record_id)
+    assert row["amount_cents"] is None and row["collection_hold"] == "Expense amount or currency needs review."
+    assert listing.json()["expense_report"]["status"] == "review_required"
+    dashboard = client.get("/api/reports/backlog-dashboard", headers=people["manager"])
+    assert dashboard.status_code == 200, dashboard.text
+    financial = dashboard.json()["financial"]
+    assert financial["status"] == "review_required"
+    dash_row = next(r for r in financial["expense_rows"] if r["id"] == record_id)
+    assert dash_row["amount_cents"] is None and dash_row["collection_hold"] == "Expense amount or currency needs review."
+    held = client.post("/api/integrations/quickbooks/export", headers=people["manager"], json={})
+    assert held.status_code == 409, held.text                               # a held expense blocks the export, as any hold does
+    assert held.json()["detail"] == "Expense amounts need review before export."
+    for path, body in EXPORTS:
+        assert client.post(path, headers=people["manager"], json=body).status_code == 200, path
 
 
 def test_an_unreadable_original_amount_is_unavailable_never_zero(client, barn, on):
@@ -347,6 +384,64 @@ def _export_row(response, path, record_id):
     return next(row for s in response.json()["sections"] for row in s["rows"] if row.get("id") == record_id)
 
 
+_XL = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+       "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+       "p": "http://schemas.openxmlformats.org/package/2006/relationships"}
+
+
+def _sheet_rows(body: bytes, name: str):
+    """A worksheet's rows as dicts (header row -> values), read with the standard library: numbers stay numbers."""
+    archive = zipfile.ZipFile(io.BytesIO(body))
+    rid = next(s.get(f"{{{_XL['r']}}}id") for s in ET.fromstring(archive.read("xl/workbook.xml")).iter(f"{{{_XL['m']}}}sheet")
+               if s.get("name") == name)
+    target = next(r.get("Target") for r in ET.fromstring(archive.read("xl/_rels/workbook.xml.rels")).iter(f"{{{_XL['p']}}}Relationship")
+                  if r.get("Id") == rid)
+    table = []
+    for row in ET.fromstring(archive.read("xl/" + target.lstrip("/").removeprefix("xl/"))).iter(f"{{{_XL['m']}}}row"):
+        cells = {}
+        for cell in row.iter(f"{{{_XL['m']}}}c"):
+            column = re.match(r"[A-Z]+", cell.get("r")).group()
+            number = cell.find(f"{{{_XL['m']}}}v")
+            if number is not None:
+                cells[column] = float(number.text) if any(ch in number.text for ch in ".eE") else int(number.text)
+            else:
+                cells[column] = "".join(t.text or "" for t in cell.iter(f"{{{_XL['m']}}}t"))
+        table.append(cells)
+    header, *rows = table
+    return [{header[col]: value for col, value in row.items() if col in header} for row in rows]
+
+
+def _released_row(response, path, record_id):
+    """The record's whole released row in any export format, as parsed values (never the response's text)."""
+    if response.content[:2] == b"PK":
+        return next(row for row in _sheet_rows(response.content, "Expenses") if row.get("id") == record_id)
+    if path == "/api/reports/export":
+        return next(r for r in response.json()["rows"] if r["id"] == record_id)
+    return _export_row(response, path, record_id)
+
+
+def _leaves(value):
+    """Every scalar in a released value; a cell holding JSON text is read as the JSON it holds."""
+    if isinstance(value, str) and value[:1] in "{[":
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _leaves(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _leaves(item)
+    else:
+        yield value
+
+
+def _carries_amount(row, amount) -> bool:
+    """Whether any field of the released row is exactly this amount (as a number or its text)."""
+    return any(not isinstance(leaf, bool) and (leaf == amount or leaf == str(amount)) for leaf in _leaves(row))
+
+
 def test_the_legacy_report_manifest_shows_what_the_screen_shows(client, barn, on):
     db, people = barn
     plain = _create(client, people["manager"], vendor="Plain")
@@ -373,15 +468,13 @@ def test_the_file_exports_show_what_the_screen_shows(client, barn, on, path, bod
     response = client.post(path, headers=people["manager"], json=body)
     assert response.status_code == 200, response.text
     text = _text(response)
-    assert "Corrected vendor" in text and "as_entered" in text
-    if path == "/api/reports/export/file":
-        assert '"amount": 25' in text      # the manifest's JSON escapes this cell; its row is checked below
+    # Words and account ids: a uuid4 is hex and hyphens and a timestamp is digits, T, Z, ":", "." and "+", so none collide.
     assert "Receipt said 30" not in text and "Kept original vendor" not in text
     assert "exp_owner" not in text and "exp_manager" not in text and "recorded_by" not in text
-    if path.startswith("/api/reports/families/"):
-        row = _export_row(response, path, made["id"])
-        assert '"amount": 25' in row["original"] and '"basis": "as_entered"' in row["original"]
-        assert row["correction_count"] == 1 and row["review_status"] == "unreviewed"
+    row = _released_row(response, path, made["id"])
+    assert row["vendor"] == "Corrected vendor" and row["amount"] == 30
+    assert json.loads(row["original"]) == {"amount": 25, "currency": None, "basis": "as_entered"}
+    assert row["correction_count"] == 1 and row["review_status"] == "unreviewed"
 
 
 @pytest.mark.parametrize("path,body", EXPORTS)
@@ -394,8 +487,14 @@ def test_an_original_typed_into_data_never_passes_as_the_kept_one(client, barn, 
     response = client.post(path, headers=people["manager"], json=body)
     assert response.status_code == 200, response.text
     text = _text(response)
-    for forgery in ("FORGED-ORIGINAL", "FORGED-COUNT", "FORGED-REVIEWED", "999"):
+    for forgery in ("FORGED-ORIGINAL", "FORGED-COUNT", "FORGED-REVIEWED"):   # words no id or timestamp can contain
         assert forgery not in text, forgery
+    # The forged amount by exact value over the record's own fields, never as a substring of the response:
+    # a random id or a timestamp like 02:07:55.599928 contains "999" (the #1406 gate failure).
+    row = _released_row(response, path, made["id"])
+    assert not _carries_amount(row, 999), row
+    assert row.get("amount", (row.get("data") or {}).get("amount")) == 25
+    assert not {"original", "correction_count", "review_status"} & (set(row) | set(row.get("data") or {}))
 
 
 @pytest.mark.parametrize("path,body", EXPORTS)
@@ -412,9 +511,12 @@ def test_a_copy_typed_in_with_a_correction_never_stands_in_for_the_kept_one(clie
     for forgery in ("FORGED-ORIGINAL", "FORGED-ACCOUNT", "FORGED-REVIEWED", "FORGED-COUNT", "FORGED-REASON"):
         assert forgery not in text, forgery
     assert "real reason" not in text                                   # corrections are not on a screen
-    if path != "/api/reports/export/file":
-        row = _export_row(response, path, made["id"])
-        assert row["correction_count"] == 1 and row["review_status"] == "unreviewed"
+    row = _released_row(response, path, made["id"])
+    fields = row.get("data") or row                                    # the legacy manifest nests them in data
+    assert not _carries_amount(row, 999), row                          # the kept original is the real one
+    original = fields["original"] if isinstance(fields["original"], dict) else json.loads(fields["original"])
+    assert original == {"amount": 25, "currency": None, "basis": "as_entered"}
+    assert fields["correction_count"] == 1 and fields["review_status"] == "unreviewed"
 
 
 def test_a_correction_stores_its_count(client, barn, on):
@@ -449,3 +551,277 @@ def test_an_original_amount_at_the_report_limit_still_reads():
     assert original_amount_cents({"original": {"amount": "90071992547409.91"}}) == MAX_CENTS
     assert original_amount_cents({"original": {"amount": "90071992547409.92"}}) is None
     assert original_amount_cents({"original": {"amount": "-90071992547409.91"}}) == -MAX_CENTS
+
+
+# ---------------- slice C: a correction names the version it was made from ----------------
+
+def test_a_correction_from_an_older_version_is_refused_and_writes_nothing(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    opened = _stored(db, made["id"])["updated_at"]          # both people open the same version
+    assert _patch(client, people["manager"], made["id"], {"amount": 30}, "typo", seen=opened).status_code == 200
+    before = _stored(db, made["id"])
+    stale = _patch(client, people["owner"], made["id"], {"amount": 31}, "receipt says 31", seen=opened)
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "This expense changed since you opened it. Reload and correct the current version."
+    assert _stored(db, made["id"]) == before                # no second correction stacked on the first
+    assert len(before["corrections"]) == 1 and before["data"]["amount"] == 30
+
+
+@pytest.mark.parametrize("seen", [None, ""])
+def test_a_correction_must_name_the_version_it_was_made_from(client, barn, on, seen):
+    db, people = barn
+    made = _create(client, people["manager"])
+    before = _stored(db, made["id"])
+    body = {"data": {"amount": 30}, "reason": "typo", **({} if seen is None else {"seen_updated_at": seen})}
+    refused = client.patch(f"{RECORDS}/{made['id']}", headers=people["manager"], json=body)
+    assert refused.status_code == 422
+    assert _stored(db, made["id"]) == before
+
+
+def test_an_expense_carrying_corrections_keeps_the_version_rule_with_the_switch_off(client, barn, on, monkeypatch):
+    db, people = barn
+    made = _create(client, people["manager"])
+    opened = _stored(db, made["id"])["updated_at"]
+    assert _patch(client, people["manager"], made["id"], {"amount": 30}, "typo", seen=opened).status_code == 200
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    before = _stored(db, made["id"])
+    assert _patch(client, people["owner"], made["id"], {"amount": 31}, "again", seen=opened).status_code == 409
+    assert _patch(client, people["owner"], made["id"], {"amount": 31}, "again", seen=None).status_code == 422
+    assert _stored(db, made["id"]) == before
+    assert _patch(client, people["owner"], made["id"], {"amount": 31}, "receipt says 31").status_code == 200
+
+
+def test_switch_off_an_uncorrected_expense_ignores_the_version(client, barn, monkeypatch):
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    db, people = barn
+    made = _create(client, people["manager"])
+    assert _patch(client, people["manager"], made["id"], {"amount": 30}, seen="an older version").status_code == 200
+    stored = _stored(db, made["id"])
+    assert stored["data"]["amount"] == 30 and "seen_updated_at" not in stored and "corrections" not in stored
+
+
+def test_other_modules_ignore_the_version_field(client, barn, on):
+    db, people = barn
+    made = client.post("/api/feature-modules/competitions/records", headers=people["manager"],
+                       json={"data": {"show_name": "Autumn Classic", "entry_status": "planning"}})
+    assert made.status_code == 200, made.text
+    changed = client.patch(f"/api/feature-modules/competitions/records/{made.json()['id']}", headers=people["manager"],
+                           json={"data": {"entry_status": "submitted"}, "seen_updated_at": "an older version"})
+    assert changed.status_code == 200, changed.text
+    stored = db.show_entries.find_one({"id": made.json()["id"]}, {"_id": 0})
+    assert stored["data"]["entry_status"] == "submitted"
+    assert not {"seen_updated_at", "corrections", "original", "review_status"} & set(stored)
+
+
+def test_the_expense_list_says_corrections_are_on_only_when_they_are(client, barn, monkeypatch):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    off = client.get("/api/feature-modules/expenses", headers=people["manager"]).json()
+    assert "corrections_enabled" not in off
+    monkeypatch.setenv("FINANCE_FEATURES", "expense_corrections")
+    assert client.get("/api/feature-modules/expenses", headers=people["manager"]).json()["corrections_enabled"] is True
+
+
+# "sNaN" passes the shared finite check (float() cannot read it), so only the cents reader refuses it; "25.999" and
+# "1e20" are finite numbers the expense report still holds (a fraction of a cent; past the exact-integer limit).
+@pytest.mark.parametrize("amount", ["$30", "30,00", "abc", True, "NaN", "sNaN", "25.999", 25.999, "1e20"])
+def test_a_corrected_amount_the_reports_cannot_read_is_refused_and_writes_nothing(client, barn, on, amount):
+    db, people = barn
+    made = _create(client, people["manager"])
+    before = _stored(db, made["id"])
+    refused = _patch(client, people["manager"], made["id"], {"amount": amount}, "receipt")
+    assert refused.status_code == 422 and "must be a number" in refused.text
+    assert _stored(db, made["id"]) == before
+
+
+@pytest.mark.parametrize("raw", [float("nan"), "NaN", "-NaN", "sNaN", float("inf"), "-Infinity", "25.999", "1e20", True, None, "", "$30"])
+def test_the_cents_reader_holds_what_the_report_holds_and_never_raises(raw):
+    # A quiet NaN (a stored original, say) must read as unavailable: comparing it to the limit would raise.
+    from core.expense_corrections import amount_cents
+    assert amount_cents(raw) is None
+
+
+_PARITY = [25, "25.99", -4.5, 0, "1e-9", "90071992547409.91", "90071992547409.92", "25.999", 25.999, "1e20", "1e4400",
+           "1e999998", "-1e999999", float("nan"), "NaN", "sNaN", float("inf"), "-Infinity", True, False, None, "", " ",
+           "$30", "30,00", "abc", [], {}]
+
+
+@pytest.mark.parametrize("raw", _PARITY, ids=repr)
+def test_the_correction_check_and_the_expense_report_read_amounts_by_one_rule(raw):
+    # Two copies of the rule (the report's inline reader and amount_cents): if either changes alone, this fails,
+    # before a correction can save an amount that puts the whole barn's totals on review.
+    from core.expense_corrections import amount_cents
+    from routes.backlog import _expense_report_rows
+    row = _expense_report_rows([{"id": "e1", "data": {"amount": raw, "currency": "USD"}}])[0]
+    assert row["amount_cents"] == amount_cents(raw)
+    assert (row["collection_hold"] is None) == (amount_cents(raw) is not None)
+
+
+@pytest.mark.parametrize("raw,cents", [(25, 2500), ("25.99", 2599), (-4.5, -450), ("90071992547409.91", 9007199254740991)])
+def test_the_cents_reader_reads_whole_cents_up_to_the_limit(raw, cents):
+    from core.expense_corrections import amount_cents
+    assert amount_cents(raw) == cents
+
+
+@pytest.mark.parametrize("amount,cents", [(30.5, 3050), ("31", 3100), ("25.99", 2599)])
+def test_a_readable_corrected_amount_is_kept_and_counted(client, barn, on, amount, cents):
+    db, people = barn
+    made = _create(client, people["manager"])
+    assert _patch(client, people["manager"], made["id"], {"amount": amount}, "receipt").status_code == 200
+    row = _report_row(client, people["manager"], made["id"])
+    assert row["amount_cents"] == cents and not row["collection_hold"] and row["original_amount_cents"] == 2500
+
+
+# ---------------- removing an expense: a reason is optional, and kept when given (slice D) ----------------
+# Founder, 12 Nov 2026 (shortly before 05:08Z), FF-36-R005 item 3f: "Explanation for removing an expense is optional,
+# but it is recommended to support transparency principal".
+
+def _listed_version(client, who, record_id):
+    listed = client.get("/api/feature-modules/expenses", headers=who)
+    rows = listed.json().get("records", []) if listed.status_code == 200 else []
+    return next((row.get("updated_at") for row in rows if row.get("id") == record_id), None)
+
+
+def _remove(client, who, record_id, body=None, seen=_CURRENT):
+    """Archive the version the page shows now, as the sheet would, unless ``seen`` names another (``None``: none).
+
+    With no body and no version nothing is sent, as the one-tap Archive (switch off) sends."""
+    if seen is _CURRENT:
+        seen = _listed_version(client, who, record_id)
+    sent = {**(body or {}), **({"seen_updated_at": seen} if seen is not None else {})}
+    return client.request("DELETE", f"{RECORDS}/{record_id}", headers=who,
+                          **({"json": sent} if body is not None or seen is not None else {}))
+
+
+def _removal_audit(db, record_id):
+    rows = list(db.backlog_audit_events.find({"action": "record_archived", "record_id": record_id}, {"_id": 0}))
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def _nothing_removed(db, record_id):
+    stored = _stored(db, record_id)
+    assert "archived_at" not in stored and "archive_reason" not in stored, stored
+    assert db.backlog_audit_events.count_documents({"action": "record_archived", "record_id": record_id}) == 0
+    return stored
+
+
+def test_a_reason_given_for_removing_an_expense_is_kept_with_it_and_in_the_audit_entry(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    removed = _remove(client, people["manager"], made["id"], {"reason": "  Entered twice; the March feed bill.  "})
+    assert removed.status_code == 200, removed.text
+    stored = _stored(db, made["id"])
+    assert stored["archived_at"] and stored["archive_reason"] == "Entered twice; the March feed bill."
+    assert _removal_audit(db, made["id"])["after"]["archive_reason"] == "Entered twice; the March feed bill."
+
+
+@pytest.mark.parametrize("body", [{}, {"reason": None}, {"reason": ""}, {"reason": "   "}],
+                         ids=["no reason", "null", "empty", "spaces"])
+def test_an_expense_is_removed_without_a_reason_and_none_is_recorded(client, barn, on, body):
+    db, people = barn
+    made = _create(client, people["manager"])
+    removed = _remove(client, people["manager"], made["id"], body)
+    assert removed.status_code == 200, removed.text
+    stored = _stored(db, made["id"])
+    assert stored["archived_at"] and "archive_reason" not in stored
+    assert "archive_reason" not in _removal_audit(db, made["id"])["after"]
+
+
+# Slice D2 (lead, 12 Nov 2026): an archive names the version it was made from, as a correction does.
+@pytest.mark.parametrize("body", [None, {"reason": "Entered twice"}], ids=["no body", "a reason"])
+def test_with_the_switch_on_an_archive_that_names_no_version_is_refused_and_nothing_is_removed(client, barn, on, body):
+    db, people = barn
+    made = _create(client, people["manager"])
+    refused = _remove(client, people["manager"], made["id"], body, seen=None)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == "Say which version you are archiving (seen_updated_at)."
+    _nothing_removed(db, made["id"])
+
+
+def test_an_archive_made_from_a_version_someone_has_since_corrected_is_refused_and_the_correction_stands(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    seen_by_a = _listed_version(client, people["manager"], made["id"])   # manager A opens the sheet on 25
+    assert _patch(client, people["owner"], made["id"], {"amount": 250}, "Receipt says 250").status_code == 200
+    refused = _remove(client, people["manager"], made["id"], {"reason": "Entered twice"}, seen=seen_by_a)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "This expense changed since you opened it. Reload and archive the current version."
+    stored = _nothing_removed(db, made["id"])
+    assert stored["data"]["amount"] == 250 and len(stored["corrections"]) == 1
+    removed = _remove(client, people["manager"], made["id"], {"reason": "Entered twice"})   # the current version
+    assert removed.status_code == 200, removed.text
+    assert _stored(db, made["id"])["archive_reason"] == "Entered twice"
+
+
+def test_with_the_switch_off_a_reason_is_refused_rather_than_dropped_and_one_tap_is_unchanged(client, barn, monkeypatch):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    made = _create(client, people["manager"])
+    refused = _remove(client, people["manager"], made["id"], {"reason": "Entered twice"})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == {"code": "reason_not_kept",
+                                        "message": "A reason can't be kept with this expense right now, so it was not "
+                                                   "archived. Reload, then archive it again."}
+    _nothing_removed(db, made["id"])
+    removed = _remove(client, people["manager"], made["id"], seen=None)   # the one-tap Archive sends nothing
+    assert removed.status_code == 200, removed.text
+    stored = _stored(db, made["id"])
+    assert stored["archived_at"] and "archive_reason" not in stored
+
+
+@pytest.mark.parametrize("body", [{"reason": "   "}, {}], ids=["blank reason", "no reason"])
+def test_with_the_switch_off_a_blank_reason_or_an_old_version_does_not_stop_an_archive(client, barn, monkeypatch, body):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    made = _create(client, people["manager"])
+    removed = _remove(client, people["manager"], made["id"], body, seen="2020-01-01T00:00:00+00:00")
+    assert removed.status_code == 200, removed.text
+    stored = _stored(db, made["id"])
+    assert stored["archived_at"] and "archive_reason" not in stored
+
+
+def test_a_removal_reason_over_500_characters_is_refused_and_nothing_is_removed(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    refused = _remove(client, people["manager"], made["id"], {"reason": "x" * 501})
+    assert refused.status_code == 422, refused.text
+    _nothing_removed(db, made["id"])
+    assert _remove(client, people["manager"], made["id"], {"reason": "x" * 500}).status_code == 200
+    assert _stored(db, made["id"])["archive_reason"] == "x" * 500
+
+
+@pytest.mark.parametrize("reason", [123, {"text": "Entered twice"}, ["Entered twice"]], ids=["number", "object", "list"])
+def test_a_removal_reason_that_is_not_text_is_refused_and_nothing_is_removed(client, barn, on, reason):
+    db, people = barn
+    made = _create(client, people["manager"])
+    refused = _remove(client, people["manager"], made["id"], {"reason": reason})
+    assert refused.status_code == 422, refused.text
+    _nothing_removed(db, made["id"])
+
+
+def test_someone_without_expense_write_who_sends_a_reason_is_refused_and_nothing_is_kept(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    refused = _remove(client, people["groom"], made["id"], {"reason": "Entered twice"},
+                      seen=_listed_version(client, people["manager"], made["id"]))
+    assert refused.status_code == 403, refused.text
+    _nothing_removed(db, made["id"])
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_a_removal_reason_on_another_module_is_not_kept_or_refused(client, barn, monkeypatch, switch):
+    db, people = barn
+    if switch == "on":
+        monkeypatch.setenv("FINANCE_FEATURES", "expense_corrections")
+    else:
+        monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    made = client.post("/api/feature-modules/competitions/records", headers=people["manager"],
+                       json={"data": {"show_name": "Autumn show"}})
+    assert made.status_code == 200, made.text
+    record_id = made.json()["id"]
+    removed = client.request("DELETE", f"/api/feature-modules/competitions/records/{record_id}",
+                             headers=people["manager"], json={"reason": "Cancelled"})
+    assert removed.status_code == 200, removed.text
+    assert "archive_reason" not in db.show_entries.find_one({"id": record_id}, {"_id": 0})

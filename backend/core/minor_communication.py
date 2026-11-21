@@ -955,7 +955,8 @@ async def send_notice(routed: Dict[str, Any], send: Any, *, accepted: Any, alrea
             "result": first_failure if failed else last_ok}
 
 
-async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send: Any, source: Dict[str, Any]) -> int:
+async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send: Any, source: Dict[str, Any],
+                                   held: bool = False) -> int:
     """With C47 on, a separate notice to the guardians of a minor invited at this address (lead, 3 Nov). An invite
     carries an accept link that acts as the invitee, and a guardian's copy never carries a credential or such a link,
     so the invitee keeps the link and their guardians are told, first name only, with no link. Never blocks the invite:
@@ -968,7 +969,11 @@ async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send:
         uid = str((user or {}).get("id") or "")
         if not uid or not await resolve_minor_recipients(db, barn_id="primary", user_ids=[uid]):
             return 0
-        resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source, template=None)
+        # Filed with the platform, not the inviting barn: the row is written only for a minor's address, so in the
+        # barn's own log it would say which addresses are minors' (as #1449 did for provider client requests).
+        from core import audit
+        resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source,
+                                                       template=None, audit_barn_id=audit.PLATFORM_AUDIT_BARN_ID)
     except Exception:  # noqa: BLE001 - the invite itself stands
         logger.exception("guardian invite notice failed")
         return 0
@@ -976,7 +981,14 @@ async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send:
     name = full.split()[0] if full else "Your rider"
     place = f"{barn_name} on EquineSync" if barn_name != "EquineSync" else "EquineSync"
     subject = f"{name} was invited to {barn_name}"
-    text = f"{name} has been invited to join {place}. They will accept from their own email."
+    if held:
+        # C47 silent hold (core/invite_holds): no invitation went to the child, at any age, and the notice does not
+        # say the child can accept (under 13, acceptance is refused). The barn adds them through their guardian.
+        text = (f"{name} was invited to join {place}. The invitation was not sent to {name}: on EquineSync, a rider "
+                f"under 18, or whose age is not recorded, joins through a parent or guardian. If {name} should join, ask "
+                f"{barn_name} to add them through you.")
+    else:
+        text = f"{name} has been invited to join {place}. They will accept from their own email."
     sent = 0
     for delivery in resolution["deliveries"]:
         if delivery["as"] == AS_RECIPIENT:
@@ -1016,7 +1028,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                                       source: Dict[str, Any], template: Optional[str] = None,
                                       actor_user: Optional[Dict[str, Any]] = None,
                                       request: Any = None, off_switches: Iterable[str] = (),
-                                      requested_by: Optional[str] = None) -> Dict[str, Any]:
+                                      requested_by: Optional[str] = None,
+                                      audit_barn_id: Optional[str] = None) -> Dict[str, Any]:
     """Resolve who an email or SMS may go to, and where, before anything is
     handed to Resend or Twilio.
 
@@ -1032,6 +1045,12 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
     off isn't copied, which holds a 13 to 17 recipient as an unreachable
     guardian does. ``requested_by`` asked for this mail, so their own switches
     don't stop it.
+
+    ``audit_barn_id`` files the ``minor_communication.delivery_resolved`` row under that barn, as a system row with
+    no actor (the sender's id goes in its metadata as ``sender_user_id``). A provider's client request passes the
+    platform barn: the row exists only when the address is a minor's account, so filed in the provider's workspace,
+    or as their own actor row (which their data export lists), it would tell them so before the owner answers (P2,
+    lead 12 Nov 2026).
     """
     from core import minor_contact_restrictions as mcr  # local: avoids an import cycle
     if channel not in DELIVERY_CHANNELS:
@@ -1136,14 +1155,16 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
         "guardians_copied": sorted({g for a in applied for g in (a.get("guardian_copies") or [])}),
     }
     if applied:  # only when a minor was involved: an adult-only delivery is not a minor-communication event
+        sender = {"sender_user_id": (actor_user or {}).get("id")} if audit_barn_id else {}
         await audit.record(
-            action="minor_communication.delivery_resolved", user=actor_user, request=request,
+            action="minor_communication.delivery_resolved", user=None if audit_barn_id else actor_user,
+            request=request, barn_id=audit_barn_id,
             resource_type=str(source.get("kind") or "delivery"), resource_id=str(source.get("id") or "") or None,
             metadata={"policy_version": DELIVERY_POLICY_VERSION, "channel": channel, "template": template,
                       "recipients": len(ids), "delivered": len(deliveries), "held": len(held),
                       "guardian_copies": len(policy["guardian_copies_added"]),
                       "held_reasons": sorted({h["reason"] for h in held}),
-                      "minors": len(applied)},
+                      "minors": len(applied), **sender},
         )
     return {"deliveries": deliveries, "held": held, "policy": policy}
 

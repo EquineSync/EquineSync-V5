@@ -1,7 +1,7 @@
 """Explicit transition commands with exact current records and held outcomes."""
 from contextvars import ContextVar
 from fastapi import Depends,HTTPException,Response
-from core import care_editor_commands as ce, barn_joining as bj, horse_moves as hm
+from core import care_editor_commands as ce, barn_joining as bj, horse_moves as hm, paywall_gate
 from core import recovery_transition_editors as recovery
 from core.editor_commands import identity,receipt_view,validate_projection
 
@@ -12,6 +12,32 @@ async def update_one(db,collection,query,updates,**kwargs):
     if ce._guard.get() is None:return await db[collection].update_one(query,updates,**kwargs)
     result=await ce.update_one(db,collection,query,updates,**kwargs)
     if not result.matched_count and not getattr(result,'upserted_id',None):raise HTTPException(409,'The transition source changed.')
+    return result
+
+async def update_one_in_session(db,collection,query,updates,session):
+    """``update_one`` for a write that commits with others in the caller's transaction (barn creation and the barn
+    plan that moves with it, core.barn_plan). An existing row only.
+
+    A function of its own, as the access editor's session branch is: ``ce.update_one`` refuses a ``session``
+    argument, and that refusal is relied on (tests/test_access_editor_command_sessions.py).
+
+    What holds the write to its source: the query itself (for barn creation, the person still in their private
+    workspace and still carrying this command's marker), and, under a registered command, a filter on every field
+    of the row as it is read inside the transaction (``ce.snapshot_filter``). The command's reviewed copy of the
+    person's row is NOT what is compared here: the marker write before this one already consumed it
+    (``ce.update_one`` pops it), so ``ce.guarded_source`` returns the row just read. A transaction MongoDB retries
+    reads the row again and applies the same two checks.
+
+    Exactly one row must match, on either path: a second, overlapping creation finds the person already moved, and
+    stops inside its transaction."""
+    if ce._guard.get() is None:
+        result=await db[collection].update_one(query,updates,session=session)
+        if result.matched_count!=1:raise HTTPException(409,'The transition source changed.')
+        return result
+    before=await db[collection].find_one(query,session=session)
+    if before is None:raise HTTPException(409,'The transition source changed.')
+    result=await db[collection].update_one(ce.snapshot_filter(query,ce.guarded_source(collection,before),updates),updates,session=session)
+    if result.matched_count!=1:raise HTTPException(409,'The transition source changed.')
     return result
 
 async def claim_move(db,row):
@@ -57,12 +83,23 @@ def register_barn(router,db,get_current_user,namespace):
             actual=await db.users.find_one({'id':user['id']},{'_id':0}) or user
             if name in {'barn_create','barn_join'} and action!='withdraw':bj._require_private(actual)
             if action=='create' and (barn_scope_role(actual) not in bj.CREATOR_ROLES or bj._is_minor(actual)):raise HTTPException(403,'Only an eligible adult account can create a facility.')
+            # Founder, 10 Nov 2026 (core/paywall_gate.py): the same refusal as /barn-access/create, here so no receipt is
+            # left pending for a facility an owner with no paid plan in force cannot make.
+            # The same for a horse owner while the gate covers barn owners (lead, 15 Nov 2026): refused here, before a receipt.
+            if name=='barn_create' and action=='create' and paywall_gate.barn_creation_refusal(actual):raise HTTPException(403,paywall_gate.barn_creation_refusal(actual))
+            if action=='create' and await paywall_gate.payment_required(db,actual):raise HTTPException(paywall_gate.STATUS_CODE,paywall_gate.DETAIL)
             payload={k:v for k,v in body.items() if k not in {'request_id','confirmed'}}
             if model:
                 try:model(**payload)
                 except Exception as exc:raise HTTPException(422,'Review the required transition fields.') from exc
             if action=='withdraw' and not await db.barn_join_requests.find_one({'id':body.get('request_id'),'user_id':actual['id'],'status':'pending'}):raise HTTPException(404,'Pending request unavailable.')
             if name=='barn_join_review' and body.get('confirmed') is not True:raise HTTPException(422,'Confirm this current decision.')
+            # 21n (lead, 15 Nov 2026): refused here, before the receipt is claimed, never inside the handler after it.
+            if name=='barn_join' and action=='request' and barn_scope_role(actual) not in bj.JOINABLE_ROLES:raise HTTPException(403,bj.JOIN_BY_INVITATION)
+            if name=='barn_join_review' and action=='approve':
+                pending=await db.barn_join_requests.find_one({'id':context.get('subject_id'),'barn_id':user.get('barn_id'),'status':'pending'},{'_id':0,'role':1,'user_id':1})
+                asker=await db.users.find_one({'id':(pending or {}).get('user_id')},{'_id':0,'id':1,'role':1,'workspace':1}) if pending else None
+                if pending and not bj._may_approve(pending,asker):raise HTTPException(409,bj.approve_refusal(pending,asker))
         async def execute(body,request,user,context,base,request_id,callback=callback,model=model,name=name,action=action):
             actual=await db.users.find_one({'id':user['id']},{'_id':0}) or user
             token=CURRENT.set(request_id)
@@ -74,7 +111,33 @@ def register_barn(router,db,get_current_user,namespace):
                     kwargs['request']=request
                     if name=='barn_join_review':kwargs['request_id']=context['subject_id']
                     if model:kwargs['body']=model(**{k:v for k,v in body.items() if k not in {'request_id','confirmed'}})
-                result=await callback(**kwargs)
+                try:result=await callback(**kwargs)
+                except bj.BarnNotCreated as error:
+                    # Known not to have happened (core.barn_joining): the receipt is released as not applied, so the
+                    # person can create their barn on the next try. The framework checks this witness field by field.
+                    from core.editor_commands import ModuleActionNotApplied
+                    raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':user.get('barn_id'),'request_id':request_id,'action':action,
+                                                  'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
+                                                  'effect':'not_recorded'},bj.NOT_CREATED) from error
+                except HTTPException as error:
+                    # The callback asks who may create a barn twice more: the route first (routes/barn_joining.py
+                    # create_barn), then create_own_barn as its last word (core/barn_joining.py), each BEFORE any
+                    # write. The check before the claim already passed, so either refusal is the answer having changed
+                    # since. Raised as it is, it left the receipt pending for good. It is a witness that nothing was
+                    # made: the receipt is released with the refusal's own words, exactly as a creation known not to
+                    # have committed is (the lead's reviewer on #1539).
+                    # The route asks one more thing there, also before any write: whether the account has paid
+                    # (routes/barn_joining.create_barn; 402 payment_required). A plan that lapsed since the check
+                    # before the claim is the same kind of witness, and is released the same way (the lead's review of
+                    # #1553). Any other refusal is passed on as it is: the editor does not guess.
+                    from core.editor_commands import KEPT_REFUSAL_CODES, ModuleActionNotApplied
+                    detail=error.detail
+                    cannot_create=error.status_code==403 and isinstance(detail,dict) and detail.get('code') in KEPT_REFUSAL_CODES
+                    not_paid=error.status_code==paywall_gate.STATUS_CODE and detail==paywall_gate.DETAIL
+                    if not (name=='barn_create' and action=='create' and (cannot_create or not_paid)):raise
+                    raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':user.get('barn_id'),'request_id':request_id,'action':action,
+                                                  'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
+                                                  'effect':'not_recorded'},detail) from error
                 if name=='barn_create':return {'id':result['barn']['id'],'role':result['role'],'status':'created'}
                 return {'id':result['id'],'status':result['status']}
             finally:CURRENT.reset(token);COMMAND_CONTEXT.reset(context_token)

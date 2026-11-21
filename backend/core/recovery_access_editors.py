@@ -84,4 +84,40 @@ async def snapshot(db, user, context):
         rows = await db[collection].find(query, {'_id': 0}).sort('id', 1).to_list(1001)
         if len(rows) > 1000: raise HTTPException(409, 'This access inventory requires paging before editing.')
         evidence['_access_rows'][collection] = rows
+    if name in {'access_ledger', 'access_lease'}:
+        stubs = await _review_stubs(db, user, evidence['_access_rows'])
+        if stubs: evidence['_review_stubs'] = stubs
     return evidence
+
+
+async def _review_stubs(db, user, rows):
+    """The move gap (the lead, 15 Nov 2026): what the review shows, in place of a ledger grant or custodian removal another
+    barn wrote, to a reader who does not act as the owner; and the fence as this reader may see it. The rows themselves
+    stay in the evidence, which guards the write; only the review reads these. Empty for the owner."""
+    horse = (rows.get('horses') or [None])[0]
+    if not horse or await hlg.acts_as_owner(db, user, horse): return {}
+    stubs, hidden, shown = {}, set(), set()
+    for row in rows.get(hlg.COLLECTION, []):
+        if row.get('grant_type') != hlg.GRANT_TYPE: continue
+        if not hlg.written_elsewhere(row, horse):
+            shown.add(row.get('grantee_user_id'))
+            continue
+        hidden.add(row.get('grantee_user_id'))
+        live = hlg.effective_status(row) in (hlg.STATUS_ACTIVE, hlg.STATUS_PENDING)   # as the listing reads it
+        stub = {'grant_type': row.get('grant_type'), 'status': hlg.effective_status(row), 'written_elsewhere': True}
+        stub.update({'id': row.get('id'), 'category': row.get('category'), 'redactions': row.get('redactions')} if live
+                    else {'created_at': row.get('created_at')})
+        stubs.setdefault(hlg.COLLECTION, {})[row.get('id')] = stub
+    removals = rows.get(hlg.REMOVAL_COLLECTION, [])
+    for row in removals:
+        if hlg.written_elsewhere(row, horse):
+            stubs.setdefault(hlg.REMOVAL_COLLECTION, {})[row.get('id')] = {
+                'status': row.get('status'), 'created_at': row.get('created_at'), 'written_elsewhere': True}
+    fenced, elsewhere = hlg.fence_as_read(horse, removals)
+    # The viewer list by account id: only people a grant written here gives it (another barn's grantee by name only).
+    viewers = list(horse.get(hlg.HORSE_FIELD) or [])
+    kept = [u for u in viewers if u not in hidden or u in shown]
+    if elsewhere['count'] or kept != viewers:
+        stubs['horses'] = {horse.get('id'): {'removed_custodian_user_ids': fenced, 'removed_elsewhere': elsewhere,
+                                             hlg.HORSE_FIELD: kept}}
+    return stubs

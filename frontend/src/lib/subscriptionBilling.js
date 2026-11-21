@@ -140,6 +140,30 @@ export const STATUS_TONE = {
   paused: "neutral",
 };
 
+// What the page says where the plan grid was, while a paid Stripe plan is in force. ONE sentence, the same one the
+// server answers a refused checkout with (routes/subscriptions.py, PLAN_IN_FORCE): a backend test holds the two
+// equal, so it is changed in both or the suite fails. It says only what is true of today's code (lead, 14 Nov 2026):
+// whether Stripe's portal offers a change of plan is a Dashboard setting nobody has confirmed, so a change of plan
+// goes to support. When that setting is confirmed, this sentence and the server's change together.
+// It names this page by its title (Subscription; "the Billing page" is /billing), and stays true where no Manage in
+// Stripe button is shown (the native app; an account that lost its pointer to the plan).
+export const PLAN_IN_FORCE_NOTE = "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Subscription page. If that button is not shown, or to change to a different plan, contact support@equine-sync.com.";
+// What the page calls a plan with no name to show: the plan list was not read, or no longer lists the plan. A plan
+// is shown by its name in the catalog and never by its stored code ("starter_barn"), which is not for a customer to
+// read (promotion 78 rehearsal, R-1 and R-1b, 16 Nov 2026).
+export const NO_PLAN_NAME = "Your plan";
+// What the page calls having no plan. "Free" only for an account the page has READ as having no plan and nothing in
+// force; an account like that which must pay before it has access has no plan yet, which "Free" would misstate
+// (lead's review of #1546, 16 Nov 2026).
+export const FREE_PLAN_NAME = "Free";
+export const NO_PLAN_YET = "No plan yet";
+// The address in it, so the page can make it a link without a second copy of the sentence.
+export const SUPPORT_EMAIL = "support@equine-sync.com";
+// 21g-a (lead's words, 15 Nov 2026): said to a barn's management when the person who bought the barn's plan has
+// deleted their account. True whatever the Stripe portal allows: it changes to the Manage in Stripe wording only
+// once the lead has confirmed the portal's setting with the founder. The one constant for it.
+export const PLAN_BUYER_GONE_NOTE = "The person who set up this plan no longer has an account. Contact support to move the plan to a card of your own: support@equine-sync.com.";
+
 // Statuses where the user should see a "Resume membership" CTA. Mirrors the
 // 15.B webhook lifecycle states that take a barn off paid access.
 export const RESUMABLE_STATUSES = new Set([

@@ -273,18 +273,37 @@ async def _care_exception_preflight(db, user, incident_id, task_id):
         raise HTTPException(409, "That task is already recorded")
 
 
-# The care editor commands bound to the horse ledger's routes that write to a horse (routes/horse_ledger.py, bind).
+# The care editor commands bound to the horse ledger's routes that write to a horse (routes/horse_ledger.py, bind), and
+# starting stall rest (routes/care_lifecycle.py, whose route refuses it too). Ending stall rest is an ending: not listed.
 MERGED_REFUSES = frozenset({'plan_change', 'profile', 'equipment', 'provider', 'assignment', 'visibility', 'owner_status',
-                            'alert_close'})
+                            'alert_close', 'stall_start'})
+MERGED_THEN = {'provider': 'add the provider there', 'assignment': 'add the provider there',
+               'stall_start': 'start stall rest there'}
 
 
-def merged_ending(name, action, data):
+# An owner's request that is still open: resolving it is the one decision a merged profile takes (see merged_ending).
+OWNER_REQUEST_OPEN = frozenset({'new', 'in_progress'})
+# An owner's request: the moves a decision may make, and the longest barn team note. One definition for the route
+# (routes/horse_ledger.patch_owner_request) and the owner_status editor command, which refuses before its claim.
+OWNER_REQUEST_TRANSITIONS = frozenset({('new', 'in_progress'), ('new', 'resolved'), ('in_progress', 'resolved'),
+                                       ('in_progress', 'new'), ('resolved', 'in_progress')})
+STAFF_NOTE_MAX = 500
+
+
+def merged_ending(name, action, data, current=None):
     """An ending is never refused on a merged profile (lead, 11 Nov 2026): ending a provider's grant and closing an
-    alert. The same bodies the routes in routes/horse_ledger.py let through."""
+    alert. The same bodies the routes in routes/horse_ledger.py let through.
+
+    Resolving an owner's open request is one too (lead, 12 Nov 2026): with ``merge_moves_records`` off a merge moves
+    nothing, so a request left on the old profile must still be decided. Only new or in progress to resolved, with a
+    staff note allowed in the same call; ``current`` is the request's status now, read by the caller. Reopening, back to
+    new, and a note on its own stay refused."""
     if name == 'assignment' and action == 'update':
         return data == {'status': 'archived'}
     if name == 'alert_close':
         return data.get('status') == 'closed' and set(data) <= {'status', 'resolution_note'}
+    if name == 'owner_status' and action == 'update':
+        return data.get('status') == 'resolved' and current in OWNER_REQUEST_OPEN and set(data) <= {'status', 'staff_note'}
     return False
 
 
@@ -296,12 +315,22 @@ async def validate_registered(db, name, action, parsed, user, context):
             raise HTTPException(422, key.replace('_', ' ') + ' is required.')
     # FF-06-R005: the horse ledger's own rule (core.horse_scope.refuse_merged), here before the command is claimed so a
     # refusal is one the editor shows and releases (lead, 11 Nov 2026: two gates, one rule). authorize ran first, so a
-    # person with no access never learns the profile was merged. Endings (a grant ended, an alert closed) are let through.
-    if name in MERGED_REFUSES and not merged_ending(name, action, data):
+    # person with no access never learns the profile was merged. Endings (a grant ended, an alert closed, an owner's open
+    # request resolved) are let through.
+    if name in MERGED_REFUSES:
         from core.horse_scope import horse_read_filter, refuse_merged
         horse = await db.horses.find_one(horse_read_filter(user, {'id': context.get('subject_id')}),
-                                         {'_id': 0, 'lifecycle_state': 1, 'merged_into_horse_id': 1})
-        await refuse_merged(db, user, horse, then='add the provider there' if name in {'provider', 'assignment'} else 'make the change there')
+                                         {'_id': 0, 'lifecycle_state': 1, 'merged_into_horse_id': 1, 'barn_id': 1})
+        if horse and horse.get('lifecycle_state') == 'merged':
+            current = None
+            if name == 'owner_status' and isinstance(data.get('request_id'), str):   # the route's own lookup
+                row = await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context.get('subject_id'),
+                                                          'barn_id': horse.get('barn_id'), 'source': 'owner_care_ledger'},
+                                                         {'_id': 0, 'status': 1})
+                current = (row or {}).get('status')
+            # The editor names its request in the data; the route's body never carries it.
+            if not merged_ending(name, action, {k: v for k, v in data.items() if not (name == 'owner_status' and k == 'request_id')}, current):
+                await refuse_merged(db, user, horse, then=MERGED_THEN.get(name, 'make the change there'))
     if name == 'visibility_template' and action == 'apply' and isinstance(data.get('horse_ids'), list) and data['horse_ids']:
         from core.horse_scope import horse_read_filter
         ids = [i for i in data['horse_ids'] if isinstance(i, str)]
@@ -343,8 +372,18 @@ async def validate_registered(db, name, action, parsed, user, context):
         if set(data) - recovery.FORMS['assignment']: raise HTTPException(422, 'Unsupported provider assignment field.')
     if name == 'owner_status':
         required('request_id')
-        if data.get('status') not in {'new', 'in_progress', 'resolved'}: raise HTTPException(422, 'Choose a request status.')
-        if not await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context['subject_id'], 'barn_id': resolve_barn_id(user), 'source': 'owner_care_ledger'}): raise HTTPException(404, 'Owner request unavailable.')
+        status = data.get('status')
+        if not isinstance(status, str) or status not in {'new', 'in_progress', 'resolved'}: raise HTTPException(422, 'Choose a request status.')
+        # Everything the route would refuse is refused here first, in the route's words, so no refusal comes after the
+        # receipt is claimed and leaves it pending: the note the binding passes on, an impossible move, no change.
+        note = data.get('staff_note')
+        if note is not None and not isinstance(note, str): raise HTTPException(422, 'staff_note must be string.')
+        if isinstance(note, str) and len(note) > STAFF_NOTE_MAX: raise HTTPException(422, f'staff_note too long (max {STAFF_NOTE_MAX}).')
+        request = await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context['subject_id'], 'barn_id': resolve_barn_id(user), 'source': 'owner_care_ledger'}, {'_id': 0, 'status': 1})
+        if not request: raise HTTPException(404, 'Owner request unavailable.')
+        current = request.get('status')
+        if status != current and (current, status) not in OWNER_REQUEST_TRANSITIONS: raise HTTPException(422, f'Invalid transition {current!r} → {status!r}.')
+        if status == current and 'staff_note' not in data: raise HTTPException(422, 'No editable changes.')
     if name == 'community_review':
         required('record_id')
         # A note is checked before the receipt is claimed: recusal and

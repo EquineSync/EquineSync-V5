@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { AlertTriangle, CalendarDays, Download, FileSpreadsheet, FileText, HeartPulse, RefreshCw, Stethoscope, Users } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate, activeBarn } from "../../lib/api";
-import { DOCUMENT_UPLOAD, documentFileProblem, documentUploadHint } from "../../lib/uploadLimits";
+import { DOCUMENT_UPLOAD, documentFileProblem, documentUploadHint, storedFileFacts } from "../../lib/uploadLimits";
 import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../components/Primitives";
 import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
@@ -143,7 +143,7 @@ function ProviderWorkspace() {
             <Panel
               title="Shared Horses"
               icon={HeartPulse}
-              empty="Facility-approved horse access will appear here with only the context needed for care."
+              empty="Horses you are given access to will appear here, with only the records shared with you."
               rows={data.shared_horses || []}
               render={(horse) => (
                 <div>
@@ -221,7 +221,7 @@ function ProviderWorkspace() {
             title="Recent Visit Notes"
             icon={FileText}
             empty={notesGranted
-              ? "Visit notes you author will appear here for facility review and follow-up."
+              ? "Visit notes you author will appear here, for you and everyone the horse's records are shared with."
               : "No visit notes yet. Authoring notes requires the Provider plan."}
             rows={data.visit_notes || []}
             wide
@@ -382,6 +382,8 @@ const MESSAGING_COPY = {
 // FD-2026-09-28-38 item 3, Phase A: a provider on the Provider plan adds a client
 // by email. The owner approves in their portal, choosing which horses; the
 // resulting grants appear in Shared Horses. Nothing is shared until they approve.
+// P2 (lead, 12 Nov 2026): until the owner approves, a row shows only the address the provider typed. The server
+// sends no name, account or delivery result, so the row and the toast read the same for every address.
 const CLIENTS_COPY = {
   locked: "Adding clients by email is part of the Provider plan. Upgrade from Billing to request access to a client's horses.",
   disabled_pending_verification: "Client invites are not yet available.",
@@ -398,7 +400,7 @@ const ProviderClientsCard = ({ state }) => {
   const {items,load,scope}=useProviderRows(granted,"/service-provider/client-requests",value=>Array.isArray(value)?value:[]);
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
-  const editor=useWorkspaceEditor({adapter:"provider_client_editor",subjectId:"provider-dashboard",enabled:granted,form:{email,message},setForm:value=>{setEmail(value.email||"");setMessage(value.message||"");},emptyForm:{email:"",message:""},label:"Provider client request",onSuccess:result=>{toast.success(`Request saved. Email status: ${result.mail_status||"unconfirmed"}. Nothing is shared until the client approves.`);load();}});
+  const editor=useWorkspaceEditor({adapter:"provider_client_editor",subjectId:"provider-dashboard",enabled:granted,form:{email,message},setForm:value=>{setEmail(value.email||"");setMessage(value.message||"");},emptyForm:{email:"",message:""},label:"Provider client request",onSuccess:()=>{toast.success("Request saved. Nothing is shared until the client approves.");load();}});
   const busy=editor.busy,notice=editor.error;
   const submit=async event=>{event.preventDefault();await editor.execute("create",{email:email.trim(),message:message.trim()||null});};
 
@@ -448,7 +450,7 @@ const ProviderClientsCard = ({ state }) => {
                     <div className="text-[12px] text-equine-inkMuted">{row.owner_email}{row.status === "approved" ? ` · ${(row.horse_ids || []).length} horse${(row.horse_ids || []).length === 1 ? "" : "s"} shared` : ""}</div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <StatusPill tone={REQUEST_TONE[row.status] || "neutral"}>{row.status === "pending" && row.awaiting_signup ? "awaiting signup" : row.status}</StatusPill>
+                    <StatusPill tone={REQUEST_TONE[row.status] || "neutral"}>{row.status}</StatusPill>
                     {row.status === "pending" && (
                       <button type="button" onClick={() => cancel(row.id)} className="btn-secondary text-[12px] !py-1 !px-2.5" data-testid={`provider-client-request-cancel-${row.id}`}>Cancel</button>
                     )}
@@ -724,7 +726,8 @@ const ProviderDocumentsCard = ({ state, horses }) => {
                 <div key={doc.id} className="flex items-center justify-between gap-3 rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-3" data-testid={`provider-document-${doc.id}`}>
                   <div className="min-w-0">
                     <div className="text-equine-ink text-[14px] truncate">{doc.title || doc.filename}</div>
-                    <div className="text-[12px] text-equine-inkMuted">{doc.horse_name} · {DOCUMENT_KIND_LABEL[doc.kind] || labelFor(doc.kind)} · {fmtDate(doc.uploaded_at || doc.created_at)} · {labelFor(doc.status)}</div>
+                    <div className="text-[12px] text-equine-inkMuted">{doc.horse_name} · {DOCUMENT_KIND_LABEL[doc.kind] || labelFor(doc.kind)} · {doc.uploaded_at ? `received ${fmtDate(doc.uploaded_at)}` : `started ${fmtDate(doc.created_at)}`} · {labelFor(doc.status)}</div>
+                    {storedFileFacts(doc) && <div className="text-[12px] text-equine-inkMuted truncate" data-testid={`provider-document-stored-${doc.id}`}>{storedFileFacts(doc)}</div>}
                   </div>
                   <div className="flex items-center gap-2">
                     {doc.status === "uploaded" && <button type="button" onClick={() => open(doc)} aria-label={`Open ${doc.title || doc.filename}`} className="btn-secondary text-[12px]">Open</button>}

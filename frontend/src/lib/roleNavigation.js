@@ -1,4 +1,4 @@
-import { isBillingPayer, isMinorAccount } from "./billingAccess";
+import { isBillingPayer, isMinorAccount, riderAgeUnknown } from "./billingAccess";
 import { isPlatformAdmin } from "./permissions";
 import { DASHBOARD_PATHS, SERVICE_PROVIDER_ROLES, SETUP_ROUTE } from "./roleLanding";
 import { platformDashboardFirst } from "./roleLanding";
@@ -73,6 +73,7 @@ export const MANAGER_NAVIGATION = [
       item("/today", "Tasks", "tasks"),
       item("/my-work", "My Tasks", "clipboard"),
       item("/horses", "Horses", "horse"),
+      item("/owners", "Owners", "users"),
       item("/training", "Training Log", "training"),
       item("/staff", "Staff", "team"),
       item("/time-clock", "Time Clock", "tasks"),
@@ -132,6 +133,7 @@ export const TRAINER_NAVIGATION = [
       // link answered 403 for trainers. A trainer reports surface is future work.
       item("/messaging", "Messages", "messages"),
       item("/ai-automation", "AI Drafts", "sparkles"),
+      item("/billing/subscription", "Membership", "billing"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
     ],
@@ -283,6 +285,7 @@ export const RIDER_NAVIGATION = [
       item(dashboardFor("rider"), "Barn Announcements", "messages"),
       item("/owner-documents", "Documents", "documents"),
       item("/messaging", "Messages", "messages"),
+      item("/billing/subscription", "Membership", "billing"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
     ],
@@ -307,6 +310,7 @@ export const SERVICE_PROVIDER_NAVIGATION = [
       item(DASHBOARD_PATHS.serviceProvider, "Dashboard", "dashboard", { end: true }),
       item(DASHBOARD_PATHS.serviceProvider, "Appointments", "calendar"),
       item(DASHBOARD_PATHS.serviceProvider, "Shared Horses", "horse"),
+      item("/billing/subscription", "Membership", "billing"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
     ],
@@ -367,6 +371,11 @@ export const getRoleNavigation = (user) => {
   // roles. Skipping adult additions alone still leaves their Billing links.
   if (isMinorAccount(user)) {
     return withoutFinancialNavigation(nav);
+  }
+  // A rider whose age is not on record loses the Membership link and nothing else (lib/billingAccess.riderAgeUnknown).
+  if (riderAgeUnknown(user)) {
+    nav = nav.map((section) => ({ ...section, items: section.items.filter((entry) => entry.to !== "/billing/subscription") }))
+      .filter((section) => section.items.length);
   }
   // A Barn Owner's ordinary facility menu must expose the invoice authority
   // returned for this context; the role itself does not grant that authority.

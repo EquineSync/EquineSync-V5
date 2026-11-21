@@ -21,6 +21,7 @@ export default function LessonCancel({ lesson, requestConfig, onChanged }) {
   const start = startOf(lesson);
   if (lesson.status !== "scheduled" || !start || start.getTime() <= Date.now()) return null;
   const late = start.getTime() - Date.now() < DAY_MS;
+  const groupPolicy = lesson.group_cancel_policy;
 
   const cancel = async () => {
     attempt.current = attempt.current || newRequestId();
@@ -47,8 +48,12 @@ export default function LessonCancel({ lesson, requestConfig, onChanged }) {
 
   if (!open) return <button type="button" className="btn-secondary mt-3" onClick={() => setOpen(true)}>Cancel lesson</button>;
   return <div className="mt-3" role="group" aria-label="Cancel this lesson">
-    <p>Cancelling less than 24 hours before a lesson counts as a late cancel, and the trainer is told.</p>
-    {late && <p className="font-medium" data-testid="lesson-cancel-late">This lesson starts in less than 24 hours, so cancelling it now is a late cancel.</p>}
+    {groupPolicy === "waitlist" ? (
+      <p>You were booked from the waitlist. You can cancel up to two hours before the lesson without a late mark. After that, a cancellation is late only if your rider is the last one booked.</p>
+    ) : groupPolicy === "direct" ? (
+      <p>Within 24 hours of this group lesson, a cancellation is late only if your rider is the last one booked when you cancel.</p>
+    ) : <p>Cancelling less than 24 hours before a lesson counts as a late cancel, and the trainer is told.</p>}
+    {!groupPolicy && late && <p className="font-medium" data-testid="lesson-cancel-late">This lesson starts in less than 24 hours, so cancelling it now is a late cancel.</p>}
     <p className="text-sm text-equine-inkMuted">This cancels this lesson only.</p>
     {problem && <p role="alert">{problem}</p>}
     <div className="mt-2 flex flex-wrap gap-2">

@@ -14,7 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
-import HorseIdentityPanel from "./HorseIdentityPanel";
+import HorseIdentityPanel, { urgentChangeSentence } from "./HorseIdentityPanel";
 
 const identity = (over = {}) => ({
   horse: { id: "h1", name: "Comet", breed: "Warmblood", microchip_number: "985", tattoo_number: null, registry_numbers: ["KWPN 1"], lifecycle_state: null },
@@ -177,4 +177,183 @@ test("C81: choosing a duplicate shows what the merge would move and refuse, and 
   expect(api.get).toHaveBeenCalledWith("/horses/h1/merge-preview?source_horse_id=h2");
   await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
   expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
+});
+
+
+const CARE_PLAN_STAYS = "The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from \"Reconciled into this profile\" on this page.";
+
+test.each([
+  ["case B (both have a plan and history)", ["horse_care_profiles", "care_instruction_heads"]],
+  ["case C (this horse has a plan, the other a plan and history)", ["horse_care_profiles", "care_instruction_heads"]],
+  ["both have a plan only", ["horse_care_profiles"]],
+])("the preview names the other profile's care plan when it stays: %s", async (_case, kept) => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [],
+    version: "v1", kept_as_they_are: kept, own_care_plan_stays: true } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  expect((await screen.findByTestId("merge-care-plan-stays")).textContent).toBe(CARE_PLAN_STAYS);
+  expect(screen.getByTestId("merge-preview")).toHaveTextContent("Both profiles have some of the same one-per-horse records.");
+});
+
+test.each([
+  ["the pair moves", { kept_as_they_are: [], own_care_plan_stays: false }],
+  ["an older server that doesn't say", { kept_as_they_are: ["horse_care_profiles"] }],
+])("no care-plan sentence when %s", async (_case, extra) => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: { care: 1 }, refused: [],
+    version: "v1", ...extra } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  await screen.findByTestId("merge-preview");
+  expect(screen.queryByTestId("merge-care-plan-stays")).not.toBeInTheDocument();
+});
+
+
+test.each([
+  [true, true, "This horse has no care plan yet, so the other profile's care plan comes across. Its change history stays on the old profile, and staff on this horse will be asked to review the plan."],
+  [true, false, "This horse has no care plan yet, so the other profile's care plan comes across. Its change history stays on the old profile."],
+  [false, true, "This horse has no care plan yet, so the other profile's care plan comes across, and staff on this horse will be asked to review it."],
+  [false, false, "This horse has no care plan yet, so the other profile's care plan comes across."],
+])("a plan coming across says so (history stays: %s, staff asked: %s)", async (history, asked, words) => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: { care: 1 }, refused: [],
+    version: "v1", own_care_plan_stays: false, care_plan_comes_across: true, other_history_stays: history,
+    staff_asked_to_review: asked } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  expect((await screen.findByTestId("merge-care-plan-comes-across")).textContent).toBe(words);
+  expect(screen.queryByTestId("merge-care-plan-stays")).not.toBeInTheDocument();   // "keeps its own" only with a plan
+});
+
+test("the other profile's urgent change: the sentence, the tick, and the merge waits for it", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  const urgent = { change_id: "cic_1", change_version: 3, what: "feeding", reason: "Colic watch: soak all feed", changed_at: "2026-11-13" };
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [], version: "v9", own_care_plan_stays: true, other_urgent_change: urgent } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  const box = await screen.findByTestId("merge-urgent-change");
+  const day = new Date(2026, 10, 13).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  expect(box).toHaveTextContent(`The other profile has an urgent care change from ${day}: feeding, "Colic watch: soak all feed". It stays on the old profile with its plan, so people working on this horse's own tasks will not be asked about it. Make sure this horse's plan covers it before you merge.`);
+  expect(box).toHaveTextContent("I've read the urgent change, and this horse's plan covers it.");
+  const link = screen.getByTestId("merge-urgent-change-open-plan");   // something to read it in, without losing the form
+  expect(link).toHaveAttribute("href", "/horses/h2?tab=care#care-plan-changes");   // lands on the plan's changes, not the tab's top
+  expect(link).toHaveAttribute("target", "_blank");
+  const tick = screen.getByTestId("merge-urgent-change-read");        // the tick comes before Merge in page order
+  expect(tick.compareDocumentPosition(screen.getByTestId("horse-reconcile-submit")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
+  expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
+  await userEvent.click(screen.getByTestId("merge-urgent-change-read"));
+  expect(screen.getByTestId("horse-reconcile-submit")).toBeEnabled();
+  await userEvent.click(screen.getByTestId("horse-reconcile-submit"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("merge", { source_horse_id: "h2", reason: "Twice", preview_version: "v9", urgent_change_read: true }));
+});
+
+test("no urgent change: no sentence, no tick, and none is sent", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [], version: "v4", own_care_plan_stays: true, other_urgent_change: null } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  await screen.findByTestId("merge-preview");
+  expect(screen.queryByTestId("merge-urgent-change")).not.toBeInTheDocument();
+  await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
+  await userEvent.click(screen.getByTestId("horse-reconcile-submit"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("merge", { source_horse_id: "h2", reason: "Twice", preview_version: "v4" }));
+});
+
+test("a preview read again takes the tick away, so it is given for the change now shown", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  const urgent = { change_id: "cic_1", change_version: 3, what: "feeding", reason: null, changed_at: "2026-11-13" };
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [], version: "v9", other_urgent_change: urgent } }) : real(url)));
+  mockCareExecute.mockResolvedValueOnce(null);   // refused once: the panel reads the preview again
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  await screen.findByTestId("merge-urgent-change");
+  await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
+  await userEvent.click(screen.getByTestId("merge-urgent-change-read"));
+  await userEvent.click(screen.getByTestId("horse-reconcile-submit"));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url.includes("merge-preview"))).toHaveLength(2));
+  await waitFor(() => expect(screen.getByTestId("merge-urgent-change-read")).not.toBeChecked());
+  expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
+  expect(screen.getByTestId("merge-urgent-change")).not.toHaveTextContent('feeding, "');   // no reason: no quotation
+});
+
+
+test("an urgent change a later one followed says so, and names the urgent one", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  const urgent = { change_id: "cic_1", change_version: 2, what: "feeding", reason: "Colic watch", changed_at: "2026-11-13", followed_by_later_change: true };
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [], version: "v5", other_urgent_change: urgent } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  const box = await screen.findByTestId("merge-urgent-change");
+  expect(box).toHaveTextContent('feeding, "Colic watch". A later change followed it, but staff there haven\'t all read the urgent one yet.');
+});
+
+// Care's fallback: someone on the other profile is held for an urgent change, but none is found, so the server shows its
+// current routine change with urgent false. The screen must not call that change urgent (#1469 B items, 15 Nov 2026).
+test("held with no urgent change to name, the sentence does not call the change shown urgent", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  const shown = { change_id: "cic_2", change_version: 4, what: "turnout", reason: "Wet field", changed_at: "2026-11-14", followed_by_later_change: true, urgent: false };
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [], version: "v6", own_care_plan_stays: true, other_urgent_change: shown } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  const box = await screen.findByTestId("merge-urgent-change");
+  const day = new Date(2026, 10, 14).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  expect(box).toHaveTextContent(`Staff on the other profile still have an urgent care change to read. The other profile's latest change, from ${day}, is turnout, "Wet field". The plan stays on the old profile, so people working on this horse's own tasks will not be asked about it. Read the other profile's plan and make sure this horse's plan covers it before you merge.`);
+  expect(box).not.toHaveTextContent("has an urgent care change from");
+  expect(box).not.toHaveTextContent("A later change followed it");
+  expect(box).toHaveTextContent("I've read the other profile's care plan, and this horse's plan covers it.");
+  expect(screen.getByTestId("merge-urgent-change-open-plan")).toHaveAttribute("href", "/horses/h2?tab=care#care-plan-changes");
+});
+
+test("the fallback with no date leaves the date out", () => {
+  const words = urgentChangeSentence({ what: "turnout", changed_at: null, urgent: false });
+  expect(words).toContain("The other profile's latest change is turnout.");
+  expect(words).not.toContain("recently");
+});
+
+test("an older server with no urgent field keeps the urgent wording", () => {
+  const words = urgentChangeSentence({ what: "feeding", changed_at: "2026-11-13" });
+  expect(words).toMatch(/^The other profile has an urgent care change from /);
+});
+
+// The lead, 14 Nov 2026 (before promotion 78): with the switch off the merge form lays out as it did before #1469,
+// the Merge button beside the two fields; with a preview the order is field, field, preview, button.
+const gridChildren = () => Array.from(screen.getByTestId("horse-reconcile-source").closest("form").children);
+
+test("with no preview (the switch off) the form is the two fields and then Merge, nothing between", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.reject({ response: { status: 404 } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  await waitFor(() => expect(api.get.mock.calls.some(([url]) => url.includes("merge-preview"))).toBe(true));
+  const cells = gridChildren();
+  expect(cells).toHaveLength(3);
+  expect(cells[0]).toContainElement(screen.getByTestId("horse-reconcile-source"));
+  expect(cells[1]).toContainElement(screen.getByTestId("horse-reconcile-reason"));
+  expect(cells[2]).toContainElement(screen.getByTestId("horse-reconcile-submit"));
+  expect(screen.queryByTestId("merge-preview")).not.toBeInTheDocument();
+});
+
+test("with a preview the form is field, field, the preview across, then Merge", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: { care: 1 }, refused: [], version: "v1" } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  const preview = await screen.findByTestId("merge-preview");
+  const cells = gridChildren();
+  expect(cells).toHaveLength(4);
+  expect(cells[2]).toBe(preview);
+  expect(preview).toHaveClass("md:col-span-3");
+  expect(cells[3]).toContainElement(screen.getByTestId("horse-reconcile-submit"));
 });

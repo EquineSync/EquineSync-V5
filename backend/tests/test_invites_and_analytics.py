@@ -69,7 +69,7 @@ class TestInvitesCreate:
                           json={"email": "admin@equinesync.com", "role": "trainer"}, timeout=30)
         assert r.status_code == 200, r.text
         d = r.json()
-        assert d["existing_user"] is True
+        assert "existing_user" not in d   # R1(b): never says whether the address has an account
         requests.post(f"{API}/invites/{d['id']}/revoke", headers=admin_h, timeout=30)
 
 

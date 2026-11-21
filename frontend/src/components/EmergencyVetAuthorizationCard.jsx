@@ -15,6 +15,10 @@ export const authorizationSummary = (a) => {
   return `Authorized up to ${a.currency || "USD"} ${Number(a.max_amount || 0).toLocaleString()}${a.call_owner_first ? ", try the owner first" : ", no need to reach the owner first"}${a.conditions ? ` · ${a.conditions}` : ""}`;
 };
 
+// FF-10-R009: the read failed (the server answered with an error, or the request never got an answer). A refusal (403/404)
+// is not a failure, and nor is the editor's own context changing (a lock or another barn), which throws a plain error.
+export const readFailed = (err) => (err?.response ? ![403, 404].includes(err.response.status) : Boolean(err?.isAxiosError || err?.request));
+
 // FF-10-R008, where CARE_EMERGENCY_AUTHORITY_ENABLED is on (the read then carries `state`): who set it and in what
 // capacity, and that it predates the horse's latest change of owner. Whether it still holds then is founder C5.
 const SET_AS = { owner: " as the owner", guardian: " as the owner's guardian" };
@@ -22,6 +26,8 @@ export const setByLine = (a) => `Set ${fmtDate(a.updated_at)} by ${a.updated_by_
 
 export default function EmergencyVetAuthorizationCard({ horseId, className = "" }) {
   const [data, setData] = useState(null);
+  const [unloaded, setUnloaded] = useState(false);   // FF-10-R009: a failed read says so; a refusal (403/404) shows nothing
+  const [retrying, setRetrying] = useState(false);   // one read again at a time: two at once could answer out of order
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
@@ -29,10 +35,22 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   const [justSaved, setJustSaved] = useState(false);
   const editor = useCareEditor({ name: "emergency", subjectId: horseId, form, setForm,
     enabled: Boolean(data?.can_edit), label: "Emergency veterinary authorization",
-    onSuccess: async () => { await load(); setEditing(false); setReviewed(false); setJustSaved(true); }, onRestore: () => { setEditing(true); setReviewed(false); setJustSaved(false); }, onLock: () => { setData(null); setEditing(false); } });
+    onSuccess: async () => { await load(); setEditing(false); setReviewed(false); setJustSaved(true); }, onRestore: () => { setEditing(true); setReviewed(false); setJustSaved(false); }, onLock: () => { setData(null); setUnloaded(false); setEditing(false); } });
   const read = editor.read;
-  const load = useCallback(() => read(`/horses/${horseId}/emergency-authorization`).then((r) => setData(r.data)).catch(() => setData(null)), [horseId, read]);
+  const load = useCallback(() => read(`/horses/${horseId}/emergency-authorization`)
+    .then((r) => { setData(r.data); setUnloaded(false); })
+    .catch((err) => { setData(null); setUnloaded(readFailed(err)); }), [horseId, read]);
   useEffect(() => { load(); }, [load]);
+  if (!data && unloaded) return (
+    <Card className={className} data-testid="emergency-authorization-unloaded">
+      <div className="label-eyebrow mb-1">Emergency vet</div>
+      <p role="alert" className="text-[13.5px] text-equine-clay">
+        Your emergency authorization could not be loaded, so it may still be on file. Check your connection and try again.
+      </p>
+      <button type="button" disabled={retrying} onClick={async () => { setRetrying(true); try { await load(); } finally { setRetrying(false); } }}
+        className="btn-secondary text-[12px] !py-2 !px-3 mt-3 min-h-[44px] disabled:opacity-50">{retrying ? "Trying again…" : "Try again"}</button>
+    </Card>
+  );
   if (!data) return null;
   const stale = data.state === "set_before_owner_change";
   // "ready" means nothing is held. A saved authorization keeps its private copy, and saying so straight after the save would

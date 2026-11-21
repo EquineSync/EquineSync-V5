@@ -36,6 +36,9 @@ NOTE_LIMIT = 500
 # What the approver adds to the lesson an approval books; the rider, trainer, time and length are the request's.
 LESSON_FIELDS = ("horse_id", "focus", "notes", "student_profile_id", "guardian_guard_scope_reference", "guardian_state_token")
 AHEAD_MAX = timedelta(days=365)
+ONE_LESSON_INDEX = "lesson_booking_requests_one_booked_lesson"
+ONE_LESSON_FILTER = {"status": APPROVED, "lesson_id": {"$type": "string"}}
+OLD_ONE_LESSON_INDEX = "lesson_booking_requests_one_lesson"  # before A2a: status alone, which approved moves would meet
 
 
 def _te():
@@ -53,8 +56,12 @@ def _role(user) -> str:
 
 def _view(row: Dict[str, Any], *, staff: bool) -> Dict[str, Any]:
     keys = ("id", "version", "kind", "status", "rider_id", "opening_id", "date", "start_time", "duration_min", "trainer_name",
-            "outside_limits", "note", "decision_reason", "lesson_id", "created_at", "decided_at", "horse_id", "horse_name")
+            "outside_limits", "note", "decision_reason", "lesson_id", "created_at", "decided_at", "horse_id", "horse_name",
+            # A move request (FF-15-R008 A2a): its lesson, the start and length it had; lesson_state is set by the lists.
+            "move_lesson_id", "lesson_start_time", "moving_from", "lesson_duration_min")
     view = {k: row.get(k) for k in keys}
+    if row.get("kind") == "reschedule":
+        view["lesson_id"] = None  # a move books nothing: its stored lesson_id only keeps indexes apart (lesson_move_requests)
     if staff:
         view.update({"trainer_user_id": row.get("trainer_user_id"), "requested_by_user_id": row.get("requested_by_user_id")})
     return view
@@ -64,8 +71,21 @@ async def _indexes(db) -> None:
     await db[REQUESTS].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="lesson_booking_requests_create_once")
     await db[REQUESTS].create_index([("barn_id", 1), ("dedupe_key", 1)], unique=True, name="lesson_booking_requests_one_pending",
                                     partialFilterExpression={"status": PENDING})
-    await db[REQUESTS].create_index([("barn_id", 1), ("lesson_id", 1)], unique=True, name="lesson_booking_requests_one_lesson",
-                                    partialFilterExpression={"status": APPROVED})
+    # One approved request per booked lesson. An approved move (FF-15-R008 A2a) books nothing: it holds a lesson_id of
+    # its own, move:<request id>, which names no lesson and is unique (lesson_move_requests.settled_lesson_id), so no
+    # two moves meet here or in the index older code builds; only a string lesson_id counts, for any row settled
+    # without one. Under a new name, so code from before A2a (another process mid-deploy, or a rollback) creates its own
+    # index without an options conflict (independent review, 17 Nov). The new one is made first, so a booked lesson is
+    # never unguarded; then the old one is dropped, here and again whenever old code has made it again.
+    await db[REQUESTS].create_index([("barn_id", 1), ("lesson_id", 1)], unique=True, name=ONE_LESSON_INDEX,
+                                    partialFilterExpression=ONE_LESSON_FILTER)
+    if OLD_ONE_LESSON_INDEX in await db[REQUESTS].index_information():
+        from pymongo.errors import OperationFailure
+        try:
+            await db[REQUESTS].drop_index(OLD_ONE_LESSON_INDEX)
+        except OperationFailure as error:
+            if error.code != 27:  # IndexNotFound: another process dropped it first
+                raise
 
 
 GUARDIAN_ACTS = ("A guardian acts for a minor, or for someone whose age is not recorded, so this login can't do this. "
@@ -176,8 +196,38 @@ def _instant(value: Any, zone) -> Optional[datetime]:
     return instant(value, zone)
 
 
+async def _opening_fields(db, user, barn_id: str, rider: Dict[str, Any], body: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+    """A request for one of an opening's dates: the date checks, and the fields they give the request."""
+    from core import barn_clock
+    from core import lesson_openings as lo
+    te = _te()
+    opening = await lo._opening(db, user, body.get("opening_id"))
+    trainer = await lo.current_trainer(db, barn_id, opening["trainer_user_id"])
+    if opening["status"] != "active" or not lo._includes(opening.get("audience") or {}, rider["id"]) or not lo._active_person(trainer):
+        raise HTTPException(404, "Opening not found")  # as Find a lesson time: a departed trainer's openings are gone
+    day = lo._date(body.get("date"), "date")
+    if day > (now + AHEAD_MAX).astimezone(await barn_clock.barn_zone(db, barn_id)).date().isoformat():
+        raise HTTPException(422, "A request can reach at most a year ahead.")
+    at = await lo.occurrence(db, opening, day)
+    if not at["runs"]:
+        raise HTTPException(422, "The opening does not run on that date.")
+    if at["blackout"]:
+        raise te._changed("blackout", "The trainer has blocked out that date. A request cannot override it.")
+    if at["start"] <= now:
+        raise HTTPException(422, "That time has passed.")
+    if at["holders"] or at["trainer_busy"]:
+        raise te._changed("time_taken", "That time is no longer open.")
+    earliest = now + timedelta(hours=opening.get("notice_hours") or 0)
+    latest = now + timedelta(days=opening.get("horizon_days") or 1)
+    return {"kind": "opening", "opening_id": opening["id"], "date": day, "trainer_user_id": opening["trainer_user_id"],
+            "trainer_name": opening.get("trainer_name"), "start_time": at["start"].astimezone(at["zone"]).isoformat(),
+            "duration_min": opening["duration_min"], "outside_limits": not earliest <= at["start"] <= latest,
+            "dedupe_key": f"opening:{opening['id']}:{day}:{rider['id']}"}
+
+
 async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     from core import barn_clock
+    from core import lesson_move_requests
     from core import lesson_openings as lo
     te = _te()
     await _indexes(db)
@@ -197,28 +247,10 @@ async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
                            "note": note, "requested_by_user_id": user.get("id"), "created_at": te._now(),
                            "create_request_id": request_id, "create_body_hash": body_hash, "request_log": []}
     if kind == "opening":
-        opening = await lo._opening(db, user, body.get("opening_id"))
-        trainer = await lo.current_trainer(db, barn_id, opening["trainer_user_id"])
-        if opening["status"] != "active" or not lo._includes(opening.get("audience") or {}, rider["id"]) or not lo._active_person(trainer):
-            raise HTTPException(404, "Opening not found")  # as Find a lesson time: a departed trainer's openings are gone
-        day = lo._date(body.get("date"), "date")
-        if day > (now + AHEAD_MAX).astimezone(await barn_clock.barn_zone(db, barn_id)).date().isoformat():
-            raise HTTPException(422, "A request can reach at most a year ahead.")
-        at = await lo.occurrence(db, opening, day)
-        if not at["runs"]:
-            raise HTTPException(422, "The opening does not run on that date.")
-        if at["blackout"]:
-            raise te._changed("blackout", "The trainer has blocked out that date. A request cannot override it.")
-        if at["start"] <= now:
-            raise HTTPException(422, "That time has passed.")
-        if at["holders"] or at["trainer_busy"]:
-            raise te._changed("time_taken", "That time is no longer open.")
-        earliest = now + timedelta(hours=opening.get("notice_hours") or 0)
-        latest = now + timedelta(days=opening.get("horizon_days") or 1)
-        row.update({"kind": "opening", "opening_id": opening["id"], "date": day, "trainer_user_id": opening["trainer_user_id"],
-                    "trainer_name": opening.get("trainer_name"), "start_time": at["start"].astimezone(at["zone"]).isoformat(),
-                    "duration_min": opening["duration_min"], "outside_limits": not earliest <= at["start"] <= latest,
-                    "dedupe_key": f"opening:{opening['id']}:{day}:{rider['id']}"})
+        row.update(await _opening_fields(db, user, barn_id, rider, body, now))
+    elif kind == "reschedule" and lesson_move_requests.available():  # FF-15-R008 A2a: "Ask to move it"
+        row.update(await lesson_move_requests.request_fields(
+            db, user, rider, body, await _opening_fields(db, user, barn_id, rider, body, now)))
     elif kind == "extra":
         trainer_id = body.get("trainer_user_id")
         trainer = await lo.current_trainer(db, barn_id, trainer_id) if isinstance(trainer_id, str) and trainer_id else None
@@ -281,7 +313,7 @@ async def family_list(db, user) -> Dict[str, Any]:
         riders.append(rider["id"])
     rows = await db[REQUESTS].find(barn_filter(user, {"rider_id": {"$in": riders}}), {"_id": 0}
                                    ).sort([("created_at", -1), ("id", 1)]).to_list(200)
-    return {"requests": [_view(r, staff=False) for r in rows],
+    return {"requests": await _with_lesson_states(db, rows, staff=False),
             "note": "A request is not a booking. The trainer confirms by booking the lesson."}
 
 
@@ -294,6 +326,17 @@ async def withdraw(db, user, booking_request_id: str, body: Dict[str, Any]) -> D
     if te._logged(row, request_id, body_hash):
         return _view(row, staff=False)
     return await _settle(db, user, row, body, request_id, body_hash, {"status": WITHDRAWN}, staff=False)
+
+
+async def _held_by_another_rider(db, row: Dict[str, Any], session) -> bool:
+    """Whether a standing commitment of another rider holds the request's opening date, read in the given transaction.
+    Only commitments started by the date (as lesson_openings._holds requires), so later ones can't fill the cap."""
+    from core import lesson_openings as lo
+    day = row["date"]
+    found = await db[lo.COMMITMENTS].find(
+        {"barn_id": row["barn_id"], "opening_id": row.get("opening_id"), "starts_on": {"$lte": day},
+         "$or": [{"ends_on": None}, {"ends_on": {"$gte": day}}]}, {"_id": 0}, session=session).to_list(100)
+    return any(lo._holds(c, day) and c.get("rider_id") != row.get("rider_id") for c in found)
 
 
 def _still_pending(row, body, *, staff: bool) -> None:
@@ -337,7 +380,14 @@ async def staff_list(db, user, status: str = PENDING) -> Dict[str, Any]:
     if _role(user) not in MANAGEMENT_ROLES:
         query["trainer_user_id"] = user.get("id")
     rows = await db[REQUESTS].find(query, {"_id": 0}).sort([("start_time", 1), ("id", 1)]).to_list(500)
-    return {"requests": [_view(r, staff=True) for r in rows]}
+    return {"requests": await _with_lesson_states(db, rows, staff=True)}
+
+
+async def _with_lesson_states(db, rows: List[Dict[str, Any]], *, staff: bool) -> List[Dict[str, Any]]:
+    """The views, each waiting move with its lesson's state (FF-15-R008 A2a follow-up)."""
+    from core import lesson_move_requests
+    states = await lesson_move_requests.lesson_states(db, rows)
+    return [{**_view(r, staff=staff), **states.get(r["id"], {})} for r in rows]
 
 
 async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, request=None, operations_router=None) -> Dict[str, Any]:
@@ -371,6 +421,10 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, req
     # any of their active openings (lead, 7 Nov). Fixed words naming no one. A replay was answered above, before this.
     if row["date"] in (await lo.trainer_blackouts(db, row["barn_id"], [row["trainer_user_id"]])).get(row["trainer_user_id"], set()):
         raise te._changed("blackout", "That day is now a day off. Remove the day off to book it.", _view(row, staff=True))
+    if row.get("kind") == "reschedule":  # FF-15-R008 A2a: the same lesson moves; nothing is booked
+        from core import lesson_move_requests
+        return await lesson_move_requests.approve(db, user, row, body, request_id, body_hash, request=request,
+                                                  operations_router=operations_router)
     await _indexes(db)
     from core import lesson_booking_writer
     fields = {**lesson, "rider_id": row["rider_id"], "trainer_id": row["trainer_user_id"],
@@ -391,6 +445,12 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, req
         fields["horse_id"] = row["horse_id"]
 
     async def settle(session, booked):
+        # A standing hold another rider took since the request was asked for (traced 17 Nov; a live gap, its own PR):
+        # read in the booking's transaction, which bumps the trainer's fence as a hold's write does, so a hold made at
+        # any point before this write is seen, or the two conflict and this retries. The rider's own hold is no reason.
+        if row.get("kind") == "opening" and await _held_by_another_rider(db, row, session):
+            raise _te()._changed("time_taken", "That time is no longer open: another rider now holds it. Decline the "
+                                               "request with a reason.", _view(row, staff=True))
         return await _settle(db, user, row, body, request_id, body_hash, {"status": APPROVED, "lesson_id": booked["id"]},
                              staff=True, session=session)
 

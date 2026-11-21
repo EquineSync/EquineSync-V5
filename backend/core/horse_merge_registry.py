@@ -92,6 +92,14 @@ KEYED_BY_HORSE: Dict[str, Dict] = {
 ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
                                   "horse_profile_creators",
                                   "care_instruction_heads")
+# Records that describe one another and are decided together, never apart: a care plan and its versioned instruction
+# history (the lead, 12 Nov 2026, option b). The plan moves when the kept horse has none; the history (head, changes,
+# needs) only when the kept horse has neither (core/horse_merge_preview.care_plan_decision).
+ONE_PER_HORSE_UNITS: Tuple[Tuple[str, ...], ...] = (("horse_care_profiles", "care_instruction_heads"),)
+CARE_PLAN_UNIT: Tuple[str, ...] = ONE_PER_HORSE_UNITS[0]
+# A unit member's rows across every barn (a care plan is one per horse wherever it was written, and keeps the barn it was
+# last edited in); members not named here are this barn's (an instruction history starts again in a new barn).
+HELD_IN_ANY_BARN: Tuple[str, ...] = ("horse_care_profiles",)
 # A versioned care instruction moves whole, with its head.
 FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")
 # collection: the message, the filter that means it's open, and where it isn't the usual barn_id and horse_id.
@@ -104,6 +112,8 @@ HOLDS: Dict[str, Dict] = {
     "trainer_horse_grants": {"message": "A trainer holds a grant on this profile", "open": {"active": True}},
     "training_secondary_grants": {"message": "A specialty or clinic trainer holds a permission on this profile",
                                   "open": {"state": "active"}},
+    "training_log_trainers": {"message": "The barn chose who logs training sessions on this profile",   # founder 3b-2
+                              "open": {"trainer_user_ids.0": {"$exists": True}}},
     "horse_health_review_grants": {"message": "The owner has granted health records review on this profile",
                                    "open": {"granted": True, "ended": {"$exists": False}}},
     "horse_provider_assignments": {"message": "A provider holds a grant on this profile", "open": {"status": "active"}},
@@ -136,12 +146,17 @@ STAYS: Tuple[str, ...] = (
     # a signed rider assessment names the horse the skills were shown on; a provider's visit note stays beside its visit;
     # a planned ride stays beside its lease (a live lease already holds the merge, and ridden or cancelled ones are charge
     # facts).
-    "training_event_results", "rider_assessments", "provider_visit_notes", "planned_rides", *HOLDS)
+    "training_event_results", "rider_assessments", "provider_visit_notes", "planned_rides",
+    # Providers 5b: a request asks about one grant; an open one exists only while its grant is active, which holds the
+    # merge (HOLDS), so the rest are evidence and stay.
+    "provider_access_requests", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
                                  # Evidence that stays (lead, 11 Nov 2026), named so the person merging knows it won't follow:
                                  "training_event_results": "horse_id", "rider_assessments": "horse_id",
-                                 "provider_visit_notes": "horse_id", "planned_rides": "horse_id",
+                                 # Not provider_visit_notes: they still stay, but they reach anyone only through a share the
+                                 # owner side gave (#1505), so the person merging is never told they exist (lead, 15 Nov 2026).
+                                 "planned_rides": "horse_id",
                                  "lease_agreement_copies": "horse_id", "medication_logs": "horse_id", "provider_visits": "horse_ids"}
 NAME_ONLY: Tuple[str, ...] = ("waitlist_entries", "arena_schedule_blocks", "health_reminders", "health_documents",
                               "medication_administration_logs", "injury_lameness_cases", "weight_condition_entries", "owner_media_updates",

@@ -46,9 +46,9 @@ NOTICE = ("This summary only restates your horse's records. It does not interpre
 
 
 async def _owner_plan(db, user):
-    from core.entitlements import is_entitlement_active_status, normalize_plan_code
+    from core.entitlements import is_entitlement_active_status, is_user_row_status_active, normalize_plan_code
     plan = normalize_plan_code(user.get("subscription_plan_code") or user.get("membership_tier"))
-    if plan in OWNER_TIERS and is_entitlement_active_status(user.get("subscription_status")):
+    if plan in OWNER_TIERS and is_user_row_status_active(user.get("subscription_status")):
         return plan
     rows = await db.subscriptions.find({"owner_user_id": user.get("id"), "plan_tier_code": {"$in": sorted(OWNER_TIERS)}},
                                        {"_id": 0}).to_list(20)
@@ -137,6 +137,8 @@ async def sources(db, reader, horse_id):
         from core import owner_update_readers
         updates = await owner_update_readers.visible_to_minor(db, updates, author_field="author_user_id", kind="ai_week",
                                                               barn_id=horse.get("barn_id"))
+    from core import ownership_period   # FF-31-R009 (F5a-1, founder 3e-3): not the previous owner's billing or incident notes
+    updates = await ownership_period.owner_updates_readable(db, updates, reader_ids=[reader["id"]])
     for row in take(updates):
         rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": clean(f"Update {day(row.get('published_at'))}", 120),
                      "values": {"kind": clean(row.get("kind"), 50), "body": clean(row.get("body"), 1500), "published_at": row.get("published_at")},

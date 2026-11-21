@@ -23,6 +23,17 @@ class Collection:
                     "stripe_customer_id": "must-not-project", "stripe_price_id": "must-not-project"}
         raise AssertionError(f"Unexpected collection access: {self.name}")
 
+    def find(self, query, projection=None):
+        """15 Nov 2026: GET /subscriptions/me also reads an account's subscription rows, to say whether a paid Stripe
+        plan is in force on it (the answer the Billing page offers no Checkout button from). None is here."""
+        self.calls.append((self.name, query))
+        assert self.name == "subscriptions" and set(query) == {"barn_id"}, (self.name, query)
+
+        class _Cursor:
+            async def to_list(self, length=None):
+                return []
+        return _Cursor()
+
 
 class DB:
     def __init__(self):
@@ -73,11 +84,37 @@ def test_adult_management_keeps_existing_subscription_read_with_provider_ids_red
     assert response.json()["subscription"]["monthly_price_cents"] == 9900
     assert response.json()["subscription"]["manage_through"] == "EquineSync"
     assert "must-not-project" not in response.text
-    assert [name for name, _ in calls] == ["barns", "subscriptions"]
+    # The account and its plan, then (15 Nov 2026) the rows of the barn and of the manager's own account: the two
+    # accounts a manager's plan grid sells for, each read once to say whether a plan is in force there.
+    assert [name for name, _ in calls[:2]] == ["barns", "subscriptions"]
+    from core.billing_workspace import personal_workspace_id
+    assert [name for name, _ in calls[2:]] == ["subscriptions"] * 2
+    assert {query["barn_id"] for _, query in calls[2:]} == {"barn-a", personal_workspace_id({"id": "synthetic-account"})}
 
 
 @pytest.mark.parametrize("role", ["parent", "rider", "groom"])
 def test_unrelated_adult_role_does_not_gain_facility_subscription_access(role):
+    """Since 13 Nov 2026 they read their own account, never the facility's (routes.subscriptions._billing_account).
+    The account looked up is their own; the plan this store hands back is billed to barn-a, not to them, so none of
+    it is shown."""
+    from core.billing_workspace import personal_workspace_id
     response, calls = request(role, "adult", "GET", "/subscriptions/me")
+    assert response.status_code == 200
+    assert response.json()["subscription"] is None and response.json()["account"]["scope"] == "own"
+    for facility_fact in ("9900", "starter", "must-not-project"):
+        assert facility_fact not in response.text
+    assert calls[0] == ("barns", {"id": personal_workspace_id({"id": "synthetic-account"})})
+    # This store answers every barns read with barn-a, so their "own" row and the barn they stand in share an id and
+    # no further account is looked up; test_billing_portal_own_plan.py pins the real lookup over MongoDB. What follows
+    # (15 Nov 2026) is only subscription rows read by account, to say whether a plan is in force. This store cannot
+    # show WHICH account (its "own" row is barn-a): that someone outside barn management is told nothing of the
+    # facility's plan is pinned over MongoDB in test_checkout_one_in_flight.py.
+    assert [name for name, _ in calls[:2]] == ["barns", "subscriptions"]
+    assert calls[2:] and all(name == "subscriptions" and set(query) == {"barn_id"} for name, query in calls[2:])
+
+
+@pytest.mark.parametrize("role", ["parent", "rider", "groom", "trainer", "service_provider"])
+def test_unrelated_adult_role_cannot_open_the_facilitys_portal(role):
+    response, calls = request(role, "adult", "POST", "/subscriptions/customer-portal", {"origin_url": "http://isolated"})
     assert response.status_code == 403
-    assert [name for name, _ in calls] == ["barns"]
+    assert response.json() == {"detail": "Owner / Barn Manager access required"}

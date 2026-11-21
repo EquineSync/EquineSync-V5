@@ -189,6 +189,7 @@ from routes.break_glass import build_router as build_break_glass_router
 from routes.birthdate_corrections import build_router as build_birthdate_corrections_router
 from routes.provider_visits import build_router as build_provider_visits_router
 from routes.provider_recommendations import build_router as build_provider_recommendations_router
+from routes.provider_access_requests import build_router as build_provider_access_requests_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
@@ -225,6 +226,13 @@ require_active_facility_optional_auth = make_require_active_facility_optional_au
 )
 PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH = [_Depends(require_active_facility_optional_auth)]
 
+# Lead, 12 Nov 2026 (payment before access): the routers below were mounted without the facility gate, so an owner
+# who has not paid still read their product data through them. This dependency is the payment gate alone
+# (core/paywall_gate.py; core/tenancy.make_require_paid_owner_optional_auth): it refuses only the accounts that gate
+# covers, passes anonymous requests (webhooks) through, and PAYWALL_GATE_DISABLED=1 opens everything.
+from core.tenancy import make_require_paid_owner_optional_auth  # noqa: E402
+PAYWALL_DEPS = [_Depends(make_require_paid_owner_optional_auth(db, _security))]
+
 # Phase 10A: centralized structured logging + request-correlation filters
 # (JSON in prod, plain in dev; configures the root logger).
 configure_logging()
@@ -251,6 +259,7 @@ api_router.include_router(
         _track,
         require_active_facility=require_active_facility,
     ),
+    dependencies=PAYWALL_DEPS,   # the horse timeline and tasks are product data (lead, 12 Nov 2026)
 )
 
 # Auth (routes/auth.py)
@@ -360,7 +369,7 @@ api_router.include_router(build_barn_joining_router(
 api_router.include_router(build_horse_moves_router(
     db=db,
     get_current_user=get_current_user,
-))
+), dependencies=PAYWALL_DEPS)
 
 # FF-13: training programs and horse enrollment, behind TRAINING_FEATURES=programs.
 from routes.training_programs import build_router as build_training_programs_router  # noqa: E402
@@ -589,7 +598,7 @@ api_router.include_router(build_guardian_intake_router(
 api_router.include_router(build_owner_intake_router(
     db=db,
     get_current_user=get_current_user,
-))
+), dependencies=PAYWALL_DEPS)
 
 # Build-Next-13F — barn owner first-login intake shell.
 # Authenticated and barn_owner-role scoped, but intentionally not attached to
@@ -651,6 +660,7 @@ api_router.include_router(
 # Dashboard (routes/dashboard.py)
 api_router.include_router(
     build_dashboard_router(db, get_current_user, TASK_TENANT_ID),
+    dependencies=PAYWALL_DEPS,
 )
 
 # Build-Next-15A - read-only Today Pulse data contract for role-home pages.
@@ -658,6 +668,7 @@ api_router.include_router(
 # admins and standalone individual-owner contexts as well as facility contexts.
 api_router.include_router(
     build_pulse_router(db, get_current_user, TASK_TENANT_ID),
+    dependencies=PAYWALL_DEPS,
 )
 
 # Reports (routes/reports.py) — exposes send_nudges for the startup auto-nudge loop
@@ -745,7 +756,7 @@ api_router.include_router(build_adulthood_me_router(
 ))
 
 api_router.include_router(build_own_lessons_router(
-    db=db, get_current_user=get_current_user,
+    db=db, get_current_user=get_current_user, operations_router=operations_router,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Guardian stop-contact requests (FD-2026-09-20-02, routes/minor_contact_restrictions.py).
@@ -763,7 +774,7 @@ api_router.include_router(build_horses_router(
     clean=clean,
     new_id=new_id,
     require_active_facility=require_active_facility,
-))
+), dependencies=PAYWALL_DEPS)
 
 # Care records (routes/care.py)
 api_router.include_router(build_care_router(
@@ -1087,7 +1098,7 @@ api_router.include_router(build_store_subscriptions_webhook_router(db=db),
 api_router.include_router(build_service_provider_payments_router(
     db=db,
     get_current_user=get_current_user,
-), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH + PAYWALL_DEPS)
 
 # G1 — trainer billing packages: Stripe Connect onboarding, package
 # offerings/purchase, and the owner-facing checkout
@@ -1096,7 +1107,7 @@ api_router.include_router(build_service_provider_payments_router(
 api_router.include_router(build_trainer_billing_packages_router(
     db=db,
     get_current_user=get_current_user,
-), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
+), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH + PAYWALL_DEPS)
 
 # KYC-2 — practice-level Connected Accounts (routes/provider_practices.py):
 # practices, memberships, the Authorized Representative attestation, and the
@@ -1245,6 +1256,13 @@ api_router.include_router(build_provider_visits_router(
 # Providers Phase 4a (founder 14b, 20a-20c): a provider's recommendations on a horse they serve
 # (core/provider_recommendations.py), behind PROVIDER_FEATURES=provider_recommendations (404 while off).
 api_router.include_router(build_provider_recommendations_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Providers 5b (founder 20d-20f, 19f): a provider asks the owner side for a later end date on their ledger access
+# (core/provider_access_requests.py), behind PROVIDER_FEATURES=provider_access_requests with grant_extension.
+api_router.include_router(build_provider_access_requests_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -1496,7 +1514,7 @@ app.add_middleware(
     # P01-D (R-465-06): the admin shell on its own origin reads the refusal
     # code off this response header; a browser hides non-safelisted response
     # headers unless they are exposed. Origin and credential rules unchanged.
-    expose_headers=["X-Privileged-Session", "X-Request-ID"],
+    expose_headers=["X-Privileged-Session", "X-Request-ID", "Content-Disposition", "Retry-After"],   # FF-03-R007: the wait a 429 names
 )
 app.add_middleware(SecurityHeadersMiddleware)
 # Siri voice actions: refused unless VOICE_FEATURES names siri (core/voice_features.py).
@@ -1507,10 +1525,16 @@ app.add_middleware(VoiceOriginGate)
 app.add_middleware(RequestContextMiddleware)
 # The trusted client address for rate limits and audit rows, once per request
 # (core/client_ip.py: X-Forwarded-For's first entry is client-controlled).
+# C47 silent hold: an invitation's age check and send start only after the whole response has gone out, so they never
+# change when it finishes (core/invite_holds.py). Just inside the client address, which passes the body through.
+from core.invite_holds import SendsAfterResponse, hold_outside_error_handler  # noqa: E402
+app.add_middleware(SendsAfterResponse)
 app.add_middleware(ClientIpMiddleware)
+# ... and outside Starlette's ServerErrorMiddleware too, so an unhandled error's 500 goes out before any send starts.
+hold_outside_error_handler(app)
 
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------
-register_lifecycle(app, send_nudges=_send_nudges)
+register_lifecycle(app, send_nudges=_send_nudges, operations_router=operations_router)
 
 if _care_w1.switch_on():
     # Registered after register_lifecycle, so it runs after Identity's FW-01

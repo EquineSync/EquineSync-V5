@@ -34,6 +34,7 @@ Access:
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -74,6 +75,11 @@ STATUS_REVOKED = "revoked"
 STATUS_SUPERSEDED = "superseded"
 LISTED_STATUSES = (STATUS_UPLOADED, STATUS_DECLINED)
 HISTORY_STATUSES = (STATUS_REVOKED, STATUS_SUPERSEDED)
+# FF-31-R006: only a listed document's bytes are served. A version replaced by a correction stays as history (its
+# title and when it was replaced) but its file is no longer served, as a file kept in private recovery already was:
+# a correction is how a wrong file is taken back.
+SERVED_STATUSES = LISTED_STATUSES
+SUPERSEDED_NOT_SERVED = "This version was replaced by a correction and is no longer served"
 REQUESTS_COLLECTION = "horse_document_requests"
 EXPIRY_SOON_DAYS = 30
 READ_TTL_MINUTES = 15
@@ -272,9 +278,34 @@ async def view(db, horse: Dict[str, Any], row: Dict[str, Any], ctx: Optional[Dic
                                         and await _earlier(db, horse, row, ctx, "revoked", "revoked_by_user_id"))
     if out["filed_by_previous_owner"] and await _name_withheld(db, horse, row, "filed", "uploaded_by_user_id", ctx):
         out["uploaded_by_name"] = None
+        # The filename is typed text too ("Emma_coggins.pdf"): withheld with the name it may carry.
+        out["filename"] = None
     if out["revoked_by_previous_owner"] and await _name_withheld(db, horse, row, "revoked", "revoked_by_user_id", ctx):
         out["revoked_by_name"] = None
     return out
+
+
+_EXTENSIONS = {"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+               "image/heic": ".heic"}
+
+
+def neutral_filename(row: Dict[str, Any]) -> str:
+    """A download name that says what the document is and when it arrived, from nothing anyone typed."""
+    label = re.sub(r"[^A-Za-z0-9]+", "-", str(KIND_LABELS.get(row.get("kind")) or "document")).strip("-") or "document"
+    day = next((str(row[f])[:10] for f in ("uploaded_at", "created_at") if row.get(f)), "")
+    mime = str(row.get("mime_type") or "").split(";")[0].strip().lower()
+    return f"{label}{'-' + day if day else ''}{_EXTENSIONS.get(mime, '')}"
+
+
+async def filename_withheld(db, horse: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """True when the row has a filename that ``view`` withholds from this horse's readers."""
+    return bool(row.get("filename")) and not (await view(db, horse, row)).get("filename")
+
+
+async def download_name(db, horse: Dict[str, Any], row: Dict[str, Any], stored_name: str) -> str:
+    """The name a downloaded copy is saved under: the stored one, unless ``view`` withholds the filename from this
+    horse's readers (a previous owner who was, or acted for, a minor), when it is ``neutral_filename``."""
+    return stored_name if (await view(db, horse, row)).get("filename") else neutral_filename(row)
 
 
 async def read_url_view(db, horse: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
@@ -733,11 +764,63 @@ async def list_history_for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, An
     return [await view(db, horse, r, ctx) for r in rows]
 
 
-def read_url(row: Dict[str, Any]) -> Dict[str, Any]:
+async def document_refs_for_reader(db, user: Dict[str, Any], horse_id: Optional[str], refs: Any, *, id_key: str,
+                                   _may_list: Optional[Dict[str, bool]] = None) -> List[Dict[str, Any]]:
+    """FF-31-R006: a request that names a horse's documents stores their ids and the titles they had then. Read back,
+    each title comes from the document as it is now, and only while it is still listed (uploaded or declined, not
+    archived) and this reader may list the horse's documents (``resolve_horse_for_reader`` with ``for_review``, the
+    same test the documents list applies). Otherwise the id stays with no title and ``available: False``, so the
+    request still shows that something was attached without naming it. ``_may_list`` caches the reader test per horse
+    for a list that spans horses."""
+    refs = [r for r in (refs or []) if isinstance(r, dict)]
+    if not refs:
+        return []
+    cache = _may_list if _may_list is not None else {}
+    key = str(horse_id or "")
+    if key not in cache:
+        try:
+            await resolve_horse_for_reader(db, user, key, for_review=True)
+            cache[key] = True
+        except HTTPException:
+            cache[key] = False
+    current: Dict[str, Dict[str, Any]] = {}
+    if cache[key]:
+        ids = sorted({str(r.get(id_key)) for r in refs if r.get(id_key)})
+        rows = await _coll(db).find(
+            {"id": {"$in": ids}, "horse_id": key, "status": {"$in": list(LISTED_STATUSES)},
+             "archived_at": {"$exists": False}}, {"_id": 0, "id": 1, "title": 1}).to_list(len(ids) or 1)
+        current = {r["id"]: r for r in rows}
+    out: List[Dict[str, Any]] = []
+    for ref in refs:
+        row = current.get(ref.get(id_key))
+        out.append({**ref, "title": row.get("title")} if row else {id_key: ref.get(id_key), "title": None, "available": False})
+    return out
+
+
+def _require_servable(row: Dict[str, Any]) -> None:
     if row.get("status") == STATUS_REVOKED:
         raise HTTPException(409, "This document was revoked and is no longer served")
-    if row.get("status") not in (STATUS_UPLOADED, STATUS_DECLINED, STATUS_SUPERSEDED):
+    if row.get("status") == STATUS_SUPERSEDED:
+        raise HTTPException(409, SUPERSEDED_NOT_SERVED)
+    if row.get("status") not in SERVED_STATUSES:
         raise HTTPException(409, "Document upload has not been confirmed")
+
+
+async def read_bytes(row: Dict[str, Any]) -> bytes:
+    """A storage-backed document's bytes, served by the API itself: for a row whose filename ``view`` withholds,
+    whose storage key (and so any signed link) ends in that filename. Same rules as ``read_url``."""
+    _require_servable(row)
+    try:
+        content = await get_provider().fetch(row["storage_key"])
+    except Exception:  # noqa: BLE001 - a store error is not a verdict on the document
+        content = None
+    if content is None:
+        raise HTTPException(503, "This document cannot be opened just now. Try again shortly.")
+    return content
+
+
+def read_url(row: Dict[str, Any]) -> Dict[str, Any]:
+    _require_servable(row)
     url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=READ_TTL_MINUTES)
     return {"document": safe_document(row), "url": url, "ttl_minutes": READ_TTL_MINUTES, "mime_type": row.get("mime_type")}
 

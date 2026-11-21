@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, FiniteFloat, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, StrictBool, field_validator
 
 from core.account_route_context import account_barn_filter
 from core import limited_trial
@@ -124,6 +124,8 @@ class HorseMergeIn(BaseModel):
     source_horse_id: str
     reason: str
     preview_version: Optional[str] = None
+    # The other profile's urgent care change has been read (horse_merge_preview.other_urgent_change): the tick.
+    urgent_change_read: StrictBool = False   # only a real true: "yes", "on" or 1 is not a tick
 
 
 class HorseTransferIn(BaseModel):
@@ -170,11 +172,28 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if refused:
                 raise HTTPException(409, {"code": "horse_merge_refused", "message": refused[0]["message"], "refused": refused})
 
-    async def _refuse_a_stale_preview(target: Dict[str, Any], source: Dict[str, Any], version: Optional[str]) -> None:
-        """The person agreed to what the preview showed, so a change since then goes back to them."""
+    async def _refuse_a_stale_preview(target: Dict[str, Any], source: Dict[str, Any], version: Optional[str],
+                                      user: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        """The person agreed to what the preview showed, so a change since then goes back to them. Returns the preview
+        they agreed to (None with the switch off)."""
         from core import horse_merge_preview as preview
-        if preview.enabled() and version != (await preview.build(db, target=target, source=source))["version"]:
+        if not preview.enabled():
+            return None
+        current = await preview.build(db, target=target, source=source, user=user)   # titles are the person's own read
+        if version != current["version"]:
             raise HTTPException(409, {"code": "horse_merge_preview_stale", "message": "Something changed on these profiles. Check the preview again."})
+        return current
+
+    def _refuse_an_unread_urgent_change(agreed: Optional[Dict[str, Any]], body: HorseMergeIn) -> Optional[Dict[str, Any]]:
+        """The other profile's plan stays and an urgent change is still in play there (Care's urgent_change_held): its
+        current change is urgent, whoever has read it, or someone is still held for an earlier urgent one (carried), or
+        held with none found (Care's fallback, when the current change is shown). The merge waits for the tick (the
+        lead, 13 Nov 2026). Returns the change read, to record on the merge."""
+        urgent = (agreed or {}).get("other_urgent_change")
+        if urgent and body.urgent_change_read is not True:
+            raise HTTPException(409, {"code": "urgent_change_unread",
+                                      "message": "The other profile has an urgent care change. Read it and tick the box before you merge."})
+        return urgent
 
     def _refuse_merged(horse: Dict[str, Any]) -> None:
         """FF-06-R005: a profile merged into another keeps its record as it was; nothing edits it afterwards."""
@@ -283,7 +302,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             grants = await provider_grants(db, user)
             rows = await list_collection("horses", {**grant_horse_filter(grants), **live})
             return [provider_horse_view(h, grants) for h in rows]  # FD-27 redactions, no barn access lists
-        # BN3C pilot: read scope can use selected account context; writes remain legacy-scoped.
+        # Read scope is the request's active barn (core.account_route_context.active_read_account: a named account
+        # that is not it answers 404); writes remain legacy-scoped.
         rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id, extra=dict(live)))
         return await _for_reader(user, rows)
 
@@ -332,7 +352,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # FD-02 limited-trial enforcement: one horse while the window is open,
         # no owner writes after it closes until a plan is active.
         from core.quick_add_commands import refusal_writes_nothing
-        async with refusal_writes_nothing():  # it only reads
+        # It only reads; a plan it could not read is refused before any write, so that claim is released too.
+        async with refusal_writes_nothing(also=(limited_trial.PlanCheckUnavailable,)):
             await limited_trial.require_horse_capacity(db, user)
         doc = body.model_dump()
         choice = doc.pop("facility_care_authority", None)  # recorded below, never on the horse
@@ -386,7 +407,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if not h:
                 raise HTTPException(404, "Horse not found")
             return provider_horse_view(h, grants)  # FD-27 redactions, no barn access lists
-        # BN3C pilot: scope read by id + selected facility account; cross-account ids 404.
+        # Scope is the request's active barn (core.account_route_context.active_read_account: a named account that is not it answers 404).
         h = await db.horses.find_one(await account_horse_read_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})
         if not h:
             raise HTTPException(404, "Horse not found")
@@ -394,7 +415,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     @router.patch("/horses/{horse_id}")
     async def update_horse(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         scope = horse_read_filter(user, {"id": horse_id})
         existing = await db.horses.find_one(scope, {"_id": 0})
         if not existing:
@@ -694,7 +715,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         sex or date of birth needs a note, which stays with the passport. With no owner on file, barn management acts
         as the owner and the history says so."""
         from core import horse_identity_authority as authority
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
             raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner changes this "
@@ -743,7 +764,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         """FF-06-R002 (founder C83, C84): barn management, a barn owner or a trainer asks the owner to change an identity
         item, with a reason. The owner side changes it directly instead."""
         from core import horse_identity_authority as authority, horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if acting or "request" not in authority.field_authority(None, user).values():
             raise HTTPException(409, {"code": "identity_edit_directly", "message": "You can change this directly."})
@@ -791,7 +812,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         """The owner side accepts: the change applies as the owner's own, in one transaction with the request's close and
         the note. A field that has changed since is never replaced unseen."""
         from core import horse_identity_authority as authority, horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
             acting = await _decides_for_unreachable_owner(user, horse, request_id)
@@ -829,7 +850,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def decline_identity_request(horse_id: str, request_id: str, body: HorseIdentityDecisionIn, user=Depends(get_current_user),
                                        _active=Depends(enforce_active_facility)):
         from core import horse_identity_authority as authority, horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
             acting = await _decides_for_unreachable_owner(user, horse, request_id)
@@ -863,7 +884,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                       _active=Depends(enforce_active_facility)):
         """Founder 14b: try telling the owner again, reusing the saved request. Only its requester, only while it waits."""
         from core import horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, _ = await _identity_reader(user, horse_id)
         row = await _pending_request(horse, request_id)
         if row.get("requester_user_id") != user.get("id"):
@@ -878,7 +899,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         """Founder answer 18, part A: the profile's manager reminds an owner who can be reached of a request waiting for
         them. They don't decide it. At most once a day per request."""
         from core import horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, _ = await _identity_reader(user, horse_id)
         row = await _pending_request(horse, request_id)
         if not await requests.may_remind(db, user, horse, row):
@@ -939,7 +960,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, "That horse was already merged")
         await _refuse_different_owners(target, source)
         await _refuse_what_a_preview_refuses(target, source)
-        await _refuse_a_stale_preview(target, source, body.preview_version)
+        agreed = await _refuse_a_stale_preview(target, source, body.preview_version, user)
+        urgent = _refuse_an_unread_urgent_change(agreed, body)
         from core import horse_merge_preview, horse_merge_run
         from core.horse_owner_needed import a_minor_would_come_across, owners_to_copy
         moving = horse_merge_preview.enabled()
@@ -957,6 +979,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "created_at": now,
             "created_by_user_id": user.get("id"),
         }
+        if urgent:   # who ticked, when, and which change: ids only, never the typed text
+            merge["urgent_change_read"] = {"by_user_id": user.get("id"), "at": now, "change_id": urgent.get("change_id"),
+                                           "change_version": urgent.get("change_version")}
         event = {"id": new_id(), "barn_id": merge["barn_id"], "horse_id": target["id"],
                  "event_type": "horse.merge_applied", "payload": merge, "actor_user_id": user.get("id"),
                  "created_at": now}
@@ -974,12 +999,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             await _refuse_different_owners(current_target, current_source or source)   # as the two stand now
             if moving and await a_minor_would_come_across(db, current_target, current_source or source):
                 raise HTTPException(409, {"code": "horse_merge_minor_owner", "message": "The other profile's owner is a minor, so they can't come across in a merge."})
+            if moving and agreed is not None:   # the urgent change, read again at the transaction's snapshot
+                stays_now = await horse_merge_preview.own_plan_stays_now(
+                    db, target.get("barn_id"), source["id"], target["id"], session=session)   # the preview's own condition, read now
+                now_urgent = await horse_merge_preview.other_urgent_change(
+                    db, stays_now, current_source or source, session=session)
+                if horse_merge_preview.urgent_change_key(now_urgent) != horse_merge_preview.urgent_change_key(urgent):
+                    raise HTTPException(409, {"code": "horse_merge_preview_stale", "message": "Something changed on these profiles. Check the preview again."})
             copied = owners_to_copy(current_target, current_source or source) if moving else {}   # founder C99; undo reads what came across
+            # F5a-1: with the records moving, the kept horse takes the newer ownership stamp, so rows from before the
+            # merged profile's sale stay fenced from its new owner (the lead, 17 Nov 2026).
+            from core.horse_owner_needed import merge_fence_marker, stamp_to_carry
+            stamp = stamp_to_carry(current_target, current_source or source) if moving else {}
+            fence = merge_fence_marker(current_target, current_source or source) if moving else {}
             # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
             # it: one commits, the other retries, reads the target merged and is refused.
             held = await db.horses.update_one(
                 horse_read_filter(user, {"id": target["id"], "lifecycle_state": {"$ne": "merged"}}),
-                {"$set": {"updated_at": now, **copied}}, session=session)
+                {"$set": {"updated_at": now, **copied, **stamp, **fence}}, session=session)
             if not held.matched_count:
                 raise HTTPException(409, "This profile was itself merged into another horse")
             marked = await db.horses.update_one(
@@ -988,7 +1025,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 session=session)
             if not marked.matched_count:
                 raise HTTPException(409, "That horse was already merged")
-            applied = {**merge, **({"owner_copied": copied} if copied else {})}
+            applied = {**merge, **({"owner_copied": copied} if copied else {}), **({"ownership_stamp_carried": stamp} if stamp else {}), **fence}
             await db.horse_merges.insert_one(dict(applied), session=session)
             await db.horse_lifecycle_events.insert_one({**event, "payload": applied}, session=session)
             if moving:   # founder C81: the run starts only if the merge did
@@ -1011,6 +1048,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                      "before trying again."}) from None
             raise HTTPException(409, {"code": "horse_merge_retry",
                                       "message": "The merge was not saved. Check the horse, then try again."}) from None
+        if urgent:
+            await audit.record(action="horse.merge.urgent_change_read", user=user, resource_type="horse", resource_id=target["id"],
+                               metadata={"merge_id": merge["id"], "source_horse_id": source["id"], **{
+                                   k: merge["urgent_change_read"][k] for k in ("change_id", "change_version")}})
         if not moving:
             return clean(merge)
         try:
@@ -1050,7 +1091,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(404, "Horse not found")
         if "merged" in (source.get("lifecycle_state"), target.get("lifecycle_state")):
             raise HTTPException(409, "One of these profiles was already merged")
-        return await preview.build(db, target=target, source=source)
+        return await preview.build(db, target=target, source=source, user=user)
 
     async def _ensure_merge_index() -> None:
         """One applied merge per source profile, so two merges at once cannot both land."""
@@ -1161,6 +1202,73 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 return owner_id
         raise refused
 
+    async def _write_owner_as_read(scope: Dict[str, Any], before: Dict[str, Any], horse_write: Dict[str, Any],
+                                   row: Dict[str, Any]) -> None:
+        """A completed management transfer's owner write and its row, in one transaction, and only while the horse's
+        owner fields are still as this transfer read them (CodeRabbit on #1548, the lead 16 Nov 2026). Another transfer
+        that completed since leaves this one refused, with nothing written: otherwise its row would name as the earlier
+        owner (from_owner_id, from_owner_people) someone it never replaced."""
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+        from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+        # Each owner field as read (a missing or null one matches a missing or null one: both mean no owner there), and
+        # the last transfer that set them.
+        as_read = {field: before.get(field) for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS, "ownership_transfer_last_id")}
+        changed = HTTPException(409, {"code": "horse_ownership_changed",
+                                      "message": "The horse's owner changed while this transfer was being recorded. "
+                                                 "Check the horse's owner, then record the transfer again if it still applies."})
+
+        async def apply(session):
+            written = await db.horses.update_one({"$and": [scope, as_read]}, horse_write, session=session)
+            if written.matched_count != 1:
+                raise changed
+            await db.horse_transfers.insert_one(row, session=session)
+
+        try:
+            async with await db.client.start_session() as session:
+                await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except PyMongoError as exc:
+            retry = HTTPException(409, {"code": "horse_transfer_retry",
+                                        "message": "The transfer was not recorded. Check the horse, then try again."})
+            if not exc.has_error_label("UnknownTransactionCommitResult"):
+                raise retry from None
+            # The commit's outcome is unknown, but the row and the owner write are one transaction, so the row says
+            # which: there, it landed and the caller finishes the transfer (archive, hold, history). Absent is not proof
+            # it failed: a commit not yet majority-acknowledged can still land after this read (CodeRabbit on #1554).
+            # So the answer stays unknown and names this transfer, and nothing tells the caller it was not recorded.
+            # The as-read guard is not idempotency. It refuses a fresh attempt that read the horse before this one
+            # landed. One that reads after records a second, same-owner transfer, which #1343 allows and which holds
+            # nothing. A late landing also skips the steps after this (list, archive, grant hold, history). Both are
+            # named limits (the lead, 17 Nov 2026), and the log line below names the transfer.
+            try:
+                landed = await db.horse_transfers.with_options(read_concern=ReadConcern("majority")).find_one(
+                    {"id": row["id"]}, {"_id": 1})
+            except PyMongoError:   # the same failover can fail this read too: still unknown, never a 500
+                landed = None
+            if not landed:
+                import logging
+                logging.getLogger(__name__).error(
+                    "management transfer %s for horse %s: commit outcome unknown and the row not yet visible; if it "
+                    "lands, its archive, grant hold and history event are not written", row["id"], row.get("horse_id"))
+                raise HTTPException(409, {"code": "horse_transfer_outcome_unknown", "transfer_id": row["id"],
+                                          "message": "We couldn't confirm whether this transfer was recorded. Check the "
+                                                     "horse's owner before recording it again."}) from None
+
+    async def _people_who_owned(horse: Dict[str, Any]) -> List[str]:
+        """Each person behind the horse's owner fields, as routes/horse_transfers._people_who_own reads them for the accept
+        paths: an owner record is its own people, an id with no account behind it is nobody. A failed lookup never
+        stops the transfer; it records the ids as they stand."""
+        from core import horse_transfer_continuity as continuity
+        from core import leasee_grants
+        try:
+            return await leasee_grants.people_behind(db, continuity.owner_ids(horse))
+        except Exception:  # noqa: BLE001 - as the accept paths
+            import logging
+            logging.getLogger(__name__).exception("management transfer owner lookup failed for %s", horse.get("id"))
+            return continuity.owner_ids(horse)
+
     async def _archive_and_hold(transfer: Dict[str, Any], before: Dict[str, Any], new_owner_id: str, now: str) -> None:
         """What every accepted transfer does when the owner changes (routes/horse_transfers.py), through the same
         helpers (the lead, 10 Nov 2026): the archive row, and the earlier owner's grants held for the new owner's
@@ -1212,7 +1320,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "id": new_id(),
             "horse_id": horse_id,
             "barn_id": user.get("barn_id") or "primary",
-            "from_owner_id": (await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0, "owner_id": 1}) or {}).get("owner_id"),
+            "from_owner_id": before.get("owner_id"),   # the same snapshot as from_owner_people below (CodeRabbit on #1548)
             "to_owner_id": to_owner_id,
             "reason": body.reason,
             "effective_date": body.effective_date,
@@ -1220,7 +1328,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "created_at": now,
             "created_by_user_id": user.get("id"),
         }
-        await db.horse_transfers.insert_one(transfer)
+        # Who owned it before, as the accept paths record it (from_owner_people): everyone behind the owner fields now,
+        # for the before-sale fence to exempt (the lead, 16 Nov 2026, F5a). On the row only: the answer and the history
+        # event below never carry it, so these account ids reach nobody new (the event's payload is this transfer, and
+        # with the copy inserted it no longer picks up the row's Mongo _id either). Readers test plain membership only
+        # (the lead's F5a ruling, 16 Nov 2026; as routes/horse_transfers._on_the_owners_side_of_it): the list says who
+        # stood behind the owner at the sale. Never resolve it again at read time: that asks who stands behind an owner
+        # record today, so a record linked to the buyer later would exempt them. Raw owner-record ids, recorded after a
+        # failed lookup, are meant to match nobody (fail closed).
+        row = dict(transfer)
+        if status == "completed":
+            row["from_owner_people"] = await _people_who_owned(before)
         horse_updates = {"transfer_state": status, "pending_owner_id": to_owner_id, "updated_at": now}
         horse_write: Dict[str, Any] = {"$set": horse_updates}
         if status == "completed":
@@ -1233,10 +1351,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 horse_updates.update({"owner_user_id": to_owner_id, "owner_user_ids": [to_owner_id]})
             else:
                 horse_write["$unset"] = {"owner_user_id": "", "owner_user_ids": ""}
-        await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), horse_write)
+        if status == "completed":
+            await _write_owner_as_read(horse_read_filter(user, {"id": horse_id}), before, horse_write, row)
+        else:   # a note changes no owner: written as before
+            await db.horse_transfers.insert_one(row)
+            await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), horse_write)
         if status == "completed":
             from core.horse_scope import take_off_the_list
-            await take_off_the_list(db, horse_id, to_owner_id)
+            await take_off_the_list(db, horse_id, to_owner_id, while_transfer=transfer["id"])   # only while it's the latest
             await _archive_and_hold(transfer, before, to_owner_id, now)
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
@@ -1264,6 +1386,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     commands.register_command(router, db=db, get_current_user=get_current_user, action="horses", model=HorseIn,
                               execute=commands.legacy_execute(create_horse), preflight=horse_setup_preflight,
+                              # create_horse reads the plan first, before any write; a plan it cannot read holds nothing.
+                              refused_before_write=(limited_trial.PlanCheckUnavailable,),
                               data_fields={"name", "owner_id", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "feed_plan", "facility_care_authority"},
                               dependencies=[Depends(enforce_active_facility)])
     from core import care_editor_commands as editors
@@ -1278,7 +1402,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if target and source:
             await _refuse_different_owners(target, source)
             await _refuse_what_a_preview_refuses(target, source)
-            await _refuse_a_stale_preview(target, source, parsed.preview_version)
+            # The tick too, before the receipt is held, so the form is left free (founder C91's rule for this check).
+            _refuse_an_unread_urgent_change(await _refuse_a_stale_preview(target, source, parsed.preview_version, user), parsed)
 
     editors.bind(router, db, get_current_user, "reconcile", "merge", merge_horse, model=HorseMergeIn, arguments={"horse_id": "subject_id"},
                  validator=merge_preflight, dependencies=[Depends(enforce_active_facility)])
