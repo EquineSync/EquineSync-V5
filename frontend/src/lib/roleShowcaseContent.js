@@ -463,7 +463,77 @@ export const ROLES = {
         "Recommendations that change nothing until the owner accepts them", // /service-provider/recommendations ("Nothing changes until it's accepted")
         "Invoices for your visits, paid through EquineSync", // /service-provider/invoices
       ],
-      capture: null,
+      capture: "providerCenter",
+      captureFrame: "browser",
+    },
+    page: {
+      eyebrow: "For vets, farriers and other service providers",
+      title: ["See the horses you have been granted, ", "and nothing else", "."],
+      body: "Owners, trainers and barns share the horses you look after. You see their care and health records, recommend changes the owner decides on, and bill for your visits.", // dashboard "What you can see"; /service-provider/recommendations; /service-provider/invoices
+      capture: "providerCenter",
+      captureFrame: "browser",
+      captureCaption: "A vet's own center, limited to the horses shared with her. Sample barn.",
+      othersTitle: ["The owners and barns you work for ", "see the same record", "."],
+      rows: [
+        {
+          id: "recommend",
+          eyebrow: "Recommendations",
+          title: "Recommend a change. The owner decides.",
+          body: "Choose the horse and what it is about, and say what you recommend. It reaches the owner with your name on it, and nothing changes until they accept it.", // ProviderRecommendations.jsx; owner care ledger "Recommendations from providers"
+          points: [
+            "Exercise, feed, medication, turnout and more", // "What it's about"
+            "Withdraw it while it waits for a decision", // "Withdraw"
+            "The barn is brought in where its staff carry it out", // ProviderRecommendations.jsx header: barn management decides too where barn staff carry it out
+          ],
+          captures: [
+            { key: "providerRecommend", frame: "browser", span: 8, caption: "In the vet's account" },
+            { key: "ownerRecommendation", frame: "phone", span: 4, caption: "On the owner's phone" },
+          ],
+        },
+        {
+          id: "bill",
+          eyebrow: "Billing",
+          title: "Bill the owner for the visit.",
+          body: "Choose the horse, add the lines and a note to the owner, and create the invoice. The owner pays by card through EquineSync.", // ProviderInvoices.jsx "Bill a visit"; "Payment collects through Stripe Checkout"
+          points: [
+            "Lines, a discount, tax and a due date",
+            "A note to the owner on every invoice",
+            "Every invoice you have issued, in one list", // "Issued by you"
+          ],
+          captures: [
+            { key: "providerBill", frame: "browser", span: "4c", caption: "A vet bills a visit" },
+          ],
+        },
+      ],
+      more: {
+        title: "Everything else for providers",
+        groups: [
+          {
+            title: "Your clients' horses",
+            points: [
+              "Only the horses an owner, a trainer or a barn has shared with you", // dashboard "What you can see"
+              "Each shared horse's vet and farrier history", // "their vet and farrier records"
+              "Access that ends when the people responsible end it", // "Your access can be ended at any time by the people responsible"
+            ],
+          },
+          {
+            title: "Visits",
+            points: [
+              "Visit requests from clients, to accept or decline", // /service-provider/visits
+              "Visits planned and followed, on the Provider plan", // "Planning visits is part of the Provider plan."
+              "Visit notes the horse's owner can read, on the Provider plan", // "Visit notes you save can be read by everyone a horse's records are shared with"
+            ],
+          },
+          {
+            title: "Billing",
+            points: [
+              "Invoices paid by card through EquineSync", // "Payment collects through Stripe Checkout"
+              "Recurring invoices and payment reminders, on the Provider plan", // "Recurring invoices" (locked on the free plan)
+              "Your business name and logo on every invoice, on the Provider plan", // "Branding" (locked on the free plan)
+            ],
+          },
+        ],
+      },
     },
   },
 };

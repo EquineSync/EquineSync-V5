@@ -141,10 +141,17 @@ describe("the role switcher", () => {
 
 const WITH_PAGES = ROLE_ORDER.filter((id) => ROLES[id].page);
 const text = (parts) => parts.join("");
+// Every role has a page now; a role added later may not. The page-less path is
+// kept working by taking one role's page away for the length of a test.
+const withoutPage = (id, run) => {
+  const { page } = ROLES[id];
+  delete ROLES[id].page;
+  try { run(); } finally { ROLES[id].page = page; }
+};
 
 describe("a role page", () => {
-  test("the barns, owners and families, trainers and riders pages exist", () => {
-    expect(WITH_PAGES).toEqual(expect.arrayContaining(["barns", "owners", "trainers", "riders"]));
+  test("every role has its page", () => {
+    expect(WITH_PAGES).toEqual(ROLE_ORDER);
   });
 
   test.each(WITH_PAGES)("/for/%s leads with its own headline and says its screens are a sample barn", (id) => {
@@ -220,12 +227,15 @@ describe("a role page", () => {
     });
   });
 
-  test("a role with no page yet, followed from that list, opens the landing page's switcher on that role", () => {
-    at("/for/barns");
-    const pageless = ROLE_ORDER.find((id) => !ROLES[id].page);
-    fireEvent.click(within(screen.getByTestId("role-page-other-roles")).getByRole("link", { name: ROLES[pageless].who }));
-    expect(screen.getByTestId("home")).toHaveTextContent("/#for-your-role");
-    expect(chosenTab()).toHaveTextContent(ROLES[pageless].tab);
+  test("a role without a page, followed from that list, opens the landing page's switcher on that role", () => {
+    withoutPage("providers", () => {
+      at("/for/barns");
+      const link = within(screen.getByTestId("role-page-other-roles")).getByRole("link", { name: ROLES.providers.who });
+      expect(link).toHaveAttribute("href", ROLES.providers.path);
+      fireEvent.click(link);
+      expect(screen.getByTestId("home")).toHaveTextContent("/#for-your-role");
+      expect(chosenTab()).toHaveTextContent(ROLES.providers.tab);
+    });
   });
 
   test.each(WITH_PAGES)("/for/%s joins as the page's own role", (id) => {
@@ -244,11 +254,12 @@ describe("a role page", () => {
     expect(screen.getByTestId("home")).toHaveTextContent(/^\/$/);
   });
 
-  test("a role with no page yet opens the landing page's switcher on that role", () => {
-    const pageless = ROLE_ORDER.find((id) => !ROLES[id].page);
-    at(`/for/${pageless}`);
-    expect(screen.getByTestId("home")).toHaveTextContent("/#for-your-role");
-    expect(chosenTab()).toHaveTextContent(ROLES[pageless].tab);
+  test("a role with no page opens the landing page's switcher on that role", () => {
+    withoutPage("riders", () => {
+      at("/for/riders");
+      expect(screen.getByTestId("home")).toHaveTextContent("/#for-your-role");
+      expect(chosenTab()).toHaveTextContent(ROLES.riders.tab);
+    });
   });
 
   test("starts at the top of the page", () => {

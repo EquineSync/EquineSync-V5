@@ -54,7 +54,44 @@ import riderJoinStillWebp from "../../assets/landing/product/rider-join-still.we
 import riderPracticeStill from "../../assets/landing/product/rider-practice-still.jpg";
 import riderPracticeStillWebp from "../../assets/landing/product/rider-practice-still.webp";
 
+// The providers page: the vet Dr. Amara Okafor's own account (a staff invitation as a
+// veterinarian), granted Juniper and Atlas by the barn; the owner's side is Priya Raman's.
+import providerCenterStill from "../../assets/landing/product/provider-center-still.jpg";
+import providerCenterStillWebp from "../../assets/landing/product/provider-center-still.webp";
+import providerRecommendClip from "../../assets/landing/product/provider-recommend.webp";
+import providerRecommendStill from "../../assets/landing/product/provider-recommend-still.jpg";
+import providerRecommendStillWebp from "../../assets/landing/product/provider-recommend-still.webp";
+import providerBillStill from "../../assets/landing/product/provider-bill-still.jpg";
+import providerBillStillWebp from "../../assets/landing/product/provider-bill-still.webp";
+import ownerRecommendationStill from "../../assets/landing/product/owner-recommendation-still.jpg";
+import ownerRecommendationStillWebp from "../../assets/landing/product/owner-recommendation-still.webp";
+
 export const ROLE_CAPTURES = {
+  providerCenter: {
+    still: providerCenterStill,
+    stillWebp: providerCenterStillWebp,
+    aspect: "1888 / 1006",
+    alt: "A vet's Service Provider Center: the horses shared with her and her visits, what needs her decision, and a note that she only sees the horses she has been given access to.",
+  },
+  providerRecommend: {
+    clip: providerRecommendClip,
+    still: providerRecommendStill,
+    stillWebp: providerRecommendStillWebp,
+    aspect: "930 / 820",
+    label: "a vet sending a recommendation",
+    alt: "A vet chooses Juniper and Exercise, types that Juniper should be hand-walked for two weeks before light trot work, and sends it. It waits for a decision, and nothing changes until it is accepted.",
+  },
+  providerBill: {
+    still: providerBillStill,
+    stillWebp: providerBillStillWebp,
+    aspect: "852 / 1552",
+    alt: "A vet's Bill a visit form for Atlas: a dental float and sedation, a due date, a subtotal of $205 and a note to the owner, ready to create.",
+  },
+  ownerRecommendation: {
+    still: ownerRecommendationStill,
+    stillWebp: ownerRecommendationStillWebp,
+    alt: "The owner's phone showing the vet's recommendation for Juniper, from Dr. Amara Okafor, waiting for a decision, with Accept and Decline buttons.",
+  },
   trainerLessons: {
     still: trainerLessonsStill,
     stillWebp: trainerLessonsStillWebp,
