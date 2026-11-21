@@ -143,8 +143,8 @@ const WITH_PAGES = ROLE_ORDER.filter((id) => ROLES[id].page);
 const text = (parts) => parts.join("");
 
 describe("a role page", () => {
-  test("the barns page and the owners and families page exist", () => {
-    expect(WITH_PAGES).toEqual(expect.arrayContaining(["barns", "owners"]));
+  test("the barns, owners and families, trainers and riders pages exist", () => {
+    expect(WITH_PAGES).toEqual(expect.arrayContaining(["barns", "owners", "trainers", "riders"]));
   });
 
   test.each(WITH_PAGES)("/for/%s leads with its own headline and says its screens are a sample barn", (id) => {

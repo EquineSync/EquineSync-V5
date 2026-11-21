@@ -34,7 +34,70 @@ import ownerTrainingStillWebp from "../../assets/landing/product/owner-training-
 import ownerBillStill from "../../assets/landing/product/owner-bill-still.jpg";
 import ownerBillStillWebp from "../../assets/landing/product/owner-bill-still.webp";
 
+// The trainers and riders pages: the trainer Elise Moreau's and the rider Grace
+// Kim's own accounts (a staff invitation, and a rider login issued by the barn).
+import trainerLessonsStill from "../../assets/landing/product/trainer-lessons-still.jpg";
+import trainerLessonsStillWebp from "../../assets/landing/product/trainer-lessons-still.webp";
+import trainerShareClip from "../../assets/landing/product/trainer-share.webp";
+import trainerShareStill from "../../assets/landing/product/trainer-share-still.jpg";
+import trainerShareStillWebp from "../../assets/landing/product/trainer-share-still.webp";
+import trainerPracticeClip from "../../assets/landing/product/trainer-practice.webp";
+import trainerPracticeStill from "../../assets/landing/product/trainer-practice-still.jpg";
+import trainerPracticeStillWebp from "../../assets/landing/product/trainer-practice-still.webp";
+import trainerRosterStill from "../../assets/landing/product/trainer-roster-still.jpg";
+import trainerRosterStillWebp from "../../assets/landing/product/trainer-roster-still.webp";
+import riderScheduleStill from "../../assets/landing/product/rider-schedule-still.jpg";
+import riderScheduleStillWebp from "../../assets/landing/product/rider-schedule-still.webp";
+import riderJoinClip from "../../assets/landing/product/rider-join.webp";
+import riderJoinStill from "../../assets/landing/product/rider-join-still.jpg";
+import riderJoinStillWebp from "../../assets/landing/product/rider-join-still.webp";
+import riderPracticeStill from "../../assets/landing/product/rider-practice-still.jpg";
+import riderPracticeStillWebp from "../../assets/landing/product/rider-practice-still.webp";
+
 export const ROLE_CAPTURES = {
+  trainerLessons: {
+    still: trainerLessonsStill,
+    stillWebp: trainerLessonsStillWebp,
+    alt: "A trainer's lesson program: upcoming lessons by date with each rider, horse and focus, the barn's safety stops, and the trainer's riders with their level and goals.",
+  },
+  trainerShare: {
+    clip: trainerShareClip,
+    still: trainerShareStill,
+    stillWebp: trainerShareStillWebp,
+    label: "a trainer sharing a session with the owner",
+    alt: "A trainer's training log: Juniper's dressage session with its rating, notes and homework is shared with the owner, and is marked shared with owner, like Atlas's session below it.",
+  },
+  trainerPractice: {
+    clip: trainerPracticeClip,
+    still: trainerPracticeStill,
+    stillWebp: trainerPracticeStillWebp,
+    aspect: "944 / 761",
+    label: "a trainer adding to a rider's practice list",
+    alt: "A trainer types a new item on a rider's practice list, sitting trot without stirrups, adds it, and it joins the two items already on the list. The page says the family can see it.",
+  },
+  trainerRoster: {
+    still: trainerRosterStill,
+    stillWebp: trainerRosterStillWebp,
+    aspect: "944 / 452",
+    alt: "A trainer's Saturday group lesson, capacity four, with the roster for 5 December: one rider booked, nobody on the waitlist, and a box to block a day off.",
+  },
+  riderSchedule: {
+    still: riderScheduleStill,
+    stillWebp: riderScheduleStillWebp,
+    alt: "A rider's phone showing her lesson schedule: three private lessons on Rocco with her trainer, each with a Prepare for lesson button, and a group lesson below.",
+  },
+  riderJoin: {
+    clip: riderJoinClip,
+    still: riderJoinStill,
+    stillWebp: riderJoinStillWebp,
+    label: "a rider joining a group lesson",
+    alt: "A rider's phone: she picks the 5 December group lesson, sees four of four places available, taps Join lesson, and the page says Group lesson booked.",
+  },
+  riderPractice: {
+    still: riderPracticeStill,
+    stillWebp: riderPracticeStillWebp,
+    alt: "A rider's phone showing her practice list from her trainer: three items, each with a link to log her practice, and a note that there is no score here.",
+  },
   ownerCare: {
     still: ownerCareStill,
     stillWebp: ownerCareStillWebp,

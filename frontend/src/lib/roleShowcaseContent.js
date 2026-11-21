@@ -170,7 +170,93 @@ export const ROLES = {
         "A training log the horse's owner can read", // /training; owners' /my-horses/training ("Training Notes")
         "Rider assessments and practice lists", // /rider-assessments, /rider-practice
       ],
-      capture: null,
+      capture: "trainerLessons",
+      captureFrame: "browser",
+    },
+    page: {
+      eyebrow: "For trainers and instructors",
+      title: ["Lessons, training and every rider's progress, ", "in one place", "."],
+      body: "Book private and group lessons, log each horse's training and share it with the owner, and keep every rider's work-on list between lessons. The barn sees the schedule, and each family sees what is theirs.", // /lessons, /training, /rider-practice; /my-lessons for riders and guardians
+      capture: "trainerLessons",
+      captureFrame: "browser",
+      captureCaption: "The lesson program: upcoming lessons, safety stops and riders. Sample barn.",
+      othersTitle: ["The riders, owners and barns you work with ", "see their part", " too."],
+      rows: [
+        {
+          id: "group",
+          eyebrow: "Group lessons",
+          title: "Publish a group lesson. Riders take their own places.",
+          body: "Set the day, the time, the length and how many riders it takes. Riders and families pick a date and join from their phones, and the roster for each date fills as they do.", // Lessons.jsx "Lesson openings"; /my-lessons "Find group lessons"
+          points: [
+            "Only the riders you choose can join", // the opening's eligible riders
+            "A waitlist for each date when the lesson is full", // roster "Waitlist" (#1581, #1582)
+            "A day off blocks joining that date", // "A day off blocks joining that date across this trainer's openings."
+          ],
+          captures: [
+            { key: "trainerRoster", frame: "browser", span: 8, caption: "The trainer's group lesson and its roster" },
+            { key: "riderJoin", frame: "phone", span: 4, caption: "A rider joins from her phone" },
+          ],
+        },
+        {
+          id: "training",
+          eyebrow: "Training log",
+          title: "Log the ride. Share it with the owner when it is ready.",
+          body: "Each session records the exercises, a rating and the homework. Nothing reaches the owner until you share it, and you can take it back.", // /training: owner_visible is internal by default; "Unshare from owner"
+          points: [
+            "Exercises, a rating and homework for every ride",
+            "Shared with the owner one session at a time",
+            "A substitute or a cancelled session recorded, never deleted", // "Substitute", "Cancel"; a cancelled session stays, marked cancelled
+          ],
+          captures: [
+            { key: "trainerShare", frame: "browser", span: 8, caption: "In the trainer's training log" },
+            { key: "ownerTraining", frame: "phone", span: 4, caption: "What the owner reads" },
+          ],
+        },
+        {
+          id: "practice",
+          eyebrow: "Practice lists",
+          title: "Homework that does not get lost between lessons.",
+          body: "Keep each rider's work-on list. The rider, or their guardian, sees it on their phone and logs their practice.", // /rider-practice; /my-lessons "Practice list", "Log practice"
+          points: [
+            "Items added, reordered or archived as the rider moves on", // "Move up", "Move down", "Archive"
+            "Riders and guardians log their own practice", // "Self-reports come from the rider or their guardian."
+            "No scores, just the work", // "There is no score here."
+          ],
+          captures: [
+            { key: "trainerPractice", frame: "browser", span: 8, caption: "The trainer adds to a rider's list" },
+            { key: "riderPractice", frame: "phone", span: 4, caption: "On the rider's phone" },
+          ],
+        },
+      ],
+      more: {
+        title: "Everything else for trainers",
+        groups: [
+          {
+            title: "Lessons",
+            points: [
+              "Private lessons, rescheduling and safety stops", // /lessons: "Reschedule", "Safety stops"
+              "Lesson requests you approve before they are booked", // "A request isn't booked until you approve it here."
+              "Lesson packages: one credit comes off for each lesson you complete", // Lessons.jsx "Lesson packages"
+            ],
+          },
+          {
+            title: "Riders",
+            points: [
+              "Rider assessments signed against the barn's rubric", // /rider-assessments
+              "Each rider's level and goals", // Lessons.jsx "Riders"
+              "Training events and shows", // /training-events, /competitions
+            ],
+          },
+          {
+            title: "Horses and owners",
+            points: [
+              "Training notes the owner reads on their phone", // /my-horses/training
+              "Owner requests and each horse's care record", // /review-queue ("Owner Requests"), /horses
+              "A trainer plan of your own, with lesson billing", // trainer plans (/billing/subscription; pricing "Lesson billing and revenue reports")
+            ],
+          },
+        ],
+      },
     },
   },
   owners: {
@@ -290,7 +376,77 @@ export const ROLES = {
         "Documents your barn shares with you, and where each one stands", // /owner-documents: status only; staff record acknowledgements (FormsSignatures)
         "Messages and barn-wide updates from your barn", // /messaging, /broadcasts/received
       ],
-      capture: null,
+      capture: "riderSchedule",
+      captureFrame: "phone",
+    },
+    page: {
+      eyebrow: "For riders over 18",
+      title: ["Your lessons and what to practise, ", "in your own account", "."],
+      body: "See what is booked, on which horse and with whom, take a place in a group lesson, and keep your trainer's practice list in your pocket.", // /my-lessons
+      capture: "riderSchedule",
+      captureFrame: "phone",
+      captureCaption: "A rider's lesson schedule. Sample barn.",
+      othersTitle: ["Your trainer and your barn ", "work from the same schedule", "."],
+      rows: [
+        {
+          id: "join",
+          eyebrow: "Group lessons",
+          title: "Take a place in a group lesson from your phone.",
+          body: "Choose a date, see how many places are left and join. The lesson goes straight into your schedule, and your trainer sees you on the roster.", // /my-lessons "Find group lessons", "Join lesson", "Group lesson booked."; trainer roster
+          points: [
+            "Places left, shown before you join", // "4 of 4 places available"
+            "Your schedule updated at once",
+            "A request for a private time goes to your trainer to confirm", // "A request is not a booking. The trainer confirms by booking the lesson."
+          ],
+          captures: [
+            { key: "riderJoin", frame: "phone", span: 4, caption: "On the rider's phone" },
+            { key: "trainerRoster", frame: "browser", span: 8, caption: "The trainer's roster for that date" },
+          ],
+        },
+        {
+          id: "practice",
+          eyebrow: "Practice",
+          title: "Your trainer's practice list, between lessons.",
+          body: "What to work on until the next lesson, from your trainer, with a place to log what you practised.", // /my-lessons "Practice list", "Log practice"
+          points: [
+            "Kept up to date by your trainer",
+            "Log your practice as you go",
+            "No scores, just the work", // "There is no score here."
+          ],
+          captures: [
+            { key: "riderPractice", frame: "phone", span: 4, caption: "On the rider's phone" },
+            { key: "trainerPractice", frame: "browser", span: 8, caption: "Where the trainer keeps it" },
+          ],
+        },
+      ],
+      more: {
+        title: "Everything else for riders",
+        groups: [
+          {
+            title: "Lessons",
+            points: [
+              "Each lesson with its time, horse and trainer", // /my-lessons
+              "Your recorded lesson allowances", // /my-lessons "Lesson allowances"
+              "Group lessons by date, and their waitlists", // /my-lessons group lessons, waitlist
+            ],
+          },
+          {
+            title: "Your barn",
+            points: [
+              "Documents your barn shares with you", // /owner-documents
+              "Barn-wide updates", // /broadcasts/received
+              "Messages with your barn", // /messaging
+            ],
+          },
+          {
+            title: "Your account",
+            points: [
+              "A membership of your own", // RIDER_NAVIGATION "Membership", OWN_PLAN_ROLES includes rider
+              "One account, even if you also own a horse or teach", // landing FEATURE_GROUPS account
+            ],
+          },
+        ],
+      },
     },
   },
   providers: {
