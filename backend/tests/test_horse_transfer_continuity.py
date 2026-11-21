@@ -102,6 +102,28 @@ async def _accept(as_user, tid, *, request_id="accept-0001", uid="nina"):
         "request_id": request_id, "review_version": preview.json()["review_version"]})
 
 
+@pytest.mark.parametrize("staged", [False, True], ids=["single-step", "staged"])
+def test_the_seller_authorization_ends_only_on_acceptance_and_is_recorded(monkeypatch, staged):
+    from core import safeguarding as sg
+
+    async def check(as_user, db):
+        grant = {"authorized": True, "updated_at": "2001-01-01T00:00:00Z", "max_amount": 425, "notes": "Seller only"}
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"emergency_vet_authorization": grant}})
+        tid = await _proposed(as_user, to="sam")
+        assert sg.authorization_view(await db.horses.find_one({"id": "h-1"}))["authorized"] is True
+        if staged:
+            accepted = await _accept(as_user, tid, uid="sam")
+        else:
+            accepted = await as_user("sam").post(f"/api/horse-transfers/{tid}/accept", json={})
+        assert accepted.status_code == 200, accepted.text
+        sold = await db.horses.find_one({"id": "h-1"})
+        assert sold["owner_id"] == "sam"
+        assert not sold.get("emergency_vet_authorization")
+        assert sg.authorization_view(sold)["state"] == "lapsed"
+        assert sold["emergency_vet_owner_change"] == {"at": sold["ownership_transfer_last_at"], "transfer_id": tid, "ended_record": True}
+    _run(check, monkeypatch, staged=staged, medication=False)
+
+
 def test_switch_off_keeps_single_step_acceptance_and_says_why(monkeypatch):
     async def check(as_user, db):
         caps = (await as_user("nina").get("/api/horse-transfers/capabilities")).json()

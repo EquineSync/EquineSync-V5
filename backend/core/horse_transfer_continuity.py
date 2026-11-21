@@ -39,7 +39,7 @@ from fastapi import HTTPException
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
-from core import barn_scope
+from core import barn_scope, emergency_vet_record
 from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of, stands_for_owner
 
 log = logging.getLogger(__name__)
@@ -142,7 +142,10 @@ async def preview(db, transfer: Dict[str, Any], horse: Dict[str, Any], *, labels
 
 def _horse_guard(horse: Dict[str, Any]) -> Dict[str, Any]:
     query: Dict[str, Any] = {"id": horse["id"]}
-    for field in _HORSE_GUARD:
+    # The previous owner's instruction is never part of what the buyer previews.
+    # Its actual value and the ownership period are guarded at the write.
+    for field in (*_HORSE_GUARD, emergency_vet_record.RECORD, emergency_vet_record.CHANGE,
+                  "ownership_transfer_last_id", "ownership_transfer_last_at"):
         query[field] = horse[field] if field in horse else {"$exists": False}
     return query
 
@@ -202,7 +205,8 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
         continuity["completed_at"] = now
     ownership = {"owner_id": new_owner, "primary_owner_id": new_owner, "owner_user_id": new_owner,
                  "secondary_owner_ids": [], "owner_user_ids": [new_owner],
-                 "ownership_transfer_last_id": tid, "ownership_transfer_last_at": now}
+                 "ownership_transfer_last_id": tid, "ownership_transfer_last_at": now,
+                 **emergency_vet_record.transfer_updates(horse, new_owner, tid, now)}
 
     async def apply(session):
         claimed = await db[REQUESTS].update_one(

@@ -1,6 +1,5 @@
-"""FF-10-R008, slice 1: the owner's emergency veterinary authorization says who set it and in what capacity (the owner, or
-a minor owner's verified guardian), and that it was set before the horse's latest change of owner, when it was. Behind
-CARE_EMERGENCY_AUTHORITY_ENABLED; off, the read is shaped as before. The real app over a real MongoDB."""
+"""Emergency vet records end on a change of ownership. The optional provenance switch adds the current
+setter's capacity. The sale rule applies to every reader, with the switch on or off."""
 from __future__ import annotations
 
 import sys
@@ -75,28 +74,35 @@ def _sold(world, at):
     world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"ownership_transfer_last_at": at}})
 
 
-def test_one_set_before_the_latest_change_of_owner_says_so(client, world, on):
+@pytest.mark.parametrize("switch_on", [False, True], ids=["off", "on"])
+def test_a_sale_ends_the_old_instruction_in_every_read_shape(client, world, monkeypatch, switch_on):
+    monkeypatch.setenv(sg.EMERGENCY_AUTHORITY_ENV, "1" if switch_on else "0")
     _set(client, world)
     _sold(world, "2999-01-01T00:00:00+00:00")
     read = _read(client, world)
-    assert (read["state"], read["owner_changed_at"]) == ("set_before_owner_change", "2999-01-01T00:00:00+00:00")
-    assert read["authorized"] is True and read["max_amount"] == 500   # shown as it stands: whether it holds is C5
+    assert read["state"] == "lapsed"
+    assert read["set"] is False and not read["authorized"]
+    assert read["max_amount"] is None and read["preferred_vet"] is None
+    assert read["owner_changed_at"] == "2999-01-01T00:00:00+00:00"
 
 
 def test_setting_it_again_after_the_change_of_owner_is_current(client, world, on):
-    _set(client, world)
-    _sold(world, "2000-01-01T00:00:00Z")   # a change of owner before it was set
+    _sold(world, "2000-01-01T00:00:00Z")
+    assert _set(client, world)["state"] == "set"
     assert _read(client, world)["state"] == "set"
-    _sold(world, "2999-01-01T00:00:00Z")
-    assert _set(client, world)["state"] == "set"   # the write's own answer reads the row it just wrote
 
 
-def test_an_unreadable_time_counts_as_set_before_the_change(client, world, on):
-    """A row whose time can't be read is never presented as current after a change of owner."""
-    _set(client, world)
-    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"emergency_vet_authorization.updated_at": "not a time",
-                                                                 "ownership_transfer_last_at": "2000-01-01T00:00:00Z"}})
-    assert _read(client, world)["state"] == "set_before_owner_change"
+@pytest.mark.parametrize("set_at,change_at", [
+    ("unreadable", "2000-01-01T00:00:00Z"),
+    ("2000-01-01T00:00:00Z", "unreadable"),
+    ("2000-01-01T00:00:00Z", "2000-01-01T00:00:00Z"),
+])
+def test_a_legacy_instruction_must_be_verifiably_newer_than_the_sale(set_at, change_at):
+    horse = {"emergency_vet_authorization": {**BODY, "updated_at": set_at, "notes": "Old owner"},
+             "ownership_transfer_last_at": change_at}
+    result = sg.authorization_view(horse)
+    assert result["state"] == "lapsed" and result["set"] is False
+    assert not result["authorized"] and result["notes"] is None
 
 
 def test_no_change_of_owner_on_record_is_current(client, world, on):
@@ -112,3 +118,67 @@ def test_withholding_who_owns_the_horse_also_withholds_in_what_capacity_it_was_s
     assert hlg.redact_horse({"emergency_vet_authorization": row}, ["owner_identity"]) == \
         {"emergency_vet_authorization": {"authorized": True, "max_amount": 500}}
     assert sg.authorization_view(hlg.redact_horse({"emergency_vet_authorization": row}, ["owner_identity"]))["set"] is True
+
+
+def test_a_managed_note_restating_the_same_owner_preserves_the_current_record():
+    from core import emergency_vet_record as record
+    horse = {"owner_id": "owner", "emergency_vet_authorization": {**BODY, "updated_at": "2000-01-01T00:00:00Z"}}
+    updates = record.transfer_updates(horse, "owner", "restated", "2001-01-01T00:00:00Z")
+    horse.update(updates, ownership_transfer_last_id="restated", ownership_transfer_last_at="2001-01-01T00:00:00Z")
+    assert sg.authorization_view(horse)["authorized"] is True
+
+
+def test_existing_sold_horse_is_sanitized_for_generic_reads_and_editor_reviews():
+    from core import care_editor_review
+    from core.emergency_vet_record import for_horse_response
+    horse = {"id": "h", "owner_id": "buyer", "ownership_transfer_last_at": "2004-01-01T00:00:00Z",
+             "emergency_vet_authorization": {**BODY, "updated_at": "2001-01-01T00:00:00Z", "notes": "Seller only"}}
+    assert for_horse_response(horse)["emergency_vet_authorization"] is None
+    review = care_editor_review.project({"horse": horse}, {"adapter": "care_editor_emergency"})
+    assert all(item["label"] != "Emergency veterinary authorization" for item in review)
+
+
+def test_sale_between_permission_check_and_save_rejects_previous_owner(client, world, monkeypatch):
+    from core import care_editor_commands
+    original = care_editor_commands.update_one
+
+    async def sell_then_save(db, collection, query, updates):
+        # A committed ownership write between the owner lookup and the actual save.
+        await db.horses.update_one({"id": world["hid"]}, {"$set": {"owner_id": "new-owner",
+                                   "ownership_transfer_last_id": "sale-1", "ownership_transfer_last_at": "2001-01-01T00:00:00Z"}})
+        return await original(db, collection, query, updates)
+
+    monkeypatch.setattr(care_editor_commands, "update_one", sell_then_save)
+    response = client.put(_url(world), json=BODY, headers=world["owner"])
+    assert response.status_code == 409, response.text
+    assert not world["db"].horses.find_one({"id": world["hid"]}).get("emergency_vet_authorization")
+
+
+def test_new_owner_sets_fresh_instructions_after_the_sale_and_the_lapse_stays_recorded(client, world):
+    _set(client, world)
+    buyer = world["db"].users.find_one({"barn_id": world["bid"], "role": "horse_owner",
+                                        "id": {"$ne": world["owner_id"]}})
+    sale = client.post(f"/api/horses/{world['hid']}/transfer", headers=world["mgr"],
+                       json={"transfer_status": "completed", "to_owner_id": buyer["id"], "reason": "Sold"})
+    assert sale.status_code == 200, sale.text
+    assert _read(client, world, world["other"])["state"] == "lapsed"
+    assert client.put(_url(world), json=BODY, headers=world["owner"]).status_code in (403, 404)
+    fresh = {**BODY, "max_amount": 800, "conditions": "Call the current owner"}
+    put = client.put(_url(world), json=fresh, headers=world["other"])
+    assert put.status_code == 200, put.text
+    read = _read(client, world, world["other"])
+    assert (read["authorized"], read["max_amount"], read["conditions"]) == (True, 800, "Call the current owner")
+    horse = world["db"].horses.find_one({"id": world["hid"]})
+    assert horse["emergency_vet_owner_change"]["transfer_id"] == sale.json()["id"]
+    assert horse["emergency_vet_owner_change"]["ended_record"] is True
+
+
+def test_a_later_ownership_stamp_from_an_older_writer_ends_the_buyers_record():
+    # A restored older release, or a merge that carries a newer ownership stamp,
+    # can write the standard transfer fields without the care-specific metadata.
+    previous = {"transfer_id": "sale-1", "at": "2001-01-01T00:00:00Z", "ended_record": True}
+    horse = {"emergency_vet_owner_change": previous, "ownership_transfer_last_id": "sale-2",
+             "ownership_transfer_last_at": "2002-01-01T00:00:00Z",
+             "emergency_vet_authorization": {**BODY, "owner_period": [previous["transfer_id"], previous["at"]]}}
+    assert sg.authorization_view(horse)["state"] == "lapsed"
+    assert not sg.authorization_view(horse)["authorized"]

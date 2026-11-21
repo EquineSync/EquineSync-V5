@@ -161,3 +161,14 @@ describe("FF-41-R002: the care an incident stopped", () => {
     }
   });
 });
+
+test("the incident never shows a former owner's vet or spending limit after a sale", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockImplementation(async url => ({ data: url.endsWith("/emergency-authorization")
+    ? { set: true, state: "set_before_owner_change", authorized: true, max_amount: 300, preferred_vet: "Seller vet" }
+    : detail({ horse_id: "horse-1" }) }));
+  render(<IncidentDetail incidentId="i1" />);
+  const line = await screen.findByTestId("incident-vet-authorization");
+  expect(line).toHaveTextContent(/new owner/i);
+  expect(line).not.toHaveTextContent(/300|Seller vet/);
+});

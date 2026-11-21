@@ -22,6 +22,7 @@ from core import leasee_grants as owners
 from core import horse_transfer_continuity as continuity
 from core.horse_ledger_grants import is_removed_custodian
 from core import transfer_grant_review  # FF-07-R004 gap 3
+from core import emergency_vet_record
 from core import hlc_notices  # FF-07-R008: stage notices, minor rules applied
 from core.tenancy import barn_filter, resolve_barn_id
 from routes.admin_portal._helpers import _redact_stripe_in_string
@@ -851,6 +852,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "owner_user_ids": [transfer.get("to_owner_user_id")],
             "ownership_transfer_last_id": transfer_id,
             "ownership_transfer_last_at": now,
+            **emergency_vet_record.transfer_updates(horse, transfer["to_owner_user_id"], transfer_id, now),
         }
         # The barn the horse is at now, which a facility move since the transfer began may have changed.
         here = horse.get("barn_id")

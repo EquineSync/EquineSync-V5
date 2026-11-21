@@ -10,7 +10,7 @@ horse-profile CRUD.
 """
 from __future__ import annotations
 
-from core import care_editor_commands
+from core import care_editor_commands, emergency_vet_record
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
@@ -223,6 +223,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def _for_reader(user, rows):
         """FD-2026-10-02-43 item 7: staff and the horse's own people get the
         record; a fellow barn member gets what its owner chose to share."""
+        rows = [emergency_vet_record.for_horse_response(row) for row in rows]
         if barn_scope.is_barn_staff(user):
             return rows
         own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
@@ -1214,7 +1215,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
         # Each owner field as read (a missing or null one matches a missing or null one: both mean no owner there), and
         # the last transfer that set them.
-        as_read = {field: before.get(field) for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS, "ownership_transfer_last_id")}
+        as_read = {field: before.get(field) for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS, "ownership_transfer_last_id",
+                                                             "ownership_transfer_last_at", emergency_vet_record.RECORD,
+                                                             emergency_vet_record.CHANGE)}
         changed = HTTPException(409, {"code": "horse_ownership_changed",
                                       "message": "The horse's owner changed while this transfer was being recorded. "
                                                  "Check the horse's owner, then record the transfer again if it still applies."})
@@ -1346,7 +1349,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             # An owner record is no user, so it leaves the two user-only fields empty.
             horse_updates.update({"owner_id": to_owner_id, "primary_owner_id": to_owner_id, "secondary_owner_ids": [],
                                   "pending_owner_id": None, "ownership_transfer_last_id": transfer["id"],
-                                  "ownership_transfer_last_at": now})
+                                  "ownership_transfer_last_at": now,
+                                  **emergency_vet_record.transfer_updates(before, to_owner_id, transfer["id"], now)})
             if await db.users.find_one({"id": to_owner_id}, {"_id": 0, "id": 1}):
                 horse_updates.update({"owner_user_id": to_owner_id, "owner_user_ids": [to_owner_id]})
             else:

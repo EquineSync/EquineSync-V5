@@ -169,6 +169,17 @@ class OwnershipKernelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.rows["horses"][0]["owner_id"], "B")
         self.assertEqual(db.rows["horses"][0]["removed_custodian_user_ids"], ["C"])
 
+    async def test_recoverable_completion_ends_the_previous_owner_vet_instruction(self):
+        data = inputs()
+        data["horse"]["emergency_vet_authorization"] = {"authorized": True, "max_amount": 400}
+        plan = hlc.compile_ownership_plan(**data)
+        db = Store(data)
+        await hlc._run_initial_transaction(db, plan=plan)
+        horse = db.rows["horses"][0]
+        self.assertIsNone(horse["emergency_vet_authorization"])
+        self.assertEqual(horse["emergency_vet_owner_change"], {"transfer_id": horse["ownership_transfer_last_id"],
+                         "at": horse["ownership_transfer_last_at"], "ended_record": True})
+
     async def test_management_postimage_history_proof_and_grants(self):
         data = inputs(); plan = hlc.compile_ownership_plan(**data); db = Store(data)
         result = await hlc._run_initial_transaction(db, plan=plan)

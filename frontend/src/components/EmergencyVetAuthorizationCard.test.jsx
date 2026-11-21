@@ -114,19 +114,22 @@ test.each([["guardian", "Set 2026-11-01 by Gail as the owner's guardian"], ["own
   expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
 });
 
-test("one set before a change of owner says so, still shows what it says, and asks the owner to confirm", async () => {
-  api.get.mockResolvedValue({ data: { ...set, state: "set_before_owner_change", set_as: "owner", owner_changed_at: "2026-11-05" } });
+test.each(["lapsed", "set_before_owner_change"])("a sold horse's %s authorization is never offered as current or reused", async state => {
+  api.get.mockResolvedValue({ data: { ...set, state, owner_changed_at: "2026-11-05", preferred_vet: "Former vet", notes: "Private instructions" } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-stale"))
-    .toHaveTextContent("Set before this horse changed owners on 2026-11-05. The current owner hasn't confirmed it.");
-  expect(screen.getByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 300");
-  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Review and confirm");
+  expect(await screen.findByRole("heading", { name: "Authorization Record" })).toBeInTheDocument();
+  expect(screen.getByTestId("emergency-authorization-summary")).toHaveTextContent(/new owner/i);
+  expect(screen.queryByText(/USD 300|Former vet|Private instructions/)).toBeNull();
+  expect(screen.queryByText(/^authorized$/i)).toBeNull();
+  expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Set authorization" }));
+  expect(screen.getByTestId("emergency-authorization-amount")).toHaveValue("");
 });
 
-test("a reader who may not edit sees the warning and no confirm control", async () => {
-  api.get.mockResolvedValue({ data: { ...set, can_edit: false, state: "set_before_owner_change", owner_changed_at: "2026-11-05" } });
+test("a staff reader sees the lapse without a control to replace it", async () => {
+  api.get.mockResolvedValue({ data: { ...set, can_edit: false, set: false, state: "lapsed", owner_changed_at: "2026-11-05" } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-stale")).toBeInTheDocument();
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent(/new owner/i);
   expect(screen.queryByTestId("emergency-authorization-edit")).toBeNull();
 });
 
