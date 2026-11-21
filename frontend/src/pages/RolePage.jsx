@@ -96,6 +96,8 @@ export default function RolePage() {
   if (!role) return <Navigate to="/" replace />;
   if (!role.page) return <Navigate to={SWITCHER} state={{ role: role.id }} replace />;
   const { page } = role;
+  // A page that names no closing headline gets the general one.
+  const othersTitle = page.othersTitle || ["Everyone who cares for a horse ", "sees their part", "."];
 
   return (
     <div className="min-h-screen w-full bg-equine-navyDeep text-white font-sans" data-testid={`role-page-${role.id}`}>
@@ -181,9 +183,9 @@ export default function RolePage() {
               <div className="lg:col-span-7">
                 <div className={EYEBROW_DARK}>Everyone around the horse</div>
                 <h2 className="es-hero text-4xl md:text-5xl text-white">
-                  {page.othersTitle[0]}
-                  <em className="es-hero-accent">{page.othersTitle[1]}</em>
-                  {page.othersTitle[2]}
+                  {othersTitle[0]}
+                  <em className="es-hero-accent">{othersTitle[1]}</em>
+                  {othersTitle[2]}
                 </h2>
                 <div className="mt-8">
                   <OtherRoles current={role.id} />

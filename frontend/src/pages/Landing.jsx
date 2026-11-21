@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "../components/Logo";
@@ -213,8 +213,9 @@ export default function Landing() {
   // changes the route without scrolling, so the section is found once the
   // page has rendered; with no section named, the page opens at its top
   // rather than at the scroll position of the page the reader came from
-  // (a role page's Home link, for one).
-  useEffect(() => {
+  // (a role page's Home link, for one). Before paint, so the old offset never
+  // shows for a frame.
+  useLayoutEffect(() => {
     const id = window.location.hash.slice(1);
     if (id) document.getElementById(id)?.scrollIntoView?.();
     else window.scrollTo?.(0, 0);

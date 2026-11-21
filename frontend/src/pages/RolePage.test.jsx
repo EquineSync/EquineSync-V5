@@ -1,8 +1,9 @@
 import React from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import RolePage from "./RolePage";
 import { RoleSwitcher } from "../components/landing/RoleShowcase";
+import { LandingShowcase } from "../components/landing/LandingSections";
 import { ROLES, ROLE_ORDER } from "../lib/roleShowcaseContent";
 
 jest.mock("../components/Logo", () => ({ Logo: () => <span>EquineSync</span> }));
@@ -117,6 +118,15 @@ describe("the role switcher", () => {
     expect(chosenTab()).toHaveTextContent(ROLES.barns.tab);
   });
 
+  test("on the landing page, the switcher's loops and the showcase's loops each have their own Pause name", () => {
+    // The landing page carries both; the Owners tab shows the same capture as the showcase.
+    render(<MemoryRouter><LandingShowcase /><RoleSwitcher /></MemoryRouter>);
+    fireEvent.click(tab("owners"));
+    const names = screen.getAllByTestId("landing-capture-toggle").map((button) => button.getAttribute("aria-label"));
+    expect(names.length).toBeGreaterThan(3);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
   test("every capture in the switcher is described and says it is a sample barn", () => {
     switcher();
     ROLE_ORDER.forEach((id) => {
@@ -158,6 +168,21 @@ describe("a role page", () => {
     expect(names.length).toBeGreaterThan(0);
     expect(new Set(names).size).toBe(names.length);
     names.forEach((name) => expect(name).toMatch(/^Pause animation: /));
+  });
+
+  test("closes on its own headline, or on the general one when it names none", () => {
+    at("/for/barns");
+    const closing = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(closing()).toContain(ROLES.barns.page.othersTitle.join(""));
+    const own = ROLES.barns.page.othersTitle;
+    delete ROLES.barns.page.othersTitle;
+    try {
+      cleanup();
+      at("/for/barns");
+      expect(closing()).toContain("Everyone who cares for a horse sees their part.");
+    } finally {
+      ROLES.barns.page.othersTitle = own;
+    }
   });
 
   test("names itself in the browser tab, and gives the old title back on leaving", () => {

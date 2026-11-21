@@ -43,9 +43,9 @@ export const ROLES = {
       rows: [
         {
           id: "stalls",
-          eyebrow: "Stalls and paddocks",
+          eyebrow: "Stalls",
           title: "Every horse in its place, on one map.",
-          body: "The stall map shows who is where, which stalls are open, which are held for an arrival and which are out of use. Stalls are arranged on a grid that matches the barn.", // /stall-map (StallMap.jsx)
+          body: "The stall map shows who is where, which stalls are open, which are held for an arrival and which are out of use.", // /stall-map (StallMap.jsx); statuses occupied, open, hold, maintenance
           points: [
             "Occupied, open, held and out-of-use stalls counted at a glance",
             "A stall held for a horse that has not arrived yet",
@@ -116,7 +116,7 @@ export const ROLES = {
             title: "Stalls, arenas and the yard",
             points: [
               "A stall map that shows which horse is where", // /stall-map ("Stalls & Locations")
-              "An arena schedule owners and parents can see", // /arena-schedule; ROLE_GROUPS.arenaSchedule (owners, parents), owners' "Barn Schedule"
+              "An arena schedule owners can see", // /arena-schedule: owners' "Barn Schedule" and the Owner Portal arena card (horse_owner); no guardian menu item links it
               "Maintenance issues, equipment and inventory", // /maintenance, /equipment, /inventory
             ],
           },
@@ -199,10 +199,10 @@ export const ROLES = {
     signup: "/signup?profile_type=rider_lesson_participant&role=rider",
     join: "Join as a rider",
     switcher: {
-      title: "Your lessons and your progress, in your own account.",
+      title: "Your lessons and what to practise, in your own account.", // /my-lessons: schedule and "Practice list"
       points: [
         "Your lesson schedule, and what is booked next", // /my-lessons ("Schedule", "Lessons")
-        "Documents your barn shares with you, to read and acknowledge", // /owner-documents ("Documents")
+        "Documents your barn shares with you, and where each one stands", // /owner-documents: status only; staff record acknowledgements (FormsSignatures)
         "Messages and barn-wide updates from your barn", // /messaging, /broadcasts/received
       ],
       capture: null,
