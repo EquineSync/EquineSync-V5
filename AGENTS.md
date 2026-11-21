@@ -2,7 +2,7 @@
 
 This repository is worked on by Claude and ChatGPT at the same time, under rules the founder approved on 21 Nov 2026. **Read [`docs/AGENT_WORKING_RULES.md`](docs/AGENT_WORKING_RULES.md) before starting any work**: it covers the board (GitHub issues), claiming an item, the handoff to the lead, and the test, copy, privacy and machine rules.
 
-The setup notes below are the same as `CLAUDE.md`.
+The setup notes below follow `CLAUDE.md`, with three corrections checked on 21 Nov 2026: the `.env` file lives in `backend/`, the local MongoDB binds to localhost only, and the gate needs `--pytest-output`.
 
 ---
 
@@ -40,7 +40,7 @@ source .venv/bin/activate
 **Environment.** `backend/server.py` calls `load_dotenv(ROOT_DIR / '.env')`
 before importing `core.db`, which reads `MONGO_URL` and `DB_NAME` from
 `os.environ` at import time (so both must be set or the app fails to import).
-Copy `.env.example` to `.env` and set at minimum:
+Copy `backend/.env.example` to `backend/.env` (`server.py` loads the `.env` beside it) and set at minimum:
 
 ```text
 MONGO_URL=mongodb://localhost:27017
@@ -58,7 +58,7 @@ service container; locally, run the same image with Docker:
 
 ```bash
 # first time
-docker run -d -p 27017:27017 --name mongo-dev mongo:7
+docker run -d -p 127.0.0.1:27017:27017 --name mongo-dev mongo:7
 
 # subsequent runs (the container already exists)
 docker start mongo-dev
@@ -96,8 +96,9 @@ JUnit output against the reviewed baseline in
 `backend/tests/ci_known_failure_baseline.json`. Known failures may remain;
 new failures, new errors, reduced collection, or inventory drift fail the job.
 
-The gate has five required arguments (`--baseline`, `--junit`,
-`--collect-log`, `--live-collect-log`, `--not-live-collect-log`);
+The gate has six required arguments (`--baseline`, `--junit`,
+`--collect-log`, `--live-collect-log`, `--not-live-collect-log`,
+`--pytest-output`);
 `--pytest-exit-code-file` and `--summary-output` are optional. To reproduce
 CI's evaluation locally, produce the same inputs CI does, then run the gate:
 
@@ -105,14 +106,15 @@ CI's evaluation locally, produce the same inputs CI does, then run the gate:
 python -m pytest backend/tests --collect-only -q 2>&1 | tee collect.log
 python -m pytest backend/tests -m live --collect-only -q 2>&1 | tee live-collect.txt
 python -m pytest backend/tests -m "not live" --collect-only -q 2>&1 | tee not-live-collect.txt
-python -m pytest backend/tests -m "not live" --junitxml=junit-backend.xml -rf -q
+python -m pytest backend/tests -m "not live" --junitxml=junit-backend.xml -rf -q 2>&1 | tee pytest-output.txt
 
 python backend/tests/ci_known_failure_gate.py \
   --baseline backend/tests/ci_known_failure_baseline.json \
   --junit junit-backend.xml \
   --collect-log collect.log \
   --live-collect-log live-collect.txt \
-  --not-live-collect-log not-live-collect.txt
+  --not-live-collect-log not-live-collect.txt \
+  --pytest-output pytest-output.txt
 ```
 
 **The baseline is stale.** `ci_known_failure_baseline.json` records
