@@ -466,7 +466,9 @@ async def landed_on(collection: Any, query: Dict[str, Any], attempt: Attempt) ->
     as ``audit_action_id``. A present non-mapping (null included) or a proof of
     another action is never taken as landed."""
     try:
-        row = await collection.find_one(query, {"_id": 1, attempt.proof_path: 1})
+        # Project the whole container: a dotted projection hides a present
+        # non-mapping container (MongoDB omits it), which would read as absent.
+        row = await collection.find_one(query, {"_id": 1, PROOF_FIELD: 1})
     except Exception:
         logger.exception("admin action proof read failed claim=%s", attempt.claim_id)
         return None
@@ -474,7 +476,9 @@ async def landed_on(collection: Any, query: Dict[str, Any], attempt: Attempt) ->
         return False
     node: Any = row
     for part in attempt.proof_path.split("."):
-        if not isinstance(node, dict) or part not in node:
+        if not isinstance(node, dict):
+            return None  # a present container that is not a mapping (null included) is malformed
+        if part not in node:
             return False
         node = node[part]
     if not isinstance(node, dict):

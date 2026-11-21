@@ -59,15 +59,40 @@ def _attempt(action_id="act-1", proof_key="admin_action:claim-1"):
     (None, False),
     ({"_id": 1}, False),
     ({"_id": 1, claims.PROOF_FIELD: {}}, False),
+    ({"_id": 1, claims.PROOF_FIELD: None}, None),
+    ({"_id": 1, claims.PROOF_FIELD: "x"}, None),
     ({"_id": 1, claims.PROOF_FIELD: {"admin_action:claim-1": None}}, None),
     ({"_id": 1, claims.PROOF_FIELD: {"admin_action:claim-1": "x"}}, None),
     ({"_id": 1, claims.PROOF_FIELD: {"admin_action:claim-1": {"action_id": "another"}}}, None),
     ({"_id": 1, claims.PROOF_FIELD: {"admin_action:claim-1": {"action_id": "act-1", "at": "t"}}}, True),
     ({"_id": 1, claims.PROOF_FIELD: {"admin_action:claim-1": {"id": "s", "ok": True, "audit_action_id": "act-1"}}}, True),
-], ids=["no_record", "no_container", "empty_container", "null_proof", "string_proof", "other_action",
+], ids=["no_record", "no_container", "empty_container", "null_container", "string_container", "null_proof", "string_proof", "other_action",
         "canonical_stamp", "alias_proof"])
 def test_a_proof_is_landed_only_when_it_names_this_action(row, expected):
     assert go(claims.landed_on(_One(row), {"id": "t"}, _attempt())) is expected
+
+
+@pytest.mark.requires_mongo
+def test_landed_on_reads_the_container_through_a_real_mongo_projection(_require_mongo):
+    from test_onboarding_recovery_commands import run_db
+    attempt = _attempt()
+
+    async def check(db):
+        rows = {
+            "missing": ({"id": "missing"}, False),
+            "empty": ({"id": "empty", claims.PROOF_FIELD: {}}, False),
+            "null_container": ({"id": "null_container", claims.PROOF_FIELD: None}, None),
+            "string_container": ({"id": "string_container", claims.PROOF_FIELD: "x"}, None),
+            "null_proof": ({"id": "null_proof", claims.PROOF_FIELD: {"admin_action:claim-1": None}}, None),
+            "other_action": ({"id": "other_action", claims.PROOF_FIELD: {"admin_action:claim-1": {"action_id": "x"}}}, None),
+            "landed": ({"id": "landed", claims.PROOF_FIELD: {"admin_action:claim-1": {"action_id": "act-1"}}}, True),
+        }
+        await db.records.insert_many([doc for doc, _ in rows.values()])
+        for name, (doc, expected) in rows.items():
+            assert await claims.landed_on(db.records, {"id": doc["id"]}, attempt) is expected, name
+        assert await claims.landed_on(db.records, {"id": "absent"}, attempt) is False
+
+    run_db(check)
 
 
 # ---------------------------------------------------------------------------
