@@ -15,6 +15,7 @@ import { PhoneFrame } from "../components/landing/DeviceFrame";
 import {
   HERO_CAPTURE, LandingDifferences, LandingFeatures, LandingPrinciples, LandingShowcase,
 } from "../components/landing/LandingSections";
+import { RoleSwitcher } from "../components/landing/RoleShowcase";
 import ownerJpg from "../assets/landing/owner.jpg";
 import ownerWebp from "../assets/landing/owner.webp";
 import barnJpg from "../assets/landing/barn.jpg";
@@ -210,10 +211,13 @@ export default function Landing() {
 
   // A link from another page can name a section (/#see-it-work). The router
   // changes the route without scrolling, so the section is found once the
-  // page has rendered.
+  // page has rendered; with no section named, the page opens at its top
+  // rather than at the scroll position of the page the reader came from
+  // (a role page's Home link, for one).
   useEffect(() => {
     const id = window.location.hash.slice(1);
     if (id) document.getElementById(id)?.scrollIntoView?.();
+    else window.scrollTo?.(0, 0);
   }, []);
 
   // Fetch the unauthenticated public plan catalog.
@@ -418,6 +422,7 @@ export default function Landing() {
 
       <LandingPrinciples />
       <LandingShowcase />
+      <RoleSwitcher />
       <LandingFeatures />
       <LandingDifferences />
 

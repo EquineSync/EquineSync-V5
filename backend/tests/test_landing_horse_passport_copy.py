@@ -28,6 +28,11 @@ LANDING = SRC / "pages" / "Landing.jsx"
 SECTIONS = SRC / "components" / "landing" / "LandingSections.jsx"
 CONTENT = SRC / "lib" / "landingContent.js"
 APP = SRC / "App.js"
+# The role switcher and the role pages (/for/<role>), founder 21 Nov 2026.
+ROLE_CONTENT = SRC / "lib" / "roleShowcaseContent.js"
+ROLE_SHOWCASE = SRC / "components" / "landing" / "RoleShowcase.jsx"
+ROLE_PAGE = SRC / "pages" / "RolePage.jsx"
+SIGNUP_PROFILE_TYPES = ROOT / "backend" / "core" / "signup_profile_types.py"
 
 
 def _rendered(path: Path) -> str:
@@ -44,8 +49,11 @@ def _rendered(path: Path) -> str:
     return " ".join(re.sub(r"<[^>]*>", " ", raw.replace('{" "}', " ")).split())
 
 
+PUBLIC_PAGES = (LANDING, SECTIONS, CONTENT, ROLE_CONTENT, ROLE_SHOWCASE, ROLE_PAGE)
+
+
 def _public_copy() -> str:
-    return " ".join(_rendered(path) for path in (LANDING, SECTIONS, CONTENT))
+    return " ".join(_rendered(path) for path in PUBLIC_PAGES)
 
 
 def test_landing_hero_leads_with_the_product_and_names_the_ledger_and_passport():
@@ -100,8 +108,51 @@ def test_founder_story_is_held_until_the_founder_has_written_it():
         assert held not in public
     # A link's target sits inside its tag, which _rendered strips, so the path
     # is looked for in the source as written.
-    for path in (LANDING, SECTIONS, CONTENT):
+    for path in PUBLIC_PAGES:
         assert "our-story" not in path.read_text(encoding="utf-8"), path.name
+
+
+def test_role_pages_say_their_data_is_a_sample_and_stay_out_of_the_native_shell():
+    # FF-45-R004 again, for the role switcher and the role pages: every capture
+    # is a sample barn, and the pages say so where the captures are.
+    assert "showing a sample barn. The people and horses are not real." in _rendered(ROLE_CONTENT)
+    assert "ROLE_SAMPLE_NOTE" in ROLE_PAGE.read_text(encoding="utf-8")
+    assert 'caption="Sample barn."' in ROLE_SHOWCASE.read_text(encoding="utf-8")
+    # A role page's hero capture carries its own caption, which still ends by
+    # saying it is a sample barn; with none, the caption is exactly that.
+    assert 'caption={page.captureCaption || "Sample barn."}' in ROLE_PAGE.read_text(encoding="utf-8")
+    captions = re.findall(r'captureCaption: "([^"]+)"', ROLE_CONTENT.read_text(encoding="utf-8"))
+    assert captions
+    for caption in captions:
+        assert caption.endswith("Sample barn."), caption
+    # Marketing pages, like "/": the native shell opens sign-in instead.
+    assert (
+        '<Route path="/for/:role" element={isNativeShell() ? <Navigate to="/login" replace /> : <RolePage />} />'
+        in APP.read_text(encoding="utf-8")
+    )
+
+
+def test_role_switcher_follows_the_showcase_on_the_landing_page():
+    # Founder, 21 Nov 2026: the tabs sit straight after "See it work", where a
+    # reader who has just seen the product working looks for their own part.
+    assert "<LandingShowcase />\n      <RoleSwitcher />" in LANDING.read_text(encoding="utf-8")
+
+
+def test_role_pages_join_through_the_same_signup_paths_as_the_landing_page():
+    # FD-2026-09-09-30: a role link opens the first profile type that creates
+    # the role. The four the landing page already uses must be the role pages'
+    # links too, so the two cannot drift apart.
+    landing = LANDING.read_text(encoding="utf-8")
+    roles = ROLE_CONTENT.read_text(encoding="utf-8")
+    landing_paths = re.findall(r'"(/signup\?profile_type=[a-z_]+&role=[a-z_]+)"', landing)
+    assert len(set(landing_paths)) == 4
+    for path in set(landing_paths):
+        assert f'signup: "{path}"' in roles, path
+    # Every sign-up link on the role pages names a profile type that exists,
+    # with the role that profile type creates.
+    profile_types = SIGNUP_PROFILE_TYPES.read_text(encoding="utf-8")
+    for profile_type, role in re.findall(r'signup: "/signup\?profile_type=([a-z_]+)&role=([a-z_]+)"', roles):
+        assert re.search(rf'"{profile_type}",\s*"[^"]+",\s*"{role}"', profile_types), (profile_type, role)
 
 
 def test_landing_keeps_the_signup_boundary():
