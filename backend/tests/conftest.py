@@ -133,6 +133,7 @@ TEST_ENV_DEFAULTS = {
     # test_a_side_that_agreed_before_a_late_delivery_is_not_asked). Tests that need a pass run the sweep themselves.
     "DISABLE_HANDOVER_NOTICE_RETRY": "true",
     "DISABLE_LESSON_NOTICE_RETRY": "true",
+    "DISABLE_GROUP_WAITLIST_RETRY": "true",
     # Inline AI originals now require explicit encrypted custody before dispatch.
     # Synthetic fixtures only: never a generated or production fallback key.
     "INPUT_RECOVERY_ENABLED": "true",

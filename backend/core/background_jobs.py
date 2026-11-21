@@ -105,6 +105,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "held as refund due for the trainer to confirm) only while TRAINING_FEATURES names packages and "
             "credit_expiry; with packages alone it only resends notices still owed; no-op without packages.",
             "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 10 min warm-up"),
+    JobSpec("group_waitlist_booking", "_group_waitlist_booking_loop", "DISABLE_GROUP_WAITLIST_RETRY", True,
+            "Retries pending places on group waitlists and records each booked family's in-app notice. "
+            "Requires lessons, group_lessons and lesson_notices.", "Training owner",
+            (DATA_WRITE, OUTBOUND_MESSAGE), "every minute"),
     JobSpec("lesson_notice_retry", "_lesson_notice_retry_loop", "DISABLE_LESSON_NOTICE_RETRY", True,
             "Delivers in-app lesson notices still owed (a write that failed, or a safeguarding read that could not be "
             "made), oldest first in a bounded batch, with their fixed ids; no-op unless TRAINING_FEATURES names "
