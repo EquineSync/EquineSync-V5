@@ -114,6 +114,12 @@ OPENED_TITLES = {PHYSICAL: "Departure planned for {horse}", TEMPORARY: "Temporar
 NOT_APPLICABLE_REASONS = {TEMPORARY: "Not part of a temporary absence.",
                           SERVICE_ENDING: "Not part of a service ending: the horse stays."}
 STILL_OPEN = "Barn management can finish or cancel the open departure; then plan the new one."
+# With service_ending_links on, the owner side may also cancel a service ending someone else opened (lead, 22 Nov 2026).
+STILL_OPEN_LINKED = ("Barn management can finish or cancel the open departure, and the owner can cancel a service "
+                     "ending someone else opened; then plan the new one.")
+NOT_PLANNER = "Only barn management or the owner can plan a departure."
+NOT_PLANNER_LINKED = ("Only barn management or the owner can plan a departure, or, for a service ending, the trainer "
+                      "whose own training ends.")
 SERVICE_CARE = "Care, feeding and turnout at this barn continue; only the service ends."
 # FF-46-R007 S2, behind HLC_FEATURES=service_ending_links: a service ending may name the engagement that ends, and
 # the professional whose engagement it is may open it (lead, 22 Nov 2026). Only {kind, id} is kept.
@@ -225,6 +231,11 @@ def _not_applicable(case: Dict[str, Any], stage: str, roles: Set[str]) -> List[D
 
 def links_enabled(env=None) -> bool:
     return hlc_features.enabled(LINKS_FEATURE, env)
+
+
+def _still_open() -> str:
+    """Who can clear the way for a new departure, true of what is switched on."""
+    return STILL_OPEN_LINKED if links_enabled() else STILL_OPEN
 
 
 async def _engagement(db, raw: Any, horse: Dict[str, Any], barn_id: str):
@@ -620,7 +631,8 @@ async def update_item(db, user, stay_id: str, key: str, *, request_id: str, rev:
     if case["status"] != OPEN:
         raise HTTPException(409, f"This {case['kind']} is {case['status']}.")
     if case["kind"] == DEPARTURE and case.get("departure") and item["stage"] == "last_week":
-        raise HTTPException(409, "Last-week work still open at departure is now follow-up. Update the follow-up instead.")
+        when = "when the service ended" if case.get("departure_type") == SERVICE_ENDING else "at departure"
+        raise HTTPException(409, f"Last-week work still open {when} is now follow-up. Update the follow-up instead.")
     today = await local_today(db, case["barn_id"])
     view = _item_view(item, case, roles, today)
     if not view["can_update"]:
@@ -852,7 +864,7 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         link = await _own_training(db, user, roles, horse, barn_id, engagement) \
             if departure_type == SERVICE_ENDING and not transfer_id and not (notice_reference or "").strip() else None
         if not link:
-            raise HTTPException(403, "Only barn management or the owner can plan a departure.")
+            raise HTTPException(403, NOT_PLANNER_LINKED if links_enabled() else NOT_PLANNER)
         plan = _plan_fields(departure_type, planned_date, destination, None)
     if transfer_id and not await db.horse_transfer_requests.find_one({"id": transfer_id, "horse_id": horse_id},
                                                                     {"_id": 0, "id": 1}):
@@ -873,7 +885,7 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
     try:
         await db[COLLECTION].insert_one(dict(case))
     except DuplicateKeyError:
-        raise HTTPException(409, f"This horse already has an open departure from this barn. {STILL_OPEN}") from None
+        raise HTTPException(409, f"This horse already has an open departure from this barn. {_still_open()}") from None
     await notify(db, case, horse, event_key="opened",
                  title=OPENED_TITLES[plan["departure_type"]].format(horse=horse.get("name") or "a horse"),
                  roles_wanted={OWNER, MANAGEMENT}, actor=user)
@@ -900,7 +912,7 @@ async def change_plan(db, user, stay_id: str, *, request_id: str, version: int, 
     update: Dict[str, Any] = dict(plan)
     if plan["departure_type"] != case["departure_type"]:
         if any(i["rev"] for i in case["items"]):
-            raise HTTPException(409, f"Work has started on this checklist, so its kind can't change. {STILL_OPEN}")
+            raise HTTPException(409, f"Work has started on this checklist, so its kind can't change. {_still_open()}")
         update["items"] = _departure_items(plan["departure_type"])
         if plan["departure_type"] != SERVICE_ENDING:
             update["engagement"] = None   # what ends belongs to a service ending only

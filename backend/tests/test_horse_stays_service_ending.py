@@ -121,14 +121,17 @@ def test_a_physical_departure_leaves_nothing_out_and_an_arrival_has_no_such_list
     _run(check, monkeypatch)
 
 
-def test_the_refusals_say_how_to_go_on(monkeypatch):
+@pytest.mark.parametrize("links", [False, True], ids=["links-off", "links-on"])
+def test_the_refusals_say_how_to_go_on(monkeypatch, links):
     async def check(as_user, db):
+        if links:
+            _links_on(monkeypatch)
         stay = (await _plan(as_user, **_ending())).json()
         ticked = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/items/access_review", json={
             "request_id": "item-00041", "rev": 0, "status": "done"})
         retyped = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/plan", json={
             "request_id": "plan-00042", "version": ticked.json()["version"], "departure_type": "physical_departure"})
-        said = "Barn management can finish or cancel the open departure; then plan the new one."
+        said = hs.STILL_OPEN_LINKED if links else "Barn management can finish or cancel the open departure; then plan the new one."
         assert retyped.status_code == 409 and said in retyped.json()["detail"]
         second = await _plan(as_user, uid="olive", rid="plan-00043")              # an owner can't finish it
         assert second.status_code == 409 and said in second.json()["detail"]
@@ -259,7 +262,7 @@ def test_every_miss_by_a_trainer_reads_the_same(monkeypatch):
                  _ending(engagement=own, planned_date="soon")]
         answers = [await _plan(as_user, uid="tb", rid=f"plan-0011{n}", **body) for n, body in enumerate(tries)]
         assert [a.status_code for a in answers[:-1]] == [403] * (len(tries) - 1)
-        assert len({a.json()["detail"] for a in answers[:-1]}) == 1
+        assert {a.json()["detail"] for a in answers[:-1]} == {hs.NOT_PLANNER_LINKED}
         assert answers[-1].status_code == 422                     # their own ending, a bad date: told about the date
         assert await db[hs.COLLECTION].count_documents({}) == 0
     _run(check, monkeypatch)
@@ -470,4 +473,17 @@ def test_an_owner_does_not_cancel_a_physical_departure_management_planned(monkey
         _links_on(monkeypatch)
         stay = (await _plan(as_user, uid="mgr")).json()                            # physical, planned by management
         assert (await _cancel(as_user, stay, "olive")).status_code == 403
+    _run(check, monkeypatch)
+
+
+def test_last_week_work_on_a_service_ending_is_follow_up_when_the_service_ended(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user, **_ending())).json()
+        await as_user("groom").post(f"/api/horse-stays/{stay['id']}/departure",
+                                    json={"request_id": "dep-000161", "actual_at": "2026-11-20T15:00:00Z"})
+        late = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/items/access_review",
+                                         json={"request_id": "item-00162", "rev": 0, "status": "done"})
+        assert late.status_code == 409
+        assert late.json()["detail"] == ("Last-week work still open when the service ended is now follow-up. "
+                                         "Update the follow-up instead.")
     _run(check, monkeypatch)
