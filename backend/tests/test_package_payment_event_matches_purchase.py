@@ -1,0 +1,411 @@
+"""FF-33-R005 (#1614): a package payment event changes a purchase only when it
+is that purchase's own payment.
+
+A signed Stripe event names the purchase in its metadata. That says which
+purchase the payer meant, not which payment was made. Before this change any
+paid Checkout Session naming a purchase issued its credits: a second event
+refilled used credits, and a late event re-activated a purchase that had
+already failed.
+
+Now an event changes the purchase only when
+- its Checkout Session is the one saved on the purchase,
+- its integer amount and its currency are the purchase's, and
+- the purchase is still pending (a bank transfer that is processing is
+  still pending).
+
+Anything else changes nothing and is recorded in the event ledger as failed,
+with the reason. A repeat of the purchase's own payment, once it has been
+applied, changes nothing and is recorded as ok.
+
+Every purchase here is bought through the real purchase route, so the saved
+Session and amount are the ones the app wrote. The fake Stripe and database
+are those of test_package_purchase_retry_once.py.
+"""
+from __future__ import annotations
+
+import itertools
+import sys
+from pathlib import Path
+from typing import Any, Dict
+
+import pytest
+
+_HERE = Path(__file__).resolve().parent
+for _p in (_HERE, _HERE.parent):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from test_trainer_billing_packages import _FakeStripeObj, _admin, _client, _webhook_client  # noqa: E402
+from test_package_purchase_retry_once import _buy, _rows, world  # noqa: E402,F401  (world is a fixture)
+from routes import trainer_billing_packages as route  # noqa: E402
+
+WEBHOOK = "/api/webhook/stripe-trainer-packages"
+_event_ids = itertools.count(1)
+
+
+@pytest.fixture(autouse=True)
+def _unsigned_webhook(monkeypatch):
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_CONNECT_WEBHOOK_SECRET", raising=False)
+
+
+def _bought(db, monkeypatch=None, rail="card") -> Dict[str, Any]:
+    """A pending purchase, made by the purchase route. Returns the stored row itself."""
+    if rail == "bank_transfer":
+        monkeypatch.setattr(route, "_bank_transfer_available", lambda: True)
+    before = len(_rows(db))
+    r = _buy(db, rail=rail)
+    assert r.status_code == 200, r.text
+    assert len(_rows(db)) == before + 1
+    row = _rows(db)[-1]
+    assert row["status"] == "pending" and row["stripe_checkout_session_id"] and row["amount_cents"] > 0
+    return row
+
+
+def _event(row, event_type="checkout.session.completed", **over) -> Dict[str, Any]:
+    """What Stripe sends for the purchase's own paid Session, unless overridden."""
+    obj = {"id": row["stripe_checkout_session_id"], "object": "checkout.session",
+           "metadata": {"trainer_package_purchase_id": row["id"]}, "payment_intent": "pi_own",
+           "payment_status": "paid", "amount_total": row["amount_cents"], "currency": "usd"}
+    obj.update(over)
+    for key in [k for k, v in obj.items() if v is _ABSENT]:
+        del obj[key]
+    return {"id": f"evt_{next(_event_ids)}", "type": event_type, "data": {"object": obj}}
+
+
+_ABSENT = object()
+
+
+def _post(db, event):
+    r = _webhook_client(db).post(WEBHOOK, json=event)
+    assert r.status_code == 200, r.text
+    return next(e for e in db.trainer_package_billing_events.rows if e["id"] == event["id"])
+
+
+def _notices(db, event_type):
+    return [n for n in db.notifications.rows if n["event_type"] == event_type]
+
+
+def _untouched(row):
+    """Still as the purchase route left it: nothing issued, nothing recorded as paid, still reusable."""
+    return (row["status"] == "pending" and row["lesson_credits_remaining"] == 0 and "activated_at" not in row
+            and "stripe_payment_intent_id" not in row and "failed_at" not in row and bool(row["open_attempt_key"]))
+
+
+# ---------------------------------------------------------------------------
+# The purchase's own payment
+# ---------------------------------------------------------------------------
+
+def test_the_purchases_own_paid_session_issues_the_credits_once(world):
+    db, _ = world
+    row = _bought(db)
+    ledger_row = _post(db, _event(row))
+    assert row["status"] == "active" and row["lesson_credits_remaining"] == row["lesson_credits_total"] == 10
+    assert row["stripe_payment_intent_id"] == "pi_own" and row["activated_at"]
+    assert ledger_row["processing_status"] == "ok" and ledger_row["summary"] == f"purchase_activated {row['id']}"
+    assert len(_notices(db, "trainer_package.purchased")) == 1
+
+
+def test_the_currency_is_compared_without_regard_to_case(world):
+    db, _ = world
+    row = _bought(db)
+    assert _post(db, _event(row, currency="USD"))["processing_status"] == "ok"
+    assert row["status"] == "active"
+
+
+# ---------------------------------------------------------------------------
+# An authentic event that is not this purchase's payment
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("event_type", ["checkout.session.completed", "checkout.session.async_payment_succeeded"])
+@pytest.mark.parametrize("session_id", ["cs_test_someone_elses", _ABSENT], ids=["another-session", "no-session-id"])
+def test_a_paid_session_that_is_not_the_purchases_own_issues_nothing(world, event_type, session_id):
+    db, _ = world
+    row = _bought(db)
+    ledger_row = _post(db, _event(row, event_type, id=session_id))
+    assert _untouched(row), row
+    assert ledger_row["processing_status"] == "failed" and ledger_row["summary"] == f"session_mismatch {row['id']}"
+    assert db.notifications.rows == []
+
+
+@pytest.mark.parametrize("event_type", ["checkout.session.completed", "checkout.session.async_payment_succeeded"])
+@pytest.mark.parametrize("amount", ["one-cent-less", "one-cent-more", "absent", "as-text", "as-float", "true"])
+def test_a_paid_session_for_another_amount_issues_nothing(world, event_type, amount):
+    db, _ = world
+    row = _bought(db)
+    sent = {"one-cent-less": row["amount_cents"] - 1, "one-cent-more": row["amount_cents"] + 1, "absent": _ABSENT,
+            "as-text": str(row["amount_cents"]), "as-float": float(row["amount_cents"]), "true": True}[amount]
+    ledger_row = _post(db, _event(row, event_type, amount_total=sent))
+    assert _untouched(row), row
+    assert ledger_row["processing_status"] == "failed" and ledger_row["summary"] == f"amount_mismatch {row['id']}"
+    assert db.notifications.rows == []
+
+
+@pytest.mark.parametrize("event_type", ["checkout.session.completed", "checkout.session.async_payment_succeeded"])
+@pytest.mark.parametrize("currency", ["eur", "", _ABSENT], ids=["eur", "empty", "absent"])
+def test_a_paid_session_in_another_currency_issues_nothing(world, event_type, currency):
+    db, _ = world
+    row = _bought(db)
+    ledger_row = _post(db, _event(row, event_type, currency=currency))
+    assert _untouched(row), row
+    assert ledger_row["processing_status"] == "failed" and ledger_row["summary"] == f"currency_mismatch {row['id']}"
+    assert db.notifications.rows == []
+
+
+@pytest.mark.parametrize("payment_status", [_ABSENT, "", "requires_payment_method"], ids=["absent", "empty", "other"])
+def test_a_completed_session_that_does_not_say_it_is_paid_issues_nothing(world, payment_status):
+    db, _ = world
+    row = _bought(db)
+    ledger_row = _post(db, _event(row, payment_status=payment_status))
+    assert _untouched(row), row
+    assert ledger_row["processing_status"] == "failed"
+    assert ledger_row["summary"] == f"payment_status_unreadable {row['id']}"
+
+
+def test_a_failed_row_is_replayed_when_stripe_sends_the_event_again(world):
+    """A refused event stays replayable, as every failed ledger row is: the same event id is processed again."""
+    db, _ = world
+    row = _bought(db)
+    event = _event(row, amount_total=row["amount_cents"] - 1)
+    assert _post(db, event)["processing_status"] == "failed"
+    r = _webhook_client(db).post(WEBHOOK, json=event)
+    assert r.json() == {"ok": True}  # processed again, not answered as a duplicate
+    assert _untouched(row)
+
+
+# ---------------------------------------------------------------------------
+# A purchase that already has its outcome
+# ---------------------------------------------------------------------------
+
+def test_a_second_event_for_the_same_payment_does_not_refill_used_credits(world):
+    """Stripe (or an operator resync beside a late webhook) reports the same paid Session under another
+    event id. The credits used since are the outcome being protected; they are lowered here directly, as
+    a completed lesson would (the lesson routes need a real database)."""
+    db, _ = world
+    row = _bought(db)
+    _post(db, _event(row))
+    activated_at = row["activated_at"]
+    row["lesson_credits_remaining"] = 7
+    for event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+        ledger_row = _post(db, _event(row, event_type))
+        assert ledger_row["processing_status"] == "ok"
+        assert ledger_row["summary"] == f"purchase_already_activated {row['id']}"
+    assert row["lesson_credits_remaining"] == 7 and row["status"] == "active" and row["activated_at"] == activated_at
+    assert len(_notices(db, "trainer_package.purchased")) == 1
+
+
+def test_another_paid_session_does_not_refill_an_active_purchase(world):
+    db, _ = world
+    row = _bought(db)
+    _post(db, _event(row))
+    row["lesson_credits_remaining"] = 7
+    ledger_row = _post(db, _event(row, id="cs_test_someone_elses", payment_intent="pi_other"))
+    assert ledger_row["processing_status"] == "failed" and ledger_row["summary"] == f"session_mismatch {row['id']}"
+    assert row["lesson_credits_remaining"] == 7 and row["stripe_payment_intent_id"] == "pi_own"
+    assert len(_notices(db, "trainer_package.purchased")) == 1
+
+
+def test_a_late_success_never_revives_a_purchase_whose_bank_transfer_was_returned(world, monkeypatch):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    _post(db, _event(row, payment_status="unpaid"))
+    assert _post(db, _event(row, "checkout.session.async_payment_failed", payment_status="unpaid"))["processing_status"] == "ok"
+    assert row["status"] == "failed" and row["returned_payment_fee_due_cents"] == 2500
+    ledger_row = _post(db, _event(row, "checkout.session.async_payment_succeeded"))
+    assert ledger_row["processing_status"] == "failed"
+    assert ledger_row["summary"] == f"activation_after_failure {row['id']}"
+    assert row["status"] == "failed" and row["lesson_credits_remaining"] == 0 and "activated_at" not in row
+    assert _notices(db, "trainer_package.purchased") == []
+
+
+def test_an_activation_that_loses_to_another_delivery_issues_nothing_twice(world, monkeypatch):
+    """Two deliveries read the purchase as pending; the other one's write lands first. The loser's write
+    must match nothing: no second notice, and it is recorded as failed so it can be replayed."""
+    db, _ = world
+    row = _bought(db)
+    original = db.trainer_package_purchases.update_one
+    state = {"raced": False}
+
+    async def other_delivery_first(query, update, **kw):
+        if (update or {}).get("$set", {}).get("status") == "active" and not state["raced"]:
+            state["raced"] = True
+            won = await original(dict(query), update, **kw)  # the other delivery's identical write
+            assert won.matched_count == 1
+            row["lesson_credits_remaining"] = 9  # and a lesson is taken before this delivery writes
+        return await original(query, update, **kw)
+
+    monkeypatch.setattr(db.trainer_package_purchases, "update_one", other_delivery_first)
+    ledger_row = _post(db, _event(row))
+    assert state["raced"]
+    assert ledger_row["processing_status"] == "failed"
+    assert ledger_row["summary"] == f"purchase_changed_during_activation {row['id']}"
+    assert row["lesson_credits_remaining"] == 9
+    assert _notices(db, "trainer_package.purchased") == []
+
+
+# ---------------------------------------------------------------------------
+# Bank transfer: authorised, then settled
+# ---------------------------------------------------------------------------
+
+def test_a_bank_transfer_is_authorised_then_settled_by_its_own_session(world, monkeypatch):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    authorised = _post(db, _event(row, payment_status="unpaid"))
+    assert authorised["summary"] == f"purchase_awaiting_settlement {row['id']}" and authorised["processing_status"] == "ok"
+    assert row["status"] == "pending" and row["settlement_status"] == "processing" and row["lesson_credits_remaining"] == 0
+    settled = _post(db, _event(row, "checkout.session.async_payment_succeeded"))
+    assert settled["processing_status"] == "ok" and settled["summary"] == f"purchase_activated {row['id']}"
+    assert row["status"] == "active" and row["settlement_status"] == "settled" and row["lesson_credits_remaining"] == 10
+
+
+@pytest.mark.parametrize("over, reason", [
+    ({"id": "cs_test_someone_elses"}, "session_mismatch"),
+    ({"amount_total": 1}, "amount_mismatch"),
+    ({"currency": "eur"}, "currency_mismatch"),
+], ids=["another-session", "another-amount", "another-currency"])
+def test_an_authorisation_that_is_not_the_purchases_own_changes_nothing(world, monkeypatch, over, reason):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    ledger_row = _post(db, _event(row, payment_status="unpaid", **over))
+    assert _untouched(row) and row["settlement_status"] == "awaiting_authorization" and "authorized_at" not in row
+    assert ledger_row["processing_status"] == "failed" and ledger_row["summary"] == f"{reason} {row['id']}"
+
+
+def test_an_older_authorisation_arriving_after_settlement_does_not_set_it_back(world, monkeypatch):
+    """Out of order: the authorisation event (another event id) arrives after the transfer settled."""
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    _post(db, _event(row, "checkout.session.async_payment_succeeded"))
+    assert row["settlement_status"] == "settled"
+    settled_intent = row["stripe_payment_intent_id"]
+    ledger_row = _post(db, _event(row, payment_status="unpaid", payment_intent="pi_older"))
+    assert row["status"] == "active" and row["settlement_status"] == "settled" and "authorized_at" not in row
+    assert row["stripe_payment_intent_id"] == settled_intent
+    assert ledger_row["processing_status"] == "ignored"
+    assert ledger_row["summary"] == f"authorisation_after_outcome {row['id']}"
+
+
+# ---------------------------------------------------------------------------
+# A returned bank transfer
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("over, reason", [
+    ({"id": "cs_test_someone_elses"}, "session_mismatch"),
+    ({"amount_total": 1}, "amount_mismatch"),
+    ({"currency": "eur"}, "currency_mismatch"),
+], ids=["another-session", "another-amount", "another-currency"])
+def test_a_failure_that_is_not_the_purchases_own_cancels_nothing(world, monkeypatch, over, reason):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    ledger_row = _post(db, _event(row, "checkout.session.async_payment_failed", payment_status="unpaid", **over))
+    assert _untouched(row) and "returned_payment_fee_due_cents" not in row
+    assert ledger_row["processing_status"] == "failed" and ledger_row["summary"] == f"{reason} {row['id']}"
+    assert db.notifications.rows == []
+
+
+def test_a_returned_transfer_reported_twice_charges_one_fee_and_tells_the_buyer_once(world, monkeypatch):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    _post(db, _event(row, payment_status="unpaid"))
+    first = _post(db, _event(row, "checkout.session.async_payment_failed", payment_status="unpaid"))
+    failed_at = row["failed_at"]
+    second = _post(db, _event(row, "checkout.session.async_payment_failed", payment_status="unpaid"))
+    assert first["summary"] == f"purchase_failed {row['id']}" and first["processing_status"] == "ok"
+    assert second["summary"] == f"purchase_already_failed {row['id']}" and second["processing_status"] == "ok"
+    assert row["status"] == "failed" and row["failed_at"] == failed_at
+    assert len(_notices(db, "trainer_package.payment_returned")) == 1
+
+
+def test_a_failure_after_the_credits_were_used_up_is_flagged_not_voided(world):
+    """Any purchase past pending keeps its outcome, not only one that reads active: here its credits are
+    all used. The status is set as the lesson routes set it when the last credit goes (they need a real
+    database)."""
+    db, _ = world
+    row = _bought(db)
+    _post(db, _event(row))
+    row.update(status="depleted", lesson_credits_remaining=0)
+    ledger_row = _post(db, _event(row, "checkout.session.async_payment_failed", payment_status="unpaid"))
+    assert ledger_row["processing_status"] == "failed"
+    assert ledger_row["summary"] == f"failure_after_activation {row['id']}"
+    assert row["status"] == "depleted" and "failed_at" not in row and "returned_payment_fee_due_cents" not in row
+    assert _notices(db, "trainer_package.payment_returned") == []
+
+
+# ---------------------------------------------------------------------------
+# The open attempt (FF-01-R010) is closed only by the purchase's own Session
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("event_type", ["checkout.session.completed", "checkout.session.async_payment_succeeded",
+                                        "checkout.session.async_payment_failed", "checkout.session.expired"])
+def test_another_sessions_event_does_not_close_the_purchases_open_attempt(world, event_type):
+    """Closed, the attempt lets a second purchase start beside a Session that can still be paid."""
+    db, fake = world
+    row = _bought(db)
+    _post(db, _event(row, event_type, id="cs_test_someone_elses"))
+    assert row["open_attempt_key"]
+    again = _buy(db)
+    assert again.status_code == 200 and len(_rows(db)) == 1 and fake.sessions_made == 1
+
+
+def test_the_purchases_own_expired_session_closes_its_attempt(world):
+    db, _ = world
+    row = _bought(db)
+    _post(db, _event(row, "checkout.session.expired", payment_status="unpaid"))
+    assert row["open_attempt_key"] is None and row["status"] == "pending"
+
+
+# ---------------------------------------------------------------------------
+# The operator resync reads the purchase's own Session from Stripe
+# ---------------------------------------------------------------------------
+
+class _ResyncStripe:
+    """What the resync reads: the Checkout Session by id, then its PaymentIntent."""
+
+    def __init__(self, session, intent_status="succeeded"):
+        self.session, self.intent_status = session, intent_status
+        self.v1 = self
+        self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {"retrieve": self._session})()})()
+        self.payment_intents = type("PaymentIntents", (), {"retrieve": self._intent})()
+
+    def _session(self, session_id, params=None, options=None):
+        assert session_id == self.session["id"]
+        return _FakeStripeObj(self.session)
+
+    def _intent(self, intent_id, params=None, options=None):
+        return _FakeStripeObj({"id": intent_id, "status": self.intent_status})
+
+
+def _resync(db, monkeypatch, row, **session_over):
+    session = {"id": row["stripe_checkout_session_id"], "object": "checkout.session", "payment_status": "paid",
+               "payment_intent": "pi_resync", "amount_total": row["amount_cents"], "currency": "usd",
+               "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False}
+    session.update(session_over)
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _ResyncStripe(session))
+    client, _ = _client(_admin(), db)
+    return client.post(f"/api/admin/billing/trainer-package-purchases/{row['id']}/resync")
+
+
+def test_a_resync_activates_from_the_purchases_own_session(world, monkeypatch):
+    db, _ = world
+    row = _bought(db)
+    r = _resync(db, monkeypatch, row)
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == "activated"
+    assert row["status"] == "active" and row["lesson_credits_remaining"] == 10
+    assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "ok"
+
+
+@pytest.mark.parametrize("over, reason", [
+    ({"amount_total": 1}, "amount_mismatch"),
+    ({"currency": "eur"}, "currency_mismatch"),
+], ids=["another-amount", "another-currency"])
+def test_a_resync_whose_session_does_not_match_the_purchase_applies_nothing_and_says_so(world, monkeypatch, over, reason):
+    db, _ = world
+    row = _bought(db)
+    r = _resync(db, monkeypatch, row, **over)
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == "refused" and r.json()["reason"] == f"{reason} {row['id']}"
+    assert _untouched(row)
+    ledger_row = db.trainer_package_billing_events.rows[-1]
+    assert ledger_row["type"] == "operator.resync" and ledger_row["processing_status"] == "failed"
+    assert ledger_row["summary"].startswith(f"{reason} {row['id']} (operator resync by ")
