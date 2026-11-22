@@ -288,6 +288,18 @@ def test_an_open_ended_term_cut_short_keeps_its_whole_count(ctx):
     assert _counts(c, [c.lesson(f"2026-06-{day:02d}T10:00:00-05:00") for day in (16, 17, 18)]) == ["used", "used", "none_left"]
 
 
+def test_an_open_ended_terms_balance_ends_where_a_later_version_begins(ctx):
+    """CodeRabbit on #1642: an open-ended term keeps its whole count, but its balance holds only its own days' uses: a
+    use under a later version, recorded first, isn't counted against it. One for a term from 1 June with no end, then
+    two a month from 16 June (2 x 15/30, so 1): the 17 June lesson uses the month's; the 2 June lesson still finds the
+    term's one."""
+    c = ctx
+    agreement_id = c.agreement(count=1, period="contract_term", start="2026-06-01", through=None)
+    c.amend(agreement_id, "2026-06-16", allowance_period="monthly", allowance_count=2)
+    assert _counts(c, [c.lesson("2026-06-17T10:00:00-05:00")]) == ["used"]
+    assert _counts(c, [c.lesson("2026-06-02T10:00:00-05:00")]) == ["used"]
+
+
 def test_a_new_term_cuts_the_old_term_short(ctx):
     """Each dated term is its own period, so a later term version ends the old term the day before it, as a version of
     another kind does: otherwise both terms would keep their whole counts for the same days. Four for January to
@@ -972,6 +984,26 @@ def test_switch_off_no_request_creates_the_allowance_collection(ctx, monkeypatch
     ok(c.call("POST", f"/lessons/{lesson}/reopen", {}))
     assert made and USES not in made
     assert touched and USES not in touched
+
+
+def test_a_completion_replay_makes_no_collection_call(ctx, monkeypatch):
+    """CodeRabbit on #1642: a retry of a completion already recorded writes no use, so it doesn't make the collection
+    ahead either."""
+    from motor.motor_asyncio import AsyncIOMotorDatabase
+    c = ctx
+    c.agreement(count=1, period="weekly")
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    request = {"request_id": "complete-" + uuid4().hex}
+    ok(c.call("POST", f"/lessons/{lesson}/complete", request))
+    made = []
+    original = AsyncIOMotorDatabase.create_collection
+
+    async def recording(self, name, *args, **kwargs):
+        made.append(name)
+        return await original(self, name, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorDatabase, "create_collection", recording)
+    ok(c.call("POST", f"/lessons/{lesson}/complete", request))
+    assert USES not in made and len(c.uses(lesson_id=lesson)) == 1
 
 
 def test_a_failed_collection_check_does_not_refuse_a_counted_completion(ctx, monkeypatch):

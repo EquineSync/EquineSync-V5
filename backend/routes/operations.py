@@ -1720,7 +1720,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             result = await db.lessons.find_one(current_scope, {"_id": 0}, session=session)
             return result, rider_id, metadata
 
-        if allowance.on():
+        if allowance.on() and not initial.get("completed"):  # a completed lesson's retry writes no use
             await allowance.prepare_collection(db)  # best-effort; with the switch off, nothing allowance is touched
         result, rider_id, decrement_metadata = await coverage.transaction(db, user, trainer_id, apply, completion_id=lesson_id)
         await lesson_notices.deliver_safely(db, lesson_id, result.get("barn_id"))  # a retry sends what is still owed

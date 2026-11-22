@@ -109,7 +109,12 @@ def period_count(accepted: List[Dict[str, Any]], version: Dict[str, Any], start:
     days. "An open-ended term has no length to divide by, so it keeps its whole count" (ruling A)."""
     kind = version["allowance_period"]
     if kind == "contract_term" and end is None:
-        return version, _count(version), start, None
+        # Its whole count (ruling A), over its own days only: a later version starts the day it begins, so the term's
+        # balance holds no use of that version's (CodeRabbit on #1642). The version in force on the lesson's day began
+        # before every later one, so this last day is on or after that day.
+        later = [date.fromisoformat(item["effective_from"]) for item in accepted
+                 if item["effective_from"] > version["effective_from"]]
+        return version, _count(version), start, (min(later) - timedelta(days=1)) if later else None
     first, last = segment(accepted, version, start, end, day)
     counted = _version_on(accepted, first)
     count = _count(counted)
@@ -401,7 +406,11 @@ async def ensure_indexes(db) -> None:
 
 
 async def allocate(db, user, lesson: Dict[str, Any], decision: Decision, kind: str, *, at: str, session) -> Dict[str, Any]:
-    """Write one use in the caller's transaction; returns the lesson fields that name it."""
+    """Write one use in the caller's transaction; returns the lesson fields that name it.
+
+    Its period, segment and count fields are as written: the allowance the lesson fell in when it was used. The balance
+    that counts a use is decided by its lesson_date as the agreement reads now (open_uses), so a version accepted later
+    can move a use to another allowance. Readers (Finance, round 2) go by lesson_date and state."""
     if decision.state != "use" or kind not in USES or session is None:
         raise RuntimeError("An allowance use is written only for a unit left, by a counted event, in a transaction")
     use_id = "alu_" + uuid.uuid4().hex
