@@ -11,11 +11,12 @@
  *   that changed since it was read is refused, and the page reads it again.
  * - Adults only at launch (founder L20, 2026-11-19T05:51:45Z): the server refuses anyone else, and the page says so
  *   without naming any other person.
- * Every write carries a request id, kept for a retry of the same change, so a change is never made twice.
+ * Every write carries a request id, kept for a retry of the same change (in the page's memory, so a retry after
+ * Cancel or closing the ride still reuses it), so a change is never made twice.
  */
 import React, { useEffect, useRef, useState } from "react";
 import { api, fmtDate, fmtTime } from "../lib/api";
-import { LABEL, TYPES, deviceName, duration, gapWords, listWords, newRequestId, readingWords } from "../lib/riderHealthWords";
+import { LABEL, TYPES, deviceName, duration, listWords, newRequestId, readingWords, secondsBetween } from "../lib/riderHealthWords";
 
 // A refusal the server answered with: nothing was written (core/rider_health.py codes), so each says what to do.
 const REFUSALS = {
@@ -26,14 +27,16 @@ const REFUSALS = {
   rider_health_session_deleted: "This ride was deleted. Nothing of it is kept.",
   rider_health_session_unavailable: "This ride is no longer here.",
   rider_health_session_open: "This ride is still recording. It can be corrected and saved once it ends.",
-  rider_health_session_changed: "The ride changed while you were correcting it. Check the times and try again.",
+  rider_health_session_changed: "The ride changed while you were correcting it. Check its times, then correct it again.",
   rider_health_correction_out_of_bounds:
     "A part of the ride has to stay inside the ride and not overlap another part, and the ride has to keep every part.",
   rider_health_bad_correction_time: "The end has to be after the start.",
   rider_health_correction_reason: "Say why the times are being corrected.",
   rider_health_correction_limit: "This ride has as many corrections as it can keep.",
-  rider_health_segment_unavailable: "That part of the ride is no longer here.",
+  rider_health_segment_unavailable: "That part of the ride is no longer here. Check the ride, then correct it again.",
 };
+// Refusals that mean the form's times are out of date: the form closes and the ride is read again.
+const STALE = new Set(["rider_health_session_changed", "rider_health_segment_unavailable", "rider_health_session_open"]);
 // No answer, or one without a known refusal: the write may have landed, so never claim that nothing changed.
 const UNSURE = "No clear answer came back, so this may not have gone through. Try again: the same change is never made twice.";
 
@@ -67,13 +70,14 @@ function timeWords(iso) {
   return iso ? fmtTime(iso) : "no end";
 }
 
-/** What the device last said EquineSync may read, per type. A device setting, never the rider's consent. */
+/** What the device last said EquineSync may read, per type. A device setting, never the rider's consent. A report
+ * names no device (core/rider_health.report_permissions), so none is named here. */
 export function DevicePermissions({ ride }) {
   const latest = ride?.source_permissions?.latest || {};
   if (!Object.keys(latest).length) return null;
   return (
     <div className="mt-3" data-testid="rider-health-permissions">
-      <p className="text-[13.5px] text-equine-ink">What your {deviceName(ride.source?.device)} reported EquineSync may read:</p>
+      <p className="text-[13.5px] text-equine-ink">What your device reported EquineSync may read:</p>
       <ul className="text-[13px] text-equine-ink mt-1 space-y-0.5">
         {TYPES.map((t) => (
           <li key={t.key}>{t.label}: {PERMISSION_WORDS[latest[t.key]?.status] || "not reported"}</li>
@@ -117,39 +121,52 @@ function Corrections({ ride }) {
   );
 }
 
-function CorrectForm({ ride, onSaved, onCancel }) {
+// A time the rider left as it was goes back exactly as stored: the input holds whole seconds, the server may hold
+// fractions, and its bounds compare the stored strings.
+function sent(input, stored) {
+  return stored && input === toLocalInput(stored) ? stored : fromLocalInput(input);
+}
+
+function CorrectForm({ ride, pending, onSaved, onStale, onUnsure, onCancel }) {
   const effective = ride.effective || { started_at: ride.started_at, ended_at: ride.ended_at, segments: [] };
-  const parts = effective.segments || [];
+  // Numbered as recorded, as the table and the corrections list number them, with the times now in use.
+  const parts = (ride.segments || []).map((s) => (effective.segments || []).find((e) => e.id === s.id) || s);
   const timesOf = (target) => {
     const item = target === "session" ? effective : parts.find((s) => s.id === target) || {};
-    return { start: toLocalInput(item.started_at), end: toLocalInput(item.ended_at) };
+    return { start: toLocalInput(item.started_at), end: toLocalInput(item.ended_at),
+             storedStart: item.started_at || null, storedEnd: item.ended_at || null };
   };
   const [target, setTarget] = useState("session");
   const [times, setTimes] = useState(() => timesOf("session"));
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const last = useRef(null); // {key, id}: a retry of the same correction keeps its request id
+  const first = useRef(null);
+  useEffect(() => { first.current?.focus(); }, []);
+  const memory = `correct:${ride.id}`; // {key, id}: a retry of the same correction keeps its request id
 
   const choose = (value) => { setTarget(value); setTimes(timesOf(value)); setError(null); };
   const submit = async () => {
-    const started = fromLocalInput(times.start);
-    const ended = fromLocalInput(times.end);
+    const started = sent(times.start, times.storedStart);
+    const ended = sent(times.end, times.storedEnd);
     if (!started || !ended) { setError("Enter a start and an end."); return; }
     if (new Date(ended) <= new Date(started)) { setError("The end has to be after the start."); return; }
     const body = { target: target === "session" ? "session" : "segment", segment_id: target === "session" ? null : target,
                    started_at: started, ended_at: ended, reason: reason.trim() };
     const key = JSON.stringify(body);
-    const id = last.current?.key === key ? last.current.id : newRequestId();
-    last.current = { key, id };
+    const id = pending.get(memory)?.key === key ? pending.get(memory).id : newRequestId();
+    pending.set(memory, { key, id });
     setBusy(true);
     setError(null);
     try {
       await api.post(`/rider-health/sessions/${encodeURIComponent(ride.id)}/corrections`, { request_id: id, ...body });
-      last.current = null;
+      pending.delete(memory);
       onSaved();
     } catch (e) {
+      const code = refusalCode(e);
+      if (STALE.has(code)) { onStale(refusalWords(e)); return; }
       setError(refusalWords(e));
+      if (!REFUSALS[code]) onUnsure(); // it may have landed: read the ride again so the list of corrections shows
     } finally {
       setBusy(false);
     }
@@ -161,7 +178,7 @@ function CorrectForm({ ride, onSaved, onCancel }) {
       <p className="text-[12.5px] text-equine-inkMuted">Your times are kept with the recorded ones, which never change.</p>
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
         <label className="text-[13px] text-equine-ink sm:col-span-2">What to correct
-          <select className="input-field w-full mt-1" value={target} onChange={(e) => choose(e.target.value)}>
+          <select ref={first} className="input-field w-full mt-1" value={target} onChange={(e) => choose(e.target.value)}>
             <option value="session">The whole ride</option>
             {parts.map((s, i) => (
               <option key={s.id} value={s.id}>Part {i + 1} ({timeWords(s.started_at)} to {timeWords(s.ended_at)})</option>
@@ -178,8 +195,11 @@ function CorrectForm({ ride, onSaved, onCancel }) {
         </label>
         <label className="text-[13px] text-equine-ink sm:col-span-2">Why
           <textarea className="input-field w-full mt-1" rows={2} maxLength={300} value={reason}
-            onChange={(e) => setReason(e.target.value)} />
+            aria-describedby={`rider-health-why-${ride.id}`} onChange={(e) => setReason(e.target.value)} />
         </label>
+        <p id={`rider-health-why-${ride.id}`} className="text-[12.5px] text-equine-inkMuted sm:col-span-2">
+          A reason is needed to save a correction.
+        </p>
       </div>
       {error && <p className="text-[13.5px] text-equine-clay mt-2" role="alert">{error}</p>}
       <div className="flex gap-2 mt-2">
@@ -212,7 +232,8 @@ function DraftFigures({ draft }) {
         <li>Length: {duration(value("duration_seconds"))}</li>
         <li>Moving: {duration(value("moving_seconds"))}
           {openParts > 0 ? ` (${openParts} ${openParts === 1 ? "part has" : "parts have"} no end time and ${openParts === 1 ? "is" : "are"} not counted)` : ""}</li>
-        <li>Pauses: {value("pauses") ?? 0}{gaps.length ? ` (${gaps.map(gapWords).join("; ")})` : ""}</li>
+        <li>Pauses: {value("pauses") ?? 0}
+          {gaps.length ? ` (${gaps.map((g) => duration(secondsBetween(g.from, g.to))).join("; ")})` : ""}</li>
         {hr && <li>Heart rate: lowest {hr.min}, average {hr.mean}, highest {hr.max} beats per minute, from{" "}
           {readingWords(f.heart_rate.provenance?.readings ?? hr.count)}{cut("heart_rate")}</li>}
         {ae && <li>Active energy: {ae.total} kcal in total, from {readingWords(f.active_energy.provenance?.readings ?? ae.count)}{cut("active_energy")}</li>}
@@ -248,14 +269,14 @@ function Saved({ ride }) {
  * The draft of one closed ride, with Correct the times and Save. ``ride`` is the readings session
  * (GET /rider-health/sessions/{id}/readings); ``canChange`` says ride sessions are on; ``onChanged`` reloads the ride.
  */
-export function RideDraft({ ride, canChange, onChanged }) {
+export function RideDraft({ ride, canChange, onChanged, pending }) {
   const [draft, setDraft] = useState(null);
   const [draftError, setDraftError] = useState(false);
   const [tick, setTick] = useState(0);
   const [notice, setNotice] = useState(null); // {kind: "status" | "alert", text}
   const [saving, setSaving] = useState(false);
   const [correcting, setCorrecting] = useState(false);
-  const lastSave = useRef(null); // {version, id}: a retry of the same save keeps its request id
+  const memory = `save:${ride.id}`; // {version, id} in the page's memory: a retry of the same save keeps its request id
   const latest = useRef(0);
   const opener = useRef(null);
 
@@ -269,13 +290,14 @@ export function RideDraft({ ride, canChange, onChanged }) {
 
   const save = async () => {
     const version = draft.version;
-    const id = lastSave.current?.version === version ? lastSave.current.id : newRequestId();
-    lastSave.current = { version, id };
+    const id = pending.get(memory)?.version === version ? pending.get(memory).id : newRequestId();
+    pending.set(memory, { version, id });
     setSaving(true);
     setNotice(null);
     try {
       const r = await api.post(`/rider-health/sessions/${encodeURIComponent(ride.id)}/ride-draft/confirm`,
                                { request_id: id, version });
+      pending.delete(memory);
       setNotice({ kind: "status", text: r.data?.label || "Saved to your rider health. Only you can see it." });
       onChanged();
     } catch (e) {
@@ -303,8 +325,12 @@ export function RideDraft({ ride, canChange, onChanged }) {
         <div data-testid="rider-health-draft">
           <p className="text-[12.5px] text-equine-inkMuted mt-1">{draft.label}</p>
           <DraftFigures draft={draft} />
-          <Corrections ride={ride} />
-          <Saved ride={ride} />
+        </div>
+      )}
+      <Corrections ride={ride} />
+      <Saved ride={ride} />
+      {draft && (
+        <div>
           {canChange ? (
             <div className="mt-3" data-testid="rider-health-save">
               <p className="text-[12.5px] text-equine-inkMuted">
@@ -324,8 +350,16 @@ export function RideDraft({ ride, canChange, onChanged }) {
             <p className="text-[12.5px] text-equine-inkMuted mt-3">Ride sessions are off, so rides cannot be corrected or saved now.</p>
           )}
           {correcting && canChange && (
-            <CorrectForm ride={ride}
+            <CorrectForm ride={ride} pending={pending}
               onCancel={() => { setCorrecting(false); setTimeout(() => opener.current?.focus(), 0); }}
+              onUnsure={onChanged}
+              onStale={(text) => {
+                setCorrecting(false);
+                setNotice({ kind: "alert", text });
+                setTick((n) => n + 1);
+                onChanged();
+                setTimeout(() => opener.current?.focus(), 0);
+              }}
               onSaved={() => {
                 setCorrecting(false);
                 setNotice({ kind: "status",

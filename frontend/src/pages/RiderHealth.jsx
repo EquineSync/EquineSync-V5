@@ -114,7 +114,7 @@ function confidenceWords(found) {
   return `${readingWords(found.count)} came with a confidence from your device; the lowest was ${found.lowest}.`;
 }
 
-function RideDetail({ sessionId, refresh }) {
+function RideDetail({ sessionId, refresh, pending, onPageChanged }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [showTable, setShowTable] = useState(false);
@@ -196,7 +196,8 @@ function RideDetail({ sessionId, refresh }) {
       )}
       <DevicePermissions ride={ride} />
       {ride.state === "closed" && (
-        <RideDraft ride={ride} canChange={Boolean(collecting.workout)} onChanged={() => setChanged((n) => n + 1)} />
+        <RideDraft ride={ride} canChange={Boolean(collecting.workout)} pending={pending}
+          onChanged={() => { setChanged((n) => n + 1); onPageChanged(); }} />
       )}
     </div>
   );
@@ -282,6 +283,9 @@ export default function RiderHealth() {
   const [refresh, setRefresh] = useState(0);
   const [notice, setNotice] = useState(null);
   const [turning, setTurning] = useState(null);
+  // Request ids of writes whose answer never came (ride id and kind): a retry of the same change reuses its id even
+  // after Cancel or closing the ride, so it is never made twice (FF-48-R005 PR C).
+  const pending = useRef(new Map());
 
   const latest = useRef(0); // only the newest load may write: an older one finishing late must not undo a change
   const load = useCallback(async () => {
@@ -395,7 +399,7 @@ export default function RiderHealth() {
                             <span className="text-[12.5px] text-equine-inkMuted"> · {s.missing_segments.map(gapWords).join("; ")}</span>
                           )}
                         </button>
-                        {open === s.id && <RideDetail sessionId={s.id} refresh={refresh} />}
+                        {open === s.id && <RideDetail sessionId={s.id} refresh={refresh} pending={pending.current} onPageChanged={load} />}
                       </li>
                     );
                   })}

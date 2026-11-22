@@ -70,6 +70,9 @@ async function openRide(){
   return screen.findByTestId('rider-health-ride');
 }
 const refused=(status,code)=>({response:{status,data:{detail:{code,message:'server words'}}}});
+// What a datetime-local input shows for an instant, in whatever time zone the tests run in.
+const local=(iso)=>{const d=new Date(iso);const p=n=>String(n).padStart(2,'0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;};
 beforeEach(()=>{jest.clearAllMocks();});
 
 test('a closed ride shows its draft: times, moving time, pauses, summaries with their source, and the observation label',async()=>{
@@ -81,7 +84,8 @@ test('a closed ride shows its draft: times, moving time, pauses, summaries with 
   expect(draft).toHaveTextContent('End: 14:20');
   expect(draft).toHaveTextContent('Length: 20 min 30 s');
   expect(draft).toHaveTextContent('Moving: 15 min 30 s');
-  expect(draft).toHaveTextContent('Pauses: 1 (5 min not recorded)');
+  expect(draft).toHaveTextContent('Pauses: 1 (5 min)');
+  expect(draft).not.toHaveTextContent('not recorded');   // a corrected pause isn't a gap in the device's record
   expect(draft).toHaveTextContent('Heart rate: lowest 90, average 120.2, highest 150 beats per minute, from 4 readings');
   expect(draft).toHaveTextContent('Active energy: 19.8 kcal in total, from 2 readings');
   expect(draft).toHaveTextContent('From your Apple Watch.');
@@ -106,19 +110,23 @@ test('a ride still recording has no draft and nothing to correct or save',async(
   expect(within(ride).queryByRole('button',{name:/save this ride|correct the times/i})).not.toBeInTheDocument();
 });
 
-test('a draft that fails to load says so; the readings stay',async()=>{
-  routes({draftFail:500});
+test('a draft that fails to load says so; the readings, corrections and saved ride stay',async()=>{
+  routes({draftFail:500,session:{...BASE,confirmed_ride:{status:'confirmed_by_rider',confirmed_at:'2026-10-27T09:00:00+00:00',values:{},left_out:[]},
+    corrections:[{id:'rhk_1',target:'session',segment_id:null,reason:'Late start',before:{started_at:T0,ended_at:T1},
+      after:{started_at:'2026-10-26T14:01:00+00:00',ended_at:T1},created_at:'2026-10-27T08:00:00+00:00'}]}});
   const ride=await openRide();
   expect(await within(ride).findByText('The ride draft could not be loaded. Try again.')).toBeInTheDocument();
   expect(within(ride).getByTestId('rider-health-ride-summary')).toHaveTextContent('Heart rate: lowest 90');
-  expect(within(ride).queryByRole('button',{name:'Save this ride'})).not.toBeInTheDocument();
+  expect(within(ride).queryByRole('button',{name:/save this ride|save again/i})).not.toBeInTheDocument();
+  expect(within(ride).getByTestId('rider-health-corrections')).toHaveTextContent('Late start');
+  expect(within(ride).getByTestId('rider-health-saved')).toHaveTextContent('You saved this ride on 2026-10-27');
 });
 
 test('what the device reported it may read is shown per type, apart from the rider\'s own choices',async()=>{
   routes();
   const ride=await openRide();
   const perms=within(ride).getByTestId('rider-health-permissions');
-  expect(perms).toHaveTextContent('What your Apple Watch reported EquineSync may read');
+  expect(perms).toHaveTextContent('What your device reported EquineSync may read');   // a report names no device
   expect(perms).toHaveTextContent('Heart rate: allowed');
   expect(perms).toHaveTextContent('Active energy: not allowed');
   expect(perms).toHaveTextContent('Ride sessions: not reported');
@@ -257,13 +265,13 @@ test('correcting the whole ride sends the times and the reason, keeps the record
   expect(new Date(end.value).getTime()).toBe(new Date(T1).getTime());
   const saveButton=within(form).getByRole('button',{name:'Save the correction'});
   expect(saveButton).toBeDisabled();                                       // a reason is required
-  fireEvent.change(start,{target:{value:'2026-10-26T09:02:00'}});
+  fireEvent.change(start,{target:{value:local('2026-10-26T14:02:00Z')}});
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started the watch late'}});
   await act(async()=>{fireEvent.click(saveButton);});
   const [url,body]=api.post.mock.calls[0];
   expect(url).toBe('/rider-health/sessions/rhs_1/corrections');
   expect(body).toMatchObject({target:'session',segment_id:null,reason:'Started the watch late',
-    started_at:new Date('2026-10-26T09:02:00').toISOString(),ended_at:new Date(T1).toISOString()});
+    started_at:'2026-10-26T14:02:00.000Z',ended_at:T1});   // the end was not changed: sent exactly as the server had it
   expect(body.request_id).toMatch(/^[0-9a-f]{32}$/);
   expect(await within(ride).findByRole('status')).toHaveTextContent(
     'Correction saved. The times your device recorded are kept as they were; the ride now uses yours.');
@@ -282,11 +290,11 @@ test('correcting one part sends that part, and an end before the start is caught
   fireEvent.change(within(form).getByLabelText('What to correct'),{target:{value:'segment_0002'}});
   expect(new Date(within(form).getByLabelText('Start').value).getTime()).toBe(new Date(SEGS[1].started_at).getTime());
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Paused late'}});
-  fireEvent.change(within(form).getByLabelText('End'),{target:{value:'2000-01-01T00:00:00'}});
+  fireEvent.change(within(form).getByLabelText('End'),{target:{value:local('2026-10-26T13:00:00Z')}});
   await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
   expect(api.post).not.toHaveBeenCalled();
   expect(within(form).getByRole('alert')).toHaveTextContent('The end has to be after the start.');
-  fireEvent.change(within(form).getByLabelText('End'),{target:{value:'2026-10-26T23:59:00'}});
+  fireEvent.change(within(form).getByLabelText('End'),{target:{value:local('2026-10-26T14:20:00Z')}});
   await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
   expect(api.post.mock.calls[0][1]).toMatchObject({target:'segment',segment_id:'segment_0002',reason:'Paused late'});
 });
@@ -322,4 +330,116 @@ test('corrections of a part read by part number, with what the times were',async
   const ride=await openRide();
   const list=await within(ride).findByTestId('rider-health-corrections');
   expect(list).toHaveTextContent('Part 2: 14:16 to 14:20 (was 14:15 to 14:20). Why: Paused late. Corrected 2026-10-27, 08:00.');
+});
+
+test('a correction with no answer reloads the ride, and its retry after Cancel and reopening reuses the request id',async()=>{
+  routes();
+  api.post.mockRejectedValueOnce({request:{}}).mockResolvedValueOnce({data:{session:BASE}});
+  const ride=await openRide();
+  const open=async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));return within(ride).getByTestId('rider-health-correct');};
+  let form=await open();
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Typo'}});
+  const readingsBefore=calls('/rider-health/sessions/rhs_1/readings');
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/readings')).toBeGreaterThan(readingsBefore));   // so the rider can see if it landed
+  fireEvent.click(within(form).getByRole('button',{name:'Cancel'}));
+  form=await open();
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Typo'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  const [first,second]=api.post.mock.calls.map(([,b])=>b);
+  expect(second).toEqual(first);   // the same correction, the same request id: never appended twice
+});
+
+test('times the rider did not change are sent exactly as stored, fractions of a second included',async()=>{
+  const END='2026-10-26T14:20:30.500000+00:00';
+  routes({session:{...BASE,ended_at:END,effective:{...BASE.effective,ended_at:END,
+    segments:[SEGS[0],{...SEGS[1],ended_at:END}]}}});
+  api.post.mockResolvedValue({data:{session:BASE}});
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T14:01:00Z')}});
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  expect(api.post.mock.calls[0][1]).toMatchObject({started_at:'2026-10-26T14:01:00.000Z',ended_at:END});
+});
+
+test('opening Correct the times moves focus into the form, and the reason says it is needed',async()=>{
+  routes();
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  await waitFor(()=>expect(within(form).getByLabelText('What to correct')).toHaveFocus());
+  expect(within(form).getByLabelText('Why')).toHaveAccessibleDescription('A reason is needed to save a correction.');
+});
+
+test('a save or a correction reloads the rides list too, and the list shows corrected times',async()=>{
+  routes();
+  api.post.mockImplementation(()=>{
+    state.session={...state.session,updated_at:'2026-10-27T08:00:01+00:00',
+      effective:{...BASE.effective,started_at:'2026-10-26T14:02:00+00:00',corrected:true}};
+    return Promise.resolve({data:{session:state.session}});
+  });
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  const listBefore=calls('/rider-health/sessions');
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await waitFor(()=>expect(calls('/rider-health/sessions')).toBeGreaterThan(listBefore));
+  const row=within(screen.getByTestId('rider-health-rides')).getAllByRole('button')[0];
+  await waitFor(()=>expect(row).toHaveTextContent('14:02'));
+});
+
+test('a save that changes the ride reads the draft again, so the next save sends the new version',async()=>{
+  routes({session:{...BASE,updated_at:'2026-10-27T08:00:00+00:00'}});
+  api.post.mockImplementation(()=>{
+    state.session={...state.session,updated_at:'2026-10-27T09:00:00+00:00',
+      confirmed_ride:{status:'confirmed_by_rider',confirmed_at:'2026-10-27T09:00:00+00:00',values:{},left_out:[]}};
+    state.draft=draftFor({version:NEWER});
+    return Promise.resolve({data:{confirmed_ride:state.session.confirmed_ride,label:'Saved to your rider health. Only you can see it.'}});
+  });
+  const ride=await openRide();
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save this ride'}));});
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save again'}));});
+  expect(api.post.mock.calls[1][1].version).toBe(NEWER);
+});
+
+test('parts keep their recorded numbers in the form, even after a correction moved one before another',async()=>{
+  const moved=[{...SEGS[1],started_at:'2026-10-26T14:01:00+00:00',ended_at:'2026-10-26T14:05:00+00:00'},
+               {...SEGS[0],started_at:'2026-10-26T14:06:00+00:00',ended_at:'2026-10-26T14:10:00+00:00'}];   // corrected order
+  routes({session:{...BASE,effective:{...BASE.effective,segments:moved,corrected:true}}});
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const options=within(within(ride).getByLabelText('What to correct')).getAllByRole('option');
+  expect(options[1]).toHaveValue('segment_0001');
+  expect(options[1]).toHaveTextContent('Part 1 (14:06 to 14:10)');
+  expect(options[2]).toHaveValue('segment_0002');
+});
+
+test('a correction refused because the ride changed closes the form, says so, and reloads the ride',async()=>{
+  routes();
+  api.post.mockRejectedValue(refused(409,'rider_health_session_changed'));
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  const before=calls('/rider-health/sessions/rhs_1/readings');
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  expect(within(ride).queryByTestId('rider-health-correct')).not.toBeInTheDocument();   // no form holding the old times
+  expect(within(ride).getByRole('alert')).toHaveTextContent('The ride changed while you were correcting it. Check its times, then correct it again.');
+  await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/readings')).toBeGreaterThan(before));
+});
+
+test('correcting is refused for an account under 18 or of unknown age in plain words, with no guardian wording',async()=>{
+  routes();
+  api.post.mockRejectedValue(refused(403,'rider_health_guardian_consent_unavailable'));
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  const alert=within(form).getByRole('alert');
+  expect(alert).toHaveTextContent('Correcting and saving rides is for adults only for now.');
+  expect(alert).not.toHaveTextContent(/guardian|server words/i);
 });
