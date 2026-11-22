@@ -465,12 +465,18 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         # Its time is taken when the claim is made, not when the row was read (CodeRabbit on #1668).
         claim_from = _now(now)
         claim = (claim_from + CLAIM).isoformat()
+        asked = _clock()
         claimed = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
             {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}, **tried,
              "$or": [{f"{FIELD}.claimed_until": {"$exists": False}},
                      {f"{FIELD}.claimed_until": {"$lte": claim_from.isoformat()}}]},
             {"$set": {f"{FIELD}.claimed_until": claim}})
         if not getattr(claimed, "matched_count", 0):
+            return PENDING
+        # The claim's end was set before its update ran. An update so slow that the claim no longer covers a whole
+        # check (its sign-in and three reads, each to its deadline) starts none: another check could take the copy
+        # over halfway and repeat the work (CodeRabbit on #1668). No try is counted; the claim runs out on its own.
+        if _clock() - asked > CLAIM.total_seconds() - 4 * (READ_DEADLINE + WAIT_MARGIN):
             return PENDING
         if report is not None:
             report["ran"] = True

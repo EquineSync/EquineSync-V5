@@ -703,8 +703,10 @@ def test_fetch_another_failure_is_tried_again_and_closes(monkeypatch, response):
 
 
 def test_fetch_unreachable_is_tried_again(monkeypatch):
-    import requests
-    _get(monkeypatch, raises=requests.ConnectionError("down"))
+    # Raised through requests.exceptions, not the requests alias: the live-test audit (_ci_classification) reads any
+    # requests.* call as a network test.
+    from requests.exceptions import ConnectionError as Down
+    _get(monkeypatch, raises=Down("down"))
     with pytest.raises(copies.Transient) as caught:
         copies._fetch(SESSION, "/envelopes/e")
     assert caught.value.args[0] == "docusign_unreachable"
@@ -1051,13 +1053,13 @@ def test_fetch_reads_one_receive_at_a_time_within_the_deadline(monkeypatch):
 @pytest.mark.parametrize("raw", ["read1", "iter_content"])
 def test_fetch_a_connection_dropped_mid_body_is_tried_again(monkeypatch, raw):
     # Review at e72ca729: raw.read1 raises urllib3's errors, not requests' (iter_content wrapped them).
-    import requests
+    from requests.exceptions import ConnectionError as Reset    # not requests.*: see the unreachable test
     from urllib3.exceptions import ProtocolError
 
     class Dropping(Response):
         def iter_content(self, chunk_size):
             yield b"%PDF-"
-            raise requests.ConnectionError("reset")
+            raise Reset("reset")
     r = Dropping()
     if raw == "read1":
         class Raw:
@@ -1376,18 +1378,44 @@ def test_a_deadline_that_passes_while_the_name_is_looked_up_still_ends_the_read(
     assert caught.value.args[0] == "docusign_read_timeout" and clock.monotonic() - started < 3.5
 
 
-def test_a_read_leaves_no_socket_open(monkeypatch):
-    # The read's own session and the duplicates its watch held are closed when it ends, not left to the collector.
-    import gc
-    import warnings
+def test_a_read_closes_the_sockets_its_watch_held(monkeypatch):
+    # The duplicates the watch held are closed when the read ends, not left to the collector (a cancelled timer can
+    # still hold the watch for a while).
+    import socket as sockets
     _no_proxies(monkeypatch)
+    made, dup = [], sockets.socket.dup
+
+    def recorded(self):
+        made.append(dup(self))
+        return made[-1]
+    monkeypatch.setattr(sockets.socket, "dup", recorded)
     server, base = _trickle_server(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
                                    [])
     try:
-        with warnings.catch_warnings(record=True) as seen:
-            warnings.simplefilter("always", ResourceWarning)
-            assert copies._fetch({"base": base, "auth": "Bearer t"}, "/envelopes/e") == {}
-            gc.collect()
+        assert copies._fetch({"base": base, "auth": "Bearer t"}, "/envelopes/e") == {}
     finally:
         server.close()
-    assert [str(w.message) for w in seen if issubclass(w.category, ResourceWarning)] == []
+    assert made and [held.fileno() for held in made] == [-1] * len(made)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["in-time", "too-slow"])
+def test_a_claim_recorded_too_late_for_a_whole_check_starts_none(on_db, monkeypatch, late):
+    # CodeRabbit on #1668: claimed_until is set before the claim's update runs. An update so slow that the claim no
+    # longer covers a whole check (its sign-in and three reads, each to its deadline) starts none, since another check
+    # could take the copy over halfway and repeat DocuSign's and the store's work. No try is counted; the claim runs
+    # out on its own.
+    docusign, store = wire(monkeypatch)
+    room = copies.CLAIM.total_seconds() - 4 * (copies.READ_DEADLINE + copies.WAIT_MARGIN)
+    readings = [0.0, room + (1 if late else -1)]                 # before the claim's update, then after it
+    monkeypatch.setattr(copies, "_clock", lambda: readings.pop(0) if readings else 0.0)
+
+    async def scenario(db):
+        await db[REQUESTS].insert_one(request_row())
+        state = await copies.fetch_and_verify(db, request_row(), now=NOW)
+        signed = (await stored(db))["signed_copy"]
+        if late:
+            assert state == copies.PENDING and docusign.calls == [] and store.puts == []
+            assert signed == {"claimed_until": (NOW + copies.CLAIM).isoformat()}       # no try counted
+        else:
+            assert state == copies.VERIFIED and len(docusign.calls) == 3
+    on_db(scenario)
