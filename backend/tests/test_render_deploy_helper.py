@@ -8,6 +8,7 @@ backend suite so the decisions are covered in CI.
 import importlib.util
 import io
 import re
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -130,7 +131,9 @@ def _deploy_workflow():
 def test_gate_d_requires_protected_main_before_requesting_its_environment():
     job = _deploy_workflow()["jobs"]["gate-d-app-development"]
     assert job["environment"]["name"] == "gate-d-app-development"
+    assert job["needs"] == ["classify-deploy-request"]
     assert " ".join(job["if"].split()) == (
+        "needs.classify-deploy-request.outputs.job == 'gate-d-app-development' && "
         "github.ref_protected && github.ref == 'refs/heads/main' && "
         "(github.event_name == 'push' || "
         "(github.event_name == 'workflow_dispatch' && inputs.target == 'gate-d-app-development'))"
@@ -147,10 +150,53 @@ def test_production_requires_a_protected_release_dispatch_for_an_explicit_deploy
         allowed = f"({allowed})"
     job = workflow["jobs"]["production"]
     assert job["environment"]["name"].lower() == "production"
+    expected_needs = {"classify-deploy-request"}
+    if len(targets) > 1:
+        expected_needs.add("resolve-production-build")
+    assert set(job["needs"]) == expected_needs
     assert " ".join(job["if"].split()) == (
+        "needs.classify-deploy-request.outputs.job == 'production' && "
         "github.ref_protected && github.event_name == 'workflow_dispatch' && "
         f"github.ref == 'refs/heads/release/production' && {allowed}"
     )
+
+
+def test_deploy_classifier_has_only_a_local_step_and_no_permissions():
+    job = _deploy_workflow()["jobs"]["classify-deploy-request"]
+    assert "environment" not in job
+    assert "env" not in job
+    assert job["permissions"] == {}
+    assert job["outputs"] == {"job": "${{ steps.route.outputs.job }}"}
+    step, = job["steps"]
+    assert "uses" not in step
+    assert step["id"] == "route"
+    assert step["shell"] == "bash"
+    assert step["env"] == {"TARGET": "${{ inputs.target }}"}
+    assert "${{" not in step["run"]
+
+
+@pytest.mark.parametrize("event,ref,target,expected", [
+    ("push", "refs/heads/main", "", "gate-d-app-development"),
+    ("workflow_dispatch", "refs/heads/main", "gate-d-app-development", "gate-d-app-development"),
+    ("workflow_dispatch", "refs/heads/release/production", "production", "production"),
+    ("push", "refs/heads/Main", "", ""),
+    ("workflow_dispatch", "refs/heads/maIN", "gate-d-app-development", ""),
+    ("workflow_dispatch", "refs/heads/release/Production", "production", ""),
+    ("workflow_dispatch", "refs/heads/RELEASE/production", "production", ""),
+    ("workflow_dispatch", "refs/heads/main", "Gate-D-App-Development", ""),
+    ("workflow_dispatch", "refs/heads/release/production", "Production", ""),
+    ("workflow_dispatch", "refs/tags/main", "gate-d-app-development", ""),
+    ("workflow_dispatch", "refs/tags/release/production", "production", ""),
+    ("workflow_dispatch", "refs/heads/main", "production", ""),
+    ("push", "refs/heads/release/production", "", ""),
+])
+def test_deploy_classifier_is_case_sensitive(tmp_path, event, ref, target, expected):
+    step, = _deploy_workflow()["jobs"]["classify-deploy-request"]["steps"]
+    output = tmp_path / "output"
+    subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", step["run"]], check=True,
+                   env={"GITHUB_REF": ref, "GITHUB_EVENT_NAME": event, "TARGET": target,
+                        "GITHUB_OUTPUT": str(output), "PATH": ""})
+    assert output.read_text().splitlines() == [f"job={expected}"]
 
 
 def _block(job, start, end):
