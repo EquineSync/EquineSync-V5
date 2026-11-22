@@ -119,8 +119,11 @@ def test_the_seller_authorization_ends_only_on_acceptance_and_is_recorded(monkey
         sold = await db.horses.find_one({"id": "h-1"})
         assert sold["owner_id"] == "sam"
         assert not sold.get("emergency_vet_authorization")
-        assert sg.authorization_view(sold)["state"] == "lapsed"
-        assert sold["emergency_vet_owner_change"] == {"at": sold["ownership_transfer_last_at"], "transfer_id": tid, "ended_record": True}
+        view = sg.authorization_view(sold)
+        assert view["state"] == "lapsed" and view["owner_change_confirmed"] is True
+        assert view["owner_changed_at"] == sold["ownership_transfer_last_at"]
+        assert sold["emergency_vet_owner_change"] == {"at": sold["ownership_transfer_last_at"], "transfer_id": tid,
+                                                      "ended_record": True, "owner_change_confirmed": True}
     _run(check, monkeypatch, staged=staged, medication=False)
 
 
