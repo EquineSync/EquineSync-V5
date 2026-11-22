@@ -1435,7 +1435,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _tell_trainer_of_purchase(purchase, ts)
         return ledger.STATUS_OK, f"purchase_activated {purchase_id}", purchase_id
 
-    async def _authorise_purchase(purchase_id: str, obj: Dict[str, Any]):
+    async def _authorise_purchase(purchase_id: str, obj: Dict[str, Any], *, reread: bool = False):
         """Terms clause 3.5: on bank transfer checkout.session.completed arrives
         unpaid, at authorisation, while the transfer is still processing. Credits
         wait for checkout.session.async_payment_succeeded. FF-33-R005: only the
@@ -1448,8 +1448,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if reason:
             return ledger.STATUS_FAILED, f"{reason} {purchase_id}", purchase_id
         if purchase.get("settlement_status") != "processing":
+            # The write lands only on the purchase as it was read: still pending, and not yet
+            # authorised. Of two overlapping authorisations the first write stands.
             waiting = await db.trainer_package_purchases.update_one(
-                {"id": purchase_id, "status": "pending"},
+                {"id": purchase_id, "status": "pending", "settlement_status": purchase.get("settlement_status")},
                 {"$set": {
                     "settlement_status": "processing",
                     "authorized_at": _iso(_now()),
@@ -1457,9 +1459,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 }},
             )
             if not getattr(waiting, "matched_count", 0):
-                # No longer pending: an older event after the transfer settled or was returned (or one
-                # that lost to it between the read and this write). Its outcome stands; nothing is set back.
-                return ledger.STATUS_IGNORED, f"authorisation_after_outcome {purchase_id}", purchase_id
+                # Changed since it was read. Read it once more: another authorisation got there first
+                # (answered below as awaiting settlement, the first one's values kept), or the purchase
+                # is no longer pending: an older event after the transfer settled or was returned, whose
+                # write misses again. Its outcome stands; nothing is set back.
+                if reread:
+                    return ledger.STATUS_IGNORED, f"authorisation_after_outcome {purchase_id}", purchase_id
+                return await _authorise_purchase(purchase_id, obj, reread=True)
         return ledger.STATUS_OK, f"purchase_awaiting_settlement {purchase_id}", purchase_id
 
     async def _fail_purchase(purchase_id: str, obj: Dict[str, Any], *, reread: bool = False):
