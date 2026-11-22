@@ -123,6 +123,11 @@ function RideDetail({ sessionId, refresh, pending, onPageChanged }) {
   // for a read started after it, never one already on its way (review at 5eec5ac3 on #1629).
   const started = useRef(0);
   const [landed, setLanded] = useState(0);
+  // After a saved correction, or a refusal because the ride changed, the draft's "Correct the times" waits for a read
+  // started after it. Kept here, not in the draft: a read that fails hides the draft, and the next read shows the times
+  // from before while it is on its way, so the wait must outlast the draft (CodeRabbit on #1629, 15:19Z).
+  const [rereadAfter, setRereadAfter] = useState(null);
+  const readingBack = rereadAfter !== null && landed <= rereadAfter;
   useEffect(() => {
     let alive = true;
     const n = ++started.current;
@@ -201,7 +206,8 @@ function RideDetail({ sessionId, refresh, pending, onPageChanged }) {
       )}
       <DevicePermissions ride={ride} />
       {ride.state === "closed" && (
-        <RideDraft ride={ride} canChange={Boolean(collecting.workout)} pending={pending} landed={landed} reads={started}
+        <RideDraft ride={ride} canChange={Boolean(collecting.workout)} pending={pending} readingBack={readingBack}
+          onWaitForReread={() => setRereadAfter(started.current)}
           onChanged={async () => {
             // One reload: the page's reload reads this ride again through ``refresh``; only if it fails, read it here.
             if (!(await onPageChanged())) setChanged((n) => n + 1);

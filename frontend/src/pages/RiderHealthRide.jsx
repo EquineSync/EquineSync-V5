@@ -275,7 +275,7 @@ function Saved({ ride, canSave }) {
  * The draft of one closed ride, with Correct the times and Save. ``ride`` is the readings session
  * (GET /rider-health/sessions/{id}/readings); ``canChange`` says ride sessions are on; ``onChanged`` reloads the ride.
  */
-export function RideDraft({ ride, canChange, onChanged, pending, landed, reads }) {
+export function RideDraft({ ride, canChange, onChanged, pending, readingBack, onWaitForReread }) {
   const [draft, setDraft] = useState(null);
   const [draftError, setDraftError] = useState(false);
   const [tick, setTick] = useState(0);
@@ -291,10 +291,8 @@ export function RideDraft({ ride, canChange, onChanged, pending, landed, reads }
   const wasCorrecting = useRef(false);
   // After a saved correction, or a refusal because the ride changed, the form opens again only once a read started
   // after it has landed, so it never pre-fills the times from before (CodeRabbit and the review at 5eec5ac3 on #1629).
-  // ``reads`` numbers the ride's reads as they start, read when this runs, so a read already on its way never counts.
-  const [rereadAfter, setRereadAfter] = useState(null);
-  const readingBack = rereadAfter !== null && landed <= rereadAfter;
-  const waitForReread = () => setRereadAfter(reads.current);
+  // RideDetail keeps that wait (``readingBack``), so it outlasts this draft when a read fails and hides it.
+  const waitForReread = () => onWaitForReread();
   // When the form closes, focus goes back to the button that opened it, once it is on screen again (else the section's
   // heading). A refusal that closed it takes focus itself, so it is read out and stays put if the draft read fails.
   useEffect(() => {

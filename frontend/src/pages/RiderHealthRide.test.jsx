@@ -671,4 +671,43 @@ test('after a refusal because the ride changed, the form opens again only once t
   await act(async()=>{release(); await Promise.resolve();});
   await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
 });
+
+test('a read-back that fails after a saved correction still holds the form until a later read lands',async()=>{
+  // CodeRabbit on #1629 (15:19Z): the failed read hides the draft, and the next read shows the times from before while
+  // it is on its way. The form must not open on them: the server takes no baseline, so a submit would undo the save.
+  routes();
+  const base=api.get.getMockImplementation();
+  let readings=0, release;
+  api.get.mockImplementation((u)=>{
+    if(u==='/rider-health/sessions/rhs_1/readings'){
+      readings+=1;
+      if(readings===2) return Promise.reject({response:{status:500}});            // the read-back after the save fails
+      if(readings===3) return new Promise(r=>{release=()=>r(base(u));});          // the next read: held
+    }
+    return base(u);
+  });
+  api.post.mockImplementation((url,body)=>{
+    if(!url.endsWith('/corrections')) return Promise.resolve({data:{}});
+    state.session={...state.session,updated_at:'2026-10-27T08:00:01+00:00',
+      effective:{...BASE.effective,started_at:body.started_at,corrected:true}};
+    return Promise.resolve({data:{session:state.session}});
+  });
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T13:59:00Z')}});
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started early'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  expect(await screen.findByText('This ride could not be loaded. Try again.')).toBeInTheDocument();
+  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn off'})[0]);
+  await waitFor(()=>expect(readings).toBe(3));
+  const again=await within(await screen.findByTestId('rider-health-ride')).findByRole('button',{name:'Correct the times'});
+  expect(again).toBeDisabled();                                   // the times shown are from before the correction
+  await act(async()=>{release(); await Promise.resolve();});
+  const shown=await screen.findByTestId('rider-health-ride');
+  await waitFor(()=>expect(within(shown).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
+  fireEvent.click(within(shown).getByRole('button',{name:'Correct the times'}));
+  const start=within(within(shown).getByTestId('rider-health-correct')).getByLabelText('Start');
+  expect(new Date(start.value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
+});
 function calls_(path){return api.get.mock.calls.filter(([u])=>u===path).length;}
