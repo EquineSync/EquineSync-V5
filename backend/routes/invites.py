@@ -525,15 +525,16 @@ def build_router(
                 if protected is None:
                     agreement = own_acceptance()
 
-            async def persist_membership(store, accepted_user, inv, agreement):
+            async def persist_membership(db, accepted_user, inv, agreement):
+                # A guardian-approved admission passes its transaction-bound database here.
                 attached_from_private = False
                 if accepted_existing_user:
                     if not accepted_user.get("signup_consent") or accepted_user.get("signup_consent_pending"):
-                        await store.users.update_one({"id": accepted_user["id"], "signup_consent": accepted_user.get("signup_consent"),
+                        await db.users.update_one({"id": accepted_user["id"], "signup_consent": accepted_user.get("signup_consent"),
                                                    "signup_consent_pending": accepted_user.get("signup_consent_pending")},
                                                   {"$set": {"signup_consent": agreement, "signup_consent_pending": False}})
                     if rider_age:  # only where no age is recorded yet; never overwrites one
-                        written = await store.users.update_one(
+                        written = await db.users.update_one(
                             {"id": accepted_user["id"], "minor_status": {"$in": [None, "", "unknown"]}, "birthdate": {"$in": [None, ""]}},
                             {"$set": rider_age})
                         if written.matched_count != 1:
@@ -548,12 +549,12 @@ def build_router(
                 # never offered "create a barn or join one".
                 if accepted_existing_user and barn_joining.in_private_workspace(accepted_user):
                     attach = barn_joining.attach_fields_for_invite(accepted_user, inv, invite_barn, _iso(_now_utc()))
-                    await store.users.update_one({"id": accepted_user["id"]}, {"$set": attach})
+                    await db.users.update_one({"id": accepted_user["id"]}, {"$set": attach})
                     accepted_user = {**accepted_user, **attach}
                     attached_from_private = True
 
                 membership = await upsert_invite_membership(
-                    store,
+                    db,
                     accepted_user,
                     invite=inv,
                     barn_id=invite_barn,
@@ -561,17 +562,17 @@ def build_router(
                 )
                 # 21n (lead, 15 Nov 2026): the barn's invitation answers the person's own request to join that barn, so the
                 # request does not linger (as core.barn_joining.decide withdraws the others when one is approved).
-                await store.barn_join_requests.update_many(
+                await db.barn_join_requests.update_many(
                     {"user_id": accepted_user["id"], "barn_id": invite_barn, "status": "pending"},
                     {"$set": {"status": "withdrawn", "decided_at": _iso(_now_utc())}},
                 )
                 # FD-08: leasee grants issued to this email on horses in the
                 # invite's barn become active once the account is in that barn.
                 # The invite reached this email, so accepting it proves the inbox, verified flag or not.
-                await leasee_grants.activate_pending_grants(store, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
-                await horse_ledger_grants.activate_pending_grants(store, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
-                await provider_client_requests.attach_pending_requests(store, accepted_user, via_invite=True)  # FD-2026-09-28-38 item 3, Phase B
-                await store.invites.update_one(
+                await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+                await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+                await provider_client_requests.attach_pending_requests(db, accepted_user, via_invite=True)  # FD-2026-09-28-38 item 3, Phase B
+                await db.invites.update_one(
                     {"id": inv["id"]},
                     {"$set": {"status": "accepted",
                               "signup_consent": agreement,
@@ -585,7 +586,7 @@ def build_router(
                 # FF-05-R001: progress is per person and barn; joining this barn starts this barn's.
                 # Made only when missing, in one step, so a second accept or a setup read alongside never collides.
                 try:
-                    await store.onboarding_progress.update_one(
+                    await db.onboarding_progress.update_one(
                         {"user_id": accepted_user["id"], "barn_id": invite_barn},
                         {"$setOnInsert": {
                             "steps": {s["id"]: "pending" for s in onboarding_steps},
