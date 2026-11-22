@@ -876,8 +876,12 @@ async def delete_data(db, person, *, request_id: str, data_types: List[str]) -> 
 
 async def _delete(db, user_id: str, chosen: List[str]) -> Dict[str, int]:
     if "workout" in chosen:
-        return {"samples": (await db[SAMPLES].delete_many({"user_id": user_id})).deleted_count,
-                "sessions": (await db[SESSIONS].delete_many({"user_id": user_id})).deleted_count}
+        out = {"samples": (await db[SAMPLES].delete_many({"user_id": user_id})).deleted_count,
+               "sessions": (await db[SESSIONS].delete_many({"user_id": user_id})).deleted_count}
+        # PR D: whether a ride's training-log entries go with it is RH-2, decided in core/rider_ride_entries alone.
+        from core import rider_ride_entries
+        await rider_ride_entries.after_rides_deleted(db, user_id, None)
+        return out
     samples = (await db[SAMPLES].delete_many({"user_id": user_id, "data_type": {"$in": chosen}})).deleted_count
     # A confirmed ride holds figures summed from these readings: they go with them (FF-48-R005).
     await db[SESSIONS].update_many({"user_id": user_id, "confirmed_ride": {"$exists": True}},
@@ -891,7 +895,8 @@ async def _has_collections(db) -> bool:
         names = set(await db.list_collection_names())
     except AttributeError:  # in-memory test doubles without collection listing
         return False
-    return bool(names & {CONSENT_EVENTS, CONSENT_STATE, SESSIONS, SAMPLES})
+    from core.rider_ride_entries import COLLECTION as RIDE_ENTRIES
+    return bool(names & {CONSENT_EVENTS, CONSENT_STATE, SESSIONS, SAMPLES, RIDE_ENTRIES})
 
 
 async def purge_for_account(db, user_id: str, *, at: str) -> Dict[str, int]:
@@ -901,6 +906,9 @@ async def purge_for_account(db, user_id: str, *, at: str) -> Dict[str, int]:
         return {}
     await ensure_indexes(db)  # the revoke events below rely on the unique request index when two purges overlap
     deleted = await _delete(db, user_id, ["workout"])
+    # PR D: the rider's training-log entries go with the account (lead ruling, 22 Nov 2026), whatever RH-2 decides.
+    from core import rider_ride_entries
+    deleted["ride_entries"] = await rider_ride_entries.purge_for_account(db, user_id)
     # A revoke event per type keeps the ledger and the state in agreement.
     from pymongo.errors import DuplicateKeyError
     for data_type in DATA_TYPES:
@@ -933,6 +941,9 @@ async def export_for_account(db, user_id: str) -> Optional[Dict[str, Any]]:
         if len(rows) > limit:
             rows, complete = rows[:limit], False
         out[name] = rows
+    # PR D: the rider's training-log entries, removed ones included, kept even after their rides are deleted (RH-2).
+    from core import rider_ride_entries
+    out["ride_entries"] = await rider_ride_entries.export_for_account(db, user_id)
     if not any(out.values()):
         return None
     out["complete"] = complete  # false means the export was capped; support can export the rest

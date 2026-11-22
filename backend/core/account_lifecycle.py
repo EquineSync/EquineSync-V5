@@ -828,9 +828,13 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
     at, cutoff = now.isoformat(), (now - RIDER_HEALTH_PURGE_GAP).isoformat()
     has_collections = await rh._has_collections(db)  # never stored anything here: no rows can be left
 
+    from core import rider_ride_entries
+
     async def holds_rows(uid):
         return has_collections and bool(await db[rh.SESSIONS].find_one({"user_id": uid}, {"_id": 1})
-                                        or await db[rh.SAMPLES].find_one({"user_id": uid}, {"_id": 1}))
+                                        or await db[rh.SAMPLES].find_one({"user_id": uid}, {"_id": 1})
+                                        # PR D: a deleted account's training-log entries go with it too
+                                        or await db[rider_ride_entries.COLLECTION].find_one({"rider_user_id": uid}, {"_id": 1}))
 
     due, resolved = [], []
     async for user in db.users.find({"account_status": "deleted"},
@@ -847,7 +851,8 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
             due.append(uid)
     # 21f: a deleted account a legal hold covers keeps its sessions and samples until the hold is lifted.
     held = await held_account_ids(db, [*due, *resolved],
-                                  collections=[rh.SESSIONS, rh.SAMPLES, rh.CONSENT_STATE, rh.CONSENT_EVENTS])
+                                  collections=[rh.SESSIONS, rh.SAMPLES, rh.CONSENT_STATE, rh.CONSENT_EVENTS,
+                                               rider_ride_entries.COLLECTION])
     due = sorted(uid for uid in due if uid not in held)[:RIDER_HEALTH_PURGE_BATCH]
     resolved = [uid for uid in resolved if uid not in held]
     counts = {"due": len(due), "purged": 0, "failed": 0, "stopped": 0, "resolved": len(resolved),
@@ -1050,7 +1055,8 @@ def deletion_rows() -> Dict[str, tuple]:
     rides and show approvals) and the grants addressed to the person's email. The rider-health consent revoke events
     the deletion inserts are new rows; the existing events it stamps and the state it rewrites are here."""
     from core import (barn_grants, care_health_review_grant, care_review_delegation, delegation, inbox_gmail,
-                      leasee_grants, rider_health, trainer_authority, trainer_billing_authority, trainer_clients)
+                      leasee_grants, rider_health, rider_ride_entries, trainer_authority, trainer_billing_authority,
+                      trainer_clients)
     return {
         "users": ("id",),
         "guardian_links": ("guardian_user_id",),
@@ -1070,6 +1076,7 @@ def deletion_rows() -> Dict[str, tuple]:
         rider_health.SAMPLES: ("user_id",),
         rider_health.CONSENT_STATE: ("subject_user_id",),    # purge_for_account rewrites the state
         rider_health.CONSENT_EVENTS: ("subject_user_id",),   # and stamps retention_from on existing events
+        rider_ride_entries.COLLECTION: ("rider_user_id",),   # FF-48-R005 PR D: the rider's training-log entries
         "owner_tack_items": ("owner_user_id",),
         "recurring_orders": ("owner_user_id",),
         "report_settings": ("owner_user_id",),

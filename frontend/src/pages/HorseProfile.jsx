@@ -32,6 +32,7 @@ import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
+import RiderRideEntriesPanel from "../components/RiderRideEntriesPanel";
 import MedicationOrderEntry from "../components/MedicationOrderEntry";
 
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
@@ -246,6 +247,8 @@ function HorseProfileBody({id,user}) {
         <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 empty:hidden">
           <TrainingEnrollmentsPanel key={id} horseId={id} />
         </section>
+        {/* FF-48-R005 PR D: rides its riders added from their own device (day and length only); hidden while off. */}
+        <RiderRideEntriesPanel key={`rides-added-${id}`} horseId={id} />
         <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />
       </>}
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}

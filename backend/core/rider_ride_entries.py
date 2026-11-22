@@ -1,0 +1,242 @@
+"""A rider adds a saved ride's date and duration to a horse's training log (FF-48-R005 PR D, founder FF48-1).
+
+Founder FF48-1 (2026-11-15T12:50:01Z): "FF48-1 duration may be shared". The question offered: the rider may add the
+ride's date and length, never heart rate or other readings, to the horse's training log. The lead approved the design
+on 22 Nov 2026 (fac-ai-ff48-prd-design-2026-11-22.md):
+
+* **Its own collection, never a row in ``training``.** Eleven modules read ``training`` (three AI draft builders,
+  calendar-import duplicate checks, grant counts, metrics, the ledger); each would take a rider's ride as a trainer's
+  session. An entry is never a training session (founder TQ1, 2026-11-22T02:40:55Z: "Training sessions only occur
+  when trainer is the rider."), never counts toward an agreement's allowance, and never reaches an AI draft or the
+  model provider. ``test_ff48_r005_ride_entries.py`` pins which files may name the collection.
+* **What it holds:** the barn, the horse, the rider, the barn-local day of the ride's corrected start and its corrected
+  duration in seconds, when it was added, and (internally, never shown) the ride it came from. No readings, no device.
+* **Only from a saved ride** (the rider's own ``confirmed_ride``), by an active adult (founder L20, 2026-11-19T05:51:45Z:
+  "L20 adults only at launch"), with ride sessions still on.
+* **Which horses:** ``may_add_to`` (RH-1 on the founder page, open; built as the recommendation, in one place).
+* **Who reads it on the horse's training log:** ``may_read_horse_log``: barn staff other than trainers, the horse's
+  named trainer, and the horse's people (``barn_scope.own_horse_ids``). The rider reads their own in Rider health.
+* **After a deletion:** ``ENTRIES_SURVIVE_RIDE_DELETION`` (RH-2 on the founder page v25, open; built as the
+  recommendation: the entry stays when the ride or rider health is deleted, and the rider may remove it at any time).
+  Account deletion removes the rider's entries (lead ruling, 22 Nov 2026): ``rider_health.purge_for_account``.
+
+Behind ``AI_FEATURES=rider_health``, like every rider-health route.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+COLLECTION = "rider_ride_entries"
+LABEL = "Ride added by the rider from their own device"
+# RH-2 (open): whether an entry stays when its ride, a reading type or all rider health is deleted. The recommendation
+# (the entry stays; the rider can remove it) until the founder answers. The one place this is decided.
+ENTRIES_SURVIVE_RIDE_DELETION = True
+# What any reader sees of an entry. Nothing about the ride beyond its day and length.
+READER_FIELDS = ("id", "horse_id", "ride_date", "duration_seconds", "added_at")
+OWN_FIELDS = READER_FIELDS + ("removed_at",)
+
+_indexed = False
+
+
+def _fail(code: str, message: str, status: int = 409):
+    raise HTTPException(status, {"code": code, "message": message})
+
+
+def _now() -> str:
+    from datetime import timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def ensure_indexes(db) -> None:
+    global _indexed
+    if _indexed:
+        return
+    await db[COLLECTION].create_index([("rider_user_id", 1), ("request_id", 1)], unique=True,
+                                      name="rider_ride_entry_request")
+    # One entry per ride per horse, however many requests ask for it.
+    await db[COLLECTION].create_index([("rider_user_id", 1), ("session_id", 1), ("horse_id", 1)], unique=True,
+                                      name="rider_ride_entry_once")
+    await db[COLLECTION].create_index([("barn_id", 1), ("horse_id", 1), ("ride_date", -1)], name="rider_ride_entry_by_horse")
+    _indexed = True
+
+
+def _project(row: Dict[str, Any], fields=READER_FIELDS) -> Dict[str, Any]:
+    out = {k: row.get(k) for k in fields}
+    out["label"] = LABEL
+    return out
+
+
+async def _own_rider_ids(db, user_id: str, barn_id: str) -> List[str]:
+    """The rider's own rider records at this barn (never a child's they act for as a guardian)."""
+    profiles = await db.student_profiles.find({"barn_id": barn_id, "linked_user_id": user_id}, {"_id": 0, "id": 1}).to_list(50)
+    profile_ids = [p["id"] for p in profiles if p.get("id")]
+    clauses: List[Dict[str, Any]] = [{"account_user_id": user_id}]
+    if profile_ids:
+        clauses.append({"student_profile_id": {"$in": profile_ids}})
+    rows = await db.riders.find({"barn_id": barn_id, "$or": clauses}, {"_id": 0, "id": 1}).to_list(50)
+    return [r["id"] for r in rows if r.get("id")]
+
+
+async def may_add_to(db, person: Dict[str, Any], barn_id: str, ride_date: str) -> List[str]:
+    """RH-1 (open; the recommendation): the horses at the rider's active barn they may add a ride to: a horse that is
+    theirs (owner, co-owner, assigned rider or lessee, as ``barn_scope.own_horse_ids`` decides for the owner portal),
+    or one they rode in a lesson booked for them on the ride's day (barn time), not cancelled."""
+    from core import barn_clock, barn_scope
+    ids = list(await barn_scope.own_horse_ids(db, person, barn_id))
+    riders = await _own_rider_ids(db, person["id"], barn_id)
+    if riders:
+        tz = await barn_clock.barn_zone(db, barn_id)
+        day = date.fromisoformat(ride_date)
+        # A lesson's start_time is stored as it was sent (a barn-local time, "Z" or an offset), so the query reads a
+        # few days either side by its date prefix and each lesson's own barn-local day decides.
+        lessons = await db.lessons.find(
+            {"barn_id": barn_id, "rider_id": {"$in": riders}, "horse_id": {"$nin": [None, ""]},
+             "status": {"$nin": ["cancelled", "canceled", "late_cancelled"]},
+             "start_time": {"$gte": (day - timedelta(days=2)).isoformat(), "$lt": (day + timedelta(days=3)).isoformat()}},
+            {"_id": 0, "horse_id": 1, "start_time": 1}).to_list(500)
+        ids.extend(row["horse_id"] for row in lessons if _local_day(row.get("start_time"), tz) == day)
+    return sorted(set(ids))
+
+
+def _local_day(value: Any, tz) -> Optional[date]:
+    try:
+        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return (at.astimezone(tz) if at.tzinfo else at).date()
+
+
+async def _ride_day(db, barn_id: str, started_at: str) -> str:
+    from core import barn_clock
+    tz = await barn_clock.barn_zone(db, barn_id)
+    return datetime.fromisoformat(started_at).astimezone(tz).date().isoformat()
+
+
+async def _saved_ride(db, person: Dict[str, Any], session_id: str) -> Dict[str, Any]:
+    from core import rider_health as rh
+    session = await rh.own_session(db, person, session_id)
+    saved = session.get("confirmed_ride") or {}
+    values = saved.get("values") or {}
+    if saved.get("status") != "confirmed_by_rider" or not values.get("started_at") or values.get("duration_seconds") is None:
+        _fail("rider_health_ride_not_saved", "Save the ride first. Only a saved ride's date and length can be added.")
+    return {"session_id": session_id, "started_at": values["started_at"], "duration_seconds": int(values["duration_seconds"])}
+
+
+async def choices(db, person: Dict[str, Any], session_id: str) -> List[Dict[str, Any]]:
+    """The horses this saved ride may be added to, by name, for the rider's picker."""
+    from core.tenancy import resolve_barn_id
+    ride = await _saved_ride(db, person, session_id)
+    barn_id = resolve_barn_id(person)
+    ids = await may_add_to(db, person, barn_id, await _ride_day(db, barn_id, ride["started_at"]))
+    rows = await db.horses.find({"barn_id": barn_id, "id": {"$in": ids}}, {"_id": 0, "id": 1, "name": 1}).to_list(200)
+    return sorted(({"id": r["id"], "name": r.get("name") or "A horse"} for r in rows), key=lambda r: r["name"])
+
+
+async def add(db, person: Dict[str, Any], session_id: str, *, horse_id: str, request_id: str) -> Dict[str, Any]:
+    """Add a saved ride's date and duration to one horse's training log. Idempotent by request id, and once per ride
+    per horse: asking again for the same ride and horse returns the entry already there."""
+    from pymongo.errors import DuplicateKeyError
+
+    from core import rider_health as rh
+    from core.tenancy import resolve_barn_id
+    await ensure_indexes(db)
+    prior = await db[COLLECTION].find_one({"rider_user_id": person["id"], "request_id": request_id}, {"_id": 0})
+    if prior:
+        if (prior.get("session_id"), prior.get("horse_id")) != (session_id, horse_id):
+            _fail("rider_health_request_conflict", "This request id was used for a different entry.")
+        return {"entry": _project(prior, OWN_FIELDS), "label": LABEL}
+    await rh.require_consent(db, person["id"], ["workout"])
+    ride = await _saved_ride(db, person, session_id)
+    barn_id = resolve_barn_id(person)
+    day = await _ride_day(db, barn_id, ride["started_at"])
+    if horse_id not in await may_add_to(db, person, barn_id, day):
+        # Never says whose horse it is or whether it exists: the same answer for every horse not open to this rider.
+        _fail("rider_health_horse_unavailable", "This ride can be added only to a horse you own, lease or rode that day.",
+              404)
+    row = {"id": "rre_" + uuid.uuid4().hex, "barn_id": barn_id, "horse_id": horse_id, "rider_user_id": person["id"],
+           "session_id": ride["session_id"], "ride_date": day, "duration_seconds": ride["duration_seconds"],
+           "added_at": _now(), "request_id": request_id, "removed_at": None}
+    try:
+        await db[COLLECTION].insert_one(dict(row))
+    except DuplicateKeyError:
+        existing = await db[COLLECTION].find_one(
+            {"rider_user_id": person["id"], "$or": [{"request_id": request_id},
+                                                    {"session_id": session_id, "horse_id": horse_id}]}, {"_id": 0})
+        if not existing:
+            raise
+        if existing.get("request_id") == request_id and (existing["session_id"], existing["horse_id"]) != (session_id, horse_id):
+            _fail("rider_health_request_conflict", "This request id was used for a different entry.")
+        if existing.get("removed_at"):
+            # Added before and removed by the rider: adding it again puts it back, as the rider now asks.
+            await db[COLLECTION].update_one({"id": existing["id"], "rider_user_id": person["id"]},
+                                            {"$set": {"removed_at": None, "added_at": _now()}})
+            existing = await db[COLLECTION].find_one({"id": existing["id"]}, {"_id": 0})
+        row = existing
+    return {"entry": _project(row, OWN_FIELDS), "label": LABEL}
+
+
+async def remove(db, own: Dict[str, Any], entry_id: str) -> Dict[str, Any]:
+    """The rider takes an entry they added off the horse's log. Kept, marked removed, shown to no one."""
+    row = await db[COLLECTION].find_one({"id": entry_id, "rider_user_id": own["id"]}, {"_id": 0})
+    if not row:
+        _fail("rider_health_entry_unavailable", "Entry not found.", 404)
+    if not row.get("removed_at"):
+        await db[COLLECTION].update_one({"id": entry_id, "rider_user_id": own["id"], "removed_at": None},
+                                        {"$set": {"removed_at": _now()}})
+        row = await db[COLLECTION].find_one({"id": entry_id}, {"_id": 0})
+    return {"entry": _project(row, OWN_FIELDS)}
+
+
+async def mine(db, own: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = await db[COLLECTION].find({"rider_user_id": own["id"], "removed_at": None}, {"_id": 0}).sort(
+        "ride_date", -1).to_list(500)
+    return [_project(r, OWN_FIELDS) for r in rows]
+
+
+async def may_read_horse_log(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """The horse's training-log readers: barn staff other than trainers, the horse's named trainer, and the horse's
+    people (owner, co-owner, assigned rider, lessee, a verified guardian of a minor owner)."""
+    from core import barn_scope
+    uid = (user or {}).get("id")
+    role = barn_scope.role_of(user)
+    if role == "trainer":
+        if uid and uid in {horse.get("trainer_id"), horse.get("trainer_user_id")}:
+            return True
+    elif barn_scope.is_barn_staff(user):
+        return True
+    return horse.get("id") in await barn_scope.own_horse_ids(db, user, horse.get("barn_id"))
+
+
+async def for_horse(db, user: Dict[str, Any], horse_id: str) -> List[Dict[str, Any]]:
+    """The entries on one horse's training log, for its readers. Anyone else is answered as if there were no horse."""
+    from core.horse_scope import horse_read_filter
+    horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+    if not horse or not await may_read_horse_log(db, user, horse):
+        _fail("rider_health_horse_unavailable", "Horse not found.", 404)
+    rows = await db[COLLECTION].find({"barn_id": horse.get("barn_id"), "horse_id": horse_id, "removed_at": None},
+                                     {"_id": 0}).sort("ride_date", -1).to_list(200)
+    return [_project(r) for r in rows]
+
+
+async def after_rides_deleted(db, user_id: str, session_ids: Optional[List[str]]) -> int:
+    """Called when rides are deleted (``session_ids`` None: all of them). RH-2 decides here alone."""
+    if ENTRIES_SURVIVE_RIDE_DELETION:
+        return 0
+    query: Dict[str, Any] = {"rider_user_id": user_id}
+    if session_ids is not None:
+        query["session_id"] = {"$in": session_ids}
+    return (await db[COLLECTION].delete_many(query)).deleted_count
+
+
+async def purge_for_account(db, user_id: str) -> int:
+    """Account deletion removes the rider's entries (lead ruling, 22 Nov 2026), whatever RH-2 decides."""
+    return (await db[COLLECTION].delete_many({"rider_user_id": user_id})).deleted_count
+
+
+async def export_for_account(db, user_id: str) -> List[Dict[str, Any]]:
+    """The rider's own entries, removed ones included, for the account export."""
+    return await db[COLLECTION].find({"rider_user_id": user_id}, {"_id": 0}).to_list(5000)

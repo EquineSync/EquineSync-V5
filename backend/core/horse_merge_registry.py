@@ -147,6 +147,9 @@ STAYS: Tuple[str, ...] = (
     # a planned ride stays beside its lease (a live lease already holds the merge, and ridden or cancelled ones are charge
     # facts).
     "training_event_results", "rider_assessments", "provider_visit_notes", "planned_rides",
+    # FF-48-R005 PR D: a ride's day and length a rider added from their own device is a record of a past ride, the
+    # rider's own choice for that profile: it stays, like a planned ride.
+    "rider_ride_entries",
     # Providers 5b: a request asks about one grant; an open one exists only while its grant is active, which holds the
     # merge (HOLDS), so the rest are evidence and stay.
     "provider_access_requests", *HOLDS)
