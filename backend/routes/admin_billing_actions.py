@@ -1887,7 +1887,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                          billing_action_id=entry["id"])
         if entry is None:
             raise HTTPException(409, "Another request finished this lookup's record first; nothing was changed.")
+        summary = act.summary()
+        await lookup.note_audit(db, row["lookup_id"], "completion_audit_outcome_recorded", summary["audit_outcome_recorded"])
+        entry = {**entry, "completion_audit_outcome_recorded": summary["audit_outcome_recorded"]}
         return {
+            "audit": summary,
             "verdict": entry["verdict"], "bound": False, "completes_lookup": row["lookup_id"],
             "invoice_id": invoice["id"], "command_id": row["command_id"], "sessions": [],
             "bound_session": {"id": row["session_id"]} if happened else None, "events_to_resend": resend,
@@ -2014,7 +2018,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                              after={"command_state": "provider_pending", "session_id": candidate})
         if refused_detail is not None:
             raise HTTPException(409, refused_detail)
+        summary = act.summary()
+        await lookup.note_audit(db, act.action_id, "audit_outcome_recorded", summary["audit_outcome_recorded"])
+        entry = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}
         return {
+            "audit": summary,
             "verdict": verdict, "bound": bound, "invoice_id": invoice_id, "command_id": command["id"],
             "sessions": listed,
             "bound_session": lookup.shown(session, details) if bound else None,

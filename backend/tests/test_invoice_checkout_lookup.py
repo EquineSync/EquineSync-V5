@@ -940,3 +940,36 @@ def test_an_audit_store_that_cannot_take_the_intent_binds_nothing(monkeypatch):
         assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
         assert await db.billing_actions.count_documents({}) == 0
     asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("path", ["lookup", "finish"])
+def test_a_lost_audit_outcome_is_reported_and_kept_on_the_record(monkeypatch, path):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        if path == "finish":
+            assert (await _stop_after_bind(db, row, monkeypatch, "close")).status_code == 500
+            await _age_row(db, row)
+        from core import audit as audit_mod
+        stored = audit_mod.record_required
+
+        async def outcome_lost(**kwargs):
+            if (kwargs.get("metadata") or {}).get("phase") == "outcome":
+                raise audit_mod.AuditUnavailable(kwargs.get("action"))
+            return await stored(**kwargs)
+        monkeypatch.setattr("core.audit.record_required", outcome_lost)
+        r = await _lookup(db, row, user=OTHER_ADMIN if path == "finish" else None)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        # The lookup's effect stands, and the response says its outcome row was not stored.
+        assert body["audit"]["audit_intent_recorded"] is True and body["audit"]["audit_outcome_recorded"] is False
+        assert body["audit"]["audit_outcome"] == "success"
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert entry["status"] == "complete" and entry["verdict"] == "bound"
+        key = "completion_audit_outcome_recorded" if path == "finish" else "audit_outcome_recorded"
+        assert entry[key] is False
+        assert body["audit"]["audit_action_id"] == (entry["completed_by"] if path == "finish" else entry["lookup_id"])
+    asyncio.run(scenario(check, monkeypatch))

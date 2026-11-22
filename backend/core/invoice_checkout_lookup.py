@@ -363,6 +363,12 @@ async def events_to_resend(db, session_id: str, *, before: str) -> List[Dict[str
     return [{"id": r.get("id"), "type": r.get("type"), "processing_status": r.get("processing_status")} for r in rows]
 
 
+async def note_audit(db, lookup_id: str, field: str, recorded: Optional[bool]) -> None:
+    """Keep on the row whether the audit outcome row was stored: required_action reports its loss
+    on the handle and never raises, because the effect has already happened."""
+    await db.billing_actions.update_one({"lookup_id": lookup_id, "action": LEDGER_ACTION}, {"$set": {field: recorded}})
+
+
 def unfinished_detail(row: Dict[str, Any]) -> str:
     ready = (_started(row["created_at"]) + MIN_AGE).strftime("%H:%M:%S")
     return ("The lookup stopped after it may have recorded the session on the invoice, and its record is incomplete. "
