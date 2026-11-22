@@ -57,7 +57,9 @@ test("a missing rider birthdate can be supplied before reviewing the invitation"
   api.post.mockRejectedValueOnce({ response: { data: { detail: {
     code: "invite_birthdate_required", message: "Enter your date of birth.",
   } } } });
-  invite(); await credentials(); submit();
+  invite(); await credentials();
+  expect(screen.queryByTestId("accept-birthdate")).toBeNull();
+  submit();
   fireEvent.change(await screen.findByTestId("accept-birthdate"), { target: { value: "1988-07-09" } });
   submit(); await screen.findByTestId("invite-accept-terms");
   expect(api.post).toHaveBeenLastCalledWith("/invites/accept", expect.objectContaining({
@@ -75,4 +77,5 @@ test("newly published documents clear both choices and show a visible retry inst
   expect(await screen.findByRole("status")).toHaveTextContent(message);
   expect(screen.getByTestId("invite-accept-terms")).not.toBeChecked();
   expect(screen.getByTestId("invite-accept-privacy")).not.toBeChecked();
+  expect(screen.getByTestId("accept-submit")).toBeDisabled();
 });

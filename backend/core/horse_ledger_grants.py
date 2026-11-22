@@ -461,12 +461,13 @@ def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any
 
 # --- writes -------------------------------------------------------------------------------------
 
-async def _add_viewer(db, horse_id: str, user_id: str) -> None:
-    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
+async def _add_viewer(db, horse_id: str, user_id: str, *, horse_query=None) -> None:
+    query = horse_query or {"id": horse_id}
+    horse = await db.horses.find_one(query, {"_id": 0, HORSE_FIELD: 1})
     current = list((horse or {}).get(HORSE_FIELD) or [])
     if user_id not in current:
         current.append(user_id)
-        await access_update(db, "horses", {"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+        await access_update(db, "horses", query, {"$set": {HORSE_FIELD: current}})
 
 
 async def _remove_viewer(db, horse_id: str, user_id: Optional[str]) -> None:
@@ -668,13 +669,17 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
     for row in rows:
         if _role(user) not in GRANTEE_ROLES.get(row.get("category"), frozenset()):
             continue
+        # The recipient may be outside the barn, but the share belongs to its issuing barn.
+        horse_query = fd08.pending_grant_scope(row, id=row["horse_id"])
+        if await db.horses.find_one(horse_query, {"id": 1}) is None:
+            continue
         history = list(row.get("history") or []) + [_history("activated", user.get("id"), current, via="account")]
         await access_update(db, COLLECTION,
             {"id": row["id"]},
             {"$set": {"status": STATUS_ACTIVE, "grantee_user_id": user.get("id"), "activated_at": iso(current),
                       "history": history, "updated_at": iso(current)}},
         )
-        await _add_viewer(db, row["horse_id"], user["id"])
+        await _add_viewer(db, row["horse_id"], user["id"], horse_query=horse_query)
         await audit.record(
             _db=db,
             action="ledger_grant.activated", actor_role="system", barn_id=row.get("barn_id"),

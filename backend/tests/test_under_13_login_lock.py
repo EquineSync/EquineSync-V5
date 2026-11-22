@@ -9,7 +9,8 @@ student profile's or its rider row's) is under 13 and whose profile has an activ
 - a guardian, staff, a teen and an adult are never locked;
 - the guardian and the barn see "managed by their guardian" on the child's profile.
 
-The "switch off" tests show main's behaviour (signing in, the profile view, the audit row). In-process, real app."""
+With the login lock off, sign-in, the profile view and the audit row retain their existing behaviour.
+A child accepting an invitation still needs the guardian's legal agreement. In-process, real app."""
 from __future__ import annotations
 
 from _signup_fixtures import presented_versions

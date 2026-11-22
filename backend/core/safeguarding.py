@@ -81,6 +81,15 @@ async def leads_for(db, barn_id: str, *, excluding: Optional[Set[str]] = None) -
     return [r["id"] for r in rows if r.get("id") and r["id"] not in (excluding or set())]
 
 
+async def advance_admission_fence(db, barn_id: str, student_id: str, *, session) -> None:
+    """Reports and account admissions must contend on a row outside staff reads and billing guard tokens."""
+    if not session.in_transaction:
+        raise RuntimeError("A student admission fence requires its owning transaction")
+    key = {"barn_id": barn_id, "student_profile_id": student_id}
+    await db.student_guardian_admission_fences.update_one(
+        {"_id": key}, {"$inc": {"revision": 1}}, upsert=True, session=session)
+
+
 async def create_report(db, user: Dict[str, Any], *, details: str, about_user_id: Optional[str], about_description: Optional[str],
                         student_profile_id: Optional[str], anonymous: bool, evidence_urls: List[str]) -> Dict[str, Any]:
     details = (details or "").strip()
@@ -117,12 +126,11 @@ async def create_report(db, user: Dict[str, Any], *, details: str, about_user_id
                 {"student_profile_id": student_profile_id, "guardian_user_id": about_user_id, "status": "active"},
                 {"_id": 1}, session=session)
             if link:
-                # Guardian-authorized admissions serialize on this same student row.
-                changed = await db.student_profiles.update_one(
-                    {"id": student_profile_id, "barn_id": barn_id},
-                    {"$inc": {"guardian_safeguarding_version": 1}}, session=session)
-                if changed.matched_count != 1:
+                current = await db.student_profiles.find_one(
+                    {"id": student_profile_id, "barn_id": barn_id}, {"_id": 1}, session=session)
+                if not current:
                     raise HTTPException(404, "Student not found")
+                await advance_admission_fence(db, barn_id, student_profile_id, session=session)
                 report["guardian_notice_exception"] = True
         if told:
             options = {"session": session} if session is not None else {}

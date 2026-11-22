@@ -381,6 +381,7 @@ async def guardian_invitation_receipt(db, invite, student_id, account_id):
 
 async def commit_guardian_invitation(db, invite, student_id, authenticated, persist):
     """Commit the rider's admission under the same authority fence as guardian changes."""
+    from core import safeguarding
     from core.session_epochs import user_epoch
     from core.student_contact_authority import fence, mutate, unique
 
@@ -415,6 +416,7 @@ async def commit_guardian_invitation(db, invite, student_id, authenticated, pers
         link = await unique(store, "guardian_links", {"student_profile_id": student_id,
                             "barn_id": student["barn_id"], "guardian_user_id": signer, "status": GUARDIAN_LINK_ACTIVE})
         await fence(store, "guardian_links", link)
+        await safeguarding.advance_admission_fence(db, student["barn_id"], student_id, session=store.session)
         return await persist(store, account, current_invite, agreement)
 
     return await mutate(db, actor=authenticated, actor_scope="own_account", barn_id=profile["barn_id"],
@@ -1096,38 +1098,61 @@ def build_router(
             "student_profile_id": student_id,
             "created_at": now,
         }
+        claim = {"id": student_id, "barn_id": barn_id, "linked_user_id": {"$in": [None, ""]},
+                 "guardian_safeguarding_version": student.get("guardian_safeguarding_version"),
+                 "minor_status": student.get("minor_status"), "birthdate": student.get("birthdate")}
+        profile_update = {"$set": {"linked_user_id": new_user_id, "updated_at": now,
+                          "status": "lesson_ready" if student.get("status") == "guardian_pending" else student.get("status")}}
+
         if requires_guardian(age_now):
-            new_user["signup_consent"] = await _signed_guardian_agreement(db, student, qualifying_ids=gate["consent_ids"])
+            from core import safeguarding
+            from core.student_contact_authority import Store, fence, unique
+            from pymongo.errors import PyMongoError
+            from pymongo.read_concern import ReadConcern
+            from pymongo.write_concern import WriteConcern
+
+            reviewed = await _signed_guardian_agreement(db, student, qualifying_ids=gate["consent_ids"])
+
+            async def issue_with_guardian(session):
+                store = Store(db, session)
+                current = await store.student_profiles.find_one(claim)
+                if not current:
+                    raise HTTPException(409, "This rider's record changed. Review it and try again.")
+                current_gate = await _guard_student_workflow(db=store, student=current, workflow=WORKFLOW_ACCOUNT_CREATION,
+                    scope_reference=body.scope_reference, policy_version=body.policy_version, action="issue_login")
+                if current_gate["decision"] != "allow":
+                    raise HTTPException(403, guardian_minor_public_error_detail(current_gate))
+                agreement = await _signed_guardian_agreement(store, current, qualifying_ids=current_gate["consent_ids"])
+                if agreement != reviewed:
+                    raise HTTPException(409, "This rider's record changed. Review it and try again.")
+                await fence(store, "users", await unique(store, "users", {"id": agreement["accepted_by_user_id"]}))
+                await safeguarding.advance_admission_fence(db, barn_id, student_id, session=session)
+                claimed = await store.student_profiles.update_one(claim, profile_update)
+                if claimed.matched_count != 1:
+                    raise HTTPException(409, "This rider's record changed. Review it and try again.")
+                await store.users.insert_one({**new_user, "signup_consent": agreement})
+
+            try:
+                async with await db.client.start_session() as session:
+                    await session.with_transaction(issue_with_guardian, read_concern=ReadConcern("snapshot"),
+                        write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+            except PyMongoError:
+                raise HTTPException(503, "The login could not be confirmed. Check the rider’s account before trying again.") from None
         else:
             new_user["signup_consent_pending"] = True  # A staff-created adult account signs for itself.
-        if u13_switch or requires_guardian(age_now):
-            # Claim the same student revision that qualified the signer. A guardian
-            # restriction, revocation or changed age forces a fresh review.
-            claimed = await db[STUDENT_PROFILE_COLLECTION].update_one(
-                {"id": student_id, "barn_id": barn_id, "linked_user_id": {"$in": [None, ""]},
-                 "guardian_safeguarding_version": student.get("guardian_safeguarding_version"),
-                 "minor_status": student.get("minor_status"), "birthdate": student.get("birthdate")},
-                {"$set": {"linked_user_id": new_user_id}})
-            if claimed.matched_count != 1:
-                raise HTTPException(status_code=409, detail="This rider's record changed. Review it and try again.")
-            try:
+            if u13_switch:
+                claimed = await db[STUDENT_PROFILE_COLLECTION].update_one(claim, {"$set": {"linked_user_id": new_user_id}})
+                if claimed.matched_count != 1:
+                    raise HTTPException(409, "This rider's record changed. Review it and try again.")
+                try:
+                    await db.users.insert_one(dict(new_user))
+                except Exception:
+                    await db[STUDENT_PROFILE_COLLECTION].update_one(
+                        {"id": student_id, "linked_user_id": new_user_id}, {"$set": {"linked_user_id": None}})
+                    raise
+            else:
                 await db.users.insert_one(dict(new_user))
-            except Exception:
-                await db[STUDENT_PROFILE_COLLECTION].update_one(
-                    {"id": student_id, "linked_user_id": new_user_id}, {"$set": {"linked_user_id": None}})
-                raise
-        else:
-            await db.users.insert_one(dict(new_user))
-        await db[STUDENT_PROFILE_COLLECTION].update_one(
-            {"id": student_id, "barn_id": barn_id},
-            {
-                "$set": {
-                    "linked_user_id": new_user_id,
-                    "status": "lesson_ready" if student.get("status") == "guardian_pending" else student.get("status"),
-                    "updated_at": now,
-                }
-            },
-        )
+            await db[STUDENT_PROFILE_COLLECTION].update_one({"id": student_id, "barn_id": barn_id}, profile_update)
         await audit.record(
             action="student_profile.login_issued",
             user=user,
