@@ -88,6 +88,64 @@ def test_urgency_order_is_overdue_then_due_or_in_hand_then_upcoming_each_in_time
     assert body["matching"] == 8 and body["more"] is False
 
 
+def _raw(task_id, category, scheduled_at, window_start=None, window_end=None, *, status="scheduled"):
+    """A row with window times exactly as given: other formats, empty strings, or none at all."""
+    row = {"id": task_id, "tenant_id": "default", "barn_id": BARN, "title": f"Synthetic {task_id}", "category": category,
+           "status": status, "scheduled_at": scheduled_at, "linked_horse_ids": []}
+    if window_start is not None:
+        row["window_start"] = window_start
+    if window_end is not None:
+        row["window_end"] = window_end
+    return row
+
+
+def test_the_rank_matches_the_derived_status_at_the_boundaries_for_any_time_format(client, isolated_app_database, monkeypatch):
+    """The clock is pinned far from today, 700 microseconds after the hour, so the server's own `now` (never the
+    database's) decides. The boundaries are exact, and the window times come in several formats."""
+    import task_engine
+    now = datetime(2031, 3, 3, 12, 0, 0, 700, tzinfo=timezone.utc)
+    monkeypatch.setattr(task_engine, "now_utc", lambda: now)
+    _, headers = _manager(isolated_app_database)
+    isolated_app_database.tasks.insert_many([
+        _raw("upcoming", "vet", "2031-03-04T10:00:00+00:00", "2031-03-04T10:00:00+00:00", "2031-03-04T12:00:00+00:00"),
+        _raw("empty_windows", "vet", "2031-03-04T09:00:00+00:00", "", ""),                        # upcoming
+        _raw("no_windows", "rehab", "2031-03-04T08:00:00+00:00"),                                  # upcoming
+        _raw("in_hand_later", "rehab", "2031-03-05T09:00:00+00:00", "2031-03-05T09:00:00+00:00",
+             "2031-03-05T11:00:00+00:00", status="in_progress"),                                  # in hand
+        _raw("starts_now", "farrier", "2031-03-03T12:00:00+00:00", "2031-03-03T12:00:00+00:00",
+             "2031-03-03T14:00:00+00:00"),                                                         # due: at window_start
+        _raw("naive_due", "vet", "2031-03-03T11:30:00", "2031-03-03T11:30:00", "2031-03-03T13:30:00"),
+        _raw("ends_now", "vet", "2031-03-03T07:00:00+00:00", "2031-03-03T10:00:00+00:00",
+             "2031-03-03T12:00:00+00:00"),                                                         # due: not past its end
+        _raw("overdue_z", "farrier", "2031-03-03T09:00:00Z", "2031-03-03T09:00:00Z", "2031-03-03T11:00:00Z"),
+        # 16:00 at +05:30 is 10:30 UTC: overdue, though its text sorts after "12:00".
+        _raw("overdue_offset", "vet", "2031-03-03T08:30:00+00:00", "2031-03-03T14:00:00+05:30",
+             "2031-03-03T16:00:00+05:30"),
+    ])
+    body = _urgent(client, headers, now)
+    got = [(t["id"], t["status"]) for t in body["items"]]
+    assert got == [
+        ("overdue_offset", "overdue"), ("overdue_z", "overdue"),
+        ("ends_now", "due"), ("naive_due", "due"), ("starts_now", "due"), ("in_hand_later", "in_progress"),
+        ("no_windows", "scheduled"), ("empty_windows", "scheduled"), ("upcoming", "scheduled")]
+    assert body["matching"] == 9
+    assert not [k for t in body["items"] for k in t if k.startswith("_urgency")]   # the rank stays inside the server
+
+
+def test_a_status_filter_after_the_limit_gives_no_count_and_a_zero_limit_is_not_an_error(client, isolated_app_database):
+    """`status` filters after the limit, so a count of the query would not be a count of the list: none is given."""
+    now = datetime.now(timezone.utc)
+    _, headers = _manager(isolated_app_database)
+    isolated_app_database.tasks.insert_many([
+        _task("overdue", "vet", now - timedelta(hours=4)), _task("upcoming", "vet", now + timedelta(days=1))])
+    body = _urgent(client, headers, now, status="overdue")
+    assert [t["id"] for t in body["items"]] == ["overdue"]
+    assert "matching" not in body and "more" not in body
+    body = _urgent(client, headers, now, limit=0)
+    assert [t["id"] for t in body["items"]] == ["overdue"]
+    assert body["matching"] == 2 and body["more"] is True
+
+
 def test_the_count_and_the_list_agree_under_the_fence(client, isolated_app_database):
     now = datetime.now(timezone.utc)
     uid, headers = _manager(isolated_app_database)

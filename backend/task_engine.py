@@ -1333,6 +1333,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         now = now_utc()
         urgent = order == "urgency" and open_only
         if urgent:
+            # The database keeps milliseconds, so the rank and the derived status share a `now` floored to them.
+            now = now.replace(microsecond=now.microsecond // 1000 * 1000)
+            size = max(1, min(limit, 1000))
             # FF-01-R003 (R003-2a): open work in urgency order *before* the limit, ranked as _derive_status decides,
             # with the same `now`: a stored in_progress row is in hand (1); past window_end it is overdue (0); at or
             # after window_start it is due (1); otherwise upcoming (2). Window times are compared as dates, so their
@@ -1348,12 +1351,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                     {"case": {"$and": [{"$ne": ["$_urgency_ws", None]}, {"$gte": [now, "$_urgency_ws"]}]}, "then": 1},
                 ], "default": 2}}}},
                 {"$sort": {"_urgency": 1, "scheduled_at": 1, "id": 1}},
-                {"$limit": min(limit, 1000)},
+                {"$limit": size},
                 {"$project": {"_id": 0, "_urgency": 0, "_urgency_we": 0, "_urgency_ws": 0}},
             ]
-            items = await db.tasks.aggregate(pipeline).to_list(min(limit, 1000))
-            # The lead: the count comes from the same query as the list, fence included.
-            matching = await db.tasks.count_documents(q)
+            items = await db.tasks.aggregate(pipeline).to_list(size)
+            # The lead: the count comes from the same query as the list, fence included. `status` filters after the
+            # limit, so with it a count of the query would not be a count of the list: none is given then.
+            matching = None if status_ else await db.tasks.count_documents(q)
         else:
             items = await db.tasks.find(q, {"_id": 0}).sort("scheduled_at", 1).to_list(min(limit, 1000))
         # lazy status derivation
@@ -1367,8 +1371,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         items = await care_rehab_limits.decorate(db, user, barn_id, items)
         from core import care_dose_outcomes  # C58: the word a recorded dose was given (switch on only)
         items = await care_dose_outcomes.decorate_tasks(db, items)
-        if urgent:
-            # `matching` counts every row of the query before the limit; `total` stays the rows returned.
+        if urgent and matching is not None:
+            # `matching` counts every row of the query before the limit and before decoration (which can drop a turnout
+            # row whose horse has gone; never a vet, farrier or rehab visit); `total` stays the rows returned.
             return {"items": items, "total": len(items), "matching": matching, "more": matching > len(items)}
         return {"items": items, "total": len(items)}
 
