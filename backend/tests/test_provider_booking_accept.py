@@ -740,3 +740,20 @@ def test_a_cancel_landing_while_the_plan_finishes_closes_the_request(client, iso
     row = db.provider_booking_requests.find_one({"id": rid})
     assert row["status"] == "lapsed" and row["lapsed_reason"] == "visit_cancelled" and not row.get("visit_id")
     assert db.provider_visits.find_one({"id": vid})["status"] == "cancelled" and _told(db, "visit_cancelled") == 1
+
+
+def test_another_providers_visit_under_the_same_operation_changes_nothing_when_cancelled(client,
+                                                                                         isolated_app_database,
+                                                                                         enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    premium(db, VET3)
+    rid = _accepted_and_shared(client, db)
+    db.provider_visits.insert_one({"id": "pvisit-vet3", "provider_user_id": VET3, "status": "planned",
+                                   "operation_id": f"booking-{rid}", "horse_ids": ["bk-h9"], "results": [],
+                                   "revision": 0, "barn_id": "other-barn", "timing": {"mode": "day", "day": _day(2)},
+                                   "timing_history": []})
+    assert _cancel_visit(client, "pvisit-vet3", db, VET3).status_code == 200
+    assert db.provider_booking_requests.find_one({"id": rid})["status"] == "accepted"
+    assert _told(db, "visit_cancelled") == 0
+    assert plan(client, rid).json()["status"] == "planned"
