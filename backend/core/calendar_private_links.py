@@ -13,7 +13,7 @@ from core import calendar_import, training_features
 # Provider bookkeeping such as DTSTAMP, SEQUENCE or LAST-MODIFIED is deliberately omitted.
 EVENT_FIELDS = {"UID", "DTSTART", "DTEND", "DURATION", "SUMMARY", "DESCRIPTION", "STATUS",
                 "RECURRENCE-ID", "RRULE", "EXDATE", "RDATE"}
-AUDIENCE = "equinesync-calendar-link-preview"
+AUDIENCE = "EquineSync-calendar-link-preview"
 RECEIPT_SECONDS = 600
 
 
