@@ -76,6 +76,7 @@ from pymongo.errors import DuplicateKeyError
 
 from core import audit
 from core import finance_features
+from core import invoice_checkout_lookup as lookup
 from core import operations as ops
 from core.audit_route import AuditedRoute, remember_user
 from core import barn_platform_fee as barn_fee
@@ -1860,7 +1861,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
         if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
             raise HTTPException(404, "Not found")
-        from core import invoice_checkout_lookup as lookup
         from core.billing_projection import enrich_invoices
         from routes.billing import _barn_fee_preview, checkout_session_record
         invoice = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
@@ -1881,7 +1881,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except stripe.StripeError as exc:
             logger.warning("invoice checkout lookup: Stripe could not be read (%s)", type(exc).__name__)
             raise HTTPException(502, "Stripe could not be read; nothing was changed. Try again.")
-        elsewhere = await lookup.recorded_elsewhere(db, invoice_id, command["id"])
+        elsewhere = await lookup.recorded_elsewhere(db, invoice_id)
         verdict, session, listed = lookup.classify(sessions, invoice_id=invoice_id, details=details, gte=gte, lte=lte,
                                                    recorded_elsewhere=elsewhere)
         if not complete:

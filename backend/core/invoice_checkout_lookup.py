@@ -165,10 +165,12 @@ def claimed_quote(projection: Dict[str, Any], details: Dict[str, Any]) -> Option
     return {"pricing": pricing, "charge": charge}
 
 
-async def recorded_elsewhere(db, invoice_id: str, command_id: str) -> List[str]:
+async def recorded_elsewhere(db, invoice_id: str) -> List[str]:
+    """Sessions other attempts on this invoice recorded. The held attempt has
+    none: its receipt is still processing, and a session is recorded with the
+    state that ends processing."""
     rows = await db[commands.COLLECTION].find(
-        {"invoice_id": invoice_id, "_id": {"$ne": command_id}, "session_id": {"$exists": True}},
-        {"session_id": 1}).to_list(1000)
+        {"invoice_id": invoice_id, "session_id": {"$exists": True}}, {"session_id": 1}).to_list(1000)
     return [r["session_id"] for r in rows if r.get("session_id")]
 
 
