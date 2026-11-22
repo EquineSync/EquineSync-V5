@@ -25,7 +25,8 @@ const who = (person) => person?.name || person?.invited_as || (person?.withheld 
 const entryId = (r) => `${r.source_record}:${r.person?.id || r.person?.invited_as || "none"}`;
 
 // showUnavailable: where the page asked for this panel, a refused read says so instead of leaving an empty card.
-export default function HorseRelationshipsPanel({ horseId, showUnavailable = false }) {
+// showFailure: a read that failed for another reason says so (a page may ask for this alone, FF-07-R009).
+export default function HorseRelationshipsPanel({ horseId, showUnavailable = false, showFailure = showUnavailable }) {
   const [data, setData] = useState(null);
   const [failure, setFailure] = useState(null);   // "refused" or "failed"
   const [attempt, setAttempt] = useState(0);
@@ -41,7 +42,7 @@ export default function HorseRelationshipsPanel({ horseId, showUnavailable = fal
   if (failure === "refused" && showUnavailable) {
     return <p className="text-[13px] text-equine-inkMuted" data-testid="horse-relationships-unavailable">This horse&apos;s relationships aren&apos;t available to you.</p>;
   }
-  if (failure === "failed" && showUnavailable) {
+  if (failure === "failed" && showFailure) {
     return (
       <p className="text-[13px] text-equine-inkMuted" data-testid="horse-relationships-failed">
         This horse&apos;s relationships couldn&apos;t be loaded.{" "}

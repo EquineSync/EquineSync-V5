@@ -61,6 +61,18 @@ Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple 
 | POST | `/ride-entries/{id}/remove` | The rider takes an entry off the horse's log (kept, marked removed, shown to no one) |
 | GET | `/horses/{id}/ride-entries` | The entries on one horse's training log, for its readers |
 
+## Screen (Settings → Rider health)
+
+`frontend/src/pages/RiderHealth.jsx` and, for one ride, `RiderHealthRide.jsx` (FF-48-R005 PR C). Same switch: off, the page says rider health is not available and the Settings card stays hidden (the card shows only when the check succeeds).
+
+- **Your choices:** each type's state; turning one off always works. Nothing turns a type on until the consent wording is approved and a consent step is built.
+- **One ride:** its readings by part, one heart-rate line, and the numbers in words and in a table. A reading's device confidence shows where the device gave one (the lowest per part in the table, a line under the summary, and the hover detail). What the device last reported it may read is shown per type (a report names no device), as a device setting apart from the rider's choices.
+- **A closed ride's draft:** the corrected start, stop and length, moving time, pauses and gaps, and the heart-rate and energy summaries, each saying what it came from (the device and how many readings), under the draft's own label ("Observation, not proof").
+- **Correct the times:** the whole ride or one part (numbered as recorded), with a start, an end and a reason (required). A time left as it was goes back exactly as stored. The list of corrections shows each one's times before and after, the reason and when. A retry of the same correction reuses its request id, even after Cancel or closing the ride; a refused one says why in plain words; a refusal because the ride changed closes the form and reads the ride again; no answer never claims that nothing changed, and reads the ride again so the list shows whether it landed.
+- **Save this ride:** confirms the draft version on screen. The answer says "Saved to your rider health. Only you can see it." A draft that changed since it was read is refused and read again. A saved ride shows when it was saved, any type left out, and a note when the times were corrected after saving.
+- **Adults only at launch** (founder L20, 19 Nov 2026): correcting and saving are refused for anyone else, and the page says only that they are for adults for now. There is no guardian wording.
+- With ride sessions off, the draft still shows, but nothing can be corrected or saved, and the page says why.
+
 ## Still needed before this is usable
 
 - Legal review and an approved consent text.

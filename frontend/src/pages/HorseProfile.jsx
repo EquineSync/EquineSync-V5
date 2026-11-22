@@ -6,7 +6,8 @@ import { StaffSuppliesCard } from "../components/RecurringSuppliesCard";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ArrivalEntryLink } from "./HorseStays";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useParams, useSearchParams, Link } from "react-router-dom";
+import { useLocation, useParams, useSearchParams, Link } from "react-router-dom";
+import useHashLanding from "../hooks/useHashLanding";
 import { api, fmtDate, money, activeBarn } from "../lib/api";
 import { Card, StatusPill } from "../components/Primitives";
 import BackLink from "../components/BackLink";
@@ -83,6 +84,24 @@ function HorseProfileBody({id,user}) {
   const [tab, setTab] = useState("Overview");
   // FF-06-R009: the tab is part of the address, replaced in place so Back still returns to where the page was opened from.
   // The address chooses the tab (the effect below), so a navigation the draft guard holds back changes nothing.
+  // FF-07-R009 (lead L1): Share Passport opens the reviewed share in Ledger access, and the page lands on it there.
+  // Each following of the link is a new navigation, so the share opens again even after it was closed.
+  const { hash, key: navigation } = useLocation();
+  const sharing = hash === "#share-passport" ? navigation : null;
+  const [shareTarget, setShareTarget] = useState(false);   // the panel says the share (or what it says instead) is there
+  // Once the link has landed, the page stays landed for that navigation: the share closed and opened again with the
+  // panel's own button, or a new panel, moves nothing, and a share opened isn't opened again. A failed read is no
+  // landing to keep: Try again lands on what it brings, the share it opens included.
+  const [shareLandedFor, setShareLandedFor] = useState(null);
+  const [shareOpenedFor, setShareOpenedFor] = useState(null);
+  useEffect(() => {
+    if (!sharing || !shareTarget) return;
+    if (shareTarget !== "failed") setShareLandedFor(sharing);
+    if (shareTarget === "share") setShareOpenedFor(sharing);
+  }, [sharing, shareTarget]);
+  const shareLanded = Boolean(sharing) && shareLandedFor === sharing;
+  const shareOpened = Boolean(sharing) && shareOpenedFor === sharing;
+  useHashLanding(tab === "Ledger access" && (Boolean(shareTarget) || shareLanded), ["share-passport"]);
   const chooseTab = (t) => {
     const next = new URLSearchParams(query);
     if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
@@ -202,6 +221,13 @@ function HorseProfileBody({id,user}) {
 
       {horse.id === id && <div className="mb-6"><LifeEventsPanel horseId={id} /></div>}
 
+      {/* Admin and barn managers may always share a horse at their barn; a trainer only the horses assigned to them,
+          which the Ledger access tab's own Share Passport button knows (core/horse_ledger_grants.grantor_role). */}
+      {["admin", "barn_manager"].includes(user?.role) && <div className="mb-3">
+        <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-lilac"
+          data-testid="horse-share-passport-link">Share Passport</Link>
+      </div>}
+
       {/* Tabs — the strip scrolls sideways at any width where the tabs don't fit; ≥44px hit targets.
           shrink-0 keeps each tab as wide as its label: tap-44 sets a min-width, which replaces the flex default
           and would let a full strip squeeze the tabs to 44px and print their labels over each other. */}
@@ -291,7 +317,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
         <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
-      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable /></Card>}
+      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} shareOpened={shareOpened} onShareTarget={setShareTarget} /></Card>}
       {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} showUnavailable /></Card>}
     </div>
   );
