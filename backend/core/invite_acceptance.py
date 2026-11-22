@@ -5,17 +5,18 @@ Accept claims the invitation first, with one compare-and-set from ``pending`` to
 checked, before the account, the membership or any grant is written. Everything accept writes after that happens under
 the claim, and its last write, ``accepted``, matches only that claim. Revoke and resend match only ``pending``, so while
 an acceptance holds the claim they refuse; a revoke that lands first makes the claim fail, and the failed claim answers
-exactly as a revoked invitation does. The outcome is whole: accepted, or revoked with zero grants.
+exactly as a revoked invitation does (#1616). The outcome is whole: accepted, or revoked with zero grants.
 
-How a claim ends when accept does not finish:
+Before its first write that grants access, accept records on the claim itself that it is granting
+(``accept_claim.granted``). That record, not the request, decides how an unfinished claim ends:
 
-* Refused before anything that grants access is written (a wrong password, an age refusal): the claim is given back
-  and the invitation is ``pending`` again, so the barn can still withdraw it.
-* Failed after that (the account, or the membership and grants, are partly written): the claim stays, lapsed at once.
-  The barn can't withdraw an invitation that already granted part of its access, the invitee's link still opens, and
-  their retry takes the claim over and finishes it (each grant step is idempotent).
-* The process stopped with a claim held: the claim lapses after ``CLAIM_SECONDS`` and the invitee's retry takes it
-  over in the same way.
+* **Nothing granted yet** (a wrong password, an age refusal): the claim is given back and the invitation is
+  ``pending`` again, so the barn can still withdraw it. A claim whose process stopped before granting lapses after
+  ``CLAIM_SECONDS``, and is then the barn's again too (``release_lapsed``).
+* **Granting began** (the account, or the membership and grants, are partly written): the claim is never given back.
+  It lapses at once, the barn can't withdraw an invitation that already granted part of its access, the invitee's link
+  still opens (after expiry too), and their retry takes the claim over and finishes it. Each grant step is idempotent,
+  and an account this invitation made is finished as made by it, not as an account that already existed.
 
 The claim itself (``accept_claim``) is never shown to the sender or the invitee (``invitation_operations``).
 """
@@ -23,10 +24,11 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, NoReturn, Optional
 from uuid import uuid4
 
 from fastapi import HTTPException
+from pymongo import ReturnDocument
 
 logger = logging.getLogger(__name__)
 
@@ -36,12 +38,18 @@ CLAIM_FIELD = "accept_claim"
 CLAIM_SECONDS = 120   # an acceptance takes well under a second; this only bounds a claim left by a stopped process
 
 # The answer to an accept that can't go ahead: revoked, already accepted, being accepted, or its claim lost. One
-# answer for all of them, so the invitee is told what to do and nothing about who else holds the link.
+# answer for all of them, as #1616 asks (a failed claim answers as a revoked invitation does), worded so it is true for
+# each: someone who already joined signs in; anyone else asks for a new invitation.
 NO_LONGER_VALID = {"code": "invitation_no_longer_valid",
-                   "message": "This invitation is no longer valid. Ask the person who invited you to send a new one."}
-# The answer to the barn's revoke or resend of an invitation an acceptance holds.
+                   "message": "This invitation can't be used now. If you've already joined, sign in. "
+                              "If not, ask the person who invited you to send a new one."}
+# The barn's revoke or resend of an invitation an acceptance holds right now: within CLAIM_SECONDS it finishes,
+# is given back or lapses.
 BEING_ACCEPTED = ("This invitation is being accepted, so it can't be changed now. "
                   "Refresh in a minute to see whether they joined.")
+# ...or of one whose acceptance granted part of its access and then stopped: only the invitee's retry finishes it.
+PARTLY_ACCEPTED = ("This invitation was partly accepted, so it can't be withdrawn or sent again. It finishes when "
+                   "the person opens their invitation link again.")
 
 
 def _now() -> datetime:
@@ -54,12 +62,23 @@ def _as_utc(value: Any) -> Optional[datetime]:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)   # BSON dates come back naive, in UTC
 
 
+def _lapsed_filter(now: datetime) -> Dict[str, Any]:
+    """An ``accepting`` row whose claim has lapsed (a claim with no end counts as lapsed, as in ``claim_lapsed``)."""
+    return {"status": ACCEPTING, "$or": [{f"{CLAIM_FIELD}.until": {"$lte": now}},
+                                         {f"{CLAIM_FIELD}.until": {"$exists": False}}]}
+
+
 def claim_lapsed(row: Dict[str, Any], now: Optional[datetime] = None) -> bool:
     """An ``accepting`` invitation whose claim has lapsed: the invitee's retry may take it over."""
     if row.get("status") != ACCEPTING:
         return False
     until = _as_utc((row.get(CLAIM_FIELD) or {}).get("until"))
     return until is None or until <= (now or _now())
+
+
+def granted(row: Dict[str, Any]) -> bool:
+    """An ``accepting`` invitation whose acceptance has begun granting access."""
+    return row.get("status") == ACCEPTING and (row.get(CLAIM_FIELD) or {}).get("granted") is True
 
 
 def open_for_acceptance(row: Dict[str, Any], now: Optional[datetime] = None) -> bool:
@@ -71,17 +90,25 @@ def closed_answer(status: Optional[str]) -> str:
     return "This invitation is being accepted." if status == ACCEPTING else f"This invitation is {status}"
 
 
-async def refuse_change(db, scope: Dict[str, Any], missing: str) -> None:
+async def release_lapsed(db, scope: Dict[str, Any]) -> None:
+    """Give the barn back every invitation in ``scope`` whose claim lapsed before it granted anything: it is pending
+    again. A claim that began granting is left for the invitee's retry."""
+    await db.invites.update_many(
+        {"$and": [scope, _lapsed_filter(_now()), {f"{CLAIM_FIELD}.granted": {"$ne": True}}]},
+        {"$set": {"status": PENDING}, "$unset": {CLAIM_FIELD: ""}})
+
+
+async def refuse_change(db, scope: Dict[str, Any], missing: str) -> NoReturn:
     """The barn's revoke or resend found no pending invitation: say so, or that an acceptance holds it."""
-    row = await db.invites.find_one(scope, {"_id": 0, "status": 1})
+    row = await db.invites.find_one(scope, {"_id": 0, "status": 1, CLAIM_FIELD: 1})
     if row and row.get("status") == ACCEPTING:
-        raise HTTPException(409, BEING_ACCEPTED)
+        raise HTTPException(409, PARTLY_ACCEPTED if granted(row) and claim_lapsed(row) else BEING_ACCEPTED)
     raise HTTPException(404, missing)
 
 
 class Acceptance:
     """One accept request's claim on one invitation. Use as ``async with``: on the way out it gives the claim back,
-    lapses it for a retry, or leaves it, as the module docstring says."""
+    lapses it for a retry or leaves it, as the module docstring says."""
 
     def __init__(self, db) -> None:
         self.db = db
@@ -91,22 +118,28 @@ class Acceptance:
         self._finished = False
 
     async def claim(self, invite: Dict[str, Any]) -> None:
-        """Claim ``invite`` for this request, on the link that was checked, or answer as a revoked invitation does."""
+        """Claim ``invite`` for this request, on the link that was checked, or answer as a revoked invitation does.
+        Taking over a lapsed claim keeps its ``granted`` record, so a retry knows what the earlier attempt wrote."""
         now, claim_id = _now(), uuid4().hex
-        result = await self.db.invites.update_one(
+        row = await self.db.invites.find_one_and_update(
             {"id": invite["id"], "token_hash": invite.get("token_hash"),
-             "$or": [{"status": PENDING},
-                     {"status": ACCEPTING, f"{CLAIM_FIELD}.until": {"$lte": now}}]},
-            {"$set": {"status": ACCEPTING,
-                      CLAIM_FIELD: {"id": claim_id, "at": now, "until": now + timedelta(seconds=CLAIM_SECONDS)}}},
+             "$or": [{"status": PENDING}, _lapsed_filter(now)]},
+            {"$set": {"status": ACCEPTING, f"{CLAIM_FIELD}.id": claim_id, f"{CLAIM_FIELD}.at": now,
+                      f"{CLAIM_FIELD}.until": now + timedelta(seconds=CLAIM_SECONDS)}},
+            projection={"_id": 0, CLAIM_FIELD: 1}, return_document=ReturnDocument.AFTER,
         )
-        if result.matched_count != 1:
+        if row is None:
             raise HTTPException(410, NO_LONGER_VALID)
         self.invite_id, self.claim_id = invite["id"], claim_id
+        self._granting = (row.get(CLAIM_FIELD) or {}).get("granted") is True
 
-    def granting(self) -> None:
-        """Called just before the first write that grants access (a new account, or the membership)."""
-        self._granting = True
+    async def granting(self) -> None:
+        """Called just before the first write that grants access (a new account, or the membership). Records it on
+        the claim first; if the claim is no longer this request's, nothing more is written."""
+        self._granting = True   # from here an unfinished claim is never given back, even if this record is unconfirmed
+        result = await self.db.invites.update_one(self.held(), {"$set": {f"{CLAIM_FIELD}.granted": True}})
+        if result.matched_count != 1:
+            raise HTTPException(410, NO_LONGER_VALID)
 
     def held(self) -> Dict[str, Any]:
         """Matches the invitation only while this request still holds its claim."""
@@ -127,9 +160,9 @@ class Acceptance:
         try:
             if self._granting:   # part of the access is written: leave the claim for the invitee's retry, lapsed now
                 await self.db.invites.update_one(self.held(), {"$set": {f"{CLAIM_FIELD}.until": _now()}})
-            else:                # nothing granted: the invitation is pending again
+            else:                # nothing granted, by this request or the one it took over: pending again
                 await self.db.invites.update_one(self.held(), {"$set": {"status": PENDING},
                                                                "$unset": {CLAIM_FIELD: ""}})
-        except Exception:   # never hide the failure that brought us here; a lapsing claim is retried anyway
+        except Exception:   # never hide the failure that brought us here; an unsettled claim lapses anyway
             logger.exception("invite_acceptance: could not settle the claim on invitation %s", self.invite_id)
         return False
