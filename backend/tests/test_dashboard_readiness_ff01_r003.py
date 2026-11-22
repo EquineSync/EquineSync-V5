@@ -128,6 +128,26 @@ def test_eligible_but_refused_by_checkout_is_never_configured(client, isolated_a
     assert (billing["source"], billing["as_of"]) == expected
 
 
+@pytest.mark.parametrize("stored", ["not-a-date", "2026-13-45T99:00:00Z", 12345])
+def test_a_stored_time_that_is_not_a_time_is_never_shown_as_one(client, isolated_app_database, live_stripe, stored):
+    """CodeRabbit on #1678: a malformed stripe_connect_updated_at or placed_at is no source time. Eligible with no
+    readable Stripe time is Unknown; any other state is EquineSync's own record, as of the read."""
+    db = isolated_app_database
+    headers = _person(db)
+    _barn(db, {"stripe_status": "eligible"}, synced=None, stripe_connect_updated_at=stored)
+    body = _read(client, headers)
+    assert body["areas"]["billing"]["state"] == "unknown"
+    db.barns.delete_many({})
+    _barn(db, {"stripe_status": "restricted"}, synced=None, stripe_connect_updated_at=stored)
+    body = _read(client, headers)
+    billing = body["areas"]["billing"]
+    assert (billing["words"], billing["source"], billing["as_of"]) == ("Stripe needs more information", "platform", body["as_of"])
+    db.barns.delete_many({})
+    _barn(db, {"stripe_status": "eligible", "admin_hold": {"active": True, "placed_at": stored}})
+    body = _read(client, headers)
+    assert body["areas"]["billing"]["as_of"] == body["as_of"]
+
+
 def test_eligible_with_no_stripe_sync_on_record_is_never_green(client, isolated_app_database, live_stripe):
     """Green needs its source's time: an eligible record with no Stripe sync (only a seeded or migrated row could
     carry one) is not known to be current."""

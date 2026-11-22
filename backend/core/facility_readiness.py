@@ -31,9 +31,16 @@ _LIVE_KEY_MODES = {"restricted_live", "secret_live"}
 
 
 def _iso(value: Any) -> Optional[str]:
+    """A stored time as ISO 8601, or None when it is not a readable time (never shown as a source's time)."""
     if isinstance(value, datetime):
         return value.isoformat()
-    return value if isinstance(value, str) and value else None
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value
 
 
 def _area(state: str, words: str, source: str, as_of: str) -> Dict[str, Any]:
