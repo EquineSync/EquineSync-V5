@@ -802,9 +802,9 @@ async def _visit_timing(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 async def _keep_visit_time(db, row: Dict[str, Any]) -> Dict[str, Any]:
     """The visit may have moved since this plan read it (another plan, or one interrupted after moving it): the
-    request copies the visit's time again, so a planned request always reads the time its visit is at. Each copy applies only while the request
-    still holds the time this copy read, and is checked again after, so overlapping copies can't leave an older
-    time behind."""
+    request copies the visit's time again, so a planned request always reads the time its visit is at. Each copy
+    applies only while the request still holds the time this copy read, and is checked again after, so overlapping
+    copies can't leave an older time behind."""
     for _ in range(KEEP_TIME_TRIES):
         timing = await _visit_timing(db, row)
         if timing is None or timing == row.get("accepted_timing"):
