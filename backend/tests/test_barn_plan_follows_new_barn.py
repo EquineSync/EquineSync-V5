@@ -2829,12 +2829,18 @@ def test_a_recovery_whose_lift_of_the_barn_failed_is_finished_by_stripes_redeliv
 # ---------------------------------------------------------------------------------------------------------------------
 class _FeeStripe(_BillingStripe):
     """``_BillingStripe`` plus what a fee-only Checkout is judged by: a session reads as paid once it is in ``paid``,
-    and its lines are the ones it was created with."""
+    and its lines are the ones it was created with. ``price_reads`` counts the reads of a plan price (the fee
+    line's tax is read from one before a fee Checkout is created)."""
     def __init__(self):
         super().__init__()
-        self.paid = set()
+        self.paid, self.price_reads = set(), 0
         outer, sessions = self, self.v1.checkout.sessions
-        plain = sessions.retrieve
+        plain, plain_price = sessions.retrieve, self.v1.prices.retrieve
+
+        def price(price_id, *args, **kwargs):
+            outer.price_reads += 1
+            return plain_price(price_id, *args, **kwargs)
+        self.v1.prices.retrieve = price
 
         def retrieve(session_id, *args, **kwargs):
             session = plain(session_id, *args, **kwargs)
@@ -2950,10 +2956,14 @@ def test_a_person_who_no_longer_manages_the_barn_cannot_open_the_fee_checkout_on
         stripe = _fee_world(w, monkeypatch)
         _params_old, old, _live, _barn_id = await _a_barn_held_by_an_old_debt_with_its_fee(w, stripe)
         await w.db.users.update_one({"id": w.person["id"]}, {"$set": {"role": "horse_owner"}})
-        before = len(stripe.sessions)
+        before, reads = len(stripe.sessions), stripe.price_reads
         assert _refused_as_shared(await _pay_the_fee_from_their_own_view(w))
         assert len(stripe.sessions) == before
         assert (await _row(w, old)).get("dunning_fee_checkout_session_id") is None      # the fee went back
+        # Refused at the claim, before anything more is asked of Stripe: the second check, just before the session
+        # is created, is for what changes in between (Phase C: with the first check removed the same person was
+        # still refused, only later).
+        assert stripe.price_reads == reads
     _scenario(check, monkeypatch)
 
 
@@ -3011,3 +3021,209 @@ def test_losing_the_right_to_bill_the_barn_between_the_claim_and_the_session_ref
         assert len(stripe.sessions) == before
         assert (await _row(w, old)).get("dunning_fee_checkout_session_id") is None
     _scenario(check, monkeypatch)
+
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# #960 Phase C (22 Nov 2026): the mutants that survived the run at a44bcc1b, each answered by the test it showed was
+# missing. Real routes, webhooks, barn creation and engine, as above.
+# ---------------------------------------------------------------------------------------------------------------------
+def test_a_plan_that_ended_owing_nothing_is_not_recorded_as_holding_the_barn(monkeypatch):
+    """The move records the barn only on plans left on the old account that have a stage: they are the ones that set
+    the restriction it carries. A plan cancelled there while it was paid owes nothing and answers for nothing; its
+    row carries no record after the move."""
+    from core import dunning
+
+    async def check(w):
+        stripe = _billing_world(w, monkeypatch)
+        params_first, first = await _bought(w, stripe)
+        code, _ = await _cancel(w, params_first, first)               # cancelled while paid: no stage, no debt
+        assert code == 200
+        assert ((await _row(w, first)).get("dunning_stage") or "none") == "none"
+        _params, live = await _bought(w, stripe)
+        barn_id = await w.create_barn()
+        assert ((await _row(w, live))["barn_id"], (await _row(w, first))["barn_id"]) == (barn_id, w.workspace)
+        assert not (await _row(w, first)).get(dunning.HOLDS_BARN_FIELD)
+        assert await _stage(w, barn_id) == ("none", False)
+    _scenario(check, monkeypatch)
+
+
+def test_a_put_right_of_the_barns_plan_does_not_send_a_plan_of_their_own_to_the_barn(monkeypatch):
+    """The record is written only when the move carries the old account's restriction (the account held the plan
+    that moves). Here the barn's plan moved long ago; the person's own plan, bought on their own account afterwards,
+    is past due there. An update for the barn's plan, handled from a row read before the move, files it on the old
+    account again, and the move puts it right. That second move carries no restriction, so the person's own plan
+    still answers on their own account: its day-60 stage restricts that account and never the barn."""
+    from core import dunning
+
+    async def check(w):
+        stripe = _billing_world(w, monkeypatch)
+        params, live = await _bought(w, stripe)
+        before_the_move = await _row(w, live)
+        barn_id = await w.create_barn()
+        own, own_id, _limits = await _a_plan_of_their_own(w, params)
+        await w.subscription_event("customer.subscription.updated", own, own_id, "past_due")
+        assert await _stage(w, w.workspace) == ("warning", False)
+        real = H._resolve_subscription_local
+
+        async def stale(_db, subscription_id):
+            return dict(before_the_move) if subscription_id == live else await real(_db, subscription_id)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_resolve_subscription_local", stale)
+            await w.subscription_event("customer.subscription.updated", params, live, "active")
+        assert (await _row(w, live))["barn_id"] == barn_id            # put right
+        assert not (await _row(w, own_id)).get(dunning.HOLDS_BARN_FIELD)
+        started = datetime.fromisoformat((await _row(w, own_id))["dunning_started_at"])
+        await dunning.sync_dunning_state(w.db, subscription_id=own_id, status="past_due", now=started + timedelta(days=60))
+        assert await _stage(w, w.workspace) == ("restricted", True)
+        assert await _stage(w, barn_id) == ("none", False)
+    _scenario(check, monkeypatch)
+
+
+def test_two_ended_debts_hold_one_barn_and_it_lifts_only_when_both_are_paid(monkeypatch):
+    """Two plans that ended owing on the person's own account, one after the other, both hold the barn their
+    restriction moved to. Paying one leaves the barn held by the other; paying both lifts it. (An ended debt beside
+    a plan that is unpaid and not cancelled cannot arise this way: the checkout sells no further plan then.)"""
+    from core import dunning
+
+    async def check(w):
+        stripe = _billing_world(w, monkeypatch)
+        params_a, first, params_b, second = await _an_old_debt_then_a_new_plan(w, stripe)    # first: cancelled owing
+        await w.subscription_event("customer.subscription.updated", params_b, second, "past_due")
+        stripe.invoices[f"in_{second}"] = {"id": f"in_{second}", "subscription": second, "customer": params_b["customer"],
+                                           "status": "open", "amount_remaining": 6999}
+        await w.subscription_event("customer.subscription.updated", params_b, second, "unpaid")
+        code, _ = await _cancel(w, params_b, second)
+        assert code == 200 and (await _row(w, second)).get("dunning_ended_owing") is True
+        _params_live, live = await _bought(w, stripe)
+        barn_id = await w.create_barn()
+        rows = [await _row(w, first), await _row(w, second), await _row(w, live)]
+        assert [row["barn_id"] for row in rows] == [w.workspace, w.workspace, barn_id]
+        assert [row.get(dunning.HOLDS_BARN_FIELD) for row in rows] == [barn_id, barn_id, None]
+        await _the_old_invoice_is_paid(w, stripe, params_a, first)
+        assert (await _row(w, first)).get("dunning_ended_owing") is False
+        assert await _stage(w, barn_id) == ("warning", False)         # the second debt still holds it
+        await _the_old_invoice_is_paid(w, stripe, params_b, second)
+        assert await _stage(w, barn_id) == ("none", False)
+    _scenario(check, monkeypatch)
+
+
+def test_a_recovery_finished_by_a_redelivery_does_not_lift_a_barn_whose_own_plan_fell_behind(monkeypatch):
+    """The plan left unpaid on the person's own account holds the barn. The barn's own plan then falls behind too.
+    The unpaid plan is paid; the lift of the barn fails and Stripe redelivers. The redelivery finishes that
+    recovery by recovery's own rule: the barn is not lifted while its own plan is past due. The paid plan's hold is
+    over all the same, and the barn lifts when its own plan is paid."""
+    from core import dunning
+    from fastapi import HTTPException
+
+    async def check(w):
+        stripe = _billing_world(w, monkeypatch)
+        params_old, old, params_new, live = await _an_old_debt_then_a_new_plan(w, stripe, cancelled=False)
+        barn_id = await w.create_barn()
+        await w.subscription_event("customer.subscription.updated", params_new, live, "past_due")
+        assert await _stage(w, barn_id) == ("warning", False)
+        real, failed = dunning._barn_now_paid, []
+
+        async def fails_once(*args, **kwargs):
+            if not failed:
+                failed.append(True)
+                raise ConnectionError("the store did not answer")
+            return await real(*args, **kwargs)
+        w.held[old] = {"status": "active", "metadata": params_old["metadata"]}
+        paid = {"id": old, "status": "active", "customer": params_old["customer"], "metadata": params_old["metadata"],
+                "items": {"data": [{}]}}
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(dunning, "_barn_now_paid", fails_once)
+            with pytest.raises(HTTPException):
+                await w.event("customer.subscription.updated", paid, event_id="evt_old_paid_once")
+            code, _ = await w.event("customer.subscription.updated", paid, event_id="evt_old_paid_once")
+        assert code == 200 and failed
+        assert await _stage(w, barn_id) == ("warning", False)         # its own plan is still past due
+        assert not (await _row(w, old)).get(dunning.HOLDS_BARN_FIELD)
+        await w.subscription_event("customer.subscription.updated", params_new, live, "active")
+        assert await _stage(w, barn_id) == ("none", False)
+    _scenario(check, monkeypatch)
+
+
+async def _press_a_plan_of_their_own(w):
+    """The plan Checkout for a personal plan, which bills the person's own account whatever barn they stand in."""
+    return await w.c.post("/api/subscriptions/checkout",
+                          json={"plan_tier_code": "individual_owner", "billing_cycle": "monthly", **ORIGIN})
+
+
+def test_a_plan_pressed_on_their_own_account_opens_the_fee_alone_and_is_asked_again_before_the_session(monkeypatch):
+    """The plan Checkout's fee-only branch, on the owner's own account. While the debt holding their barn has a
+    fee, a plan pressed there opens the fee alone (never a second plan beside the barn's). It is the same Checkout
+    on the barn's customer, so the same three conditions are asked, after the claim and again just before the
+    session is created: an owner who stops managing the barn in between is refused then, and the fee goes back."""
+    async def check(w):
+        stripe = _fee_world(w, monkeypatch)
+        params_old, old, _live, _barn_id = await _a_barn_held_by_an_old_debt_with_its_fee(w, stripe)
+        opened = await _press_a_plan_of_their_own(w)
+        assert opened.status_code == 200 and opened.json().get("fee_only") is True, opened.text
+        made = stripe.sessions[-1]
+        assert (made["mode"], made["customer"], len(made["line_items"])) == ("payment", params_old["customer"], 1)
+        real = S._tax_fee_line_like
+
+        async def demoted_meanwhile(db, client, fee_claim, price_id):
+            await w.db.users.update_one({"id": w.person["id"]}, {"$set": {"role": "horse_owner"}})
+            return await real(db, client, fee_claim, price_id)
+        before = len(stripe.sessions)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(S, "_tax_fee_line_like", demoted_meanwhile)
+            assert _refused_as_shared(await _press_a_plan_of_their_own(w))
+        assert len(stripe.sessions) == before
+    _scenario(check, monkeypatch)
+
+
+def test_a_refused_fee_checkout_whose_fee_cannot_be_put_back_holds_the_claim_and_still_refuses(monkeypatch):
+    """The refusal puts the fee back first. If that fails (Stripe does not answer when the pending item is made
+    again), the claim is left held, to be recovered once it is abandoned, and the person is still refused with the
+    same words: no session is created for someone who may not have one."""
+    from core import dunning
+
+    async def check(w):
+        stripe = _fee_world(w, monkeypatch)
+        _params_old, old, _live, _barn_id = await _a_barn_held_by_an_old_debt_with_its_fee(w, stripe)
+        await w.db.users.update_one({"id": w.person["id"]}, {"$set": {"role": "horse_owner"}})
+
+        def no_answer(params=None, options=None, **_):
+            raise ConnectionError("Stripe did not answer")
+        stripe.v1.invoice_items.create = no_answer
+        before = len(stripe.sessions)
+        assert _refused_as_shared(await _pay_the_fee_from_their_own_view(w))
+        assert len(stripe.sessions) == before
+        row = await _row(w, old)
+        assert row.get(dunning.FEE_CLAIM_HELD) and str(row.get("dunning_fee_checkout_session_id")).startswith("claiming:")
+    _scenario(check, monkeypatch)
+
+
+def test_support_is_told_which_barn_a_paid_debt_still_restricts_and_where_the_debt_is_filed(client, isolated_app_database):
+    """The alert for a settled debt whose lift keeps failing (``paid_barn_still_restricted``), through the admin
+    route. The barn it names is the one still restricted: the barn the debt holds, which for a debt left on a
+    person's own account is not the account its row is filed on. That account is named beside it, so support can
+    find the debt. A debt that holds its own account names one account, as before. No Stripe id is shown. (The rows
+    are written as ``core.dunning._lift_owed`` leaves them after two failed lifts; the group lead's ruling, 18 Nov
+    2026: the alert names both.)"""
+    from core import dunning
+    from core.auth import hash_pwd
+    from privileged_session_support import establish_privileged_session
+
+    db = isolated_app_database
+    admin_id = "plat_still_restricted_alert"
+    db.users.insert_one({"id": admin_id, "email": f"{admin_id}@example.com", "full_name": "Platform", "role": "admin",
+                         "platform_role": "billing_admin", "barn_id": None, "password_hash": hash_pwd("securepass1"),
+                         "email_verified": True})
+    token = establish_privileged_session(db, admin_id)
+    failed = {"dunning_lift_pending": True, "dunning_lift_failures": 2, "dunning_lift_failed_at": "2026-11-20T10:00:00+00:00",
+              "status": "canceled", "plan_tier_code": "starter_barn"}
+    db.subscriptions.insert_one({"id": "sub_own_barn", "stripe_subscription_id": "sub_own_barn", "barn_id": "barn_own", **failed})
+    db.subscriptions.insert_one({"id": "sub_left_on_account", "stripe_subscription_id": "sub_left_on_account",
+                                 "barn_id": "acct_owner_someone", dunning.HOLDS_BARN_FIELD: "barn_they_created", **failed})
+    alerts = client.get("/api/admin/portal/alerts", headers={"Authorization": f"Bearer {token}"}).json()
+    items = alerts.get("items", alerts) if isinstance(alerts, dict) else alerts
+    shown = sorted((a for a in items if a["key"] == "paid_barn_still_restricted"), key=lambda a: a["facility_id"])
+    assert [(a["facility_id"], a.get("debt_account_id")) for a in shown] == [
+        ("barn_own", None), ("barn_they_created", "acct_owner_someone")], shown
+    assert all(a["severity"] == "critical" and a["count"] == 2 for a in shown)
+    assert "sub_own_barn" not in str(shown) and "sub_left_on_account" not in str(shown)
