@@ -135,26 +135,39 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("declined", user, request, {**row, **(stored or {})})
         return row
 
-    async def _recorded(action: str, resource_id: Any) -> bool:
-        return bool(await db.audit_log.find_one({"action": action, "resource_id": resource_id}, {"_id": 1}))
+    async def _record_once(step: str, user, request: Request, stored: Dict[str, Any], **entry: Any) -> None:
+        """Write one progress audit row at most once. The step is claimed on the booking row first, atomically, so
+        concurrent retries can't both write it; a write that fails gives the claim back, so a later retry writes it.
+        ``stored`` is the caller's own request (``_record_progress`` reads it scoped to them)."""
+        claim = {"id": stored["id"]}
+        claimed = await db[bk.COLLECTION].update_one({**claim, f"audited.{step}": {"$ne": True}},
+                                                     {"$set": {f"audited.{step}": True}})
+        if claimed.modified_count != 1:
+            return   # written already, or another retry is writing it now
+        try:
+            await audit.record_required(user=user, request=request, barn_id=stored.get("barn_id"), **entry)
+        except audit.AuditUnavailable:   # the accept or plan stands (fail-open, as before); a retry writes the row
+            await db[bk.COLLECTION].update_one(claim, {"$unset": {f"audited.{step}": ""}})
 
     async def _record_progress(user, request: Request, request_id: str) -> None:
-        """Audit what the request has reached, each step once: a retry that recovers an interrupted accept or plan
-        writes the steps it missed, and never one twice."""
-        stored = await db[bk.COLLECTION].find_one({"id": request_id}, {"_id": 0})
+        """Audit what the caller's own request has reached, each step once: a retry that recovers an interrupted accept
+        or plan writes the steps it missed, and never one twice, even when retries overlap."""
+        stored = await db[bk.COLLECTION].find_one({"id": request_id, "provider_user_id": user.get("id")}, {"_id": 0})
         if not stored or stored.get("status") not in (bk.ACCEPTED, bk.PLANNED):
             return
-        if not await _recorded("provider_booking_request.accepted", request_id):
-            await _audit("accepted", user, request, stored)
+
+        def booking(action: str) -> Dict[str, Any]:
+            return {"action": f"provider_booking_request.{action}", "resource_type": "provider_booking_request",
+                    "resource_id": request_id, "metadata": {"listing_id": stored.get("listing_id"),
+                                                            "status": stored.get("status")}}
+        await _record_once("accepted", user, request, stored, **booking("accepted"))
         if stored.get("status") != bk.PLANNED:
             return
-        if not await _recorded("provider_booking_request.planned", request_id):
-            await _audit("planned", user, request, stored)
-        if stored.get("visit_id") and not await _recorded("provider.visit.planned", stored["visit_id"]):
-            await audit.record(action="provider.visit.planned", user=user, request=request,
-                               barn_id=stored.get("barn_id"), resource_type="provider_visit",
-                               resource_id=stored["visit_id"], metadata={"horse_ids": stored.get("horse_ids"),
-                                                                         "booking_request_id": request_id})
+        await _record_once("planned", user, request, stored, **booking("planned"))
+        if stored.get("visit_id"):
+            await _record_once("visit_planned", user, request, stored, action="provider.visit.planned",
+                               resource_type="provider_visit", resource_id=stored["visit_id"],
+                               metadata={"horse_ids": stored.get("horse_ids"), "booking_request_id": request_id})
 
     @router.post("/service-provider/booking-requests/{request_id}/accept", dependencies=gated)
     async def accept(request_id: str, request: Request, body: Optional[AcceptIn] = None,

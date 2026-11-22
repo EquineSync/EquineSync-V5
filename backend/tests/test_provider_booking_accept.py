@@ -432,3 +432,166 @@ def test_a_retried_accept_does_not_plan_while_provider_visits_is_off(client, iso
     share(client, rid)
     monkeypatch.setenv("PROVIDER_FEATURES", SWITCHES)                              # provider_visits off
     assert accept(client, rid).status_code == 409 and visits(db) == []
+
+
+# ---- CodeRabbit round 2: overlapping plans, a cancelled visit, the audit trail -----------------------------------
+
+def _day(n):
+    return (datetime.now(timezone.utc) + timedelta(days=n)).date().isoformat()
+
+
+def _plan_at(client, rid, day, uid=VET):
+    return client.post(f"/api/service-provider/booking-requests/{rid}/plan", headers=h(uid),
+                       json={"timing": {"mode": "day", "day": day}})
+
+
+def _accepted_and_shared(client, db, horse="bk-h1"):
+    lid = ready(client)
+    rid = send(client, lid, horse_ids=[horse]).json()["id"]
+    assert accept(client, rid).json()["status"] == "accepted"
+    assert share(client, rid).status_code == 200
+    return rid
+
+
+@pytest.mark.parametrize("order", ["a stale time written meanwhile", "the other plan finished first"])
+def test_a_planned_request_keeps_its_visits_time_when_two_plans_overlap(client, isolated_app_database, enabled,
+                                                                       monkeypatch, order):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    from core import provider_visits as pv
+    real = pv.plan
+    other = {"mode": "day", "day": _day(5)}
+
+    async def overlapped(mdb, user, **kwargs):
+        monkeypatch.setattr(pv, "plan", real)
+        if order == "a stale time written meanwhile":     # the other caller wrote its time and stopped
+            await mdb.provider_booking_requests.update_one({"id": rid}, {"$set": {"accepted_timing": other}})
+        else:                                              # the other caller planned at its time and finished
+            visit, _ = await real(mdb, user, **{**kwargs, "timing": other})
+            await mdb.provider_booking_requests.update_one(
+                {"id": rid}, {"$set": {"status": "planned", "visit_id": visit["id"], "accepted_timing": other}})
+        return await real(mdb, user, **kwargs)
+    monkeypatch.setattr(pv, "plan", overlapped)
+    r = _plan_at(client, rid, _day(8))
+    assert r.status_code == 200, r.text
+    row = db.provider_booking_requests.find_one({"id": rid})
+    linked = db.provider_visits.find_one({"id": row["visit_id"]})
+    assert row["status"] == "planned" and len(visits(db)) == 1
+    assert row["accepted_timing"] == linked["timing"], (row["accepted_timing"], linked["timing"])
+    assert r.json()["accepted_timing"] == linked["timing"]
+
+
+def test_a_retry_never_links_a_visit_the_provider_cancelled(client, isolated_app_database, enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    day = _day(2)
+    vid = _stray(db, rid, day=day)                                                  # an interrupted plan wrote it
+    from core import provider_visits as pv
+    real = pv.plan
+
+    async def cancelled_meanwhile(mdb, user, **kwargs):                             # the provider cancels it now
+        await mdb.provider_visits.update_one({"id": vid}, {"$set": {"status": "cancelled"}})
+        return await real(mdb, user, **kwargs)
+    monkeypatch.setattr(pv, "plan", cancelled_meanwhile)
+    r = _plan_at(client, rid, day)                                                  # the same time: no reschedule
+    assert r.status_code == 409, r.text
+    row = db.provider_booking_requests.find_one({"id": rid})
+    assert row["status"] == "lapsed" and row["lapsed_reason"] == "visit_cancelled" and not row.get("visit_id")
+    assert len(visits(db)) == 1                                                     # no second visit either
+
+
+def test_an_accepted_request_whose_visit_was_cancelled_reads_as_closed(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    day = _day(2)
+    vid = _stray(db, rid, day=day)
+    db.provider_visits.update_one({"id": vid}, {"$set": {"status": "cancelled"}})   # cancelled before "planned" stuck
+    seen = next(i for i in mine(client).json()["items"] if i["id"] == rid)
+    assert seen["status"] == "lapsed" and seen["lapsed_reason"] == "visit_cancelled"
+    assert _plan_at(client, rid, day).status_code == 409 and accept(client, rid).status_code == 409
+    assert len(visits(db)) == 1 and not db.provider_booking_requests.find_one({"id": rid}).get("visit_id")
+
+
+
+def test_another_providers_visit_under_the_same_operation_closes_nothing(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    # Operation ids are unique per provider only: another provider may plan (and cancel) a visit of their own that
+    # happens to carry this request's operation id.
+    db.provider_visits.insert_one({"id": "pvisit-other", "provider_user_id": VET3, "status": "cancelled",
+                                   "operation_id": f"booking-{rid}", "horse_ids": ["bk-h9"], "results": [],
+                                   "revision": 1, "barn_id": "other-barn", "timing": {"mode": "day", "day": _day(2)},
+                                   "timing_history": []})
+    assert next(i for i in mine(client).json()["items"] if i["id"] == rid)["status"] == "accepted"
+    r = plan(client, rid)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "planned" and r.json()["visit_id"] != "pvisit-other"
+
+def _lose_progress_audits(db, rid):
+    row = db.provider_booking_requests.find_one({"id": rid})
+    db.audit_log.delete_many({"resource_id": {"$in": [rid, row.get("visit_id")]}})
+    db.provider_booking_requests.update_one({"id": rid}, {"$unset": {"audited": ""}})   # as if never recorded
+    return row
+
+
+def _progress_counts(db, rid, vid):
+    return [db.audit_log.count_documents({"action": "provider_booking_request.accepted", "resource_id": rid}),
+            db.audit_log.count_documents({"action": "provider_booking_request.planned", "resource_id": rid}),
+            db.audit_log.count_documents({"action": "provider.visit.planned", "resource_id": vid})]
+
+
+def test_another_providers_failed_accept_writes_nothing_on_the_booking(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    premium(db, VET3)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    assert accept(client, rid).json()["status"] == "planned"
+    row = _lose_progress_audits(db, rid)                                           # its audit rows were lost
+    assert accept(client, rid, VET3).status_code == 404
+    assert db.audit_log.count_documents({"resource_id": {"$in": [rid, row["visit_id"]]}}) == 0
+    accept(client, rid)                                                            # its own provider's retry heals
+    assert _progress_counts(db, rid, row["visit_id"]) == [1, 1, 1]
+
+
+def test_concurrent_retries_record_each_step_once(client, isolated_app_database, enabled):
+    from concurrent.futures import ThreadPoolExecutor
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    assert accept(client, rid).json()["status"] == "planned"
+    row = _lose_progress_audits(db, rid)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        codes = list(pool.map(lambda _: accept(client, rid).status_code, range(4)))
+    assert codes == [200] * 4
+    assert _progress_counts(db, rid, row["visit_id"]) == [1, 1, 1]
+
+
+def test_an_audit_row_that_failed_to_write_is_written_by_the_next_retry(client, isolated_app_database, enabled,
+                                                                        monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    from core import audit
+    real = audit.record_required
+    failed = []
+
+    async def flaky(**kwargs):
+        if kwargs.get("action") == "provider_booking_request.accepted" and not failed:
+            failed.append(1)
+            raise audit.AuditUnavailable(kwargs["action"])
+        return await real(**kwargs)
+    monkeypatch.setattr(audit, "record_required", flaky)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    first = accept(client, rid)
+    assert first.status_code == 200 and first.json()["status"] == "planned"       # the accept stands (fail-open)
+    vid = first.json()["visit_id"]
+    assert failed and _progress_counts(db, rid, vid) == [0, 1, 1]
+    accept(client, rid)
+    accept(client, rid)
+    assert _progress_counts(db, rid, vid) == [1, 1, 1]

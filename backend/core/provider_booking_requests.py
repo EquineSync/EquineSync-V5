@@ -22,6 +22,10 @@ owner does not work with yet, and hands off to it:
 * **The owner side is asked to share at accept** (founder B-Q2: "If owner does not select to share care records with
   request, sent notification to share records when provider accepts") and has 14 days (founder B-Q4, 10:55:04Z, "B-Q4
   14 days"); an accepted request not shared in time lapses ``not_shared_in_time``.
+* **A planned request keeps its visit's time**: the request records the timing the visit was planned at, in the same
+  fenced write that marks it planned, and a plan that lost a race to another copies the visit's time again. An
+  accepted request whose visit the provider cancelled before the request read as planned lapses ``visit_cancelled``;
+  a retry never links a cancelled visit.
 * An accepted request is answered: its ``respond_by`` no longer expires it. The requester may withdraw it until the
   visit is planned; the provider does not decline it any more.
 
@@ -518,7 +522,17 @@ async def _lapse_reason(db, row: Dict[str, Any]) -> Optional[str]:
     if row.get("status") == ACCEPTED and row.get("share_by") and _now().isoformat() > row["share_by"] \
             and not await _all_reachable(db, row):
         return "not_shared_in_time"
+    if row.get("status") == ACCEPTED and await _booking_visit_cancelled(db, row):
+        return "visit_cancelled"
     return None
+
+
+async def _booking_visit_cancelled(db, row: Dict[str, Any]) -> bool:
+    """The visit an interrupted plan wrote for this request, cancelled by the provider before the request read as
+    planned: the provider backed out, so the request closes rather than waiting on a visit that will not happen."""
+    visit = await db[pv.COLLECTION].find_one({"provider_user_id": row.get("provider_user_id"),
+                                              "operation_id": f"booking-{row['id']}"}, {"_id": 0, "status": 1})
+    return bool(visit) and visit.get("status") == "cancelled"
 
 
 async def _settle(db, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -742,23 +756,42 @@ async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, An
     wanted = timing or row.get("accepted_timing") or row["preferred_timing"]
     visit, created = await pv.plan(db, provider, horse_ids=row["horse_ids"], category=row["category"],
                                    service=_label(row), timing=wanted, operation_id=f"booking-{row['id']}")
+    if visit.get("status") != "planned":
+        # An interrupted plan wrote this visit and the provider cancelled it since: never link it. The request closes
+        # (visit_cancelled) through the same settle every read uses.
+        stored = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+        await _settle(db, stored or row)
+        raise HTTPException(409, "The visit planned for this request was cancelled, so the request closed.")
     if not created and visit.get("timing") != pv.normalize_timing(wanted, keep_mode=None):
         # An interrupted plan already wrote this visit at another time: move it, through the visit's own checks.
         visit = await pv.reschedule(db, provider, visit["id"], timing=wanted, reason="Confirmed for the booking request.",
                                     expected_revision=visit.get("revision", 0))
     ts = _now().isoformat()
-    moved = await db[COLLECTION].update_one(
+    moved = await db[COLLECTION].update_one(   # the request records the time its visit is planned at
         {"id": row["id"], "status": ACCEPTED},
-        {"$set": {"status": PLANNED, "visit_id": visit["id"], "planned_at": ts, "updated_at": ts},
+        {"$set": {"status": PLANNED, "visit_id": visit["id"], "accepted_timing": visit.get("timing"),
+                  "planned_at": ts, "updated_at": ts},
          "$inc": {"version": 1}})
     fresh = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
     if moved.matched_count != 1:
         if (fresh or {}).get("status") != PLANNED:   # closed meanwhile: the visit just planned is not wanted
             await _cancel_unfinished(db, row)
             raise HTTPException(409, "This request closed before the visit was planned.")
-        return fresh
+        return await _keep_visit_time(db, fresh)
     await _tell_planned(db, fresh)
     return fresh
+
+
+async def _keep_visit_time(db, row: Dict[str, Any]) -> Dict[str, Any]:
+    """Another plan finished first, and this one may have moved the visit since: the request copies the visit's
+    time again, so a planned request always reads the time its visit is at."""
+    visit = await db[pv.COLLECTION].find_one(
+        {"id": row.get("visit_id"), "provider_user_id": row.get("provider_user_id")}, {"_id": 0, "timing": 1})
+    if visit and visit.get("timing") != row.get("accepted_timing"):
+        await db[COLLECTION].update_one({"id": row["id"], "status": PLANNED, "visit_id": row.get("visit_id")},
+                                        {"$set": {"accepted_timing": visit["timing"]}})
+        row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
+    return row
 
 
 async def _tell_planned(db, row: Dict[str, Any]) -> None:
@@ -852,8 +885,5 @@ async def plan(db, user, request_id: str, *, timing: Any = None):
         raise HTTPException(409, "Provider visits are not switched on.")
     if not await _all_reachable(db, row):
         raise HTTPException(409, "Not every horse's care records are shared yet.")
-    chosen = await _timing_ahead(db, row, timing)
-    if timing is not None:   # the new time is the one the visit is planned at, kept on the request
-        await db[COLLECTION].update_one({"id": row["id"], "status": ACCEPTED}, {"$set": {"accepted_timing": chosen}})
-        row = {**row, "accepted_timing": chosen}
+    chosen = await _timing_ahead(db, row, timing)   # kept on the request by the plan's own fenced write
     return provider_view(await _plan(db, user, row, chosen)), True
