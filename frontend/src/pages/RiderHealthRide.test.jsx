@@ -189,6 +189,20 @@ test('a draft that changed since it was read is not saved: the page says so and 
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
 });
 
+test('a save with no answer says it may not have gone through, and its retry reuses the request id',async()=>{
+  routes();
+  api.post.mockRejectedValueOnce({request:{}})
+    .mockResolvedValueOnce({data:{confirmed_ride:{},label:'Saved to your rider health. Only you can see it.'}});
+  const ride=await openRide();
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save this ride'}));});
+  expect(await within(ride).findByRole('alert')).toHaveTextContent(
+    'No clear answer came back, so this may not have gone through. Try again: the same change is never made twice.');
+  await act(async()=>{fireEvent.click(within(ride).getByRole('button',{name:'Save this ride'}));});
+  const [first,second]=api.post.mock.calls.map(([,b])=>b);
+  expect(second.version).toBe(first.version);
+  expect(second.request_id).toBe(first.request_id);   // the same save retried: never saved twice
+});
+
 test('a saved ride says when, what was left out, and that a later correction is not in it yet',async()=>{
   routes({session:{...BASE,corrected_since_confirmed:true,
     confirmed_ride:{status:'confirmed_by_rider',confirmed_at:'2026-10-27T09:00:00+00:00',values:{},left_out:['heart_rate']}}});
