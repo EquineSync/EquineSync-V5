@@ -49,9 +49,9 @@ import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import { ownerRequestBody } from "../lib/ownerRequestBody";
 import useHashLanding from "../hooks/useHashLanding";
 
-// A server error or no answer at all is a failed read; anything else (a refusal, or an answer for another horse or
-// account) leaves the horse unavailable.
-const readFailed = (e) => (e?.response ? e.response.status >= 500
+// A server error, a timeout, too many reads at once or no answer at all is a failed read; anything else (a refusal, or
+// an answer for another horse or account) leaves the horse unavailable.
+const readFailed = (e) => (e?.response ? e.response.status >= 500 || [408, 429].includes(e.response.status)
   : Boolean(e?.isAxiosError || e?.code === "ECONNABORTED" || e?.message === "Network Error"));
 
 const CARE_STATUS_COPY = {
@@ -224,7 +224,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         setData(null); setDrawerOpen(false); setTransferOpen(false);
         // FF-06-R009: a read that failed is not a horse that isn't theirs. A refusal (or an answer that isn't for this
         // horse, or a changed account) says unavailable; a server error or no answer says it could not be loaded.
-        setErr(readFailed(e) ? "This horse's care could not be loaded. Check your connection and try again."
+        setErr(readFailed(e) ? "This horse's care could not be loaded. Try again in a moment."
           : purpose ? "This view is unavailable in this account or facility. Return to the horse chooser or try again."
             : "Care is unavailable in this account or facility. Go back or try again.");
       })
@@ -240,8 +240,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   }, [refetch]);
   useEffect(() => { if (data && new URLSearchParams(location.search).get("careDraft") === "transfer") setTransferOpen(true); }, [data, location.search]);
   // FF-06-R009: a link to this page's care history or passport lands on it, and stays there while panels above load.
-  useHashLanding(Boolean(data), ["care-history", "passport"]);
+  // A passport link waits until there is a passport on the page, so it never lands on an empty place.
   const [passportShown, setPassportShown] = useState(false);
+  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown), ["care-history", "passport"]);
   // As BackLink does: through history when the origin is entries back, so no new entry offers a way "back" here.
   const backThroughHistory = (event) => {
     if (!cameFrom?.origin || !cameFrom.steps || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -250,10 +251,13 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   };
   const originIsHome = !cameFrom?.origin || cameFrom.to.split(/[?#]/)[0] === backTo;
 
+  // The error state keeps the way back the page had: to where the person came from (its filters kept), and home.
   if (err)   return <div className="p-6 text-equine-inkMuted space-y-4" data-testid="owner-care-error"><p role="alert">{err}</p>
     {!originIsHome && <Link to={cameFrom.to} state={{ appBack: true }} onClick={backThroughHistory} className="underline block"
       data-testid="owner-care-error-back">Back</Link>}
-    <Link to={backTo} className="underline">{backLabel}</Link><button type="button" onClick={refetch} className="btn-secondary">Try again</button></div>;
+    <Link to={cameFrom?.origin && originIsHome ? cameFrom.to : backTo} state={cameFrom?.origin && originIsHome ? { appBack: true } : undefined}
+      onClick={originIsHome ? backThroughHistory : undefined} className="underline">{backLabel}</Link>
+    <button type="button" onClick={refetch} className="btn-secondary">Try again</button></div>;
   if (!data) return <div className="p-6 text-equine-inkMuted" data-testid="owner-care-loading">Loading…</div>;
 
   const statusCopy = careStateCopy(data.care_state) || CARE_STATUS_COPY[data.care_status] || { label: "Status unavailable", message: "Current care status could not be confirmed. Ask the barn to review it." };

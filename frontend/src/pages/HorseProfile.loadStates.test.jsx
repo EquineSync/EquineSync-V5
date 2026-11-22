@@ -244,6 +244,19 @@ test("FF-06-R009: a trainer's Identity link waits for the server's answer before
   expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
 });
 
+test("FF-06-R009: a trainer whose Identity check fails is told it couldn't be loaded, never that it isn't theirs", async () => {
+  mockUser = { id: "t-1", role: "trainer", barn_id: "barn-a" };
+  let calls = 0;
+  serve({ "/horses/h-1/identity/authority": () => (++calls === 1 ? offline() : Promise.resolve({ data: { authority: {} } })),
+          "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=identity");
+  expect(await screen.findByTestId("horse-tab-failed")).toHaveTextContent("couldn't be loaded");
+  expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("horse-tab-failed-retry"));
+  expect(await screen.findByTestId("tab-identity")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-tab-failed")).not.toBeInTheDocument();
+});
+
 test("FF-06-R009: a trainer the server doesn't offer Identity to is told the tab isn't available", async () => {
   mockUser = { id: "t-1", role: "trainer", barn_id: "barn-a" };
   serve({ "/horses/h-1/identity/authority": notFound, "/horses/h-1": () => Promise.resolve({ data: HORSE }) });

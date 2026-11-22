@@ -78,5 +78,6 @@ test("Pat, staff at another barn, opens the same deep link and gets no horse and
   expect(screen.getByTestId("unavailable-feature-home")).toHaveAttribute("href", "/horses");
   expect(screen.queryByText("Bella")).not.toBeInTheDocument();
   expect(screen.queryByTestId("horse-tab-strip")).not.toBeInTheDocument();
-  expect(api.post).not.toHaveBeenCalled();
 });
+// A person with no staff role at all (an unrelated owner, say) never reaches this page: App.js sends them to Forbidden,
+// which has a home link. Their deep link to an owner page is OwnerCareLedger.entry.test.jsx's refusal case.

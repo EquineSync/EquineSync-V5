@@ -19,7 +19,7 @@ const LABELS = {
 const SOURCE_LABEL = { correction: "Corrected", passport: "From the passport record", profile: "Profile" };
 const LIFE_LABEL = { alive: "Alive", retired: "Retired", missing: "Missing", deceased: "Deceased", unknown: "Not recorded" };
 const usable = (data) => Boolean(data?.fields && typeof data.fields === "object" && !Array.isArray(data.fields));
-const show = (value) =>(Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : String(value));
+const show = (value) => (Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : String(value));
 
 export default function HorsePassportView({ horseId, purpose = "owner_view", onShown }) {
   const [data, setData] = useState(null);

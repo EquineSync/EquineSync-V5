@@ -3,23 +3,42 @@ import { useLocation } from "react-router-dom";
 
 const STOPPERS = ["wheel", "touchstart", "keydown", "pointerdown"];
 
+// The nearest ancestor that scrolls (the app scrolls inside its <main>), or null for the window.
+function scrollerOf(el) {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const overflow = window.getComputedStyle?.(node)?.overflowY;
+    if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight) return node;
+  }
+  return null;
+}
+
+// Where the section sits in the page's content, whatever is scrolled into view: it moves only when content above it
+// grows or shrinks, never because someone scrolled (a wheel, a screen reader, a scrollbar).
+function placeOf(el) {
+  const top = el.getBoundingClientRect?.().top;
+  if (typeof top !== "number") return null;
+  const scroller = scrollerOf(el);
+  return scroller ? top - scroller.getBoundingClientRect().top + scroller.scrollTop : top + (window.scrollY || 0);
+}
+
 // FF-06-R009: a link to one of this page's sections (an address ending #care-history, say) lands on that section
 // once the page is ready, and stays on it while panels above it finish loading, so the page growing above never
-// leaves it off screen (Care's #1612 is what one scroll on load does). The person's own scrolling ends the hold.
+// leaves it off screen (Care's #1612 is what one scroll on load does). Following the same link again lands again.
+// The person's own scrolling ends the hold, and the hold ends by itself once the page has had time to settle.
 export default function useHashLanding(ready, ids, { settleMs = 3000, stepMs = 150 } = {}) {
-  const { hash } = useLocation();
+  const { hash, key } = useLocation();
   const known = ids.join(" ");
   useEffect(() => {
     let id = "";
     try { id = decodeURIComponent((hash || "").slice(1)); } catch { id = ""; }
     if (!ready || !id || !known.split(" ").includes(id)) return undefined;
     const section = () => document.getElementById(id);
-    let settledTop = null;
+    let settled = null;
     const land = () => {
       const el = section();
       if (!el?.scrollIntoView) return;
       el.scrollIntoView({ block: "start" });
-      settledTop = el.getBoundingClientRect?.().top ?? null;
+      settled = placeOf(el);
     };
     land();
     let timer = null;
@@ -33,10 +52,10 @@ export default function useHashLanding(ready, ids, { settleMs = 3000, stepMs = 1
       if (Date.now() - started >= settleMs) { stop(); return; }
       const el = section();
       if (!el) return;
-      const top = el.getBoundingClientRect?.().top;
-      if (settledTop === null || (typeof top === "number" && Math.abs(top - settledTop) > 2)) land();
+      const place = placeOf(el);
+      if (settled === null || (typeof place === "number" && Math.abs(place - settled) > 2)) land();
     }, stepMs);
     STOPPERS.forEach((type) => window.addEventListener(type, stop, true));
     return stop;
-  }, [ready, hash, known, settleMs, stepMs]);
+  }, [ready, hash, key, known, settleMs, stepMs]);
 }

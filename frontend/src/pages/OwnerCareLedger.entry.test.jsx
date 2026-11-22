@@ -38,6 +38,7 @@ const app = (entry) => render(
     <NavigationOriginTracker identity="alex:horse_owner" />
     <Routes>
       <Route path="/owner-portal" element={<Portal />} />
+      <Route path="/my-horses" element={<Portal />} />
       <Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} />
     </Routes>
     <Where />
@@ -70,8 +71,18 @@ test("a refused horse says it is unavailable, shows nothing of it, and offers Ba
   expect(screen.getByTestId("where")).toHaveTextContent("/owner-portal");
 });
 
+test("a failed read keeps Back to the owner's own list with its filters", async () => {
+  summary = () => Promise.reject({ response: { status: 503 } });
+  app("/my-horses?view=care");
+  fireEvent.click(screen.getByText("Open Juniper"));
+  await screen.findByRole("alert");
+  expect(screen.getByRole("link", { name: "Back to My Horses" })).toHaveAttribute("href", "/my-horses?view=care");
+  expect(screen.queryByTestId("owner-care-error-back")).not.toBeInTheDocument();
+});
+
 test.each([
   ["a server error", () => Promise.reject({ response: { status: 503 } })],
+  ["too many reads at once", () => Promise.reject({ response: { status: 429 } })],
   ["no answer", () => Promise.reject(Object.assign(new Error("Network Error"), { isAxiosError: true }))],
 ])("%s says care could not be loaded, not that it is unavailable, and Try again reads again", async (_name, failure) => {
   let calls = 0;
@@ -106,4 +117,18 @@ test("with the passport read off or refused there is no Passport link to an empt
   await screen.findByText("Warmblood");
   await act(async () => { await Promise.resolve(); });
   expect(screen.queryByTestId("owner-passport-link")).not.toBeInTheDocument();
+});
+
+test("a deep link to the passport lands there once it is shown, and never on an empty place", async () => {
+  passport = () => Promise.resolve({ data: PASSPORT });
+  const shown = app("/owner/horses/Juniper#passport");
+  await screen.findByTestId("horse-passport-view");
+  await waitFor(() => expect(scrolledTo).toContain("passport"));
+  shown.unmount();
+  scrolledTo = [];
+  passport = refused;
+  app("/owner/horses/Juniper#passport");
+  await screen.findByText("Warmblood");
+  await act(async () => { await Promise.resolve(); });
+  expect(scrolledTo).not.toContain("passport");
 });
