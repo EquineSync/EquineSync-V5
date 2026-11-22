@@ -101,9 +101,21 @@ async def _checkout(c, row, rail="card"):
     return await c.post(f"/api/invoices/{row['id']}/checkout", json={"payer_assignment_version": 1, "payment_rail": rail})
 
 
-async def _lose_reply(c, row, rail="card"):
+async def _lose_reply(c, db, row, rail="card", *, age_minutes=6):
     with pytest.raises(stripe.APIConnectionError):
         await _checkout(c, row, rail)
+    if age_minutes:
+        await _age(db, row, minutes=age_minutes)
+
+
+async def _age(db, row, *, minutes):
+    """Move the held claim's start back, as if the checkout request ended that long ago."""
+    held = await db.invoices.find_one({"id": row["id"]})
+    started = datetime.fromisoformat(held["financial_command"]["started_at"]) - timedelta(minutes=minutes)
+    await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command.started_at": started.isoformat()}})
+    await db.invoice_financial_commands.update_one({"_id": held["financial_command"]["id"]},
+                                                   {"$set": {"started_at": started.isoformat()}})
+    return started
 
 
 def _admin(db, user=None):
@@ -138,7 +150,7 @@ def test_switched_off_the_lookup_is_absent_and_a_lost_reply_stays_held(monkeypat
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, features="")
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
         assert r.status_code == 404, r.text
@@ -155,7 +167,7 @@ def test_only_platform_billing_authority_with_a_step_up_and_a_reason(monkeypatch
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         sink = []
         capture_audit(monkeypatch, sink)
         support = {"id": "support-1", "platform_role": "support_admin", "role": "admin", "barn_id": "barn"}
@@ -177,7 +189,7 @@ def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatc
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, assignment = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row, rail)
+        await _lose_reply(c, db, row, rail)
         session = fake.sessions[0]
         held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
         command_id = held["financial_command"]["id"]
@@ -187,14 +199,17 @@ def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatc
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
         body = r.json()
-        assert body["verdict"] == "bound" and body["held"] is False
+        assert body["verdict"] == "bound" and body["bound"] is True
         assert body["bound_session"]["id"] == session["id"] and body["bound_session"]["status"] == "open"
         assert body["command_id"] == command_id
+        # Bound is not released: until the session's own webhook finishes it, a second payment is refused.
+        actor["value"] = actors["mixed"]
+        assert (await _checkout(c, row, rail)).status_code == 409
+        assert len(fake.created) == 1
         # The window read is the attempt's own, from ten minutes before the claim to an hour after it.
         [listed] = fake.list_calls
         assert listed["created"]["lte"] - listed["created"]["gte"] == 4200 and listed["limit"] == 100
         # A control invoice whose reply arrived records the same fields.
-        actor["value"] = actors["mixed"]
         control = (await c.post("/api/invoices", json=invoice(assignment))).json()
         fake.lose_reply = False
         assert (await _checkout(c, control, rail)).status_code == 200
@@ -217,6 +232,7 @@ def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatc
         assert (entry["action"], entry["invoice_id"], entry["verdict"], entry["session_id"], entry["reason"]) == (
             "invoice.checkout_lookup", row["id"], "bound", session["id"], REASON["reason"])
         assert entry["performed_by"] == BILLING_ADMIN["id"] and entry["command_id"] == command_id
+        assert entry["receipt_updated"] is True
         audited = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"]
         assert len(audited) == 1 and audited[0]["resource_id"] == row["id"]
         assert audited[0]["metadata"]["verdict"] == "bound" and audited[0]["metadata"]["reason"] == REASON["reason"]
@@ -244,7 +260,7 @@ def test_a_bound_session_that_expires_releases_the_invoice_for_a_new_checkout(mo
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         session = fake.sessions[0]
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
@@ -266,7 +282,7 @@ def test_an_event_answered_before_the_bind_is_named_and_applies_when_resent(monk
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         session = fake.sessions[0]
         session.update(status="complete", payment_status="paid", payment_intent="pi_early")
         done = _event("evt_early", "checkout.session.completed", session, row, payment_intent="pi_early", payment_status="paid")
@@ -299,14 +315,14 @@ def test_no_session_found_keeps_the_invoice_held_and_records_the_lookup(monkeypa
     async def check(c, db, actors, actor):
         fake = _Stripe(make_session=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         before = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
         sink = []
         capture_audit(monkeypatch, sink)
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
         body = r.json()
-        assert (body["verdict"], body["held"], body["bound_session"], body["sessions"]) == ("not_found", True, None, [])
+        assert (body["verdict"], body["bound"], body["bound_session"], body["sessions"]) == ("not_found", False, None, [])
         assert "stays held" in body["next_step"]
         assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == before
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
@@ -331,7 +347,7 @@ def test_a_session_outside_the_attempt_is_never_bound(monkeypatch, case, verdict
     async def check(c, db, actors, actor):
         fake = _Stripe(make_session=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
         details = (await db.invoice_financial_commands.find_one({"_id": held["financial_command"]["id"]}))["details"]
         ours = {"equinesync_invoice_id": row["id"], "barn_connect_account_id": details["destination_account_id"]}
@@ -359,7 +375,7 @@ def test_a_session_outside_the_attempt_is_never_bound(monkeypatch, case, verdict
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
         body = r.json()
-        assert body["verdict"] == verdict and body["held"] is True and body["bound_session"] is None
+        assert body["verdict"] == verdict and body["bound"] is False and body["bound_session"] is None
         stored = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
         assert stored == held
         if verdict == "mismatch":
@@ -372,7 +388,7 @@ def test_stripe_unreadable_changes_nothing_and_a_page_cap_keeps_it_held(monkeypa
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
         capture_audit(monkeypatch, [])
         fake.list_error = stripe.APIConnectionError("timed out")
@@ -385,7 +401,7 @@ def test_stripe_unreadable_changes_nothing_and_a_page_cap_keeps_it_held(monkeypa
             fake.add(amount_total=1, metadata={"equinesync_invoice_id": "inv_elsewhere"})
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
-        assert (r.json()["verdict"], r.json()["held"]) == ("incomplete", True)
+        assert (r.json()["verdict"], r.json()["bound"]) == ("incomplete", False)
         assert len(fake.list_calls) == 1 + 10
         assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
     asyncio.run(scenario(check, monkeypatch))
@@ -403,13 +419,13 @@ def test_only_a_held_checkout_with_no_session_is_looked_up(monkeypatch, case):
             fake.lose_reply = False
             assert (await _checkout(c, row)).status_code == 200
         elif case == "trainer_program":
-            await _lose_reply(c, row)
+            await _lose_reply(c, db, row)
             await db.invoices.update_one({"id": row["id"]}, {"$set": {"issuer_kind": "trainer_program"}})
         elif case == "pending_without_session":
-            await _lose_reply(c, row)
+            await _lose_reply(c, db, row)
             await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command.state": "provider_pending"}})
         elif case.startswith("receipt_"):
-            await _lose_reply(c, row)
+            await _lose_reply(c, db, row)
             command_id = (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["id"]
             if case == "receipt_moved":
                 await db.invoice_financial_commands.update_one({"_id": command_id}, {"$set": {"state": "rejected"}})
@@ -436,7 +452,7 @@ def test_a_change_while_stripe_is_read_binds_nothing(monkeypatch, change):
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         command_id = (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["id"]
         listing = fake._list
         writer = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
@@ -465,7 +481,7 @@ def test_a_session_on_a_later_page_is_found_and_bound(monkeypatch):
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         later = int(time.time()) + 60
         for n in range(150):  # newer sessions for other invoices fill the first page
             fake.add(amount_total=1, created=later, metadata={"equinesync_invoice_id": f"inv_other_{n}"})
@@ -482,7 +498,7 @@ def test_a_session_stripe_returns_outside_the_window_is_never_bound(monkeypatch)
     async def check(c, db, actors, actor):
         fake = _Stripe(make_session=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         details = (await db.invoice_financial_commands.find_one({}))["details"]
         fake.add(amount_total=details["amount_cents"], created=int(time.time()) - 7200,
                  metadata={"equinesync_invoice_id": row["id"], "barn_connect_account_id": details["destination_account_id"]})
@@ -497,7 +513,7 @@ def test_a_lookup_hours_later_reads_the_attempts_own_window(monkeypatch):
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         # The claim and its session were made three hours before the operator looks.
         held = await db.invoices.find_one({"id": row["id"]})
         earlier = datetime.fromisoformat(held["financial_command"]["started_at"]) - timedelta(hours=3)
@@ -517,7 +533,7 @@ def test_a_quote_that_differs_from_the_claim_is_not_bound(monkeypatch, field, va
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake)
-        await _lose_reply(c, row)
+        await _lose_reply(c, db, row)
         held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
         command_id = held["financial_command"]["id"]
         await db.invoice_financial_commands.update_one({"_id": command_id}, {"$set": {f"details.{field}": value}})
@@ -526,6 +542,81 @@ def test_a_quote_that_differs_from_the_claim_is_not_bound(monkeypatch, field, va
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
-        assert (r.json()["verdict"], r.json()["held"]) == ("quote_changed", True)
+        assert (r.json()["verdict"], r.json()["bound"]) == ("quote_changed", False)
         assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_an_attempt_younger_than_five_minutes_is_not_looked_up(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake)
+        await _lose_reply(c, db, row, age_minutes=0)
+        await _age(db, row, minutes=4)  # its checkout request may still be waiting on Stripe
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 409 and "may still be waiting on Stripe" in r.json()["detail"], r.text
+        assert fake.list_calls == [] and await db.billing_actions.count_documents({}) == 0
+        await _age(db, row, minutes=2)  # five minutes and more since the claim
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_an_invoice_with_no_quote_today_names_its_hold(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake)
+        await _lose_reply(c, db, row)
+        await db.invoices.update_one({"id": row["id"]}, {"$set": {"due_date": "not a date"}})
+        held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["verdict"], body["bound"]) == ("quote_changed", False)
+        assert body["next_step"].startswith("The invoice has no payment quote today: ")
+        assert "due date" in body["next_step"]
+        assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_receipt_that_moves_during_the_read_is_reported(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake)
+        await _lose_reply(c, db, row)
+        command_id = (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["id"]
+        listing = fake._list
+        writer = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
+
+        def list_then_move(params=None, options=None):
+            writer[db.name].invoice_financial_commands.update_one({"_id": command_id}, {"$set": {"state": "rejected"}})
+            return listing(params, options)
+        fake.checkout.sessions.list = list_then_move
+        capture_audit(monkeypatch, [])
+        try:
+            r = await _lookup(db, row)
+        finally:
+            writer.close()
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        assert r.json()["action"]["receipt_updated"] is False
+        assert (await db.invoice_financial_commands.find_one({"_id": command_id}))["state"] == "rejected"
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert entry["receipt_updated"] is False
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_an_empty_page_that_says_more_follow_is_never_read_as_the_end(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake)
+        await _lose_reply(c, db, row)
+        fake.checkout.sessions.list = lambda params=None, options=None: (
+            fake.list_calls.append(dict(params or {})) or {"object": "list", "data": [], "has_more": True})
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        assert (r.json()["verdict"], r.json()["bound"]) == ("incomplete", False)
+        assert len(fake.list_calls) == 1
     asyncio.run(scenario(check, monkeypatch))

@@ -15,9 +15,15 @@ read, never written, and no money moves. One session is bound, and only when:
   request; the margin covers clock skew between us and Stripe);
 * no other attempt on this invoice recorded it;
 * it is a payment-mode session for the claimed amount, in USD;
-* it is the only session in the window that the first two rules leave;
+* it is the only session for this invoice in the window that no other attempt
+  recorded (a second one, matching or not, makes the answer ambiguous);
 * today's quote for the invoice is still the claim's quote: the same proceeds,
   amount, fee and pricing version.
+
+A lookup waits until the claim is MIN_AGE old, so the checkout request that made
+it has ended: the Stripe client makes one attempt with an 80-second timeout
+(stripe 15.1.0, which applies it to connecting and to reading). Until then the
+reply may still arrive, and Stripe may not have created the session yet.
 
 Binding records on the invoice what the checkout would have recorded had the
 reply arrived, so the session's own webhooks finish the attempt. Every other
@@ -34,6 +40,7 @@ from core import invoice_financial_commands as commands
 from core import platform_service_fee as psf
 from core.trainer_billing_authority import program_bound
 
+MIN_AGE = timedelta(minutes=5)
 WINDOW_BEFORE = timedelta(minutes=10)
 WINDOW_AFTER = timedelta(hours=1)
 PAGE_SIZE = 100
@@ -62,6 +69,13 @@ NEXT_STEP = {
 }
 
 
+def next_step(verdict: str, projection: Optional[Dict[str, Any]] = None) -> str:
+    hold = (projection or {}).get("collection_hold") if verdict == QUOTE_CHANGED else None
+    if hold:
+        return f"The invoice has no payment quote today: {hold} Nothing was bound and the invoice stays held."
+    return NEXT_STEP[verdict]
+
+
 def refusal(invoice: Dict[str, Any]) -> Optional[str]:
     """Why this invoice has no lost checkout reply to look up, or None."""
     if program_bound(invoice):
@@ -78,10 +92,22 @@ def refusal(invoice: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def window(started_at: str) -> Tuple[int, int]:
+def _started(started_at: str) -> datetime:
     started = datetime.fromisoformat(started_at)
-    if started.tzinfo is None:
-        started = started.replace(tzinfo=timezone.utc)
+    return started if started.tzinfo else started.replace(tzinfo=timezone.utc)
+
+
+def too_recent(started_at: str, now: datetime) -> Optional[str]:
+    """Why the claim is too young to look up, or None."""
+    ready = _started(started_at) + MIN_AGE
+    if now < ready:
+        return ("This checkout started less than five minutes ago, so its request may still be waiting on Stripe; "
+                f"nothing was looked up. Try again after {ready.strftime('%H:%M:%S')} UTC.")
+    return None
+
+
+def window(started_at: str) -> Tuple[int, int]:
+    started = _started(started_at)
     return int((started - WINDOW_BEFORE).timestamp()), int((started + WINDOW_AFTER).timestamp())
 
 
@@ -102,8 +128,10 @@ def list_sessions(client, *, gte: int, lte: int) -> Tuple[List[Dict[str, Any]], 
         page = plain(client.v1.checkout.sessions.list(params=params))
         items = [plain(item) for item in page.get("data") or []]
         found.extend(items)
-        if not page.get("has_more") or not items:
+        if not page.get("has_more"):
             return found, True
+        if not items:
+            return found, False
         params = {**params, "starting_after": items[-1].get("id")}
     return found, False
 
@@ -175,9 +203,10 @@ async def recorded_elsewhere(db, invoice_id: str) -> List[str]:
 
 
 async def bind(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str, Any], action_id: str,
-               now_iso: str) -> bool:
+               now_iso: str) -> Tuple[bool, bool]:
     """Record the session as the checkout would have, only while the invoice is
-    exactly as read before Stripe was asked. False when it moved."""
+    exactly as read before Stripe was asked. Returns (bound, receipt updated);
+    not bound when the invoice moved."""
     command = invoice["financial_command"]
     scope = {"id": invoice["id"], "barn_id": invoice.get("barn_id", "primary"),
              "financial_command.id": command["id"], "financial_command.state": "processing",
@@ -187,12 +216,12 @@ async def bind(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str
     pending = {**command, "state": "provider_pending", "session_id": session_id, "updated_at": now_iso}
     changed = await db.invoices.update_one(scope, {"$set": {**record, "financial_command": pending}})
     if changed.matched_count != 1:
-        return False
-    await db[commands.COLLECTION].update_one(
+        return False, False
+    receipt = await db[commands.COLLECTION].update_one(
         {"_id": command["id"], "state": "processing"},
         {"$set": {"state": "provider_pending", "session_id": session_id, "updated_at": now_iso,
                   "bound_by_lookup": action_id}})
-    return True
+    return True, receipt.matched_count == 1
 
 
 async def events_to_resend(db, session_id: str) -> List[Dict[str, Any]]:

@@ -1870,6 +1870,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if refused:
             raise HTTPException(409, refused)
         command = invoice["financial_command"]
+        young = lookup.too_recent(command["started_at"], datetime.now(timezone.utc))
+        if young:
+            raise HTTPException(409, young)
         receipt = await db[lookup.commands.COLLECTION].find_one({"_id": command["id"]})
         if not receipt or receipt.get("state") != "processing" or receipt.get("invoice_id") != invoice_id:
             raise HTTPException(409, "This checkout's claim receipt is missing or has moved on; nothing was looked up.")
@@ -1886,7 +1889,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                    recorded_elsewhere=elsewhere)
         if not complete:
             verdict, session = lookup.INCOMPLETE, None
-        record = None
+        record, projection = None, None
         if verdict == lookup.BOUND:
             projection = (await enrich_invoices(db, [{**invoice, "financial_command": None}]))[0]["financial_projection"]
             quote = lookup.claimed_quote(projection, details)
@@ -1900,17 +1903,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     is_live=bool(session.get("livemode")))
         now = lookup.now_iso()
         action_id = f"billing_action_{uuid.uuid4().hex[:12]}"
-        if record is not None and not await lookup.bind(db, invoice, session_id=session["id"], record=record,
-                                                         action_id=action_id, now_iso=now):
-            raise HTTPException(409, "This invoice changed while Stripe was being read; nothing was bound. "
-                                     "Open it again to see the latest.")
+        receipt_updated = None
+        if record is not None:
+            bound, receipt_updated = await lookup.bind(db, invoice, session_id=session["id"], record=record,
+                                                       action_id=action_id, now_iso=now)
+            if not bound:
+                raise HTTPException(409, "This invoice changed while Stripe was being read; nothing was bound. "
+                                         "Open it again to see the latest.")
+            if not receipt_updated:
+                logger.warning("invoice checkout lookup: invoice %s bound to %s but its claim receipt %s had moved on",
+                               invoice_id, session["id"], command["id"])
         resend = await lookup.events_to_resend(db, session["id"]) if record is not None else []
         entry = {
             "id": action_id, "action": "invoice.checkout_lookup", "tier": "platform",
             "invoice_id": invoice_id, "barn_id": invoice.get("barn_id"), "command_id": command["id"],
             "verdict": verdict, "session_id": session["id"] if record is not None else None,
             "sessions_seen": [s["id"] for s in listed], "window": {"gte": gte, "lte": lte},
-            "reason": body.reason,
+            "receipt_updated": receipt_updated, "reason": body.reason,
             "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
             "created_at": now,
         }
@@ -1922,11 +1931,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "sessions_seen": entry["sessions_seen"], "reason": body.reason},
         )
         return {
-            "verdict": verdict, "held": record is None, "invoice_id": invoice_id, "command_id": command["id"],
+            "verdict": verdict, "bound": record is not None, "invoice_id": invoice_id, "command_id": command["id"],
             "sessions": listed,
             "bound_session": lookup.shown(session, details) if record is not None else None,
             "events_to_resend": resend,
-            "next_step": lookup.bound_next_step(session, resend) if record is not None else lookup.NEXT_STEP[verdict],
+            "next_step": (lookup.bound_next_step(session, resend) if record is not None
+                          else lookup.next_step(verdict, projection)),
             "action": entry,
         }
 
