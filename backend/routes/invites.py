@@ -267,7 +267,7 @@ def build_router(
             if not inv:
                 raise HTTPException(404, "Invite not found")
             if inv.get("status") == invite_acceptance.ACCEPTING:   # FF-04-R001: an acceptance holds it
-                raise HTTPException(409, invite_acceptance.BEING_ACCEPTED)
+                await invite_acceptance.refuse_change(db, scope, "Invite not found")
             if inv.get("status") != "pending":
                 raise HTTPException(400, f"Invite is {inv.get('status')}")
             raw_token, token_hash = new_token_pair()
@@ -384,13 +384,13 @@ def build_router(
             claimed = {} if inv.get("status") == "pending" else await db.invites.find_one(
                 {"id": inv["id"]}, {"_id": 0, "status": 1, invite_acceptance.CLAIM_FIELD: 1}) or {}
             if inv.get("status") != "pending" and not invite_acceptance.claim_lapsed(claimed):
-                raise HTTPException(410, invite_acceptance.closed_answer(inv.get("status")))
+                raise invite_acceptance.closed_answer(inv.get("status"))
             try:
                 exp = datetime.fromisoformat(inv["expires_at"])
                 if exp.tzinfo is None:
                     exp = exp.replace(tzinfo=timezone.utc)
                 if exp < _now_utc() and not invite_acceptance.granted(claimed):   # a partly granted one still finishes
-                    await db.invites.update_one({"id": inv["id"], "status": "pending"}, {"$set": {"status": "expired"}})
+                    await invite_acceptance.expire(db, inv["id"])   # never over a revoke
                     raise HTTPException(410, "This invitation has expired")
             except KeyError:
                 pass
@@ -422,7 +422,7 @@ def build_router(
             if exp.tzinfo is None:
                 exp = exp.replace(tzinfo=timezone.utc)
             if exp < _now_utc() and not invite_acceptance.granted(inv):   # FF-04-R001: a partly granted one finishes
-                await db.invites.update_one({"id": inv["id"], "status": "pending"}, {"$set": {"status": "expired"}})
+                await invite_acceptance.expire(db, inv["id"])   # never over a revoke
                 raise HTTPException(410, "Invitation expired")
             # Phase 4D: bind the new user to the INVITE's barn. An invite with no
             # barn at all (legacy) binds to the primary barn. An invite that names
@@ -436,7 +436,7 @@ def build_router(
                 if not barn_exists:
                     raise HTTPException(409, "This invitation's barn no longer exists. Ask the barn to send a new invitation.")
 
-            await acceptance.claim(inv)   # FF-04-R001: before the account, the membership or any grant is written
+            inv = await acceptance.claim(inv)   # FF-04-R001: before the account, the membership or any grant is written
             existing_user = await db.users.find_one({"email": inv["email"]}, {"_id": 0})
             attached_from_private = False
             # FF-04-R008: the same age gate as rider sign-up, for an account
@@ -483,6 +483,8 @@ def build_router(
             rider_age = None if existing_user else await rider_age_gate(None)
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
+                    if existing_user.get("via_invite_id") == inv["id"]:   # FF-04-R001: a retry; this invitation made it
+                        raise HTTPException(401, invite_acceptance.FINISH_WITH_FIRST_PASSWORD)
                     raise HTTPException(401, "Invalid email or password")
                 # Founder answer 13: a child's login a guardian now manages is refused here, after the password and
                 # before any membership, grant or invite change, with the words the sign-in page shows.

@@ -47,3 +47,10 @@ test("revoked while the form was open: the form gives way to the no-longer-valid
   expect(screen.queryByTestId("accept-form")).toBeNull();
   expect(toast.error).not.toHaveBeenCalled();
 });
+
+test("a link being accepted right now says to try again shortly, not to ask for a new invitation", async () => {
+  api.get.mockImplementation(() => refused(409, "This invitation is being accepted right now. Try again in a few minutes."));
+  show();
+  expect(await screen.findByText("This invitation is being accepted right now. Try again in a few minutes.")).toBeTruthy();
+  expect(screen.queryByTestId("invite-ask-again")).toBeNull();
+});
