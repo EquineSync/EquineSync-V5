@@ -427,6 +427,19 @@ def test_a_completed_event_through_the_gated_webhook_keeps_the_signed_copy(on_mo
     on_mongo(scenario, rows=[_sent(gate_row())])
 
 
+def test_the_gated_webhook_marks_the_copy_pending_before_the_check_runs(on_mongo, monkeypatch):
+    # If the check after the answer never runs (the process stops), the hourly retry still finds the copy.
+    monkeypatch.setenv("COMMS_FEATURES", "signature_webhook_gate,docusign_signed_copies")
+    docusign, _ = wire(monkeypatch)
+    monkeypatch.setattr(copies, "check_soon", lambda db, doc: None)
+
+    async def scenario(db, send, audits):
+        await send(gate_event("completed", "2026-10-27T12:00:00Z"))
+        signed = (await gate_stored(db))["signed_copy"]
+        assert signed["state"] == "pending" and signed["attempts"] == 0 and docusign.calls == []
+    on_mongo(scenario, rows=[_sent(gate_row())])
+
+
 def test_with_signed_copies_off_the_gated_webhook_asks_docusign_nothing(on_mongo, monkeypatch):
     docusign, store = wire(monkeypatch)            # COMMS_FEATURES is signature_webhook_gate alone here
 
