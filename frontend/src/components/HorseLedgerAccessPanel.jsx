@@ -86,12 +86,15 @@ function ShareReview({ review, muted, text }) {
 // that changes each time the link is followed (the navigation's key), so following it again reopens a closed form.
 // ``onCanShare`` tells the page whether this person can, from the first render (no until a read says yes).
 // ``onShareTarget`` tells it when there is something for the link to land on (``#share-passport``): the share once it
-// opens, or what the panel says instead (a refusal, a failure, or the panel itself for someone who can't share). ``showFailure``: a first read that failed for another reason says so.
+// opens, or what the panel says instead (a refusal, a failure, or the panel itself for someone who can't share, which
+// says sharing isn't available to them). ``shareOpened``: the page already opened the share for this link, so a new
+// panel (one remounted after a handover) doesn't open it again. ``showFailure``: a first read that failed for another
+// reason says so.
 const recipientName = (recipient) => (!recipient?.has_account ? recipient?.email
   : recipient.full_name || recipient.email || recipient.user_id) || "them";
 
 export default function HorseLedgerAccessPanel({ horseId, showUnavailable = false, showFailure = showUnavailable,
-                                                 startShare = false, onCanShare, onShareTarget }) {
+                                                 startShare = false, shareOpened = false, onCanShare, onShareTarget }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [forbidden, setForbidden] = useState(false);
@@ -167,7 +170,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // can't. The page's own Share Passport link opens it only for them.
   const canShare = !forbidden && Boolean(data?.viewer_role) && data?.people_shown !== false;   // a later refusal ends it
   useEffect(() => { onCanShare?.(canShare); }, [canShare, onCanShare]);
-  useEffect(() => { if (startShare && canShare) setShowForm(true); }, [startShare, canShare]);
+  useEffect(() => { if (startShare && canShare && !shareOpened) setShowForm(true); }, [startShare, canShare, shareOpened]);
   const shareAnchor = startShare ? "share-passport" : undefined;
   const shareTarget = Boolean(startShare) && ((failed && showFailure && !data) || (forbidden && showUnavailable)
     || (!forbidden && Boolean(data) && (showForm || !canShare)));
@@ -562,6 +565,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   return (
     <div id={showForm ? undefined : shareAnchor} data-testid="horse-ledger-access-panel" data-viewer-role={viewerRole || ""}>
       <CareEditorStatus editor={editor} />
+      {startShare && !canShare && <p className="text-[13px] text-equine-inkMuted mb-2" data-testid="horse-ledger-share-unavailable">Sharing this horse isn&apos;t available to you.</p>}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
         <div>
           <div className="label-eyebrow">Ledger access</div>

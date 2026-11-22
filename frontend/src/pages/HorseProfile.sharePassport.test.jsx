@@ -2,7 +2,7 @@
 // which opens the existing reviewed share in its Ledger access tab and lands on it. Pat, staff at another barn, follows
 // the same link and gets no horse and a safe way home. The real BackLink and origin tracker are mounted.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import HorseProfile from "./HorseProfile";
 import { NavigationOriginTracker, resetNavigationOrigins } from "../lib/navigationOrigin";
@@ -26,12 +26,22 @@ jest.mock("../components/CuratedTimeline", () => stub("timeline"));
 jest.mock("../components/HorseOwnerUpdates", () => stub("updates"));
 jest.mock("../components/LeaseeGrantsPanel", () => stub("leasee"));
 let mockLedgerProps = [];
+let mockShareLate = false;   // the share opens only when mockOpenShare() is called (a slow read)
+let mockOpenShare = null;
+// As the panel: the share opens once for a link (not again for one the page already opened), closes and opens again
+// with its own button, and tells the page when there is something to land on.
 jest.mock("../components/HorseLedgerAccessPanel", () => function Stub(props) {
   const React = require("react");
   mockLedgerProps.push(props);
-  const { onShareTarget, startShare } = props;
-  React.useEffect(() => { onShareTarget?.(Boolean(startShare)); }, [startShare, onShareTarget]);
-  return startShare ? <form id="share-passport" data-testid="stub-share-form" /> : <div data-testid="stub-ledger" />;
+  const { onShareTarget, startShare, shareOpened } = props;
+  const [ready, setReady] = React.useState(!mockShareLate);
+  const [opened, setOpened] = React.useState(false);
+  mockOpenShare = () => setReady(true);
+  React.useEffect(() => { if (startShare && ready && !shareOpened) setOpened(true); }, [startShare, ready, shareOpened]);
+  const open = Boolean(startShare) && opened;
+  React.useEffect(() => { onShareTarget?.(open); }, [open, onShareTarget]);
+  return <>{open ? <form id="share-passport" data-testid="stub-share-form" /> : <div data-testid="stub-ledger" />}
+    <button type="button" onClick={() => setOpened((now) => !now)}>Toggle share</button></>;
 });
 jest.mock("../components/HorseRelationshipsPanel", () => stub("relationships"));
 jest.mock("../components/StallRestPanel", () => stub("stall-rest"));
@@ -62,6 +72,7 @@ beforeEach(() => {
   resetNavigationOrigins();
   api.get.mockReset();
   mockLedgerProps = [];
+  mockShareLate = false;
   scrolledTo = [];
   Element.prototype.scrollIntoView = function scroll() { scrolledTo.push(this.id); };
 });
@@ -108,3 +119,50 @@ test("Pat, staff at another barn, follows the Share Passport link and gets no ho
   expect(screen.queryByTestId("stub-share-form")).toBeNull();
   expect(mockLedgerProps).toEqual([]);
 });
+
+const manager = () => {
+  mockUser = { id: "mgr-1", role: "barn_manager", barn_id: "barn-a" };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/horses/h-1" ? HORSE : [] }));
+};
+
+test("a share that opens only after the landing's hold is still landed on once it does", async () => {
+  manager();
+  mockShareLate = true;
+  app("/horses/h-1?tab=ledger#share-passport", "mgr-1:barn_manager");
+  await screen.findByTestId("stub-ledger");
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 3300)); });   // past the 3 s hold
+  expect(scrolledTo).not.toContain("share-passport");
+  act(() => mockOpenShare());
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo).toContain("share-passport"));
+}, 10000);
+
+test("following Share Passport again is a new request: a share closed since opens again and is landed on", async () => {
+  manager();
+  app("/horses/h-1", "mgr-1:barn_manager");
+  fireEvent.click(await screen.findByTestId("horse-share-passport-link"));
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo).toContain("share-passport"));
+  const first = mockLedgerProps.at(-1).startShare;
+  fireEvent.click(screen.getByText("Toggle share"));   // Close
+  expect(screen.queryByTestId("stub-share-form")).toBeNull();
+  const landings = scrolledTo.length;
+  fireEvent.click(screen.getByTestId("horse-share-passport-link"));
+  await waitFor(() => expect(mockLedgerProps.at(-1).startShare).not.toBe(first));
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo.length).toBeGreaterThan(landings));
+});
+
+test("once the link has landed, closing the share and opening it with the panel's own button doesn't move the page", async () => {
+  manager();
+  app("/horses/h-1?tab=ledger#share-passport", "mgr-1:barn_manager");
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo).toContain("share-passport"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 3300)); });   // the landing's hold is over
+  const landings = scrolledTo.length;
+  fireEvent.click(screen.getByText("Toggle share"));   // Close
+  fireEvent.click(screen.getByText("Toggle share"));   // and the panel's own Share Passport
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+  expect(scrolledTo.length).toBe(landings);
+}, 10000);

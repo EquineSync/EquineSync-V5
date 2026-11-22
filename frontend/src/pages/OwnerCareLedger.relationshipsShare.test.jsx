@@ -15,15 +15,20 @@ let mockOpenShare = null;
 jest.mock("../components/HorseLedgerAccessPanel", () => function Stub(props) {
   const React = require("react");
   mockLedgerProps.push(props);
-  const { onCanShare, onShareTarget, startShare } = props;
+  const { onCanShare, onShareTarget, startShare, shareOpened } = props;
   const [ready, setReady] = React.useState(!mockShareLate);
+  const [opened, setOpened] = React.useState(false);   // as the panel: opened once, not again for a share already opened
   mockOpenShare = () => setReady(true);
   React.useEffect(() => { onCanShare?.(mockCanShare); }, [onCanShare]);
-  const open = Boolean(startShare) && ready;
+  React.useEffect(() => { if (startShare && ready && !shareOpened) setOpened(true); }, [startShare, ready, shareOpened]);
+  const open = Boolean(startShare) && opened;
   React.useEffect(() => { onShareTarget?.(open); }, [open, onShareTarget]);
-  return open ? <form id="share-passport" data-testid="stub-share-form" /> : <div data-testid="stub-ledger" />;
+  return <>{open ? <form id="share-passport" data-testid="stub-share-form" /> : <div data-testid="stub-ledger" />}
+    <button type="button" onClick={() => setOpened((now) => !now)}>Toggle share</button></>;
 });
 jest.mock("../components/LeaseeGrantsPanel", () => () => null);
+// An accepted handover reads Ledger access again, in a new panel.
+jest.mock("../components/OwnerHandoverPanel", () => ({ onDecided }) => <button type="button" onClick={onDecided}>Accept handover</button>);
 jest.mock("../components/HorseDocumentsSection", () => () => null);
 jest.mock("../components/EmergencyVetAuthorizationCard", () => () => null);
 jest.mock("../components/StallRestPanel", () => () => null);
@@ -151,4 +156,35 @@ test("a share whose read takes longer than the landing's hold is still landed on
   act(() => mockOpenShare());
   expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
   await waitFor(() => expect(scrolledTo).toContain("share-passport"));
+}, 10000);
+
+test("once a Share Passport link has landed, a new ledger access panel (after a handover) neither reopens the share nor moves the page", async () => {
+  app("/owner/horses/Juniper#share-passport");
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo).toContain("share-passport"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 3300)); });   // the first landing's hold is over
+  const landings = scrolledTo.length;
+  const panels = mockLedgerProps.length;
+  fireEvent.click(screen.getByText("Accept handover"));
+  await waitFor(() => expect(mockLedgerProps.length).toBeGreaterThan(panels));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+  expect(screen.queryByTestId("stub-share-form")).toBeNull();
+  expect(scrolledTo.length).toBe(landings);
+  // Following the link again is a new request: the share opens and the page lands on it.
+  fireEvent.click(screen.getByTestId("owner-share-passport-link"));
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo.length).toBeGreaterThan(landings));
+}, 10000);
+
+test("once the link has landed, closing the share and opening it with the panel's own button doesn't move the page", async () => {
+  app("/owner/horses/Juniper#share-passport");
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo).toContain("share-passport"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 3300)); });   // the landing's hold is over
+  const landings = scrolledTo.length;
+  fireEvent.click(screen.getByText("Toggle share"));   // Close
+  fireEvent.click(screen.getByText("Toggle share"));   // and the panel's own Share Passport
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+  expect(scrolledTo.length).toBe(landings);
 }, 10000);

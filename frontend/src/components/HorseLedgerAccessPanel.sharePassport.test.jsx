@@ -145,3 +145,22 @@ test("someone who can't share, sent to the share, lands on the ledger access pan
   expect(await screen.findByTestId("horse-ledger-access-panel")).toHaveAttribute("id", "share-passport");
   await waitFor(() => expect(target).toHaveBeenLastCalledWith(true));
 });
+
+test("a share the page already opened for this link isn't opened again by a new panel (one remounted after a handover)", async () => {
+  render(<HorseLedgerAccessPanel horseId="h1" startShare="nav-1" shareOpened />);
+  await screen.findByTestId("ledger-grant-open");
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });   // past the panel's own effects
+  expect(screen.getByTestId("ledger-grant-open")).toHaveTextContent("Share Passport");   // closed: its own button
+  expect(screen.queryByTestId("ledger-grant-form")).toBeNull();
+});
+
+test("someone who can read the access but not share, sent to the share, is told sharing isn't available to them", async () => {
+  api.get.mockResolvedValue({ data: { ...OWNER_READ, people_shown: false } });
+  const { unmount } = render(<HorseLedgerAccessPanel horseId="h1" startShare="nav-1" />);
+  expect(await screen.findByTestId("horse-ledger-share-unavailable")).toHaveTextContent("Sharing this horse isn't available to you.");
+  expect(screen.getByTestId("horse-ledger-access-panel")).toHaveAttribute("id", "share-passport");
+  unmount();
+  render(<HorseLedgerAccessPanel horseId="h1" />);   // without the link, nothing new is said
+  await screen.findByTestId("horse-ledger-access-panel");
+  expect(screen.queryByTestId("horse-ledger-share-unavailable")).toBeNull();
+});

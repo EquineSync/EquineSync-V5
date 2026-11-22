@@ -88,7 +88,12 @@ function HorseProfileBody({id,user}) {
   const { hash, key: navigation } = useLocation();
   const sharing = hash === "#share-passport" ? navigation : null;
   const [shareTarget, setShareTarget] = useState(false);   // the panel says the share (or what it says instead) is there
-  useHashLanding(tab === "Ledger access" && shareTarget, ["share-passport"]);
+  // Once the link has landed, the page stays landed for that navigation: the share closed and opened again with the
+  // panel's own button, or a new panel, neither reopens it nor moves the page.
+  const [shareLandedFor, setShareLandedFor] = useState(null);
+  useEffect(() => { if (sharing && shareTarget) setShareLandedFor(sharing); }, [sharing, shareTarget]);
+  const shareLanded = Boolean(sharing) && shareLandedFor === sharing;
+  useHashLanding(tab === "Ledger access" && (shareTarget || shareLanded), ["share-passport"]);
   const chooseTab = (t) => {
     const next = new URLSearchParams(query);
     if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
@@ -302,7 +307,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
         <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
-      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} onShareTarget={setShareTarget} /></Card>}
+      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} shareOpened={shareLanded} onShareTarget={setShareTarget} /></Card>}
       {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} showUnavailable /></Card>}
     </div>
   );

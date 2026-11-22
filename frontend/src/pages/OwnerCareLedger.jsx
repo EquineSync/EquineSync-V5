@@ -246,7 +246,13 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   // A passport link waits until there is a passport on the page, so it never lands on an empty place.
   // FF-07-R009: and so do links to its relationships, its ledger access and the share (which opens it).
   // A share link waits for the share (or what the panel says instead), however long its read takes.
-  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown) && (location.hash !== "#share-passport" || shareTarget),
+  // Once a share link has landed, the page stays landed for that navigation: a new panel (an accepted handover reads
+  // Ledger access again) or the share closed and opened again neither reopens it nor moves the page.
+  const sharingNow = location.hash === "#share-passport";
+  const [shareLandedFor, setShareLandedFor] = useState(null);
+  useEffect(() => { if (sharingNow && shareTarget) setShareLandedFor(location.key); }, [sharingNow, shareTarget, location.key]);
+  const shareLanded = sharingNow && shareLandedFor === location.key;
+  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown) && (!sharingNow || shareTarget || shareLanded),
                  ["care-history", "passport", "relationships", "ledger-access", "share-passport"]);
   // A link that asked for one of these panels hears when it is refused; a failure is said wherever it happens.
   const askedFor = (...ids) => ids.some((id) => location.hash === `#${id}`);
@@ -413,7 +419,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden"
       >
         <HorseLedgerAccessPanel key={accessRead} horseId={horseId} showUnavailable={askedFor("ledger-access", "share-passport")}
-          showFailure startShare={askedFor("share-passport") ? location.key : null} onCanShare={setCanShare}
+          showFailure startShare={askedFor("share-passport") ? location.key : null} shareOpened={shareLanded} onCanShare={setCanShare}
           onShareTarget={setShareTarget} />
       </section>
 
