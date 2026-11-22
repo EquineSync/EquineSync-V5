@@ -98,11 +98,13 @@ function DashboardWorkspace({ actorId, barnId }) {
       loading: true,
     }));
     try {
-      const today = new Date();
-      const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
+      // FF-01-R003 (AC003): every open care visit up to a week ahead, however old. A missed visit is still open work,
+      // overdue by its own rule (the task engine's derived status). The server filters the categories and open work
+      // before its limit, so a barn's routine tasks can't crowd the visits out.
+      const in7 = new Date(Date.now() + 7 * 24 * 3600 * 1000);
       const response = await api.get("/tasks", {
         ...requestConfig,
-        params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 },
+        params: { categories: "vet,farrier,rehab", open_only: true, end: in7.toISOString(), limit: 200 },
       });
       if (!current()) return;
       if (!authorityCurrent()) throw new Error("Care request authority changed");
@@ -111,10 +113,12 @@ function DashboardWorkspace({ actorId, barnId }) {
         (task) => !task || typeof task.category !== "string" || !task.category
           || typeof task.status !== "string" || !task.status,
       )) throw new Error("Care collection unavailable");
+      // Action needed first (overdue, then due now or in hand), then upcoming, each in time order.
+      const rank = (task) => (task.status === "overdue" ? 0 : task.status === "scheduled" ? 2 : 1);
       const items = response.data.items.filter(
         (task) => ["vet", "farrier", "rehab"].includes(task.category)
           && !["completed", "skipped", "cancelled"].includes(task.status),
-      );
+      ).sort((a, b) => rank(a) - rank(b) || String(a.scheduled_at || "").localeCompare(String(b.scheduled_at || "")));
       setCare({ items: items.slice(0, 8), checkedAt: new Date(), sessionVersion, loading: false, failed: false });
     } catch (error) {
       if (!current()) return;
@@ -269,30 +273,7 @@ function DashboardWorkspace({ actorId, barnId }) {
 
       <SubscriptionUsageSnapshot />
 
-      <SetupConciergeCard progress={progress} steps={steps} />
-
-      <OperationalProofPanel
-        proofKey="facility"
-        title="About your dashboard"
-        testid="facility-proof-snapshot"
-      />
-
-      <FacilityReadinessPanel progress={progress} steps={steps} />
-      {progress?.owner_needed?.length > 0 && (
-        /* Founder C66 (b): a to-do for management until each horse has an owner (sent only to setup roles). */
-        <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 text-[13px]" data-testid="dashboard-owner-needed">
-          <div className="label-eyebrow mb-1">Owner needed</div>
-          <p className="text-equine-inkMuted mb-1">
-            {progress.owner_needed.length} {progress.owner_needed.length === 1 ? "horse has" : "horses have"} no owner yet. Choose each owner on the horse's page.
-          </p>
-          <ul className="space-y-0.5">
-            {progress.owner_needed.slice(0, 6).map((item) => (
-              <li key={item.horse_id}><Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link></li>
-            ))}
-          </ul>
-        </div>
-      )}
-
+      {/* FF-01-R003: Today first. The day's work (sections 1 to 3) comes before setup and readiness. */}
       {/* SECTION 1 · Right now */}
       <SectionEyebrow
         action={
@@ -357,6 +338,33 @@ function DashboardWorkspace({ actorId, barnId }) {
       {/* SECTION 3 · Attention */}
       <SectionEyebrow>Attention · Alerts</SectionEyebrow>
       <AlertsCard summary={summary} summaryFailed={summaryFailed} />
+      {progress?.owner_needed?.length > 0 && (
+        /* Founder C66 (b): a to-do for management until each horse has an owner (sent only to setup roles). */
+        <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 text-[13px]" data-testid="dashboard-owner-needed">
+          <div className="label-eyebrow mb-1">Owner needed</div>
+          <p className="text-equine-inkMuted mb-1">
+            {progress.owner_needed.length} {progress.owner_needed.length === 1 ? "horse has" : "horses have"} no owner yet. Choose each owner on the horse's page.
+          </p>
+          <ul className="space-y-0.5">
+            {progress.owner_needed.slice(0, 6).map((item) => (
+              <li key={item.horse_id}><Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link></li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Setup and readiness, after the day's work. */}
+      <div className="mt-12">
+        <SetupConciergeCard progress={progress} steps={steps} />
+
+        <OperationalProofPanel
+          proofKey="facility"
+          title="About your dashboard"
+          testid="facility-proof-snapshot"
+        />
+
+        <FacilityReadinessPanel progress={progress} steps={steps} />
+      </div>
 
       {/* SECTION 4 · Operational analytics (secondary) */}
       <SectionEyebrow>Operations · Analytics</SectionEyebrow>

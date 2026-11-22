@@ -53,12 +53,17 @@ function HorseProfileBody({id,user}) {
   const canManageIdentity = ["admin", "barn_owner", "barn_manager"].includes(user?.role);
   // A trainer asks the owner (founder C83), and has the tab only while the server offers it (identity_authority).
   const [trainerAsks, setTrainerAsks] = useState(false);
+  // Whether the server has said if a trainer may ask: "yes", "no" (it refused) or "failed" (no answer to go on).
+  const [trainerAnswer, setTrainerAnswer] = useState(user?.role === "trainer" ? null : "no");
+  const [trainerAttempt, setTrainerAttempt] = useState(0);
   useEffect(() => {
     if (user?.role !== "trainer") return undefined;
     let live = true;
-    api.get(`/horses/${id}/identity/authority`, requestConfig).then(() => { if (live) setTrainerAsks(true); }).catch(() => {});
+    setTrainerAnswer(null);
+    api.get(`/horses/${id}/identity/authority`, requestConfig).then(() => { if (live) { setTrainerAsks(true); setTrainerAnswer("yes"); } })
+      .catch((err) => { if (live) setTrainerAnswer([403, 404].includes(err?.response?.status) ? "no" : "failed"); });
     return () => { live = false; };
-  }, [id, user?.role, requestConfig]);
+  }, [id, user?.role, requestConfig, trainerAttempt]);
   const canAskIdentity = canManageIdentity || trainerAsks;
   const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canManage ? ["Updates", "Leasee access", "Ledger access", "Relationships"] : [])];
   const [horse, setHorse] = useState(null);
@@ -90,6 +95,14 @@ function HorseProfileBody({id,user}) {
   }, [query, user?.role]);
   // A link to the trainer's Identity tab can arrive before the server has said it's there; a tab already chosen stays.
   useEffect(() => { if (trainerAsks && query.get("tab") === "identity") setTab("Identity"); }, [trainerAsks, query]);
+  // FF-06-R009: a link to a tab this person can't open says so above the overview, instead of silently showing the
+  // overview under an address that names another tab. A trainer's Identity link waits for the server's answer first,
+  // and a read that failed says it couldn't be loaded, never that the tab isn't theirs.
+  const askedTab = query.get("tab");
+  const trainerIdentity = askedTab === "identity" && user?.role === "trainer";
+  const tabMissing = Boolean(askedTab) && !TABS.some((t) => tabSlug(t) === askedTab);
+  const tabFailed = tabMissing && trainerIdentity && trainerAnswer === "failed";
+  const tabRefused = tabMissing && !(trainerIdentity && trainerAnswer !== "no");
   // The tab strip scrolls sideways when the tabs don't fit. Bring the chosen tab into it by moving the strip alone:
   // scrollIntoView would also pull the page down to the strip whenever a link opens a tab.
   // A layout effect, so the strip has already moved when the chosen tab is drawn.
@@ -210,6 +223,20 @@ function HorseProfileBody({id,user}) {
         <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-equine-black to-transparent rounded-l-lg md:hidden" />
       </div>
 
+      {tabRefused && (
+        <Card hover={false} className="mb-4 flex items-center gap-3 flex-wrap" data-testid="horse-tab-unavailable">
+          <div role="status" className="text-[13px] text-equine-inkMuted">That part of this horse's page isn't available to you.</div>
+          <button type="button" className="btn-secondary min-h-[44px]" onClick={() => chooseTab("Overview")}
+            data-testid="horse-tab-unavailable-overview">Show the overview</button>
+        </Card>
+      )}
+      {tabFailed && (
+        <Card hover={false} className="mb-4 flex items-center gap-3 flex-wrap" data-testid="horse-tab-failed">
+          <div role="alert" className="text-[13px] text-equine-inkMuted">That part of this horse's page couldn't be loaded.</div>
+          <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setTrainerAttempt((n) => n + 1)}
+            data-testid="horse-tab-failed-retry">Try again</button>
+        </Card>
+      )}
       {/* C72: turnout change requests and the owner's standing care authority (renders nothing when switched off). */}
       {tab === "Overview" && <TurnoutRequestsPanel key={id} horseId={horse.id || id} />}
       {/* Providers 4b: management decides barn work here; a barn owner or trainer who owns the horse decides as the owner

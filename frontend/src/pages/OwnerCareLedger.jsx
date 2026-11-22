@@ -47,6 +47,12 @@ import OwnerCareRecords from "../components/OwnerCareRecords";
 import HorsePassportView from "../components/HorsePassportView";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import { ownerRequestBody } from "../lib/ownerRequestBody";
+import useHashLanding from "../hooks/useHashLanding";
+
+// A server error, a timeout, too many reads at once or no answer at all is a failed read; anything else (a refusal, or
+// an answer for another horse or account) leaves the horse unavailable.
+const readFailed = (e) => (e?.response ? e.response.status >= 500 || [408, 429].includes(e.response.status)
+  : Boolean(e?.isAxiosError || e?.code === "ECONNABORTED" || e?.message === "Network Error"));
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "Care overview", message: "Review current instructions and recorded care activity below." },
@@ -203,6 +209,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const [requestNotice, setRequestNotice] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const readEpoch = useRef(0);
+  const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
 
   const read=useCareRead(()=>{setData(null);setDrawerOpen(false);setTransferOpen(false);},horseId);
   const refetch = useCallback(() => {
@@ -213,7 +220,15 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         if (r.data?.horse_id !== horseId) throw new Error("The horse care record could not be confirmed.");
         if (epoch === readEpoch.current) { setData(r.data); setErr(null); }
       })
-      .catch(() => { if (epoch === readEpoch.current) { setData(null); setDrawerOpen(false); setTransferOpen(false); setErr(purpose ? "This view is unavailable in this account or facility. Return to the horse chooser or try again." : "Care is unavailable in this account or facility. Return to My Horses or try again."); } })
+      .catch((e) => {
+        if (epoch !== readEpoch.current) return;
+        setData(null); setDrawerOpen(false); setTransferOpen(false); setPassportShown(false);
+        // FF-06-R009: a read that failed is not a horse that isn't theirs. A refusal (or an answer that isn't for this
+        // horse, or a changed account) says unavailable; a server error or no answer says it could not be loaded.
+        setErr(readFailed(e) ? "This horse's care could not be loaded. Try again in a moment."
+          : purpose ? "This view is unavailable in this account or facility. Return to the horse chooser or try again."
+            : "Care is unavailable in this account or facility. Go back or try again.");
+      })
       .finally(() => { if (epoch === readEpoch.current) setRefreshing(false); });
   }, [horseId,read,purpose]);
 
@@ -225,8 +240,24 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
     return () => { readEpoch.current += 1; window.removeEventListener("focus", resume); document.removeEventListener("visibilitychange", resume); };
   }, [refetch]);
   useEffect(() => { if (data && new URLSearchParams(location.search).get("careDraft") === "transfer") setTransferOpen(true); }, [data, location.search]);
+  // FF-06-R009: a link to this page's care history or passport lands on it, and stays there while panels above load.
+  // A passport link waits until there is a passport on the page, so it never lands on an empty place.
+  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown), ["care-history", "passport"]);
+  // As BackLink does: through history when the origin is entries back, so no new entry offers a way "back" here.
+  const backThroughHistory = (event) => {
+    if (!cameFrom?.origin || !cameFrom.steps || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(-cameFrom.steps);
+  };
+  const originIsHome = !cameFrom?.origin || cameFrom.to.split(/[?#]/)[0] === backTo;
 
-  if (err)   return <div className="p-6 text-equine-inkMuted space-y-4" data-testid="owner-care-error"><p role="alert">{err}</p><Link to={backTo} className="underline">{backLabel}</Link><button type="button" onClick={refetch} className="btn-secondary">Try again</button></div>;
+  // The error state keeps the way back the page had: to where the person came from (its filters kept), and home.
+  if (err)   return <div className="p-6 text-equine-inkMuted space-y-4" data-testid="owner-care-error"><p role="alert">{err}</p>
+    {!originIsHome && <Link to={cameFrom.to} state={{ appBack: true }} onClick={backThroughHistory} className="underline block"
+      data-testid="owner-care-error-back">Back</Link>}
+    <Link to={cameFrom?.origin && originIsHome ? cameFrom.to : backTo} state={cameFrom?.origin && originIsHome ? { appBack: true } : undefined}
+      onClick={originIsHome ? backThroughHistory : undefined} className="underline">{backLabel}</Link>
+    <button type="button" onClick={refetch} className="btn-secondary">Try again</button></div>;
   if (!data) return <div className="p-6 text-equine-inkMuted" data-testid="owner-care-loading">Loading…</div>;
 
   const statusCopy = careStateCopy(data.care_state) || CARE_STATUS_COPY[data.care_status] || { label: "Status unavailable", message: "Current care status could not be confirmed. Ask the barn to review it." };
@@ -235,14 +266,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-care-ledger">
       {requestNotice && <p role="status">{requestNotice}</p>}
       <Link to={cameFrom?.origin ? cameFrom.to : backTo} state={cameFrom?.origin ? { appBack: true } : undefined}
-        onClick={(event) => {
-          // As BackLink does: through history when the origin is entries back, so no new entry offers a way "back" here.
-          if (!cameFrom?.origin || !cameFrom.steps || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          event.preventDefault();
-          navigate(-cameFrom.steps);
-        }}
+        onClick={backThroughHistory}
         className="inline-block underline underline-offset-4 min-h-[44px] py-2" data-testid="owner-care-back">
-        {!cameFrom?.origin || cameFrom.to.split(/[?#]/)[0] === backTo ? backLabel : "Back"}</Link>
+        {originIsHome ? backLabel : "Back"}</Link>
       <header className="space-y-2">
         <div className="label-eyebrow">{purpose ? "This horse" : "Care ledger"}</div>
         <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This horse's care"}</Link></h1>
@@ -297,7 +323,12 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </section>
 
       <TrainingSummarySection summary={data.training_summary} />
-      <Link to={`${location.pathname}${location.search}#care-history`} className="inline-flex items-center min-h-11 underline">View recent care activity</Link>
+      <div className="flex flex-wrap gap-x-6">
+        <Link to={`${location.pathname}${location.search}#care-history`} className="inline-flex items-center min-h-11 underline">View recent care activity</Link>
+        {/* FF-06-R009: offered only while the passport section is on the page (it hides when the read is off or refused). */}
+        {passportShown && <Link to={`${location.pathname}${location.search}#passport`} className="inline-flex items-center min-h-11 underline"
+          data-testid="owner-passport-link">Passport</Link>}
+      </div>
       <OwnerCareDetails sections={data.visible_sections} />
       <OwnerWellnessPulse horseId={horseId} />
       <OwnerCareRecords horseId={horseId} />
@@ -342,7 +373,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       />
 
       {/* FF-06-R004: the passport as one projection (hidden unless HLC_FEATURES=passport_projection) */}
-      <div id="passport"><HorsePassportView horseId={horseId} purpose="owner_view" /></div>
+      <div id="passport"><HorsePassportView horseId={horseId} purpose="owner_view" onShown={setPassportShown} /></div>
 
       {/* G1 WS-E: stall rest and care-plan changes, as the owner may see them */}
       <StallRestPanel horseId={horseId} readOnly />

@@ -1295,6 +1295,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                          assignee_user_id: Optional[str] = None,
                          status_: Optional[str] = Query(None, alias="status"),
                          priority: Optional[str] = None,
+                         categories: Optional[str] = None,
+                         open_only: bool = False,
                          limit: int = 200):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
@@ -1311,6 +1313,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             q["linked_horse_ids"] = horse_id
         if category:
             q["category"] = category
+        elif categories:
+            # FF-01-R003: several categories, matched in the query, so the limit below counts only them.
+            wanted = [c.strip() for c in categories.split(",") if c.strip()][:10]
+            if wanted:
+                q["category"] = {"$in": wanted}
+        if open_only:
+            # FF-01-R003: open work only (a stored end state never comes back), in the query, before the limit.
+            q["status"] = {"$nin": ["completed", "skipped", "cancelled"]}
         if assignee_user_id:
             q["assignee_user_id"] = assignee_user_id
         if priority:
