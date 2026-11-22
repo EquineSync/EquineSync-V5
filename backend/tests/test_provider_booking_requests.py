@@ -232,6 +232,28 @@ def test_a_menu_service_is_kept_as_offered_with_its_terms_version(client, isolat
     assert send(client, lid, service_id=other, custom_title=None).status_code == 404
 
 
+def test_the_requester_and_the_form_see_no_provider_account_or_record_ids(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    sid = menu_service(client)
+    db.provider_credentials.insert_one({"id": "pcred_p2", "provider_user_id": VET, "kind": "veterinary_license",
+                                        "credential_label": "DVM", "jurisdiction": "KY", "status": "pending_review",
+                                        "created_at": later(days=-1)})
+    form = client.get(f"/api/directory/providers/{lid}/booking", headers=h(OWNER)).json()
+    assert form["services"] and all("provider_user_id" not in x and "seller_id" not in x for x in form["services"])
+    assert form["credentials"]["credentials"] and all("id" not in c for c in form["credentials"]["credentials"])
+    row = send(client, lid, service_id=sid, custom_title=None, details=None).json()
+    views = [row, client.get(f"/api/me/booking-requests/{row['id']}", headers=h(OWNER)).json(),
+             mine(client).json()["items"][0]]
+    for view in views:
+        for hidden in ("provider_user_id", "requester_user_id", "operation_id", "version"):
+            assert hidden not in view, hidden
+        assert "provider_user_id" not in view["service"] and "seller_id" not in view["service"]
+        assert view["credentials_at_request"]["credentials"][0]["status"] == "pending"
+        assert all("id" not in c for c in view["credentials_at_request"]["credentials"])
+        assert VET not in str(view)                                          # the provider's account id, anywhere
+
+
 # ---- who may ask (strict default until the founder answers B-Q1) ------------------------------------------------
 
 def test_only_the_horses_adult_owner_side_asks(client, isolated_app_database, enabled):
@@ -339,8 +361,11 @@ def test_a_provider_who_already_has_every_horse_gets_a_visit_request_instead(cli
     {"custom_title": None, "service_id": None},
     {"details": None},                                                              # a custom request says what
     {"note": "x" * 2001},
-    {"operation_id": "short"}], ids=["past-timing", "bad-mode", "past-deadline", "naive-deadline", "far-deadline",
-                                     "no-horses", "no-service", "no-details", "long-note", "short-operation"])
+    {"operation_id": "short"},
+    {"horse_ids": [["bk-h1"]]},                                                     # not a list of ids
+    {"horse_ids": [{"id": "bk-h1"}]}], ids=["past-timing", "bad-mode", "past-deadline", "naive-deadline", "far-deadline",
+                                     "no-horses", "no-service", "no-details", "long-note", "short-operation",
+                                     "nested-ids", "object-ids"])
 def test_a_request_must_be_complete_and_real(client, isolated_app_database, enabled, over):
     seed(isolated_app_database)
     lid = ready(client)
@@ -436,6 +461,24 @@ def test_a_request_lapses_when_the_requester_no_longer_owns_a_horse_on_it(client
     assert db.audit_log.count_documents({"action": "provider_booking_request.lapsed", "resource_id": rid}) == 1
 
 
+def test_a_former_owner_cannot_withdraw_a_request_that_has_lapsed(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    rid = send(client, lid).json()["id"]
+    db.horses.update_one({"id": "bk-h1"}, {"$set": {"owner_id": OWNER2}})
+    assert client.post(f"/api/me/booking-requests/{rid}/withdraw", headers=h(OWNER)).status_code == 409
+    assert db.provider_booking_requests.find_one({"id": rid})["status"] == "lapsed"
+
+
+def test_a_request_lapses_when_the_requester_is_no_longer_a_current_account(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    rid = send(client, lid).json()["id"]
+    db.users.update_one({"id": OWNER}, {"$set": {"account_status": "suspended"}})
+    assert provider_list(client).json()["items"][0]["status"] == "lapsed"
+    assert db.provider_booking_requests.find_one({"id": rid})["lapsed_reason"] == "requester_not_current"
+
+
 def test_a_request_lapses_when_a_horse_leaves_its_barn(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     lid = ready(client)
@@ -450,4 +493,4 @@ def test_a_request_lapses_when_the_provider_is_no_longer_a_current_provider(clie
     rid = send(client, lid).json()["id"]
     db.users.update_one({"id": VET}, {"$set": {"account_status": "deleted"}})
     seen = client.get(f"/api/me/booking-requests/{rid}", headers=h(OWNER)).json()
-    assert seen["status"] == "lapsed" and seen["lapsed_reason"] == "provider_not_current"
+    assert seen["status"] == "lapsed" and seen["lapsed_reason"] == "provider_unavailable"   # not the account's state

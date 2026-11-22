@@ -26,6 +26,9 @@ the visit) is the second part and is not here.
 * **Availability is unknown** until the provider answers, and **nothing is fabricated**: a request creates no grant,
   visit, visit request, access request or invoice, and the provider's view carries no horse id, barn or account id,
   only the horse names, the requester's name and what was asked (FF-27-AC009).
+* **What the requester sees:** their own request and, of the provider, only what the listing shows: no account or
+  record ids (none in menu services or the credential summary either). A provider account that is no longer current
+  reads as ``provider_unavailable``, never as the account's state.
 * **One path for an existing relationship.** A provider who already holds a grant on every horse is sent a visit
   request instead (core/provider_visit_requests.py).
 * **Answers.** The provider declines with a reason the requester reads; the requester withdraws a waiting request;
@@ -78,6 +81,13 @@ _OWNER_SIDE = ("owner", "record")         # care_item_instructions.OWNER_SIDE_OW
 # What the provider may see of a request before any access is shared (FF-27-AC009).
 PROVIDER_KEYS = ("id", "listing_id", "requester_name", "horse_names", "category", "service", "custom_title",
                  "details", "note", "preferred_timing", "respond_by", "availability", "created_at")
+# What the requester sees: their own request, and of the provider only what the listing already shows (no account id).
+REQUESTER_KEYS = ("id", "listing_id", "provider_name", "requester_name", "barn_id", "horse_ids", "horse_names",
+                  "category", "service", "custom_title", "details", "note", "preferred_timing", "respond_by",
+                  "availability", "lapsed_reason", "created_at", "updated_at", "withdrawn_at", "lapsed_at")
+# A provider account's state is not the requester's to read: search simply stops showing the listing.
+_REQUESTER_LAPSE = {"provider_not_current": "provider_unavailable"}
+_SERVICE_HIDDEN = ("provider_user_id", "seller_id")   # account ids; the listing names the provider
 
 
 def enabled(env=None) -> bool:
@@ -115,10 +125,25 @@ def status_of(row: Dict[str, Any], now: Optional[datetime] = None) -> str:
     return row.get("status")
 
 
+def public_service(service: Any) -> Any:
+    return {k: v for k, v in service.items() if k not in _SERVICE_HIDDEN} if isinstance(service, dict) else service
+
+
+def public_credentials(summary: Any) -> Any:
+    """The credential summary others see, less each credential's record id."""
+    if not isinstance(summary, dict):
+        return summary
+    items = [{k: v for k, v in i.items() if k != "id"} for i in summary.get("credentials") or [] if isinstance(i, dict)]
+    return {**summary, "credentials": items}
+
+
 def requester_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    out = {k: v for k, v in row.items() if k not in ("_id", "version")}
-    if isinstance(out.get("decision"), dict):
-        out["decision"] = {k: v for k, v in out["decision"].items() if k != "by"}
+    out = {k: row.get(k) for k in REQUESTER_KEYS}
+    out["service"] = public_service(out["service"])
+    out["lapsed_reason"] = _REQUESTER_LAPSE.get(out["lapsed_reason"], out["lapsed_reason"])
+    out["credentials_at_request"] = public_credentials(row.get("credentials_at_request"))
+    decision = row.get("decision") if isinstance(row.get("decision"), dict) else None
+    out["decision"] = {k: decision.get(k) for k in ("reason", "at")} if decision else None
     return {**out, "status": status_of(row)}
 
 
@@ -176,12 +201,14 @@ async def booking_form(db, user, listing_id: str) -> Dict[str, Any]:
         raise HTTPException(404, "Listing not found")
     provider_id = listing["provider_user_id"]
     credentials = await pc.summary_for(db, provider_id)
-    services = (await psm.public_menu(db, provider_id))["services"] if psm.enabled() else []
+    services = [public_service(s) for s in (await psm.public_menu(db, provider_id))["services"]] \
+        if psm.enabled() else []
     reason = None if _taking(listing) else "not_taking"
     if reason is None and credentials.get("adverse"):
         reason = "credential"
     return {"listing": pd.public_view(listing), "taking_requests": reason is None, "not_taking_reason": reason,
-            "services": services, "custom_request": {"available": True}, "credentials": credentials,
+            "services": services, "custom_request": {"available": True},
+            "credentials": public_credentials(credentials),
             "availability": UNKNOWN, "explanation": EXPLANATION}
 
 
@@ -215,8 +242,11 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
     operation_id = body.get("operation_id")
     if operation_id is not None and (not isinstance(operation_id, str) or not _OPERATION.fullmatch(operation_id)):
         raise HTTPException(422, "operation_id is 8 to 120 letters, digits, _ or -")
-    ids = list(dict.fromkeys(body.get("horse_ids") or []))
-    if not 1 <= len(ids) <= pv.MAX_HORSES or not all(isinstance(i, str) for i in ids):
+    raw_ids = body.get("horse_ids")
+    if not isinstance(raw_ids, list) or not all(isinstance(i, str) for i in raw_ids):
+        raise HTTPException(422, f"Choose 1 to {pv.MAX_HORSES} horses.")
+    ids = list(dict.fromkeys(raw_ids))
+    if not 1 <= len(ids) <= pv.MAX_HORSES:
         raise HTTPException(422, f"Choose 1 to {pv.MAX_HORSES} horses.")
     service_id = body.get("service_id") or None
     custom_title = _text(body.get("custom_title"), TITLE_LIMIT, "custom_title")
@@ -232,16 +262,20 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
         raise HTTPException(422, f"category must be one of: {', '.join(pv.CATEGORIES)}")
     now = _now()
 
+    asked = {"service_id": service_id, "custom_title": None if service_id else custom_title,
+             "details": details, "note": note, "preferred_timing": timing}
+    if category is not None:   # left out, the listing's category was used; given, it must match
+        asked["category"] = category
+
+    def replay(earlier: Dict[str, Any]) -> Dict[str, Any]:
+        if not _same(earlier, listing_id, ids, asked):
+            raise HTTPException(409, "That operation_id names another booking request.")
+        return {**requester_view(earlier), "replayed": True}
+
     if operation_id:   # a retry returns what was made, without re-checking a deadline that has since moved on
         earlier = await db[COLLECTION].find_one({"requester_user_id": uid, "operation_id": operation_id}, {"_id": 0})
         if earlier:
-            asked = {"service_id": service_id, "custom_title": None if service_id else custom_title,
-                     "details": details, "note": note, "preferred_timing": timing}
-            if category is not None:   # left out, the listing's category was used; given, it must match
-                asked["category"] = category
-            if not _same(earlier, listing_id, ids, asked):
-                raise HTTPException(409, "That operation_id names another booking request.")
-            return {**requester_view(earlier), "replayed": True}
+            return replay(earlier)
 
     listing = await pd.shown_listing(db, listing_id)
     if not listing:
@@ -306,7 +340,7 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
             if operation_id else None
         if not earlier:
             raise
-        return {**requester_view(earlier), "replayed": True}
+        return replay(earlier)
     return {**requester_view(row), "replayed": False}
 
 
@@ -394,6 +428,9 @@ async def decline(db, user, request_id: str, *, reason: Any) -> Dict[str, Any]:
 
 
 async def withdraw(db, user, request_id: str) -> Dict[str, Any]:
+    row = await db[COLLECTION].find_one({"id": request_id, "requester_user_id": user.get("id")}, {"_id": 0})
+    if row:
+        await _settle(db, row)   # a request whose standing is gone reads lapsed, as it would to the provider
     ts = _now().isoformat()
     result = await db[COLLECTION].update_one(
         {"id": request_id, "requester_user_id": user.get("id"), "status": REQUESTED, "respond_by": {"$gt": ts}},
