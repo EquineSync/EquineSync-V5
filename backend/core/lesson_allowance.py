@@ -24,6 +24,7 @@ carries only an opaque use id and its state.
 """
 from __future__ import annotations
 
+import calendar
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -84,10 +85,9 @@ def decided_kinds(lesson: Dict[str, Any]) -> frozenset:
 def period_bounds(period: str, day: date, version: Dict[str, Any]) -> Tuple[date, Optional[date]]:
     if period == "weekly":
         start = day - timedelta(days=day.weekday())
-        return start, start + timedelta(days=6)
+        return start, start + timedelta(days=min(6, (date.max - start).days))  # the last week of 9999 ends with it
     if period == "monthly":
-        start = day.replace(day=1)
-        return start, (start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+        return day.replace(day=1), day.replace(day=calendar.monthrange(day.year, day.month)[1])
     through = version.get("effective_through")
     return date.fromisoformat(version["effective_from"]), (date.fromisoformat(through) if through else None)
 
@@ -312,8 +312,8 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     if not trainer:
         return NONE
     rider = await db.riders.find_one(barn_filter(user, {"id": lesson.get("rider_id")}), {"_id": 0}, **opts)
-    if not rider:
-        return REVIEW
+    if not rider or not isinstance(rider.get("id"), str) or rider["id"] != lesson.get("rider_id"):
+        return REVIEW  # a list id still matches the lookup; a legacy row is a review, never an error
     if lesson.get("student_profile_id") and lesson["student_profile_id"] != rider.get("student_profile_id"):
         return REVIEW
     zone = await _zone(db, user, session)
@@ -349,10 +349,13 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
             continue
         beneficiary = version.get("beneficiary")
         if (not isinstance(beneficiary, dict) or not isinstance(beneficiary.get("kind"), str)
-                or beneficiary["kind"] not in {"rider", "student", "horse"}
-                or not isinstance(beneficiary.get("id"), str) or not beneficiary["id"]):  # a legacy row is a review
+                or beneficiary["kind"] not in {"rider", "student", "horse"}):  # a legacy row is a review
             return REVIEW
-        if beneficiary["kind"] not in COUNTED_KINDS or (beneficiary["kind"], beneficiary["id"]) not in subjects:
+        if beneficiary["kind"] not in COUNTED_KINDS:  # a horse: needs_review's, whatever its id
+            continue
+        if not isinstance(beneficiary.get("id"), str) or not beneficiary["id"]:
+            return REVIEW
+        if (beneficiary["kind"], beneficiary["id"]) not in subjects:
             continue
         program = next((p for p in programs if p["id"] == row.get("program_id")), None)
         if not program or program.get("status") != "active" or row.get("trainer_user_id") != trainer:

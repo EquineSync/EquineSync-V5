@@ -124,7 +124,9 @@ async def needs_review(db,user,lesson,session=None,*,decided=frozenset()):
         if sum((v['effective_from'],v['version'])==(latest['effective_from'],latest['version']) for v in accepted)!=1: return True
         if latest.get('effective_through') and latest['effective_through'] < on: continue
         beneficiary=latest.get('beneficiary')
-        if not isinstance(beneficiary,dict) or beneficiary.get('kind') not in {'rider','student','horse'} or not beneficiary.get('id'): return True
+        if not isinstance(beneficiary,dict) or beneficiary.get('kind') not in {'rider','student','horse'}: return True
+        if beneficiary['kind']=='horse' and 'horse' in decided: continue  # FF-14-R002 AQ7: out of coverage, whatever its id
+        if not beneficiary.get('id'): return True
         if (beneficiary['kind'],beneficiary['id']) not in subjects: continue
         if beneficiary['kind'] in decided: continue
         prog=next((p for p in programs if p['id']==row.get('program_id')),None)

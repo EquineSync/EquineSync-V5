@@ -680,7 +680,7 @@ def test_a_beneficiary_id_that_is_not_text_needs_review(ctx, monkeypatch, field)
     assert state(c, late) == "review_required" and c.db[USES].count_documents({}) == 0
 
 
-@pytest.mark.parametrize("shape", ["agreement status", "agreement id", "rider student"])
+@pytest.mark.parametrize("shape", ["agreement status", "agreement id", "rider student", "rider id"])
 def test_a_malformed_row_is_a_review_on_completion_and_on_the_list(ctx, shape):
     """The independent review of bde0ecdf: an agreement status that isn't a string, a counted agreement with no id, or a
     rider's student id that isn't a string (legacy rows) is a review, not a 500 for the lesson or the trainer's list."""
@@ -692,8 +692,10 @@ def test_a_malformed_row_is_a_review_on_completion_and_on_the_list(ctx, shape):
         c.db.trainer_billing_agreements.update_one({"id": agreement_id}, {"$set": {"status": ["active"]}})
     elif shape == "agreement id":
         c.db.trainer_billing_agreements.update_one({"id": agreement_id}, {"$unset": {"id": ""}})
-    else:
+    elif shape == "rider student":
         c.db.riders.update_one({"id": c.rider}, {"$set": {"student_profile_id": [c.key + "-student"]}})
+    else:  # a list id still matches the lesson's rider id in MongoDB
+        c.db.riders.update_one({"id": c.rider}, {"$set": {"id": [c.rider]}})
     listed = {row["id"]: row for row in ok(c.call("GET", "/lessons"))}
     assert listed[lesson]["completion_review"]["code"] == "lesson_coverage_review_required"
     assert refused(c.complete(lesson), "lesson_coverage_review_required")["message"] == lesson_allowance.REVIEW_MESSAGE
@@ -761,7 +763,8 @@ def test_a_completion_that_fails_after_allocating_leaves_no_use(ctx, monkeypatch
             raise HTTPException(409, "Synthetic failure after the allocation")
         return await original(self, document, *args, **kwargs)
     monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", fail_event)
-    assert c.complete(lesson).status_code == 409
+    failed = c.complete(lesson)
+    assert failed.status_code == 409 and failed.json()["detail"] == "Synthetic failure after the allocation", failed.text
     monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", original)
     assert c.db[USES].count_documents({}) == 0
     assert not c.stored(lesson).get("completed") and "allowance_state" not in c.stored(lesson)
@@ -1025,6 +1028,109 @@ def test_a_failed_collection_check_does_not_refuse_a_counted_completion(ctx, mon
     assert state(c, lesson) == "used"
 
 
+def test_a_family_link_revoked_after_admission_refuses_the_counted_cancel(ctx, monkeypatch):
+    """CodeRabbit on #1642 (the lead's fifth point): the counted late cancel binds the family's authority inside its
+    transaction, so a link revoked after the cancel was admitted refuses it, and no unit is used."""
+    from core import lesson_client_cancel
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+    original = lesson_client_cancel._family_lesson
+
+    async def admitted_then_revoked(db, user, lesson_id):
+        row = await original(db, user, lesson_id)
+        await db.riders.update_one({"id": c.rider}, {"$set": {"account_user_id": c.key + "-someone-else"}})
+        return row
+    monkeypatch.setattr(lesson_client_cancel, "_family_lesson", admitted_then_revoked)
+    response = _family_cancel(c, lesson)
+    assert response.status_code in (403, 404, 409), response.text
+    assert "joining" not in response.text and not c.stored(lesson).get("cancelled")
+    assert c.db[USES].count_documents({}) == 0
+
+
+def test_the_authority_fences_own_wording_never_reaches_a_cancelling_family(ctx, monkeypatch):
+    """The family authority fence speaks of joining a group; a family cancelling a lesson reads the cancel's wording."""
+    from core import lesson_group_bookings as groups
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+
+    async def changed(*args, **kwargs):
+        raise groups._changed("group_authority_changed", "The joining authority changed. Refresh and try again.")
+    monkeypatch.setattr(groups, "_family_authority", changed)
+    response = _family_cancel(c, lesson)
+    assert response.status_code == 409 and response.json()["detail"] == {
+        "code": "lesson_changed", "message": "This lesson changed. Refresh it before cancelling."}, response.text
+    assert not c.stored(lesson).get("cancelled") and c.db[USES].count_documents({}) == 0
+
+
+def test_a_late_cancel_that_used_no_unit_survives_an_audit_failure(ctx, monkeypatch):
+    """CodeRabbit on #1642: the audit entry is written after the cancel commits, fail-open, as on the ordinary path, so
+    an audit failure never rolls back a cancel."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    lesson = c.lesson(_soon(2))  # no agreement: a late cancel that uses nothing
+    original = AsyncIOMotorCollection.insert_one
+
+    async def failing_audit(self, document, *args, **kwargs):
+        if self.name == "audit_log":
+            raise RuntimeError("Synthetic audit failure")
+        return await original(self, document, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", failing_audit)
+    assert ok(_family_cancel(c, lesson))["late"] is True
+    assert c.stored(lesson)["cancelled"] is True and c.stored(lesson)["cancel_late"] is True
+
+
+def test_a_committed_late_cancel_is_answered_on_retry_without_the_transaction(ctx, monkeypatch):
+    """CodeRabbit on #1642: a retry of a committed cancel is answered from the lesson as it stands, before any write
+    transaction, so a coverage failure then can't turn a done cancel into a 503."""
+    from core import lesson_coverage_safety
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+    request = {"request_id": "cancel-" + uuid4().hex}
+    assert ok(c.call("POST", f"/my-lessons/{lesson}/cancel", request, role="rider"))["late"] is True
+
+    async def no_transaction(*args, **kwargs):
+        raise AssertionError("a committed cancel's retry took the coverage transaction")
+    monkeypatch.setattr(lesson_coverage_safety, "transaction", no_transaction)
+    assert ok(c.call("POST", f"/my-lessons/{lesson}/cancel", request, role="rider"))["late"] is True
+    assert len(c.uses(lesson_id=lesson)) == 1
+
+
+def test_a_fenced_cancel_rechecks_the_start_before_writing(ctx, monkeypatch):
+    """CodeRabbit on #1642: if the allowance work took the fenced cancel past the lesson's start, it is refused and
+    nothing from that attempt is written."""
+    from core import lesson_client_cancel
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+    real, calls = lesson_client_cancel._clock, []
+
+    def clock():
+        calls.append(True)
+        return real() + (timedelta(hours=3) if len(calls) >= 3 else timedelta(0))  # the third read: after the start
+    monkeypatch.setattr(lesson_client_cancel, "_clock", clock)
+    assert refused(_family_cancel(c, lesson), "lesson_started")
+    assert not c.stored(lesson).get("cancelled") and c.db[USES].count_documents({}) == 0
+
+
+def test_a_horse_agreement_without_an_id_is_still_out_of_coverage(ctx):
+    """CodeRabbit on #1642: with the switch on, a horse version is out of a lesson's coverage whatever its id, so a
+    missing id there isn't a review."""
+    c = ctx
+    horse = _horse(c)
+    c.db.trainer_billing_agreements.update_many({"versions.0.beneficiary.kind": "horse"}, {"$unset": {"versions.0.beneficiary.id": ""}})
+    lesson = c.lesson("2026-03-02T10:00:00-06:00", horse_id=horse)
+    ok(c.complete(lesson))
+    assert not {"allowance_use_id", "allowance_state"} & set(c.stored(lesson))
+
+
 def test_a_late_cancel_with_a_substitute_trainer_needs_review(ctx, monkeypatch):
     """CodeRabbit on #1642: a lesson another trainer has taken isn't the original trainer's agreement's to count, so a
     late cancel of it is marked for review and uses nothing (completion already refuses substituted parties)."""
@@ -1105,6 +1211,8 @@ def test_period_bounds_and_the_lesson_day():
     assert allowance.period_bounds("weekly", monday, {}) == (date(2026, 2, 23), date(2026, 3, 1))
     assert allowance.period_bounds("monthly", date(2028, 2, 29), {}) == (date(2028, 2, 1), date(2028, 2, 29))
     assert allowance.period_bounds("monthly", date(2026, 12, 31), {}) == (date(2026, 12, 1), date(2026, 12, 31))
+    assert allowance.period_bounds("monthly", date(9999, 12, 15), {}) == (date(9999, 12, 1), date(9999, 12, 31))
+    assert allowance.period_bounds("weekly", date(9999, 12, 31), {}) == (date(9999, 12, 27), date(9999, 12, 31))
     assert allowance.period_bounds("contract_term", monday, {"effective_from": "2026-02-01", "effective_through": None}) == (
         date(2026, 2, 1), None)
     chicago = ZoneInfo(ZONE)
