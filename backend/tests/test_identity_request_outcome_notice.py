@@ -410,6 +410,24 @@ def test_a_resend_whose_first_send_saved_before_the_horse_changed_is_that_reques
     assert db[requests.COLLECTION].count_documents({}) == 1
 
 
+def test_a_request_sent_again_after_the_horse_changed_since_it_was_saved_is_that_request(client, isolated_app_database):
+    """The first send saved but its answer was lost. The owner then changes another detail, which moves the horse's
+    version, and the browser sends the same request again with the version it read: it is the saved request, never
+    "this horse changed", so the browser keeps its operation and nobody is asked twice."""
+    db = isolated_app_database
+    _seed(db)   # profile version 3
+    body = {"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 3, "operation_id": "op-after-edit"}
+    rid = _rid(client.post(f"{URL}/requests", json=body, headers=_trainer()))
+    edited = client.post(f"{URL}/edit", json={"updates": {"microchip_number": "222"}, "version": 3}, headers=_owner())
+    assert edited.status_code == 200, edited.text
+    assert db.horses.find_one({"id": "h_comet"})["profile_version"] == 4
+    again = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] == rid and _row(db, rid)["status"] == requests.PENDING
+    assert db[requests.COLLECTION].count_documents({}) == 1
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
+
+
 def _an_edit_lands(db):
     """What an identity change commits, as routes/horses._commit_identity does: the new version and the horse's serial."""
     db.horses.update_one({"id": "h_comet"}, {"$inc": {"profile_version": 1}, "$set": {"breed": "Thoroughbred"}})
