@@ -334,19 +334,48 @@ def test_a_period_counts_from_the_version_in_force_at_its_start(ctx):
     assert (one_use(c, next_monday)["version"], one_use(c, next_monday)["count"]) == (2, 1)
 
 
-@pytest.mark.parametrize("before,after", [(("monthly", 8), ("weekly", 2)), (("not_included", 0), ("weekly", 2))])
-def test_a_version_changing_the_allowance_period_inside_a_period_needs_review(ctx, before, after):
-    """Not ruled yet (with the lead): a version whose allowance period differs from the version in force at the
-    period's start can't take that version's count, so the lesson is refused for review until the next period."""
-    from core import lesson_allowance
+def test_a_change_of_period_kind_ends_the_old_allowance_and_starts_the_new_one(ctx):
+    """The lead, 22 Nov: the old allowance ends the day before the new version and the new one starts that day, each
+    pro-rated by its own days in force, by day and rounded up. Eight a month, then two a week from Wednesday 25 June
+    2025: June is 8 x 24/30 = 6.4, so 7; the week of 23 June is 2 x 5/7 = 1.4, so 2; from 30 June the weeks are whole.
+    Each day belongs to one version's period: Monday 23 and Tuesday 24 count in June, not in that week. The two shares
+    (7 + 2) come to more than either count alone, since both round up."""
     c = ctx
-    agreement_id = c.agreement(count=before[1], period=before[0])
-    c.amend(agreement_id, "2026-03-04", allowance_period=after[0], allowance_count=after[1])
-    thursday, next_monday = c.lesson("2026-03-05T10:00:00-06:00"), c.lesson("2026-03-09T10:00:00-05:00")
-    assert refused(c.complete(thursday), "lesson_coverage_review_required")["message"] == lesson_allowance.REVIEW_MESSAGE
-    assert not c.stored(thursday).get("completed")
-    ok(c.complete(next_monday))  # version 2 is in force at this week's start
-    assert state(c, next_monday) == "used" and one_use(c, next_monday)["count"] == 2
+    agreement_id = c.agreement(count=8, period="monthly", start="2025-01-01")
+    c.amend(agreement_id, "2025-06-25", allowance_period="weekly", allowance_count=2)
+    june = [c.lesson(f"2025-06-{day:02d}T10:00:00-05:00") for day in (2, 3, 4, 5, 6, 9, 10, 11)]
+    assert _counts(c, june) == ["used"] * 7 + ["none_left"]
+    week = [c.lesson(f"2025-06-{day:02d}T10:00:00-05:00") for day in (25, 26, 27)]
+    assert _counts(c, week) == ["used", "used", "none_left"]
+    before_the_change = [c.lesson(f"2025-06-{day:02d}T10:00:00-05:00") for day in (23, 24)]
+    assert _counts(c, before_the_change) == ["none_left", "none_left"]  # June's 7 are used
+    whole_week = [c.lesson(at) for at in ("2025-06-30T10:00:00-05:00", "2025-07-01T10:00:00-05:00", "2025-07-02T10:00:00-05:00")]
+    assert _counts(c, whole_week) == ["used", "used", "none_left"]
+    assert {(u["period"], u["period_start"], u["period_end"], u["count"], u["version"], u["count_version"]) for u in c.uses()} == {
+        ("monthly", "2025-06-01", "2025-06-30", 7, 1, 1), ("weekly", "2025-06-23", "2025-06-29", 2, 2, 2),
+        ("weekly", "2025-06-30", "2025-07-06", 2, 2, 2)}
+    assert len(c.uses(state="used")) == 7 + 2 + 2
+
+
+def test_an_allowance_added_where_none_was_starts_on_its_day(ctx):
+    """None included, then two a week from Wednesday 4 March: Wednesday to Sunday is 5 of 7 days, 2 x 5/7 rounds up to 2.
+    Monday's lesson, under the version with none, uses nothing."""
+    c = ctx
+    agreement_id = c.agreement(count=0, period="not_included")
+    c.amend(agreement_id, "2026-03-04", allowance_period="weekly", allowance_count=2)
+    monday = c.lesson("2026-03-02T10:00:00-06:00")
+    assert _counts(c, [monday]) == [None]
+    assert _counts(c, [c.lesson(f"2026-03-{day:02d}T10:00:00-06:00") for day in (5, 6, 7)]) == ["used", "used", "none_left"]
+
+
+def test_an_allowance_ended_by_a_version_with_none_ends_the_day_before(ctx):
+    """Three a week, then none included from Thursday 5 March: Monday to Wednesday is 3 of 7 days, 3 x 3/7 rounds up
+    to 2; Thursday's lesson uses nothing."""
+    c = ctx
+    agreement_id = c.agreement(count=3, period="weekly")
+    c.amend(agreement_id, "2026-03-05", allowance_period="not_included", allowance_count=0)
+    lessons = [c.lesson(f"2026-03-{day:02d}T10:00:00-06:00") for day in (2, 3, 4, 5)]
+    assert _counts(c, lessons) == ["used", "used", "none_left", None]
 
 
 def test_reopen_after_the_switch_is_turned_off_still_returns_the_unit(ctx, monkeypatch):
@@ -716,16 +745,19 @@ def test_period_bounds_and_the_lesson_day():
 
 def test_the_period_count_version_and_a_first_partial_period():
     from core import lesson_allowance as allowance
-    v1 = {"version": 1, "status": "accepted", "effective_from": "2026-01-01", "effective_through": None}
-    v2 = {"version": 2, "status": "accepted", "effective_from": "2026-03-04", "effective_through": None}
+    v1 = {"version": 1, "status": "accepted", "effective_from": "2026-01-01", "effective_through": None, "allowance_period": "weekly"}
+    v2 = {"version": 2, "status": "accepted", "effective_from": "2026-03-04", "effective_through": None, "allowance_period": "weekly"}
     monday, thursday, sunday = date(2026, 3, 2), date(2026, 3, 5), date(2026, 3, 8)
-    assert allowance.count_version([v1, v2], monday, thursday)["version"] == 1  # in force at the period's start
-    assert allowance.count_version([v2], monday, thursday)["version"] == 2  # began inside it
-    assert allowance.days_in_force([v1, v2], monday, sunday) == 7  # a version change: still the whole week
-    assert allowance.days_in_force([v2], monday, sunday) == 5
+    assert allowance.count_version([v1, v2], "weekly", monday, thursday)["version"] == 1  # in force at the start
+    assert allowance.count_version([v2], "weekly", monday, thursday)["version"] == 2  # began inside it
+    assert allowance.days_in_force([v1, v2], "weekly", monday, sunday) == 7  # a count change: still the whole week
+    assert allowance.days_in_force([v2], "weekly", monday, sunday) == 5
     ended = {**v1, "effective_through": "2026-03-03"}
-    assert allowance.days_in_force([ended], monday, sunday) == 2
-    assert allowance.days_in_force([{**v2, "effective_through": "2026-03-06"}], monday, sunday) == 3  # 4 to 6 March
+    assert allowance.days_in_force([ended], "weekly", monday, sunday) == 2
+    assert allowance.days_in_force([{**v2, "effective_through": "2026-03-06"}], "weekly", monday, sunday) == 3
+    monthly = {**v2, "allowance_period": "monthly"}  # a change of kind on 4 March: the week ends on the 3rd
+    assert allowance.days_in_force([v1, monthly], "weekly", monday, sunday) == 2
+    assert allowance.count_version([v1, monthly], "monthly", monday, thursday)["version"] == 2
     assert allowance.proration_method(v1) == "by_day"
     assert allowance.prorated_count(8, 21, 30, v1) == 6  # the lead's example: 8 a month from 10 Nov, 5.6 rounds up
     assert allowance.prorated_count(4, 15, 30, v1) == 2 and allowance.prorated_count(1, 1, 30, v1) == 1

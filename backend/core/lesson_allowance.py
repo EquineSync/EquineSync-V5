@@ -92,33 +92,48 @@ def period_bounds(period: str, day: date, version: Dict[str, Any]) -> Tuple[date
     return date.fromisoformat(version["effective_from"]), (date.fromisoformat(through) if through else None)
 
 
-def count_version(accepted: List[Dict[str, Any]], start: date, day: date) -> Optional[Dict[str, Any]]:
-    """The version whose count the period uses: the one in force at the period's start (the lead, 21 Nov), or, when
-    none was, the first one in force after it. Each lesson is still judged by the version in force on its own date, so
-    a version change inside a period keeps the period's first count (a limit, rare before the pilot)."""
+def period_count(accepted: List[Dict[str, Any]], version: Dict[str, Any], start: date, end: Optional[date],
+                 day: date) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
+    """The period's count, and the version it comes from; the count is None when that version can't be read.
+
+    The lesson is judged by ``version``, the one in force on its own date, and its period by that version's allowance
+    period. Within the period, a day belongs to the allowance kind of the version in force that day: a change of kind
+    ends the old allowance the day before the new version and starts the new one that day, each pro-rated by its own
+    days in force (the lead, 22 Nov 2026). A count change within one kind keeps the count of the version in force at
+    the period's start (the lead, 21 Nov). An agreement's first and last periods are pro-rated the same way (AQ4,
+    AQ4b). A contract term is the version's own dates, so it is never pro-rated and its days are never walked; a term
+    cut short by a version of another kind keeps its whole count (a limit)."""
+    kind = version["allowance_period"]
+    counted = count_version(accepted, kind, start, day)
+    count = _count(counted)
+    if count is None or kind == "contract_term":
+        return counted, count
+    return counted, prorated_count(count, days_in_force(accepted, kind, start, end), (end - start).days + 1, counted)
+
+
+def _version_on(accepted: List[Dict[str, Any]], day: date) -> Optional[Dict[str, Any]]:
     from core.trainer_billing_authority import version_at
+    return version_at({"versions": accepted}, day.isoformat())
+
+
+def count_version(accepted: List[Dict[str, Any]], kind: str, start: date, day: date) -> Optional[Dict[str, Any]]:
+    """The version of this allowance kind whose count the period uses: the one in force at the period's start, or,
+    when the kind began inside the period, the first one in force after."""
     current = start
     while current <= day:
-        found = version_at({"versions": accepted}, current.isoformat())
-        if found is not None:
+        found = _version_on(accepted, current)
+        if found is not None and found.get("allowance_period") == kind:
             return found
         current += timedelta(days=1)
     return None
 
 
-# Not ruled yet (asked of the lead, 22 Nov 2026): a version whose allowance period (weekly, monthly, a term, or none
-# included) differs from the version in force at the period's start can't take that version's count. Until ruled,
-# such a lesson needs review: completion is refused and a late cancel is marked, until the next period starts.
-def same_allowance_period(counted: Dict[str, Any], version: Dict[str, Any]) -> bool:
-    return counted.get("allowance_period") == version.get("allowance_period")
-
-
-def days_in_force(accepted: List[Dict[str, Any]], start: date, end: date) -> int:
-    """The days of a period, both ends included, on which some version is in force."""
-    from core.trainer_billing_authority import version_at
+def days_in_force(accepted: List[Dict[str, Any]], kind: str, start: date, end: date) -> int:
+    """The days of a period, both ends included, on which a version of this allowance kind is in force."""
     days, current = 0, start
     while current <= end:
-        days += version_at({"versions": accepted}, current.isoformat()) is not None
+        found = _version_on(accepted, current)
+        days += found is not None and found.get("allowance_period") == kind
         current += timedelta(days=1)
     return days
 
@@ -318,13 +333,9 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
         return REVIEW
     row, version, accepted = found[0]
     start, end = period_bounds(version["allowance_period"], day, version)
-    counted = count_version(accepted, start, day)
-    count = _count(counted)
-    if count is None or not same_allowance_period(counted, version):
+    counted, count = period_count(accepted, version, start, end, day)
+    if count is None:
         return REVIEW
-    if version["allowance_period"] != "contract_term":  # a term is its own period: never pro-rated, never walked
-        # A whole period keeps its count; an agreement's first or last one is pro-rated (AQ4, AQ4b).
-        count = prorated_count(count, days_in_force(accepted, start, end), (end - start).days + 1, counted)
     used = await open_uses(db, user, row["id"], version["allowance_period"], start, end, session)
     return Decision("use" if used < count else "none_left", agreement=row, version=version, count_version=counted,
                     start=start, end=end, day=day, zone=getattr(zone, "key", str(zone)), count=count, used=used)
