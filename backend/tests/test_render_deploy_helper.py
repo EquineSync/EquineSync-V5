@@ -121,6 +121,38 @@ def _jobs():
     return gate_d, production
 
 
+def _deploy_workflow():
+    import yaml
+
+    return yaml.load((ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+def test_gate_d_requires_protected_main_before_requesting_its_environment():
+    job = _deploy_workflow()["jobs"]["gate-d-app-development"]
+    assert job["environment"]["name"] == "gate-d-app-development"
+    assert " ".join(job["if"].split()) == (
+        "github.ref_protected && github.ref == 'refs/heads/main' && "
+        "(github.event_name == 'push' || "
+        "(github.event_name == 'workflow_dispatch' && inputs.target == 'gate-d-app-development'))"
+    )
+
+
+def test_production_requires_a_protected_release_dispatch_for_an_explicit_deploy_target():
+    workflow = _deploy_workflow()
+    options = workflow["on"]["workflow_dispatch"]["inputs"]["target"]["options"]
+    # The protected release also offers a named rollback and a credential-free verification.
+    targets = ["production"] + [name for name in options if re.fullmatch(r"production-rollback-[a-f0-9]{8,40}", name)]
+    allowed = " || ".join(f"inputs.target == '{name}'" for name in targets)
+    if len(targets) > 1:
+        allowed = f"({allowed})"
+    job = workflow["jobs"]["production"]
+    assert job["environment"]["name"].lower() == "production"
+    assert " ".join(job["if"].split()) == (
+        "github.ref_protected && github.event_name == 'workflow_dispatch' && "
+        f"github.ref == 'refs/heads/release/production' && {allowed}"
+    )
+
+
 def _block(job, start, end):
     return job[job.index(start):job.index(end, job.index(start))]
 

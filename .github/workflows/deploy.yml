@@ -24,7 +24,10 @@ permissions:
 jobs:
   gate-d-app-development:
     name: Deploy Gate D app-development
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'gate-d-app-development')
+    if: >-
+      github.ref_protected && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.target == 'gate-d-app-development'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -183,7 +186,9 @@ jobs:
 
   production:
     name: Deploy production
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'production'
+    if: >-
+      github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/release/production' && inputs.target == 'production'
     runs-on: ubuntu-latest
     # Lookups (1 min) + backend wait (10 min) + health (3 min) + www (40 x (10 s + 15 s)
     # = 17 min), with room for the failure message.
