@@ -92,6 +92,8 @@ if "email" not in state:
             "phone": "555-0100",
             "country": "US",
             "state": "KY",
+            "terms_version": "2026-09-14",
+            "privacy_version": "2026-09-14",
             "accept_terms": True,
             "accept_privacy": True,
             "profile": {

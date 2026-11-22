@@ -129,7 +129,7 @@ class GuardianLinkRestrict(BaseModel):
 
 
 
-class GuardianAgreement(BaseModel):
+class GuardianAgreement(signup_requirements.AgreementChoices):
     accept_terms: StrictBool
     accept_privacy: StrictBool
 
@@ -290,6 +290,8 @@ def _current_guardian_receipt(consent):
 
 
 async def _eligible_agreement(db, student, consent):
+    if student.get("linked_user_id"):
+        return False
     gate = await _guard_student_workflow(db=db, student=student, workflow=WORKFLOW_ACCOUNT_CREATION,
         scope_reference=consent["scope_reference"], policy_version=consent["policy_version"], action="account_terms")
     return gate["decision"] == "allow" and consent["id"] in gate["consent_ids"]

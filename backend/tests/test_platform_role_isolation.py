@@ -29,7 +29,7 @@ for p in (BACKEND, BACKEND / "tests"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from _signup_fixtures import signup_fields  # noqa: E402
+from _signup_fixtures import presented_versions, signup_fields  # noqa: E402
 from test_minor_account_policy import _auth_client  # noqa: E402
 from test_provider_kyc_eligibility import _DB  # noqa: E402
 from core.constants import ROLE_LABELS  # noqa: E402
@@ -76,7 +76,7 @@ def test_public_sign_up_ignores_a_platform_role_in_the_request():
         **signup_fields("horse_owner"), "platform_role": "super_admin", "_privileged_session": proven_verdict(),
     })
     assert r.status_code == 200, r.text
-    r2 = client.post("/api/auth/register", json={"accept_terms": True, "accept_privacy": True,
+    r2 = client.post("/api/auth/register", json={**presented_versions(), "accept_terms": True, "accept_privacy": True,
         "email": "reg@example.com", "password": "longenough1", "full_name": "R", "role": "admin",
         "platform_role": "platform_admin", "_privileged_session": proven_verdict(),
     })

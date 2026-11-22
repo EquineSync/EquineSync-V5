@@ -6,6 +6,8 @@ the /api/health probe, and that existing users are not locked out.
 Runs against the live server (REACT_APP_BACKEND_URL). Uses the dev-only token
 returned in non-production responses to complete flows.
 """
+
+from _signup_fixtures import presented_versions
 import os
 import pathlib
 import time
@@ -30,7 +32,7 @@ API = f"{BASE}/api"
 
 def _register(role="trainer", password="origPass123"):
     email = f"phase2c_{time.time_ns()}@example.com"
-    r = requests.post(f"{API}/auth/register", json={"accept_terms": True, "accept_privacy": True,
+    r = requests.post(f"{API}/auth/register", json={**presented_versions(), "accept_terms": True, "accept_privacy": True,
         "email": email, "password": password, "full_name": "Test User", "role": role,
     }, timeout=30)
     assert r.status_code == 200, r.text

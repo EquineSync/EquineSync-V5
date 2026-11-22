@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pymongo.errors import DuplicateKeyError
-from pydantic import BaseModel, EmailStr, StrictBool
+from pydantic import BaseModel, EmailStr
 
 from core import horse_ledger_grants, leasee_grants, signup_requirements
 from core import provider_client_requests
@@ -38,9 +38,7 @@ class InviteCreate(BaseModel):
     message: Optional[str] = None
 
 
-class InviteAccept(BaseModel):
-    accept_terms: Optional[StrictBool] = None
-    accept_privacy: Optional[StrictBool] = None
+class InviteAccept(signup_requirements.AgreementChoices):
     token: str
     password: str
     full_name: Optional[str] = None

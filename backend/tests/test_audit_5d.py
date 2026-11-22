@@ -9,6 +9,8 @@ Seeded rows carry metadata.test_run=RUN so teardown deletes exactly them; all
 `audit_logs.view` rows in the run window are this file's (only this test hits
 the endpoint) and are purged too.
 """
+
+from _signup_fixtures import presented_versions
 import os
 import pathlib
 import time
@@ -126,7 +128,7 @@ def _accept_invite_user(role):
     STATE["invite_ids"].add(cr.json()["id"])
     token = cr.json()["dev_accept_url"].split("token=", 1)[1]
     ac = requests.post(f"{API}/invites/accept",
-                       json={"accept_terms": True, "accept_privacy": True, "token": token, "password": PW, "full_name": role}, timeout=30)
+                       json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PW, "full_name": role}, timeout=30)
     assert ac.status_code == 200, ac.text
     return ac.json()
 

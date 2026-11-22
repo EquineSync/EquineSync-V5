@@ -18,6 +18,8 @@ test("invitees see both versioned texts, and each choice is sent to the server",
   render(<MemoryRouter initialEntries={["/accept-invite?token=synthetic"]}><AcceptInvite /></MemoryRouter>);
   const submit = await screen.findByTestId("accept-submit");
   expect(submit).toBeDisabled();
+  expect(screen.getByTestId("invite-accept-privacy")).toBeRequired();
+  expect(screen.getByTestId("invite-accept-terms")).toBeRequired();
   expect(screen.getByTestId("invite-terms-link")).toHaveAttribute("href", "/terms");
   expect(screen.getByTestId("invite-privacy-link")).toHaveAttribute("href", "/privacy");
   fireEvent.change(screen.getByTestId("accept-password"), { target: { value: "synthetic-password" } });
@@ -27,7 +29,7 @@ test("invitees see both versioned texts, and each choice is sent to the server",
   fireEvent.click(screen.getByTestId("invite-accept-terms"));
   fireEvent.submit(screen.getByTestId("accept-form"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invites/accept", expect.objectContaining({
-    accept_privacy: true, accept_terms: true, token: "synthetic",
+    accept_privacy: true, accept_terms: true, token: "synthetic", terms_version: "2026-09-14", privacy_version: "2026-09-14",
   })));
 });
 
@@ -60,4 +62,21 @@ test("an existing rider can supply a missing birthdate after signing in to a non
   await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/invites/accept", expect.objectContaining({
     accept_terms: true, accept_privacy: true, birthdate: "1988-07-09",
   })));
+});
+
+
+test("an invitation keeps its retry instructions visible and clears choices after a new publication", async () => {
+  const message = "Reload to review the newly published documents.";
+  api.post.mockRejectedValueOnce({ response: { data: { detail: { code: "legal_versions_changed", message } } } });
+  render(<MemoryRouter initialEntries={["/accept-invite?token=synthetic"]}><AcceptInvite /></MemoryRouter>);
+  const submit = await screen.findByTestId("accept-submit");
+  fireEvent.change(screen.getByTestId("accept-password"), { target: { value: "synthetic-password" } });
+  fireEvent.change(screen.getByTestId("accept-confirm"), { target: { value: "synthetic-password" } });
+  fireEvent.click(screen.getByTestId("invite-accept-terms"));
+  fireEvent.click(screen.getByTestId("invite-accept-privacy"));
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  expect(await screen.findByRole("status")).toHaveTextContent(message);
+  expect(screen.getByTestId("invite-accept-terms")).not.toBeChecked();
+  expect(screen.getByTestId("invite-accept-privacy")).not.toBeChecked();
+  expect(submit).toBeDisabled();
 });

@@ -15,6 +15,8 @@ Each write that changes has a switch-off case showing main's refusal and that no
 In-process, real app."""
 from __future__ import annotations
 
+from _signup_fixtures import presented_versions
+
 import pytest
 
 from datetime import date
@@ -402,7 +404,7 @@ def test_switch_on_issue_login_claims_the_profile_on_the_age_it_read(client, iso
         "guardian_user_id": "c47_parent", "workflow": "account_creation", "scope_reference": "ref-1",
         "policy_version": "v1", "status": "granted"})
     signed = client.post("/api/student-profiles/stu_nobody/account-agreements/claim-consent", headers=_h("c47_parent"),
-                         json={"accept_terms": True, "accept_privacy": True})
+                         json={**presented_versions(), "accept_terms": True, "accept_privacy": True})
     assert signed.status_code == 200, signed.text
     from routes import student_guardians as sg
     real = sg.account_creation_decision

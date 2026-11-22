@@ -28,7 +28,7 @@ if str(BACKEND) not in sys.path:
 if str(BACKEND / "tests") not in sys.path:
     sys.path.insert(0, str(BACKEND / "tests"))
 
-from _signup_fixtures import signup_fields  # noqa: E402
+from _signup_fixtures import presented_versions, signup_fields  # noqa: E402
 from test_minor_account_policy import _Collection, _FakeDB, _age_birthdate  # noqa: E402
 
 from core import signup_requirements as rules  # noqa: E402
@@ -212,7 +212,7 @@ def test_legacy_adult_rider_requires_both_agreements_and_records_current_version
         assert response.status_code == 422
         assert not db.users.rows
 
-    response = client.post("/api/auth/signup", json={**thin, "accept_terms": True, "accept_privacy": True})
+    response = client.post("/api/auth/signup", json={**presented_versions(), **thin, "accept_terms": True, "accept_privacy": True})
     assert response.status_code == 200, response.text
     record = db.users.rows[-1]["signup_consent"]
     assert record["terms_version"] == rules.TERMS_VERSION
@@ -222,11 +222,11 @@ def test_legacy_adult_rider_requires_both_agreements_and_records_current_version
 
 def test_registration_checks_both_agreements_before_creating_the_account():
     client, db = _client()
-    for choice in ({}, {"accept_terms": True}, {"accept_privacy": True}, {"accept_terms": "yes", "accept_privacy": True}):
+    for choice in ({}, {"accept_terms": True}, {"accept_privacy": True}, {**presented_versions(), "accept_terms": "yes", "accept_privacy": True}):
         result = client.post("/api/auth/register", json={**BASE, **choice})
         assert result.status_code == 422
         assert not db.users.rows
-    result = client.post("/api/auth/register", json={**BASE, "accept_terms": True, "accept_privacy": True})
+    result = client.post("/api/auth/register", json={**presented_versions(), **BASE, "accept_terms": True, "accept_privacy": True})
     assert result.status_code == 200, result.text
     record = db.users.rows[-1]["signup_consent"]
     assert record["source"] == "registration"
@@ -236,9 +236,9 @@ def test_registration_checks_both_agreements_before_creating_the_account():
 
 
 @pytest.mark.parametrize(("choices", "missing"), [
-    ({"accept_terms": False, "accept_privacy": True}, ["accept_terms"]),
+    ({**presented_versions(), "accept_terms": False, "accept_privacy": True}, ["accept_terms"]),
     ({"accept_terms": True, "accept_privacy": False}, ["accept_privacy"]),
-    ({"accept_terms": True, "accept_privacy": True}, []),
+    ({**presented_versions(), "accept_terms": True, "accept_privacy": True}, []),
 ])
 def test_documents_need_independent_affirmative_choices(choices, missing):
     assert rules.missing_agreements(choices) == missing
@@ -266,7 +266,10 @@ def test_signup_page_collects_the_same_fields_before_creating_the_account():
         assert f'name: "{key}"' in src, key
     assert 'data-testid="signup-country"' in src and 'data-testid="signup-state"' in src
     assert 'AccountAgreements prefix="signup" values={form} onChange={updateForm}' in src
-    assert "accept_terms: form.accept_terms" in src and "accept_privacy: form.accept_privacy" in src
+    assert "...presentedAgreements(form)" in src
+    agreements = (ROOT / "frontend/src/components/AccountAgreements.jsx").read_text(encoding="utf-8")
+    assert "accept_terms: values.accept_terms" in agreements and "accept_privacy: values.accept_privacy" in agreements
+    assert "terms_version: LEGAL_DOCS.terms.version" in agreements and "privacy_version: LEGAL_DOCS.privacy.version" in agreements
     # The account is created after the profile and consent step, not before it.
     assert src.index("await submitAccount()") > src.index("stepIdx === 1")
     assert "signup_fields_required" in src
@@ -341,3 +344,17 @@ def test_a_rejected_or_still_held_account_is_refused_on_real_routes(monkeypatch,
     row["role_status"] = "active"
     r = client.get("/api/barn-access", headers=headers)
     assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("path", ["register", "signup"])
+@pytest.mark.parametrize("displayed", [{}, {"terms_version": "previous", "privacy_version": rules.PRIVACY_VERSION},
+                                       {"terms_version": rules.TERMS_VERSION, "privacy_version": "previous"}])
+def test_no_account_is_created_for_unspecified_or_outdated_editions(path, displayed):
+    client, db = _client()
+    body = {**BASE, **signup_fields("horse_owner"), "role": "horse_owner", **displayed}
+    if not displayed:
+        del body["terms_version"], body["privacy_version"]
+    response = client.post("/api/auth/" + path, json=body)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "legal_versions_changed"
+    assert not db.users.rows

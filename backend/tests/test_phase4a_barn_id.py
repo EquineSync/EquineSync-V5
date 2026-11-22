@@ -6,6 +6,8 @@ Covers:
 - accepting an invite yields a user with barn_id=primary;
 - onboarding create paths stamp barn_id=primary at creation time.
 """
+
+from _signup_fixtures import presented_versions
 import pathlib
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -60,7 +62,7 @@ def test_public_registration_gets_primary_barn_and_stays_low_privilege():
     email = f"phase4a_{uuid.uuid4().hex[:10]}@example.com"
     r = requests.post(
         f"{API}/auth/register",
-        json={"accept_terms": True, "accept_privacy": True,
+        json={**presented_versions(), "accept_terms": True, "accept_privacy": True,
             "email": email,
             "password": "demo1234!",
             "full_name": "Phase 4A Tester",
@@ -106,7 +108,7 @@ def test_invite_accept_user_receives_primary_barn():
     })
     try:
         r = requests.post(f"{API}/invites/accept",
-                          json={"accept_terms": True, "accept_privacy": True, "token": raw, "password": "demo1234!"}, timeout=30)
+                          json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": raw, "password": "demo1234!"}, timeout=30)
         assert r.status_code == 200, r.text
         user = r.json()["user"]
         assert user["barn_id"] == "primary", r.text
@@ -145,7 +147,7 @@ def test_onboarding_reset_creates_progress_with_primary_barn():
     # Fresh user with no onboarding_progress yet -> reset upsert must stamp barn_id.
     db = _mongo()
     email = f"reset_{uuid.uuid4().hex[:8]}@example.com"
-    reg = requests.post(f"{API}/auth/register", json={"accept_terms": True, "accept_privacy": True,
+    reg = requests.post(f"{API}/auth/register", json={**presented_versions(), "accept_terms": True, "accept_privacy": True,
         "email": email, "password": "demo1234!", "full_name": "Reset Tester",
     }, timeout=30)
     assert reg.status_code == 200, reg.text
@@ -186,7 +188,7 @@ def test_invite_accept_clamps_legacy_other_barn_to_primary():
     })
     try:
         r = requests.post(f"{API}/invites/accept",
-                          json={"accept_terms": True, "accept_privacy": True, "token": raw, "password": "demo1234!"}, timeout=30)
+                          json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": raw, "password": "demo1234!"}, timeout=30)
         assert r.status_code == 200, r.text
         user = r.json()["user"]
         assert user["barn_id"] == "primary", r.text

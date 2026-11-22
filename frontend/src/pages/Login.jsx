@@ -1,4 +1,4 @@
-import AccountAgreements, { uncheckedAgreements } from "../components/AccountAgreements";
+import AccountAgreements, { presentedAgreements, uncheckedAgreements } from "../components/AccountAgreements";
 import React, { useEffect, useRef, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useAuth } from "../context/AuthContext";
@@ -71,13 +71,14 @@ export default function Login() {
         navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
         return;
       }
-      const u = needsAgreement ? await login(email, password, agreements) : await login(email, password);
+      const u = needsAgreement ? await login(email, password, presentedAgreements(agreements)) : await login(email, password);
       if (u?.mfa_required) { signingIn.current = false; setMfa({ challenge: u.challenge }); setCode(""); return; }
       navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
     } catch (err2) {
       signingIn.current = false;
       const d = err2?.response?.data?.detail;
-      if (d?.code === "legal_acceptance_required") {
+      if (d?.code === "legal_acceptance_required" || d?.code === "legal_versions_changed") {
+        setMfa(null); setCode(""); setAgreements(uncheckedAgreements);
         setNeedsAgreement(true);
         setErr(d.message);
         return;
@@ -170,7 +171,7 @@ export default function Login() {
               </div>
             )}
             {err && <div className="es-label text-equine-clay" data-testid="login-error">{err}</div>}
-            <button type="submit" onClick={submit} disabled={loading || (mfa && !code.trim())} data-testid="login-submit"
+            <button type="submit" onClick={submit} disabled={loading || (mfa ? !code.trim() : needsAgreement && (!agreements.accept_terms || !agreements.accept_privacy))} data-testid="login-submit"
               className="btn-primary es-label w-full disabled:opacity-60">
               {loading ? "Signing in…" : mfa ? "Verify code" : "Enter the barn"}
             </button>

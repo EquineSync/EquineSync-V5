@@ -17,7 +17,7 @@ import uuid
 
 from fastapi import Response, APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, EmailStr, StrictBool
+from pydantic import BaseModel, EmailStr
 
 from auth_security import (
     JWT_EXP_HOURS,
@@ -356,9 +356,7 @@ def should_issue_session_on_register(email_verified: bool, enforce: bool) -> boo
     return email_verified or not enforce
 
 
-class UserCreate(BaseModel):
-    accept_terms: Optional[StrictBool] = None
-    accept_privacy: Optional[StrictBool] = None
+class UserCreate(signup_rules.AgreementChoices):
     email: EmailStr
     password: str
     full_name: str
@@ -383,9 +381,7 @@ class MfaCodeBody(BaseModel):
     code: str
 
 
-class LoginBody(BaseModel):
-    accept_terms: Optional[StrictBool] = None
-    accept_privacy: Optional[StrictBool] = None
+class LoginBody(signup_rules.AgreementChoices):
     # Use str (not EmailStr) so reserved/special-use TLDs (.test/.localhost
     # used by seed accounts + integration tests) aren't rejected upstream.
     email: str
@@ -416,7 +412,7 @@ class ResendVerificationBody(BaseModel):
     email: EmailStr
 
 
-class MarketplaceSignupBody(BaseModel):
+class MarketplaceSignupBody(signup_rules.AgreementChoices):
     """Public marketplace signup payload — distinct from /auth/register.
 
     /auth/register stays locked to PUBLIC_REGISTRATION_ROLE per Security Patch 2E.
@@ -443,8 +439,6 @@ class MarketplaceSignupBody(BaseModel):
     # supply their birthdate and both agreements.
     country: Optional[str] = None
     state: Optional[str] = None
-    accept_terms: Optional[StrictBool] = None
-    accept_privacy: Optional[StrictBool] = None
     enrollment_path: Optional[str] = None
     # FD-2026-09-09-30: one of core/signup_profile_types.py's ordered types.
     # When present it decides the role, the enrollment path, the fixed
@@ -980,7 +974,7 @@ def build_router(db) -> APIRouter:
             if signup_rules.missing_agreements(body.model_dump()):
                 raise HTTPException(403, {"code": "legal_acceptance_required",
                                           "message": "Agree to the Terms of Service and the Privacy Policy to sign in."})
-            agreement_versions = [signup_rules.TERMS_VERSION, signup_rules.PRIVACY_VERSION]
+            agreement_versions = signup_rules.require_presented_versions(body.model_dump())
         # G1 WS-E (ES-FEAT-IDENTITY-004): a second factor, when the account has one.
         if user.get("mfa_enabled"):
             # P01-D (D-03 (2)): a remembered device never substitutes for the
@@ -1050,7 +1044,8 @@ def build_router(db) -> APIRouter:
             if agreement_versions != [signup_rules.TERMS_VERSION, signup_rules.PRIVACY_VERSION]:
                 raise HTTPException(403, {"code": "legal_acceptance_required",
                                           "message": "Review the current Terms of Service and Privacy Policy at sign-in."})
-            receipt = signup_rules.consent_record({"accept_terms": True, "accept_privacy": True},
+            receipt = signup_rules.consent_record({"accept_terms": True, "accept_privacy": True,
+                                                  "terms_version": agreement_versions[0], "privacy_version": agreement_versions[1]},
                                                  now_iso=now_iso(), ip=ip, source="provisioned_login")
             written = await db.users.update_one(
                 {"id": user["id"], "signup_consent_pending": True, **epoch_query(user)},

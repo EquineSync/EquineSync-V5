@@ -22,11 +22,17 @@ _PROFILES: Dict[str, Dict[str, str]] = {
 }
 
 
+def presented_versions() -> Dict[str, str]:
+    from core.signup_requirements import TERMS_VERSION, PRIVACY_VERSION
+    return {"terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION}
+
+
 def signup_fields(role: str = "horse_owner", **profile_overrides: Any) -> Dict[str, Any]:
     """The FD-06 required fields for ``role``; merge into a signup payload."""
     profile = dict(_PROFILES.get(role, {}))
     profile.update(profile_overrides)
     return {
+        **presented_versions(),
         "phone": "555-0100",
         "country": "US",
         "state": "KY",

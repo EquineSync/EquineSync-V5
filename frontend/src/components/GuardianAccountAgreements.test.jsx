@@ -22,7 +22,7 @@ test("each rider has independent unchecked agreements, and only that rider is su
   expect(buttons[1]).toBeDisabled();
   fireEvent.click(buttons[0]);
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/student-profiles/one/account-agreements/consent1",
-    { accept_terms: true, accept_privacy: true }));
+    { accept_terms: true, accept_privacy: true, terms_version: "2026-09-14", privacy_version: "2026-09-14" }));
   expect(await screen.findByText("Account agreement for Two")).toBeVisible();
   await waitFor(() => expect(screen.queryByText("Account agreement for One")).toBeNull());
 });
@@ -42,7 +42,7 @@ test("two invitations for one rider are approved separately from the guardian da
   expect(buttons[1]).toBeDisabled();
   fireEvent.click(buttons[0]);
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/student-profiles/one/invitation-agreements/west",
-    { accept_terms: true, accept_privacy: true }));
+    { accept_terms: true, accept_privacy: true, terms_version: "2026-09-14", privacy_version: "2026-09-14" }));
   await waitFor(() => expect(screen.queryByText("Invitation to West Barn for One")).toBeNull());
   expect(screen.getByText("Invitation to East Barn for One")).toBeVisible();
 });

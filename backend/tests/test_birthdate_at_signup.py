@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import pytest
 
-from _signup_fixtures import signup_fields
+from _signup_fixtures import presented_versions, signup_fields
 from core import signup_birthdate
 from core.auth import create_token, hash_pwd
 from routes.invites import hash_token
@@ -110,12 +110,12 @@ def test_register_asks_for_the_date_only_with_the_switch_on(client, isolated_app
     if switch:
         _on(monkeypatch)
     body = {"email": "reg@example.com", "password": PASSWORD, "full_name": "Reg"}
-    without = client.post("/api/auth/register", json={**body, "accept_terms": True, "accept_privacy": True})
+    without = client.post("/api/auth/register", json={**presented_versions(), **body, "accept_terms": True, "accept_privacy": True})
     if switch:
         assert without.status_code == 422, without.text
         assert isolated_app_database.users.find_one({"email": "reg@example.com"}) is None
-        assert client.post("/api/auth/register", json={"accept_terms": True, "accept_privacy": True, **body, "birthdate": TEEN}).status_code == 403
-        made = client.post("/api/auth/register", json={"accept_terms": True, "accept_privacy": True, **body, "birthdate": ADULT})
+        assert client.post("/api/auth/register", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, **body, "birthdate": TEEN}).status_code == 403
+        made = client.post("/api/auth/register", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, **body, "birthdate": ADULT})
         assert made.status_code in (200, 201), made.text
         row = isolated_app_database.users.find_one({"email": "reg@example.com"})
         assert (row["birthdate"], row["minor_status"]) == (ADULT, "adult")
@@ -148,7 +148,7 @@ def test_switch_off_a_new_owner_accepts_without_a_date_as_on_main(client, isolat
     db = isolated_app_database
     _seed(db, client)
     token = _invite(db, "new@example.com")
-    resp = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD})
+    resp = client.post("/api/invites/accept", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD})
     assert resp.status_code == 200, resp.text
     assert db.users.find_one({"email": "new@example.com"}).get("birthdate") is None
 
@@ -158,13 +158,13 @@ def test_switch_on_a_new_account_of_any_role_gives_its_date_when_accepting(clien
     db = isolated_app_database
     _seed(db, client)
     token = _invite(db, "new@example.com")
-    refused = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD})
+    refused = client.post("/api/invites/accept", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD})
     assert refused.status_code == 422, refused.text
     assert db.users.find_one({"email": "new@example.com"}) is None
     assert db.invites.find_one({"token_hash": hash_token(token)})["status"] == "pending"
-    teen = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD, "birthdate": TEEN})
+    teen = client.post("/api/invites/accept", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD, "birthdate": TEEN})
     assert teen.status_code == 403 and db.users.find_one({"email": "new@example.com"}) is None
-    made = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD, "birthdate": ADULT})
+    made = client.post("/api/invites/accept", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD, "birthdate": ADULT})
     assert made.status_code == 200, made.text
     row = db.users.find_one({"email": "new@example.com"})
     assert (row["birthdate"], row["minor_status"]) == (ADULT, "adult")
@@ -179,7 +179,7 @@ def test_switch_on_an_existing_account_with_no_age_may_accept_and_is_asked_at_si
                          "account_status": "active", "role_status": "active"})
     token = _invite(db, "old@example.com")
     assert client.get(f"/api/invites/verify?token={token}").json()["birthdate_required"] is False   # no new account
-    resp = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD, "birthdate": TEEN})
+    resp = client.post("/api/invites/accept", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD, "birthdate": TEEN})
     assert resp.status_code == 200, resp.text                                 # a date sent anyway is not a sign-up
     assert db.users.find_one({"id": "old_owner"}).get("birthdate") is None   # asked at sign-in instead
 

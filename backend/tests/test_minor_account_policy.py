@@ -47,7 +47,7 @@ from core.minor_safety import (
 )
 from routes.auth import build_router as build_auth_router
 from routes.student_guardians import build_router as build_student_guardians_router
-from _signup_fixtures import signup_fields  # noqa: E402
+from _signup_fixtures import presented_versions, signup_fields  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +236,7 @@ def _auth_client():
 def test_signup_rider_requires_birthdate():
     client, _ = _auth_client()
     resp = client.post("/api/auth/signup", json={
+        **presented_versions(),
         "email": "rider@example.com", "password": "longenough1", "full_name": "R",
         "role": "rider", "accept_terms": True, "accept_privacy": True,
     })
@@ -245,6 +246,7 @@ def test_signup_rider_requires_birthdate():
 def test_signup_rider_under_13_blocked():
     client, db = _auth_client()
     resp = client.post("/api/auth/signup", json={
+        **presented_versions(),
         "email": "rider@example.com", "password": "longenough1", "full_name": "R",
         "role": "rider", "accept_terms": True, "accept_privacy": True, "birthdate": _age_birthdate(11),
     })
@@ -256,6 +258,7 @@ def test_signup_rider_under_13_blocked():
 def test_signup_rider_13_to_17_blocked_from_self_service():
     client, db = _auth_client()
     resp = client.post("/api/auth/signup", json={
+        **presented_versions(),
         "email": "rider@example.com", "password": "longenough1", "full_name": "R",
         "role": "rider", "accept_terms": True, "accept_privacy": True, "birthdate": _age_birthdate(15),
     })
@@ -267,6 +270,7 @@ def test_signup_rider_13_to_17_blocked_from_self_service():
 def test_signup_rider_adult_allowed():
     client, db = _auth_client()
     resp = client.post("/api/auth/signup", json={
+        **presented_versions(),
         "email": "rider@example.com", "password": "longenough1", "full_name": "R",
         "role": "rider", "accept_terms": True, "accept_privacy": True, "birthdate": _age_birthdate(30),
     })
@@ -441,6 +445,7 @@ def test_staff_workflow_grant_alone_cannot_sign_legal_texts_for_a_child():
     scope = _child_agreement_fixture(db)
     client = _sg_client(db, _staff())
     response = client.post("/api/student-profiles/student-1/issue-login", json={
+        **presented_versions(),
         "email": "teen@example.com", "password": "longenough1", "scope_reference": scope,
         "accept_terms": True, "accept_privacy": True,
     })
@@ -452,7 +457,7 @@ def test_issue_login_succeeds_with_granted_consent():
     from core import signup_requirements
     db = _FakeDB()
     scope_ref = _child_agreement_fixture(db)
-    terms = signup_requirements.consent_record({"accept_terms": True, "accept_privacy": True},
+    terms = signup_requirements.consent_record({**presented_versions(), "accept_terms": True, "accept_privacy": True},
         now_iso="2026-11-21T12:00:00+00:00", ip=None, source="guardian_account_creation")
     terms["accepted_by_user_id"] = "guardian-1"
     db.guardian_workflow_consents.rows[0]["signup_consent"] = terms
@@ -521,7 +526,7 @@ def test_issue_login_sends_the_address_verification_so_the_minor_can_sign_in():
     db = _FakeDB()
     scope_ref = _child_agreement_fixture(db)
     from core import signup_requirements
-    receipt = signup_requirements.consent_record({"accept_terms": True, "accept_privacy": True},
+    receipt = signup_requirements.consent_record({**presented_versions(), "accept_terms": True, "accept_privacy": True},
         now_iso="2026-11-21T12:00:00+00:00", ip=None, source="guardian_account_creation")
     db.guardian_workflow_consents.rows[0]["signup_consent"] = {**receipt, "accepted_by_user_id": "guardian-1"}
     client = _sg_client(db, _staff())
@@ -542,7 +547,7 @@ def test_a_changed_guardian_revision_stops_child_login_creation(monkeypatch):
     from core import signup_requirements
     db = _FakeDB()
     scope = _child_agreement_fixture(db)
-    receipt = signup_requirements.consent_record({"accept_terms": True, "accept_privacy": True},
+    receipt = signup_requirements.consent_record({**presented_versions(), "accept_terms": True, "accept_privacy": True},
         now_iso="2026-11-21T12:00:00Z", ip=None, source="guardian_account_creation")
     db.guardian_workflow_consents.rows[0]["signup_consent"] = {**receipt, "accepted_by_user_id": "guardian-1"}
     original = guardians._signed_guardian_agreement
@@ -561,7 +566,7 @@ def test_a_changed_guardian_revision_stops_child_login_creation(monkeypatch):
 def test_agreement_must_match_the_named_guardian_and_both_current_versions():
     from core import signup_requirements
     from routes.student_guardians import _current_guardian_receipt
-    receipt = signup_requirements.consent_record({"accept_terms": True, "accept_privacy": True},
+    receipt = signup_requirements.consent_record({**presented_versions(), "accept_terms": True, "accept_privacy": True},
         now_iso="2026-11-21T12:00:00Z", ip=None, source="guardian_account_creation")
     signed = {**receipt, "accepted_by_user_id": "parent-1"}
     def current(record):

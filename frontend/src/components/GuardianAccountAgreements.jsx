@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
-import AccountAgreements, { uncheckedAgreements } from "./AccountAgreements";
+import AccountAgreements, { presentedAgreements, uncheckedAgreements } from "./AccountAgreements";
 
 function GuardianAgreement({ request, onAccepted }) {
   const [agreements, setAgreements] = useState(uncheckedAgreements);
@@ -16,10 +16,13 @@ function GuardianAgreement({ request, onAccepted }) {
     try {
       const route = invitation ? "invitation-agreements" : "account-agreements";
       await api.post("/student-profiles/" + encodeURIComponent(request.student_id) + "/" + route + "/"
-        + encodeURIComponent(id), agreements);
+        + encodeURIComponent(id), presentedAgreements(agreements));
       onAccepted(request);
-    } catch {
-      setError("The agreement could not be saved. Refresh to check the current request.");
+    } catch (failure) {
+      const detail = failure?.response?.data?.detail;
+      if (detail?.code === "legal_versions_changed") setAgreements(uncheckedAgreements);
+      setError(detail?.code === "legal_versions_changed" ? detail.message
+        : "The agreement could not be saved. Refresh to check the current request.");
     } finally {
       setBusy(false);
     }

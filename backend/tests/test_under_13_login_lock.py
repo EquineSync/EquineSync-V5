@@ -12,6 +12,8 @@ student profile's or its rider row's) is under 13 and whose profile has an activ
 The "switch off" tests show main's behaviour (signing in, the profile view, the audit row). In-process, real app."""
 from __future__ import annotations
 
+from _signup_fixtures import presented_versions
+
 import pathlib
 from datetime import date
 
@@ -359,9 +361,9 @@ def test_switch_on_a_locked_child_accepting_an_invitation_is_refused_before_anyt
     _kid(db)
     token = _invite_kid(db)
     before = _side_effects(db)
-    wrong = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": "not-the-password"})
+    wrong = client.post("/api/invites/accept", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": "not-the-password"})
     assert wrong.status_code == 401 and wrong.json()["detail"] == "Invalid email or password"   # nothing learned
-    refused = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD})
+    refused = client.post("/api/invites/accept", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD})
     assert (refused.status_code, refused.json()["detail"]) == (403, MESSAGE)
     assert "token" not in refused.json()
     assert _side_effects(db) == before and before[0] == "pending"
@@ -374,7 +376,7 @@ def test_switch_off_the_child_still_needs_a_guardian_legal_agreement_for_an_invi
     _seed(db, client)
     _kid(db)
     token = _invite_kid(db)
-    accepted = client.post("/api/invites/accept", json={"accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD})
+    accepted = client.post("/api/invites/accept", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD})
     assert accepted.status_code == 403, accepted.text
     assert db.invites.find_one({"id": "inv_kid"})["status"] == "pending"
     assert db.audit_log.count_documents({"action": "invite.accept_blocked"}) == 0

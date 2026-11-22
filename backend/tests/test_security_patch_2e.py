@@ -9,6 +9,8 @@ Covers three founder-beta security findings:
 Mixes pure-function unit tests (no server needed) with live HTTP tests against
 REACT_APP_BACKEND_URL.
 """
+
+from _signup_fixtures import presented_versions
 import os
 import pathlib
 import time
@@ -57,7 +59,7 @@ def _register(role=None, password="origPass123"):
     payload = {"email": email, "password": password, "full_name": "Sec Test"}
     if role is not None:
         payload["role"] = role
-    r = requests.post(f"{API}/auth/register", json={**payload, "accept_terms": True, "accept_privacy": True}, timeout=30)
+    r = requests.post(f"{API}/auth/register", json={**presented_versions(), **payload, "accept_terms": True, "accept_privacy": True}, timeout=30)
     return email, r
 
 
@@ -214,7 +216,7 @@ def test_unverified_token_blocked_then_verified_succeeds():
     # Issue a token while we can, then prove an unverified holder is blocked
     # from a protected route until they verify.
     email = f"sec2e_enf_{time.time_ns()}@example.com"
-    r = requests.post(f"{API}/auth/register", json={"accept_terms": True, "accept_privacy": True,
+    r = requests.post(f"{API}/auth/register", json={**presented_versions(), "accept_terms": True, "accept_privacy": True,
         "email": email, "password": "origPass123", "full_name": "Enf",
     }, timeout=30)
     assert r.status_code == 200, r.text

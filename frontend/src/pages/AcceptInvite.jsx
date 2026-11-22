@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, tokens, fmtDate } from "../lib/api";
-import AccountAgreements, { uncheckedAgreements } from "../components/AccountAgreements";
+import AccountAgreements, { presentedAgreements, uncheckedAgreements } from "../components/AccountAgreements";
 import { Logo } from "../components/Logo";
 import { useAuth } from "../context/AuthContext";
 import { SETUP_ROUTE } from "../lib/roleLanding";
@@ -21,7 +21,7 @@ export default function AcceptInvite() {
   const [confirm, setConfirm] = useState("");
   const [birthdate, setBirthdate] = useState("");
   const [needsRiderBirthdate, setNeedsRiderBirthdate] = useState(false);
-  const [guardianMessage, setGuardianMessage] = useState("");
+  const [requestMessage, setRequestMessage] = useState("");
   const [guardianAgreement, setGuardianAgreement] = useState(false);
   const [agreements, setAgreements] = useState(uncheckedAgreements);
   const [submitting, setSubmitting] = useState(false);
@@ -43,10 +43,10 @@ export default function AcceptInvite() {
     if (password.length < 8) return toast.error("Password must be at least 8 characters");
     if (password !== confirm) return toast.error("Passwords don't match");
     setSubmitting(true);
-    setGuardianMessage("");
+    setRequestMessage("");
     try {
       // FF-04-R008: a rider invitation records the rider's date of birth.
-      const body = { token, password, ...(guardianAgreement ? {} : agreements), full_name: fullName, ...(asksBirthdate && birthdate ? { birthdate } : {}) };
+      const body = { token, password, ...(guardianAgreement ? {} : presentedAgreements(agreements)), full_name: fullName, ...(asksBirthdate && birthdate ? { birthdate } : {}) };
       const r = await api.post("/invites/accept", body);
       tokens.set({ token: r.data.token, refresh_token: r.data.refresh_token });
       if (setSession) setSession(r.data.user);
@@ -58,9 +58,14 @@ export default function AcceptInvite() {
       }
     } catch (e) {
       const detail = e?.response?.data?.detail;
+      if (detail?.code === "legal_versions_changed") {
+        setAgreements(uncheckedAgreements);
+        setRequestMessage(detail.message);
+        return;
+      }
       if (detail?.code === "invite_birthdate_required") setNeedsRiderBirthdate(true);
       if (detail?.code === "guardian_invitation_agreement_required") {
-        setGuardianMessage(detail.message);
+        setRequestMessage(detail.message);
         return;
       }
       toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
@@ -150,7 +155,7 @@ export default function AcceptInvite() {
                   Have my guardian review this invitation or use their approval
                 </label>
                 {guardianAgreement && <p className="text-sm">Submit with your rider password to request review. Your guardian can approve this invitation on their own dashboard. Then return here to join the barn.</p>}
-                {guardianMessage && <p role="status">{guardianMessage}</p>}
+                {requestMessage && <p role="status">{requestMessage}</p>}
                 {!guardianAgreement && <AccountAgreements prefix="invite" values={agreements}
                   onChange={(field, value) => setAgreements(previous => ({ ...previous, [field]: value }))} />}
                 <button disabled={submitting || (!guardianAgreement && (!agreements.accept_terms || !agreements.accept_privacy))} data-testid="accept-submit" className="btn-primary w-full disabled:opacity-60 inline-flex items-center justify-center gap-2">

@@ -38,6 +38,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from fastapi import HTTPException
+from pydantic import BaseModel, StrictBool
+
 from core import signup_profile_types as profile_types
 
 DECIDED_PATH_ROLES = ("horse_owner", "trainer", "barn_owner", "service_provider")
@@ -199,6 +202,21 @@ def stored_profile(role: str, profile: Optional[Dict[str, Any]],
     return out
 
 
+class AgreementChoices(BaseModel):
+    accept_terms: Optional[StrictBool] = None
+    accept_privacy: Optional[StrictBool] = None
+    terms_version: Optional[str] = None
+    privacy_version: Optional[str] = None
+
+
+def require_presented_versions(body: Dict[str, Any]) -> List[str]:
+    presented = [body.get("terms_version"), body.get("privacy_version")]
+    if presented != [TERMS_VERSION, PRIVACY_VERSION]:
+        raise HTTPException(409, {"code": "legal_versions_changed",
+                                  "message": "Reload this page to review the current Terms of Service and Privacy Policy, then agree again."})
+    return presented
+
+
 def missing_agreements(body: Dict[str, Any]) -> List[str]:
     """Each document requires a separate affirmative choice."""
     return [field for field in ("accept_terms", "accept_privacy") if body.get(field) is not True]
@@ -206,12 +224,13 @@ def missing_agreements(body: Dict[str, Any]) -> List[str]:
 
 def consent_record(body: Dict[str, Any], *, now_iso: str, ip: Optional[str],
                    source: str = "marketplace_signup") -> Optional[Dict[str, Any]]:
-    """Record the published versions on the server at the time of acceptance."""
+    """Record only the editions presented to the signer and still current at acceptance."""
     if missing_agreements(body):
         return None
+    terms, privacy = require_presented_versions(body)
     return {
-        "terms_version": TERMS_VERSION,
-        "privacy_version": PRIVACY_VERSION,
+        "terms_version": terms,
+        "privacy_version": privacy,
         "terms_accepted_at": now_iso,
         "privacy_accepted_at": now_iso,
         "source": source,

@@ -12,7 +12,7 @@ import {
 import {
   ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE, FACILITY_CONTACT_FIELDS, FACILITY_SERVICES, PROFILE_TYPE_BY_ID,
 } from "../lib/enrollmentPaths";
-import AccountAgreements from "../components/AccountAgreements";
+import AccountAgreements, { presentedAgreements, uncheckedAgreements } from "../components/AccountAgreements";
 import { isNativeShell } from "../lib/nativeShell";
 
 // Phase 15.C — these recommendations map the marketplace role pick (Step 0)
@@ -438,8 +438,7 @@ export default function Signup() {
         location: form.location || null,
         country: form.country.trim() || null,
         state: form.state.trim() || null,
-        accept_terms: form.accept_terms,
-        accept_privacy: form.accept_privacy,
+        ...presentedAgreements(form),
         // Persist the intended plan at account creation so email verification
         // can return paid self-signups to Membership instead of dropping them
         // into a completed-service state before Stripe Checkout.
@@ -462,6 +461,7 @@ export default function Signup() {
     } catch (e) {
       setErr(describeSignupError(e?.response?.data?.detail));
       const detail = e?.response?.data?.detail;
+      if (detail?.code === "legal_versions_changed") setForm(previous => ({ ...previous, ...uncheckedAgreements }));
       const next = detail?.next;
       setErrNext(next && typeof next.path === "string" && next.path.startsWith("/signup?")
         ? { ...next, forErr: describeSignupError(detail) } : null);
