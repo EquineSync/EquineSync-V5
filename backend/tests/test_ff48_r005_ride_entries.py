@@ -590,8 +590,27 @@ def test_the_merge_preview_counts_entries_as_the_log_shows_them():
                 await h.db.users.update_one({"id": ADULT["id"]}, {"$set": {"account_status": "deleted"}})
                 assert await entries.count_on_log(h.db, BARN, "h_lesson") == 0, "a deleted rider's"
     run(go())
-    preview = (BACKEND / "core/horse_merge_preview.py").read_text(encoding="utf-8")
-    assert "rider_ride_entries.count_on_log(db, barn_id, source_id)" in preview
+
+
+def test_the_merge_preview_itself_names_the_entries_staying_as_the_log_shows_them():
+    """Review at d66285c7: the preview the person merging reads, not only the count beneath it, names the entries
+    staying on the old profile, and a removed one is not among them."""
+    from core import horse_merge_preview
+
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                sid = await _saved(h)
+                eid = (await _add(h, sid, "h_mine")).json()["entry"]["id"]
+                source = await h.db.horses.find_one({"id": "h_mine"}, {"_id": 0})
+                target = await h.db.horses.find_one({"id": "h_lesson"}, {"_id": 0})
+                picture = await horse_merge_preview.build(h.db, target=target, source=source)
+                assert picture["stays"].get(entries.COLLECTION) == 1
+                await h.http.post(f"/api/rider-health/ride-entries/{eid}/remove", json={})
+                picture = await horse_merge_preview.build(h.db, target=target, source=source)
+                assert entries.COLLECTION not in picture["stays"], "a removed entry is shown to no one"
+    run(go())
 
 
 def test_legal_holds_and_deletion_bookkeeping_name_the_collection():
