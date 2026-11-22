@@ -1038,3 +1038,20 @@ def test_a_cancel_landing_after_the_planned_notice_read_the_visit_still_reads_af
     newest_first = [n["event_type"] for n in db.notifications.find(
         {"user_id": OWNER, "event_type": {"$in": [cancel["event_type"], planned["event_type"]]}}).sort("created_at", -1)]
     assert newest_first == [cancel["event_type"], planned["event_type"]]       # the bell's order: the cancel reads last
+
+
+def test_the_planned_write_itself_records_the_visits_time(client, isolated_app_database, enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    from core import provider_booking_requests as bk
+
+    async def stops(*_args, **_kwargs):   # the plan stops right after its planned write, before following the visit
+        raise RuntimeError("the worker stopped")
+    monkeypatch.setattr(bk, "_follow_visit", stops)
+    with pytest.raises(RuntimeError):
+        _plan_at(client, rid, _day(8))
+    row = db.provider_booking_requests.find_one({"id": rid})                       # the stored row, no read since
+    assert row["status"] == "planned"
+    assert row["accepted_timing"] == db.provider_visits.find_one({"id": row["visit_id"]})["timing"] == {
+        "mode": "day", "day": _day(8)}
