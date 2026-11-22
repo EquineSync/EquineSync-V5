@@ -8,6 +8,8 @@ The provider:
   PUT  /service-provider/directory/listing/bookings                 {open: true|false}
   GET  /service-provider/booking-requests
   POST /service-provider/booking-requests/{request_id}/decline      {reason}
+  POST /service-provider/booking-requests/{request_id}/accept       optional {timing}; plans the visit if it can
+  POST /service-provider/booking-requests/{request_id}/plan         once every horse is shared
 
 The horse's owner side, the barn's management, or the horse's trainer (founder B-Q1):
   GET  /directory/providers/{listing_id}/booking                    the form: listing, menu, credentials, warning
@@ -29,6 +31,8 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import provider_booking_requests as bk
+from core import provider_visits as pv
+from core.provider_entitlements import require_provider_capability
 
 
 class OpenIn(BaseModel):
@@ -50,6 +54,10 @@ class RequestIn(BaseModel):
 
 class DeclineIn(BaseModel):
     reason: Optional[str] = Field(None, max_length=10000)
+
+
+class AcceptIn(BaseModel):
+    timing: Optional[Dict[str, Any]] = None
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -125,6 +133,39 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await bk.decline(db, user, request_id, reason=body.reason)
         stored = await db[bk.COLLECTION].find_one({"id": request_id}, {"_id": 0, "barn_id": 1, "listing_id": 1})
         await _audit("declined", user, request, {**row, **(stored or {})})
+        return row
+
+    async def _planned_audit(user, request: Request, row: Dict[str, Any]) -> None:
+        stored = await db[bk.COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "barn_id": 1, "listing_id": 1,
+                                                                   "horse_ids": 1})
+        await _audit("planned", user, request, {**row, **(stored or {})})
+        await audit.record(action="provider.visit.planned", user=user, request=request,
+                           barn_id=(stored or {}).get("barn_id"), resource_type="provider_visit",
+                           resource_id=row["visit_id"], metadata={"horse_ids": (stored or {}).get("horse_ids"),
+                                                                  "booking_request_id": row["id"]})
+
+    @router.post("/service-provider/booking-requests/{request_id}/accept", dependencies=gated)
+    async def accept(request_id: str, request: Request, body: Optional[AcceptIn] = None,
+                     user=Depends(get_current_user)):
+        # Planning is a Premium capability, as for a visit request's accept (routes/provider_visit_requests.py).
+        await require_provider_capability(db, user, pv.CAPABILITY, request=request,
+                                          resource_type="provider_booking_request", resource_id=request_id)
+        row, newly = await bk.accept(db, user, request_id, timing=(body.timing if body else None))
+        if newly:
+            stored = await db[bk.COLLECTION].find_one({"id": request_id}, {"_id": 0, "barn_id": 1, "listing_id": 1})
+            await _audit("accepted", user, request, {**row, **(stored or {})})
+            if row.get("status") == bk.PLANNED:
+                await _planned_audit(user, request, row)
+        return row
+
+    @router.post("/service-provider/booking-requests/{request_id}/plan", dependencies=gated)
+    async def plan(request_id: str, request: Request, user=Depends(get_current_user)):
+        await require_provider_capability(db, user, pv.CAPABILITY, request=request,
+                                          resource_type="provider_booking_request", resource_id=request_id)
+        before = await db[bk.COLLECTION].find_one({"id": request_id}, {"_id": 0, "status": 1})
+        row = await bk.plan(db, user, request_id)
+        if (before or {}).get("status") != bk.PLANNED:
+            await _planned_audit(user, request, row)
         return row
 
     return router

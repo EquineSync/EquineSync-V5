@@ -10,8 +10,20 @@ guarantee availability or clinical authority."
 
 The owning appointment workflow is Providers' own planned visit (core/provider_visits.py, reached today through
 core/provider_visit_requests.py). This module is a front door to it from a published listing, for a provider the
-owner does not work with yet; the hand-off (the provider accepts, the owner shares the horses, the provider plans
-the visit) is the second part and is not here.
+owner does not work with yet, and hands off to it:
+
+* **The provider accepts** a waiting request, with the requested timing or one they confirm instead (not in the
+  past); availability then reads ``confirmed``. Accepting re-checks the request's standing, that search still shows
+  the listing, and that a menu service's terms are the version the request was sent against. Accepting and planning
+  need ``provider_visits`` and the provider's Premium planning capability, as a visit request's accept does.
+* **The visit is planned through ``provider_visits.plan``**, once, under ``booking-<id>``: at accept when every horse
+  is already reachable (shared, or a grant the provider holds), otherwise by the provider once the owner side has
+  shared every horse.
+* **The owner side is asked to share at accept** (founder B-Q2: "If owner does not select to share care records with
+  request, sent notification to share records when provider accepts") and has 14 days (founder B-Q4, 10:55:04Z, "B-Q4
+  14 days"); an accepted request not shared in time lapses ``not_shared_in_time``.
+* An accepted request is answered: its ``respond_by`` no longer expires it. The requester may withdraw it until the
+  visit is planned; the provider does not decline it any more.
 
 * **Opt-in, revocable.** A provider takes booking requests only after opting in on their own listing
   (``booking_requests.open``), and can stop at any time; stopping refuses new requests and leaves waiting ones to
@@ -78,7 +90,9 @@ logger = logging.getLogger(__name__)
 FEATURE = "directory_bookings"
 COLLECTION = "provider_booking_requests"
 REQUESTED, DECLINED, WITHDRAWN, EXPIRED, LAPSED = "requested", "declined", "withdrawn", "expired", "lapsed"
-UNKNOWN = "unknown"   # availability until the provider answers
+ACCEPTED, PLANNED = "accepted", "planned"
+UNKNOWN, CONFIRMED = "unknown", "confirmed"   # availability until, and once, the provider answers
+SHARE_DAYS = 14   # founder B-Q4: how long an accepted request waits for the owner side to share
 MAX_OPEN_PER_PROVIDER = 5   # waiting requests one requester holds with one provider
 MAX_RESPOND_DAYS = 30       # as visit requests
 TITLE_LIMIT, DETAILS_LIMIT, NOTE_LIMIT, REASON_LIMIT = 200, 4000, 2000, 2000
@@ -95,12 +109,14 @@ _PROVIDER_FIELDS = {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1, "b
                     "email_verified": 1}   # provider_grants links a catalogue email only to a proven inbox
 # What the provider may see of a request before any access is shared (FF-27-AC009).
 PROVIDER_KEYS = ("id", "listing_id", "requester_name", "horse_names", "category", "service", "custom_title",
-                 "details", "note", "preferred_timing", "respond_by", "availability", "created_at")
+                 "details", "note", "preferred_timing", "respond_by", "availability", "accepted_timing", "share_by",
+                 "visit_id", "created_at")
 # What the requester sees: their own request, and of the provider only what the listing already shows (no account id).
 REQUESTER_KEYS = ("id", "listing_id", "provider_name", "requester_name", "requested_as", "barn_id", "horse_ids",
                   "horse_names", "category", "service", "custom_title", "details", "note", "preferred_timing",
-                  "respond_by", "availability", "credential_warning", "shared_horse_ids", "lapsed_reason",
-                  "created_at", "updated_at", "withdrawn_at", "lapsed_at")
+                  "respond_by", "availability", "credential_warning", "shared_horse_ids", "accepted_timing",
+                  "share_by", "visit_id", "lapsed_reason", "created_at", "updated_at", "withdrawn_at", "lapsed_at",
+                  "accepted_at", "planned_at")
 # A provider account's state is not the requester's to read: search simply stops showing the listing.
 _REQUESTER_LAPSE = {"provider_not_current": "provider_unavailable"}
 _SERVICE_HIDDEN = ("provider_user_id", "seller_id")   # account ids; the listing names the provider
@@ -499,19 +515,22 @@ async def _lapse_reason(db, row: Dict[str, Any]) -> Optional[str]:
             or await stopped_as_a_minor(db, requester, row.get("barn_id") or ""):
         return "requester_no_longer_owner_side" if row.get("requested_as") in (None, OWNER_SIDE) \
             else "requester_no_longer_stands"
+    if row.get("status") == ACCEPTED and row.get("share_by") and _now().isoformat() > row["share_by"] \
+            and not await _all_reachable(db, row):
+        return "not_shared_in_time"
     return None
 
 
 async def _settle(db, row: Dict[str, Any]) -> Dict[str, Any]:
-    """A waiting request whose standing is gone is marked lapsed, once; nothing else about it changes."""
-    if status_of(row) != REQUESTED:
+    """A waiting or accepted request whose standing is gone is marked lapsed, once; nothing else about it changes."""
+    if status_of(row) not in (REQUESTED, ACCEPTED):
         return row
     reason = await _lapse_reason(db, row)
     if not reason:
         return row
     ts = _now().isoformat()
     done = await db[COLLECTION].update_one(
-        {"id": row["id"], "status": REQUESTED, "version": row.get("version")},
+        {"id": row["id"], "status": row["status"], "version": row.get("version")},
         {"$set": {"status": LAPSED, "lapsed_reason": reason, "lapsed_at": ts, "updated_at": ts},
          "$inc": {"version": 1}})
     fresh = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
@@ -587,7 +606,7 @@ async def share(db, user, request_id: str) -> Dict[str, Any]:
     if not theirs:
         raise HTTPException(404, "Booking request not found")
     row = await _settle(db, row)
-    if status_of(row) != REQUESTED:
+    if status_of(row) not in (REQUESTED, ACCEPTED):
         raise HTTPException(409, "This request is no longer waiting for an answer.")
     deciding = await _deciding(db, user, theirs)
     if not deciding:
@@ -624,8 +643,158 @@ async def withdraw(db, user, request_id: str) -> Dict[str, Any]:
         await _settle(db, row)   # a request whose standing is gone reads lapsed, as it would to the provider
     ts = _now().isoformat()
     result = await db[COLLECTION].update_one(
-        {"id": request_id, "requester_user_id": user.get("id"), "status": REQUESTED, "respond_by": {"$gt": ts}},
+        {"id": request_id, "requester_user_id": user.get("id"),
+         "$or": [{"status": REQUESTED, "respond_by": {"$gt": ts}}, {"status": ACCEPTED}]},
         {"$set": {"status": WITHDRAWN, "withdrawn_at": ts, "updated_at": ts}, "$inc": {"version": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "Only your own waiting request can be withdrawn.")
     return requester_view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
+
+
+# ---- the hand-off: accept, share, plan (B2) ----------------------------------------------------------------------
+
+async def _all_reachable(db, row: Dict[str, Any]) -> bool:
+    """Every horse on the request is reachable by its provider: shared through it, or a grant they already hold."""
+    provider = await _current_provider(db, row.get("provider_user_id"))
+    if not provider:
+        return False
+    reach = set(row.get("shared_horse_ids") or []) | {g.get("horse_id") for g in await provider_grants(db, provider)}
+    return all(i in reach for i in row.get("horse_ids") or [])
+
+
+def _label(row: Dict[str, Any]) -> str:
+    return ((row.get("service") or {}).get("name") or row.get("custom_title") or "Requested service")[:200]
+
+
+async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str, summary: str, link: str,
+                  horse_ids: List[str]) -> None:
+    from core import in_app_notices   # C47: the one in-app notice writer (call time)
+    now = _now().isoformat()
+    await in_app_notices.insert_one(db, {
+        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": event,
+        "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
+        "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now})
+
+
+async def _ask_to_share_on_accept(db, row: Dict[str, Any]) -> int:
+    """At accept, each unshared horse's owner side is asked to share by the deadline (founder B-Q2 and B-Q4)."""
+    from core.provider_dormancy import deciders
+    shared = set(row.get("shared_horse_ids") or [])
+    people: Dict[str, List[Dict[str, Any]]] = {}
+    for horse_id in row.get("horse_ids") or []:
+        if horse_id in shared:
+            continue
+        horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+        for uid in await deciders(db, horse) if horse else []:
+            if uid:
+                people.setdefault(uid, []).append(horse)
+    by = (row.get("share_by") or "")[:10]
+    for uid, theirs in sorted(people.items()):
+        names = ", ".join(h.get("name") or "a horse" for h in theirs)
+        await _notify(db, uid, row, "provider_booking_request.share_asked_on_accept",
+                      f"{row.get('provider_name')} can come for {names}",
+                      f"Share the care records by {by} so they can plan the visit.", f"/booking-requests/{row['id']}",
+                      [h["id"] for h in theirs])
+    return len(people)
+
+
+async def _cancel_unfinished(db, row: Dict[str, Any]) -> bool:
+    """A visit planned for this request that the request no longer stands behind (it closed in a race)."""
+    visit = await db[pv.COLLECTION].find_one({"provider_user_id": row["provider_user_id"],
+                                              "operation_id": f"booking-{row['id']}"}, {"_id": 0})
+    if not visit or visit.get("status") != "planned" or visit.get("results"):
+        return False
+    try:
+        await pv.cancel(db, {"id": row["provider_user_id"]}, visit["id"], reason="The booking request closed.",
+                        expected_revision=visit.get("revision", 0))
+    except HTTPException:
+        return False
+    return True
+
+
+async def _plan(db, provider, row: Dict[str, Any]) -> Dict[str, Any]:
+    """Plan the visit once, through Providers' own visit workflow, with the timing the provider confirmed."""
+    visit, _ = await pv.plan(db, provider, horse_ids=row["horse_ids"], category=row["category"], service=_label(row),
+                             timing=row.get("accepted_timing") or row["preferred_timing"],
+                             operation_id=f"booking-{row['id']}")
+    ts = _now().isoformat()
+    moved = await db[COLLECTION].update_one(
+        {"id": row["id"], "status": ACCEPTED},
+        {"$set": {"status": PLANNED, "visit_id": visit["id"], "planned_at": ts, "updated_at": ts},
+         "$inc": {"version": 1}})
+    fresh = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+    if moved.matched_count != 1:
+        if (fresh or {}).get("status") != PLANNED:   # closed meanwhile: the visit just planned is not wanted
+            await _cancel_unfinished(db, row)
+            raise HTTPException(409, "This request closed before the visit was planned.")
+        return fresh
+    await _notify(db, row["requester_user_id"], fresh, "provider_booking_request.planned",
+                  f"{row.get('provider_name')} planned the visit", f"{_label(row)} is planned.",
+                  f"/me/booking-requests/{row['id']}", list(row.get("horse_ids") or []))
+    return fresh
+
+
+async def _own_request(db, user, request_id: str) -> Dict[str, Any]:
+    _require_provider(user)
+    row = await db[COLLECTION].find_one({"id": request_id, "provider_user_id": user.get("id")}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Booking request not found")
+    return row
+
+
+async def accept(db, user, request_id: str, *, timing: Any = None):
+    """The provider accepts: availability is confirmed, and the visit is planned now if every horse is reachable.
+    Returns (view, newly accepted); a retry returns what was done."""
+    row = await _own_request(db, user, request_id)
+    if row.get("status") in (ACCEPTED, PLANNED):
+        return provider_view(row), False
+    row = await _settle(db, row)
+    if status_of(row) != REQUESTED:
+        raise HTTPException(409, "This request is no longer waiting for an answer.")
+    if not pv.enabled():
+        raise HTTPException(409, "Provider visits are not switched on.")
+    if not await pd.shown_listing(db, row.get("listing_id")):
+        raise HTTPException(409, "Your directory listing is not shown now, so the request can't be accepted.")
+    if row.get("service_id"):
+        offered = await db[psm.SERVICES].find_one({"id": row["service_id"], "provider_user_id": user.get("id"),
+                                                   "active": True}, {"_id": 0, "terms_version": 1})
+        if not offered or offered.get("terms_version") != (row.get("service") or {}).get("terms_version"):
+            raise HTTPException(409, "The service's terms changed since this request was sent; ask the client to "
+                                     "send it again.")
+    chosen = pv.normalize_timing(timing) if timing is not None else row["preferred_timing"]
+    ends = await pv.timing_ends(db, chosen, row.get("barn_id"))
+    now = _now()
+    if ends is not None and ends <= now:
+        raise HTTPException(422, "The timing is in the past.")
+    ts = now.isoformat()
+    result = await db[COLLECTION].update_one(
+        {"id": request_id, "status": REQUESTED, "version": row.get("version"), "respond_by": {"$gt": ts}},
+        {"$set": {"status": ACCEPTED, "availability": CONFIRMED, "accepted_timing": chosen, "accepted_at": ts,
+                  "share_by": (now + timedelta(days=SHARE_DAYS)).isoformat(), "updated_at": ts},
+         "$inc": {"version": 1}})
+    if result.matched_count != 1:
+        raise HTTPException(409, "This request changed meanwhile; reload it.")
+    fresh = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    if await _all_reachable(db, fresh):
+        fresh = await _plan(db, user, fresh)
+    else:
+        await _notify(db, fresh["requester_user_id"], fresh, "provider_booking_request.accepted",
+                      f"{fresh.get('provider_name')} can come", f"{_label(fresh)}: the visit is planned once the "
+                      "care records are shared.", f"/me/booking-requests/{request_id}", list(fresh.get("horse_ids") or []))
+        await _ask_to_share_on_accept(db, fresh)
+    return provider_view(fresh), True
+
+
+async def plan(db, user, request_id: str) -> Dict[str, Any]:
+    """The provider plans an accepted request's visit once every horse has been shared."""
+    row = await _own_request(db, user, request_id)
+    if row.get("status") == PLANNED:
+        return provider_view(row)
+    row = await _settle(db, row)
+    if status_of(row) != ACCEPTED:
+        raise HTTPException(409, "Only an accepted request is planned.")
+    if not pv.enabled():
+        raise HTTPException(409, "Provider visits are not switched on.")
+    if not await _all_reachable(db, row):
+        raise HTTPException(409, "Not every horse's care records are shared yet.")
+    return provider_view(await _plan(db, user, row))
