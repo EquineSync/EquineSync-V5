@@ -10,9 +10,10 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDa
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner-1", role: "horse_owner" } }) }));
 jest.mock("./PrivacyNudge", () => () => null);
 jest.mock("./CareEditorStatus", () => () => null);
+const mockExecute = jest.fn();
 jest.mock("../hooks/useCareEditor", () => () => {
   const { api } = require("../lib/api");
-  return { read: api.get, execute: jest.fn(), disabled: false, busy: false, pending: false, locked: false,
+  return { read: api.get, execute: mockExecute, disabled: false, busy: false, pending: false, locked: false,
            requestConfig: {}, guardLeave: (action) => action() };
 });
 
@@ -30,6 +31,7 @@ const OWNER_READ = { items: [], viewer_role: "owner", owner_controls: true, list
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockExecute.mockReset();
   api.post.mockResolvedValue({ data: REVIEW });
   api.get.mockResolvedValue({ data: OWNER_READ });
 });
@@ -174,4 +176,24 @@ test("a failed first read is a landing target of its own, and Try again opens th
   await userEvent.click(screen.getByText("Try again"));
   expect(await screen.findByTestId("ledger-grant-form")).toHaveAttribute("id", "share-passport");
   await waitFor(() => expect(target).toHaveBeenLastCalledWith("share"));
+});
+
+test("a re-read that fails after a save tells the page this person can't share for now, and a good read gives it back", async () => {
+  mockExecute.mockResolvedValue({ data: {} });
+  const read = { ...OWNER_READ, listing: { state: "not_listed" }, listing_states: ["not_listed", "for_sale"] };
+  let reads = 0;
+  api.get.mockImplementation((url) => {
+    if (!url.endsWith("/ledger-access")) return Promise.resolve({ data: { items: [] } });
+    reads += 1;
+    return reads === 2 ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: read });
+  });
+  const canShare = jest.fn();
+  render(<HorseLedgerAccessPanel horseId="h1" onCanShare={canShare} />);
+  await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(true));
+  await userEvent.selectOptions(await screen.findByTestId("horse-listing-select"), "for_sale");
+  await userEvent.click(screen.getByText("Save listing"));   // saved; the read after it fails
+  await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(false));
+  expect(screen.getByTestId("ledger-grant-open")).toBeInTheDocument();   // the list on screen stays, as before
+  await userEvent.click(screen.getByText("Save listing"));   // saved again; this read comes back
+  await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(true));
 });

@@ -3,7 +3,7 @@
 // Passport (the lead's L1) is offered only to someone who can share, opening the existing reviewed share.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 let mockActor = { id: "alex", role: "horse_owner", barn_id: "barn-a", workspace: "barn" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => mockActor.barn_id } }));
@@ -56,11 +56,14 @@ const serve = () => api.get.mockImplementation((url) => {
 });
 
 function Where() { const { pathname, search, hash } = useLocation(); return <output data-testid="where">{pathname}{search}{hash}</output>; }
+// A Share Passport link followed from elsewhere (another tab of the app, a notice), whatever the page shows meanwhile.
+function ShareAgain() { return <Link to="/owner/horses/Juniper#share-passport" data-testid="harness-share-again">Share again</Link>; }
 const app = (entry) => render(
   <MemoryRouter initialEntries={[entry]}>
     <NavigationOriginTracker identity="alex:horse_owner" />
     <Routes><Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} /></Routes>
     <Where />
+    <ShareAgain />
   </MemoryRouter>,
 );
 
@@ -204,4 +207,16 @@ test("a share link that lands on a failed read lands again on the share that Try
   fireEvent.click(screen.getByText("Try again"));
   expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
   await waitFor(() => expect(scrolledTo.length).toBeGreaterThan(landings));
+});
+
+test("a summary read that fails clears the share's target, so a Share Passport link followed meanwhile opens once the page is back", async () => {
+  app("/owner/horses/Juniper#share-passport");
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  summary = () => Promise.reject({ response: { status: 503 } });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByTestId("harness-share-again"));   // a new request to open the share, while the page can't show it
+  summary = () => Promise.resolve({ data: SUMMARY });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
 });

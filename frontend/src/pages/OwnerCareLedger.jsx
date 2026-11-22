@@ -225,6 +225,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       .catch((e) => {
         if (epoch !== readEpoch.current) return;
         setData(null); setDrawerOpen(false); setTransferOpen(false); setPassportShown(false);
+        // FF-07-R009: the ledger access panel goes with the page, so its share is no target: a Share Passport link
+        // followed meanwhile isn't latched as opened, and the new panel opens it once the page is back.
+        setShareTarget(false);
         // FF-06-R009: a read that failed is not a horse that isn't theirs. A refusal (or an answer that isn't for this
         // horse, or a changed account) says unavailable; a server error or no answer says it could not be loaded.
         setErr(readFailed(e) ? "This horse's care could not be loaded. Try again in a moment."

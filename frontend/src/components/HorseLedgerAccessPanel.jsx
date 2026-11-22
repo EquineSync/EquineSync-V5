@@ -146,13 +146,16 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setExtendFor(saved.extendFor || null); setExtendTo(saved.extendTo || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
+  // FF-07-R009: a re-read that failed leaves the list on screen as it was, but whether this person may still share is
+  // no longer known, so the page is told no until a read says yes.
+  const [readStale, setReadStale] = useState(false);
   const load = useCallback(() => {
     return read(`/horses/${horseId}/ledger-access`)
-      .then((r) => { shown.current = true; setData(r.data); setForbidden(false); setFailed(false); })
+      .then((r) => { shown.current = true; setData(r.data); setForbidden(false); setFailed(false); setReadStale(false); })
       .catch((e) => {
         if (e?.response?.status === 403 || e?.response?.status === 404) setForbidden(true);
         else if (showFailure && !shown.current) setFailed(true);
-        else toast.error(e?.response?.data?.detail || "Could not load ledger access.");
+        else { setReadStale(true); toast.error(e?.response?.data?.detail || "Could not load ledger access."); }
       });
   }, [horseId, read, showFailure]);
 
@@ -170,7 +173,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // Who may share is who gets the Share Passport button below (an owner-side reader who sees people); a refused read
   // can't. The page's own Share Passport link opens it only for them.
   const canShare = !forbidden && Boolean(data?.viewer_role) && data?.people_shown !== false;   // a later refusal ends it
-  useEffect(() => { onCanShare?.(canShare); }, [canShare, onCanShare]);
+  useEffect(() => { onCanShare?.(canShare && !readStale); }, [canShare, readStale, onCanShare]);
   useEffect(() => { if (startShare && canShare && !shareOpened) setShowForm(true); }, [startShare, canShare, shareOpened]);
   const shareAnchor = startShare ? "share-passport" : undefined;
   // What a Share Passport link has to land on, and what it is: the share open, a refusal, a failed read (Try again
