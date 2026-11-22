@@ -1021,7 +1021,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             stamp = stamp_to_carry(current_target, current_source or source) if moving else {}
             fence = merge_fence_marker(current_target, current_source or source) if moving else {}
             care = await emergency_vet_record.merge_updates_for(db, current_target, current_source or source, stamp,
-                                                                 session=session)
+                                                                owner_added=bool(copied), session=session)
             # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
             # it: one commits, the other retries, reads the target merged and is refused.
             held = await db.horses.update_one(

@@ -446,3 +446,15 @@ def test_a_fallback_contact_id_cannot_prove_historical_continuity(client, world,
     view = _read(client, world, world["mgr"])
     assert view.get("state") == "lapsed" and not view["set"]
     assert not view.get("owner_change_confirmed") and not view.get("owner_changed_at")
+
+
+def test_historical_direct_user_note_can_match_the_same_person_named_twice_today(client, world, historical_note):
+    db, hid, owner = world["db"], world["hid"], world["owner_id"]
+    contact = hid + "-owner-contact"
+    db.owners.insert_one({"id": contact, "barn_id": world["bid"], "user_id": owner})
+    db.horses.update_one({"id": hid}, {"$set": {"owner_id": contact, "owner_user_id": owner}})
+    view = _read(client, world, world["mgr"])
+    assert view["set"] and view["max_amount"] == 500
+    # A dated note naming the contact instead of the account is not proof of who it represented then.
+    db.horse_transfers.update_one({"id": historical_note["id"]}, {"$set": {"from_owner_id": contact, "to_owner_id": contact}})
+    assert _read(client, world, world["mgr"]).get("state") == "lapsed"
