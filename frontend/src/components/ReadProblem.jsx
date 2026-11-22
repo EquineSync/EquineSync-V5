@@ -1,0 +1,36 @@
+import React from "react";
+
+// FF-01-R006: what a widget says when its read didn't answer, in the care screens' words (FF-10-R009). A refusal
+// (403/404, see lib/readFailure) is said neutrally, with no reason and no Try again. Anything else is a failed read: it
+// never reads as empty, and offers Try again. `stale` is a failed refresh of a list that is still shown.
+export default function ReadProblem({ kind, what, testid, onRetry, stale = false }) {
+  if (kind === "refused") {
+    return (
+      <div role="status" className="text-equine-inkMuted text-[13px] py-2" data-testid={`${testid}-read-refused`}>
+        {what} aren't available to you.
+      </div>
+    );
+  }
+  return (
+    <div role="alert" className="text-equine-clay text-[13px] py-2 flex items-center gap-3 flex-wrap" data-testid={`${testid}-read-${stale ? "stale" : "failed"}`}>
+      <span>{stale ? `${what} could not be refreshed, so this list may be out of date.`
+        : `${what} could not be loaded. Check your connection before assuming there are none.`}</span>
+      {onRetry && <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry}>Try again</button>}
+    </div>
+  );
+}
+
+// The common shape: refused, loading, failed before any answer, or the answer (with a stale note if a refresh failed).
+export function ReadRows({ answered, failed, what, testid, onRetry, empty, isEmpty, children }) {
+  if (failed === "refused") return <ReadProblem kind="refused" what={what} testid={testid} />;
+  if (!answered) {
+    return failed ? <ReadProblem kind="failed" what={what} testid={testid} onRetry={onRetry} />
+      : <div role="status" className="text-equine-inkMuted text-[13px] py-2" data-testid={`${testid}-loading`}>Loading…</div>;
+  }
+  return (
+    <>
+      {failed && <ReadProblem kind="failed" stale what={what} testid={testid} onRetry={onRetry} />}
+      {isEmpty ? empty : children}
+    </>
+  );
+}

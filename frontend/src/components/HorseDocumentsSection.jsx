@@ -16,6 +16,8 @@ import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { CERTIFICATE_DOCUMENT_KIND } from "./CertificateVetName";
 import DocumentRemovalConfirm from "./DocumentRemovalConfirm";
 import { removedToast } from "../lib/documentRemoval";
+import { failureKind } from "../lib/readFailure";
+import ReadProblem from "./ReadProblem";
 
 
 // FF-10-R007 slice 3 (CARE_DOCUMENT_REVIEW_ENABLED): where a document stands, as the API reports it. A document from
@@ -100,15 +102,20 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   },[data,captureScope,scopedRequestConfig]);
   const offered=typedNames.filter(row=>row.job_id!==form.certificate_job_id&&(!correcting||CERTIFICATE_DOCUMENT_KIND[row.certificate_type]===correcting.kind));
   const pickTypedName=row=>setForm(value=>({...value,kind:CERTIFICATE_DOCUMENT_KIND[row.certificate_type]||value.kind,issuer:row.veterinarian_name,certificate_job_id:row.job_id}));
+  // FF-01-R006: `error` is why the last read didn't answer ("failed" or "refused"). A 404 still hides the section (the
+  // viewer may not see this horse); a refusal takes the rows away; a failure keeps rows only if they are this horse's.
+  const shownFor = useRef(null);
   const load = useCallback(() => {
     if (!horseId) return;
     const current=captureScope();
     api.get(`/horses/${horseId}/documents`,scopedRequestConfig)
-      .then((r) => { if(current()){setData(r.data);setError(null);} })
+      .then((r) => { if(current()){shownFor.current=horseId;setData(r.data);setError(null);} })
       .catch((e) => {
         if(!current())return;
-        if (e?.response?.status === 404) setData(null);
-        else setError(e?.response?.data?.detail || "Could not load documents.");
+        if (e?.response?.status === 404) { shownFor.current=null; setData(null); setError(null); return; }
+        const kind = failureKind(e);
+        if (kind === "refused" || shownFor.current !== horseId) { shownFor.current=null; setData(null); }
+        setError(kind);
       });
   }, [horseId,scopedRequestConfig,captureScope]);
 
@@ -218,7 +225,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       {data?.can_request && <OperationalRecoveryStatus editor={requestEditor} />}
       {reasonFor && <OperationalRecoveryStatus editor={reasonEditor} />}
       {files.error && <p role="alert">{files.error}</p>}
-      {error && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
+      {error && <ReadProblem kind={error} what="Documents" testid={testid} stale={error === "failed" && Boolean(data)} onRetry={load} />}
 
       {openRequests.length > 0 && (
         <div className="mb-3 rounded-lg border border-equine-amber/30 bg-equine-amber/5 p-3" data-testid={`${testid}-requests`}>
@@ -276,7 +283,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       )}
 
       {files.files.length>0&&<div className="text-sm" data-testid={`${testid}-held-files`}>{files.files.map((item,index)=><div key={item.attachment_id}>{item.name} · {item.state==="ready"?"Privately preserved":"Device copy; synchronization pending"}{(file?file.attachment_id===item.attachment_id:index===0)?<span className="ml-2" data-testid={`${testid}-file-to-add`}>Add will use this file</span>:<button type="button" className="ml-2 underline" onClick={()=>setFile(item)}>Use this file</button>}</div>)}</div>}
-      {items.length === 0 ? (
+      {!data ? null : items.length === 0 ? (
         <div className="text-[12.5px] text-equine-inkMuted italic" data-testid={`${testid}-empty`}>No documents on file.</div>
       ) : (
         <ul className="space-y-1.5">

@@ -22,6 +22,8 @@ import {openProtectedFile} from "../../lib/openProtectedFile";
 import HorseDocumentsSection from "../../components/HorseDocumentsSection";
 import DocumentRemovalConfirm from "../../components/DocumentRemovalConfirm";
 import { removedToast } from "../../lib/documentRemoval";
+import { failureKind } from "../../lib/readFailure";
+import ReadProblem, { ReadRows } from "../../components/ReadProblem";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -275,14 +277,18 @@ export const ProviderReportsCard = ({ state }) => {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const granted = state === "granted";
-  const {capture,requestConfig}=useOperationalContext(()=>setFamilies([]));
+  // FF-01-R006: "loading", "answered", or why the read didn't answer; a failure is never shown as loading for ever.
+  const [familiesRead, setFamiliesRead] = useState("loading");
+  const [familiesAttempt, setFamiliesAttempt] = useState(0);
+  const {capture,requestConfig}=useOperationalContext(()=>{setFamilies([]);setFamiliesRead("loading");});
 
   useEffect(() => {
     const current=capture();
+    setFamiliesRead("loading");
     api.get("/service-provider/reports",requestConfig)
-      .then((r) => {if(current())setFamilies(r.data?.items || []);})
-      .catch(() => {if(current())setFamilies([]);});
-  }, [capture,requestConfig]);
+      .then((r) => {if(current()){setFamilies(r.data?.items || []);setFamiliesRead("answered");}})
+      .catch((err) => {if(current()){setFamilies([]);setFamiliesRead(failureKind(err));}});
+  }, [capture,requestConfig,familiesAttempt]);
 
   const exportFamily = async (family, format) => {
     const current=capture();
@@ -346,7 +352,9 @@ export const ProviderReportsCard = ({ state }) => {
               </div>
             </div>
           ))}
-          {families.length === 0 && <div className="text-[13px] text-equine-inkMuted">Loading report families...</div>}
+          {familiesRead === "loading" && <div className="text-[13px] text-equine-inkMuted">Loading report families...</div>}
+          {(familiesRead === "failed" || familiesRead === "refused") && <ReadProblem kind={familiesRead} what="Report families" testid="provider-reports" onRetry={() => setFamiliesAttempt((n) => n + 1)} />}
+          {familiesRead === "answered" && families.length === 0 && <div className="text-[13px] text-equine-inkMuted" data-testid="provider-reports-empty">No report families are available to you yet.</div>}
         </div>
       )}
     </Card>
@@ -390,14 +398,17 @@ const CLIENTS_COPY = {
 };
 const REQUEST_TONE = { pending: "warning", approved: "success", declined: "neutral", cancelled: "neutral", expired: "neutral" };
 
+// FF-01-R006: a list says what its read did. `answered` is true only once the server answered, so the empty line never
+// stands in for a failed or pending read. A failed refresh keeps the last rows (marked stale); a refusal takes them away.
 function useProviderRows(granted,url,select=value=>value){
- const [items,setItems]=useState([]),scope=useOperationalContext(()=>setItems([]));const {capture,requestConfig}=scope;const selector=useRef(select);selector.current=select;
- const load=useCallback(async()=>{if(!granted)return;const current=capture();try{const {data}=await api.get(url,requestConfig);if(current())setItems(selector.current(data));}catch{if(current())setItems([]);}},[granted,url,capture,requestConfig]);
- useEffect(()=>{load();},[load]);return {items,load,scope};
+ const [items,setItems]=useState([]),[answered,setAnswered]=useState(false),[failed,setFailed]=useState(null);
+ const scope=useOperationalContext(()=>{setItems([]);setAnswered(false);setFailed(null);});const {capture,requestConfig}=scope;const selector=useRef(select);selector.current=select;
+ const load=useCallback(async()=>{if(!granted)return;const current=capture();try{const {data}=await api.get(url,requestConfig);if(current()){setItems(selector.current(data));setAnswered(true);setFailed(null);}}catch(err){if(!current())return;const kind=failureKind(err);setFailed(kind);if(kind==="refused"){setItems([]);setAnswered(false);}}},[granted,url,capture,requestConfig]);
+ useEffect(()=>{load();},[load]);return {items,answered,failed,load,scope};
 }
 const ProviderClientsCard = ({ state }) => {
   const granted = state === "granted";
-  const {items,load,scope}=useProviderRows(granted,"/service-provider/client-requests",value=>Array.isArray(value)?value:[]);
+  const rows=useProviderRows(granted,"/service-provider/client-requests",value=>Array.isArray(value)?value:[]);const {items,load,scope}=rows;
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
   const editor=useWorkspaceEditor({adapter:"provider_client_editor",subjectId:"provider-dashboard",enabled:granted,form:{email,message},setForm:value=>{setEmail(value.email||"");setMessage(value.message||"");},emptyForm:{email:"",message:""},label:"Provider client request",onSuccess:()=>{toast.success("Request saved. Nothing is shared until the client approves.");load();}});
@@ -439,9 +450,8 @@ const ProviderClientsCard = ({ state }) => {
             <div><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-client-request-send">{busy ? "Sending" : "Send request"}</button></div>
           </form></fieldset>
           {notice && <div className="text-[12.5px] text-equine-clay mb-3" role="status" data-testid="provider-client-request-notice">{notice}</div>}
-          {items.length === 0 ? (
-            <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-clients-empty">No client requests yet.</div>
-          ) : (
+          <ReadRows answered={rows.answered} failed={rows.failed} what="Client requests" testid="provider-clients-list" onRetry={load} isEmpty={items.length === 0}
+            empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-clients-empty">No client requests yet.</div>}>
             <div className="space-y-2" data-testid="provider-client-requests">
               {items.map((row) => (
                 <div key={row.id} className="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-2.5 text-[13px]" data-testid={`provider-client-request-${row.id}`}>
@@ -458,7 +468,7 @@ const ProviderClientsCard = ({ state }) => {
                 </div>
               ))}
             </div>
-          )}
+          </ReadRows>
         </>
       )}
     </Card>
@@ -477,7 +487,7 @@ const DEFAULT_INTERVAL = { farrier: 42, vaccine: 365, dental: 365, deworming: 90
 
 const ProviderCareRemindersCard = ({ state, horses }) => {
   const granted = state === "granted";
-  const {items,load,scope}=useProviderRows(granted,"/service-provider/care-schedules",value=>Array.isArray(value)?value:[]);
+  const rows=useProviderRows(granted,"/service-provider/care-schedules",value=>Array.isArray(value)?value:[]);const {items,load,scope}=rows;
   const [horseId, setHorseId] = useState("");
   const [kind, setKind] = useState("farrier");
   const [interval, setInterval] = useState(String(DEFAULT_INTERVAL.farrier));
@@ -529,9 +539,8 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
             <input type="date" value={lastDate} onChange={(e) => setLastDate(e.target.value)} className="input-luxe" aria-label="Last service date" data-testid="provider-care-schedule-last" />
             <div className="md:col-span-4"><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-care-schedule-save">{busy ? "Saving" : "Save schedule"}</button></div>
           </form></fieldset>
-          {active.length === 0 ? (
-            <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-care-schedules-empty">No schedules yet.</div>
-          ) : (
+          <ReadRows answered={rows.answered} failed={rows.failed} what="Care schedules" testid="provider-care-schedules-list" onRetry={load} isEmpty={active.length === 0}
+            empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-care-schedules-empty">No schedules yet.</div>}>
             <div className="space-y-2" data-testid="provider-care-schedules">
               {active.map((s) => (
                 <div key={s.id} className="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-2.5 text-[13px]" data-testid={`provider-care-schedule-${s.id}`}>
@@ -546,7 +555,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
                 </div>
               ))}
             </div>
-          )}
+          </ReadRows>
         </>
       )}
     </Card>
@@ -555,18 +564,23 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
 
 const ProviderMessagesCard = ({ state, horses }) => {
   const granted = state === "granted";
-  const {items,load,scope}=useProviderRows(granted,"/service-provider/messages",value=>value?.items||[]);
+  const rows=useProviderRows(granted,"/service-provider/messages",value=>value?.items||[]);const {items,load,scope}=rows;
   const [horseId, setHorseId] = useState("");
   const [recipients, setRecipients] = useState([]);
+  // FF-01-R006: "idle" (no horse chosen), "loading", "answered", or why the read didn't answer ("failed"/"refused").
+  const [recipientRead, setRecipientRead] = useState("idle");
+  const [recipientAttempt, setRecipientAttempt] = useState(0);
   const [toUserId, setToUserId] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const editor=useWorkspaceEditor({adapter:"provider_message_editor",subjectId:"provider-dashboard",enabled:granted,form:{horse_id:horseId,to_user_id:toUserId,subject,body},setForm:value=>{setHorseId(value.horse_id||"");setToUserId(value.to_user_id||"");setSubject(value.subject||"");setBody(value.body||"");},emptyForm:{horse_id:"",to_user_id:"",subject:"",body:""},label:"Provider message",onSuccess:()=>{toast.success("Message saved in the EquineSync inbox.");load();}});
   const busy=editor.busy;
   const {capture,requestConfig}=scope;
-  useEffect(()=>{if(!granted||!horseId){setRecipients([]);return;}let live=true;const current=capture();setRecipients([]);
-    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(()=>{if(live&&current())setRecipients([]);});return()=>{live=false;};
-  },[granted,horseId,capture,requestConfig]);
+  useEffect(()=>{if(!granted||!horseId){setRecipients([]);setRecipientRead("idle");return;}let live=true;const current=capture();setRecipients([]);setRecipientRead("loading");
+    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setRecipientRead("answered");setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(err=>{if(live&&current()){setRecipients([]);setRecipientRead(failureKind(err));setToUserId("");}});return()=>{live=false;};
+  },[granted,horseId,capture,requestConfig,recipientAttempt]);
+  const recipientWords={idle:"Choose a horse first",loading:"Loading recipients…",failed:"Recipients could not be loaded",refused:"Recipients aren't available to you"}[recipientRead]
+    ||(recipients.length?"Choose recipient":"Nobody can receive messages about this horse");
   const send=async event=>{event.preventDefault();await editor.execute("send",{horse_id:horseId,to_user_id:toUserId,subject:subject.trim(),body:body.trim()});};
 
   return (
@@ -594,15 +608,15 @@ const ProviderMessagesCard = ({ state, horses }) => {
               {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select>
             <select value={toUserId} onChange={(e) => setToUserId(e.target.value)} className="input-luxe" data-testid="provider-message-to" disabled={!recipients.length}>
-              <option value="">{recipients.length?"Choose recipient":"Choose a horse first"}</option>{recipients.map((p) => <option key={p.user_id} value={p.user_id}>{p.name} · {labelFor(p.relation)}</option>)}
+              <option value="">{recipientWords}</option>{recipients.map((p) => <option key={p.user_id} value={p.user_id}>{p.name} · {labelFor(p.relation)}</option>)}
             </select>
+            {(recipientRead==="failed"||recipientRead==="refused")&&<div className="md:col-span-2"><ReadProblem kind={recipientRead} what="Recipients" testid="provider-message-recipients" onRetry={()=>setRecipientAttempt(n=>n+1)} /></div>}
             <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" className="input-luxe md:col-span-2" data-testid="provider-message-subject" />
             <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message" rows={3} className="input-luxe md:col-span-2" data-testid="provider-message-body" />
-            <div><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
+            <div><button type="submit" disabled={editor.disabled||!toUserId} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
           </form></fieldset>
-          {items.length === 0 ? (
-            <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-messages-empty">No messages yet.</div>
-          ) : (
+          <ReadRows answered={rows.answered} failed={rows.failed} what="Messages" testid="provider-messages-list" onRetry={load} isEmpty={items.length === 0}
+            empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-messages-empty">No messages yet.</div>}>
             <ul className="space-y-2" data-testid="provider-messages-list">
               {items.map((m) => (
                 <li key={m.id} data-testid={`provider-message-${m.id}`} className="rounded border border-equine-hairline px-3 py-2 text-[13px]">
@@ -612,7 +626,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
                 </li>
               ))}
             </ul>
-          )}
+          </ReadRows>
         </>
       )}
     </Card>
@@ -645,7 +659,7 @@ const HorseCertificatesCard = ({ horses }) => {
 
 const ProviderDocumentsCard = ({ state, horses }) => {
   const granted = state === "granted";
-  const {items,load,scope}=useProviderRows(granted,"/service-provider/documents",value=>value?.items||[]);
+  const rows=useProviderRows(granted,"/service-provider/documents",value=>value?.items||[]);const {items,load,scope}=rows;
   const kinds=Object.keys(DOCUMENT_KIND_LABEL);
   const [horseId, setHorseId] = useState("");
   const [kind, setKind] = useState("vet_report");
@@ -718,9 +732,8 @@ const ProviderDocumentsCard = ({ state, horses }) => {
             <p id="provider-document-file-hint" className="md:col-span-4 text-[11px] text-equine-inkMuted" data-testid="provider-document-file-hint">{documentUploadHint}</p>
           </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}
           <div ref={documentsRef} tabIndex={-1} role="group" aria-label="Your documents" data-testid="provider-document-card-list">
-          {items.length === 0 ? (
-            <div className="text-[13px] text-equine-inkMuted">No documents yet. {documentUploadHint}, on the horses you hold grants for.</div>
-          ) : (
+          <ReadRows answered={rows.answered} failed={rows.failed} what="Your documents" testid="provider-documents-list" onRetry={load} isEmpty={items.length === 0}
+            empty={<div className="text-[13px] text-equine-inkMuted">No documents yet. {documentUploadHint}, on the horses you hold grants for.</div>}>
             <div className="space-y-2">
               {items.map((doc) => (
                 <div key={doc.id} className="flex items-center justify-between gap-3 rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-3" data-testid={`provider-document-${doc.id}`}>
@@ -740,7 +753,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
                   busy={archivingBusy} onConfirm={() => archive(archiving)} onCancel={() => setArchiving(null)} />
               )}
             </div>
-          )}
+          </ReadRows>
           </div>
         </>
       )}
