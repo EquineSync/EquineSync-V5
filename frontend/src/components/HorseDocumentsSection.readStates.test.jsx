@@ -58,16 +58,31 @@ test("a refusal closes any open question that names a document", async () => {
 test("a newer refusal wins over an older answer that lands after it", async () => {
   let older, newer;
   const hold = (set) => () => new Promise((resolve, reject) => set({ resolve, reject }));
-  reads = [failed, hold((d) => { older = d; }), hold((d) => { newer = d; })];
+  reads = [listing(), failed, hold((d) => { older = d; }), hold((d) => { newer = d; })];
   render(<HorseDocumentsSection horseId="h1" />);
-  await screen.findByTestId("horse-documents-read-failed");
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(await screen.findByTestId("horse-documents-archive-hdoc_1"));
+  fireEvent.click(screen.getByTestId("horse-documents-remove-confirm-confirm"));   // removing reloads: it fails
+  await screen.findByTestId("horse-documents-read-stale");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));            // the older read
+  fireEvent.click(screen.getByTestId("horse-documents-archive-hdoc_1"));
+  fireEvent.click(screen.getByTestId("horse-documents-remove-confirm-confirm"));   // removing again: the newer read
+  await waitFor(() => expect(newer).toBeDefined());
   await act(async () => { newer.reject({ response: { status: 403 } }); });
   expect(await screen.findByTestId("horse-documents-read-refused")).toBeInTheDocument();
   await act(async () => { older.resolve(listing()); });
   expect(screen.getByTestId("horse-documents-read-refused")).toBeInTheDocument();
   expect(screen.queryByTestId("horse-documents-row-hdoc_1")).toBeNull();
+});
+
+test("the first read says it is loading; a retry in flight says it is trying again", async () => {
+  let first;
+  reads = [() => new Promise((resolve, reject) => { first = { resolve, reject }; }), () => new Promise(() => {})];
+  render(<HorseDocumentsSection horseId="h1" />);
+  expect(await screen.findByTestId("horse-documents-loading")).toHaveTextContent("Loading documents…");
+  await act(async () => { first.reject({ response: { status: 500 } }); });
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("button", { name: "Trying again…" })).toBeDisabled();
+  expect(screen.queryByText("No documents on file.")).toBeNull();
 });
 
 test("a refused first read is named, with no Try again and no empty line", async () => {

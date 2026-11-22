@@ -63,6 +63,7 @@ export default function HorseDocumentsSection(props) {
 function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = "Horse documents" }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const [pending, setPending] = useState(Boolean(horseId));   // a read is in flight: the first says loading, a retry says so
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({ kind: "coggins_eia", title: "", issued_at: "", expires_at: "", issuer: "", expiry: "", certificate_job_id: "" });
   const [accepting, setAccepting] = useState(null);   // the id of the document being accepted
@@ -81,7 +82,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
 
   // Every open question that names a document: closed when the documents can no longer be shown.
   const closeOpen=useCallback(()=>{setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setRemoving(null);setRemovingBusy(false);},[]);
-  const scope=useOperationalContext(()=>{setData(null);setError(null);setFile(null);setBusy(false);closeOpen();setAskNote("");setAskDue("");});
+  const scope=useOperationalContext(()=>{setData(null);setError(null);setPending(false);setFile(null);setBusy(false);closeOpen();setAskNote("");setAskDue("");});
   const files=usePrivateAttachments({adapter:"document_editor_upload",subjectId:horseId,sourceVersion:"everyday-editor:v1",enabled:Boolean(data?.can_upload)});
   const {expiry,certificate_job_id,...plainForm}=form;   // "expiry" goes only where review is on and it is stated: elsewhere it is refused, and a blank one would mark the form edited
   // A correction keeps the document's kind, whatever the form last held (the server refuses any other).
@@ -114,10 +115,12 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
     const seq = ++latest.current;
     const current=captureScope();
     const mine = () => current() && seq === latest.current;
+    setPending(true);
     api.get(`/horses/${horseId}/documents`,scopedRequestConfig)
-      .then((r) => { if(mine()){setData(r.data);setError(null);} })
+      .then((r) => { if(mine()){setData(r.data);setError(null);setPending(false);} })
       .catch((e) => {
         if(!mine())return;
+        setPending(false);
         const kind = e?.response?.status === 404 ? "hidden" : failureKind(e);
         if (kind !== "failed") { setData(null); closeOpen(); }
         setError(kind === "hidden" ? null : kind);
@@ -204,7 +207,10 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const ask=async e=>{e.preventDefault();const result=await requestEditor.execute("request",{kind:askKind,note:askNote,due_date:askDue});if(result)toast.success("Document request recorded.");};
   const cancelAsk=r=>{setReasonFor({id:r.id,action:"cancel"});setReason("");};
 
-  if (!data && !error) return null;
+  if (!data && !error) {
+    // The first read is still out (a 404 that answers later hides the section, as before).
+    return pending ? <div role="status" className="text-[12.5px] text-equine-inkMuted py-2" data-testid={`${testid}-loading`}>Loading documents…</div> : null;
+  }
   const items = data?.items || [];
   const labels = data?.kind_labels || {};
   const expired = (d) => d.expiry_state === "expired" || (d.expires_at && new Date(d.expires_at) < new Date());
@@ -230,7 +236,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       {data?.can_request && <OperationalRecoveryStatus editor={requestEditor} />}
       {reasonFor && <OperationalRecoveryStatus editor={reasonEditor} />}
       {files.error && <p role="alert">{files.error}</p>}
-      {error && <ReadProblem kind={error} what="Documents" testid={testid} stale={error === "failed" && Boolean(data)} onRetry={load} />}
+      {error && <ReadProblem kind={error} what="Documents" testid={testid} stale={error === "failed" && Boolean(data)} onRetry={load} retrying={pending} />}
 
       {openRequests.length > 0 && (
         <div className="mb-3 rounded-lg border border-equine-amber/30 bg-equine-amber/5 p-3" data-testid={`${testid}-requests`}>

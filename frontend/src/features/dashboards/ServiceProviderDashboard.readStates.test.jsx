@@ -14,7 +14,7 @@ jest.mock("../../components/ProviderSuccessionPanel", () => () => null);
 jest.mock("../../components/ConnectStatusPanel", () => () => null);
 jest.mock("../../components/HorseDocumentsSection", () => ({ horseId }) => require("react").createElement("div", { "data-testid": "horse-documents-stub" }, horseId));
 jest.mock("./ProviderCredentialsCard", () => () => null);
-jest.mock("../../components/onboarding/OperationalRecoveryStatus", () => () => null);
+jest.mock("../../components/onboarding/OperationalRecoveryStatus", () => () => require("react").createElement("div", { "data-testid": "operational-recovery-status-stub" }));
 jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, busy: false, draftId: "d", sync: async () => true, clearDisplay: () => {}, preserve: async () => null, remove: async () => {} }) }));
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "p1", role: "veterinarian", full_name: "Dr Avery" } }) }));
 const mockEditors = {};
@@ -82,6 +82,16 @@ describe.each(LISTS)("$name", (list) => {
     expect(screen.queryByTestId(`${list.testid}-read-stale`)).toBeNull();   // a good answer clears the failure
   });
 
+  test("while Try again is in flight the failure says so, and can't be pressed twice", async () => {
+    answers[list.url] = [failed, never];
+    show();
+    const problem = await screen.findByTestId(`${list.testid}-read-failed`, {}, { timeout: 5000 });
+    fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+    const button = await within(screen.getByTestId(`${list.testid}-read-failed`)).findByRole("button", { name: "Trying again…" });
+    expect(button).toBeDisabled();
+    expect(screen.queryByText(list.empty)).toBeNull();
+  });
+
   test("a refused read is named, with no Try again, no empty line and no form to create with", async () => {
     answers[list.url] = [refused];
     show();
@@ -97,8 +107,8 @@ describe.each(LISTS)("$name", (list) => {
     answers[list.url] = [failed, () => older.promise, () => newer.promise];
     show();
     const problem = await screen.findByTestId(`${list.testid}-read-failed`, {}, { timeout: 5000 });
-    fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
-    fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));   // the older read
+    await act(async () => { mockEditors[list.adapter].onSuccess({}); });            // a save reloads: the newer read
     await act(async () => { newer.reject({ response: { status: 403 } }); });
     expect(await screen.findByTestId(`${list.testid}-read-refused`)).toBeInTheDocument();
     await act(async () => { older.resolve({ data: list.some }); });
@@ -198,12 +208,49 @@ describe("message recipients", () => {
     expect(screen.getByTestId("provider-message-send")).toBeDisabled();   // never Olive, about Pepper
   });
 
+  test("a failed recipients read keeps a recipient restored from a draft", async () => {
+    answers["/service-provider/messages/recipients"] = [failed, { recipients: [{ user_id: "o1", name: "Olive", relation: "owner" }] }];
+    show();
+    await screen.findByTestId("provider-message-horse", {}, { timeout: 5000 });
+    await act(async () => { mockEditors.provider_message_editor.setForm({ horse_id: "h1", to_user_id: "o1", subject: "Hoof", body: "Check" }); });
+    const problem = await screen.findByTestId("provider-message-recipients-read-failed");
+    fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+    await screen.findByRole("option", { name: "Olive · owner" });
+    expect(screen.getByTestId("provider-message-to")).toHaveValue("o1");
+    expect(screen.getByTestId("provider-message-send")).toBeEnabled();
+  });
+
   test("a horse with nobody to write to says so", async () => {
     answers["/service-provider/messages/recipients"] = [{ recipients: [] }];
     show();
     await pickHorse();
     await screen.findByText("Nobody can receive messages about this horse");
     expect(placeholder()).toHaveTextContent("Nobody can receive messages about this horse");
+  });
+});
+
+describe("a capability withdrawn and given back", () => {
+  test("rows shown before it was withdrawn are never shown again as if answered", async () => {
+    const locked = { ...center, entitlements: { capabilities: { ...GRANTED, client_invites: "locked" } } };
+    answers["/service-provider/operating-center"] = [center, locked, center];
+    answers["/service-provider/client-requests"] = [LISTS[1].some, never];
+    show();
+    expect(await screen.findByTestId("provider-client-request-r1", {}, { timeout: 5000 })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: /Refresh/ })[0]);   // withdrawn
+    expect(await screen.findByTestId("provider-clients-locked")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: /Refresh/ })[0]);   // given back; its read never answers
+    expect(await screen.findByTestId("provider-clients-list-loading")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-client-request-r1")).toBeNull();
+  });
+});
+
+describe("a refused list keeps a pending action's receipt check", () => {
+  test("the recovery status stays when the form goes", async () => {
+    answers["/service-provider/client-requests"] = [refused];
+    show();
+    await screen.findByTestId("provider-clients-list-read-refused", {}, { timeout: 5000 });
+    expect(screen.queryByTestId("provider-client-request-form")).toBeNull();
+    expect(within(screen.getByTestId("provider-clients")).getByTestId("operational-recovery-status-stub")).toBeInTheDocument();
   });
 });
 
