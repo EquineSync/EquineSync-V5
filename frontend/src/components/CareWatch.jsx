@@ -30,31 +30,51 @@ export default function CareWatch({ recoveryMissId }) {
   const [ackFor, setAckFor] = useState(recoveryMissId || null);
   useEffect(()=>setAckFor(recoveryMissId || null),[recoveryMissId]);
 
-  // FF-01-R006 (lead, 22 Nov 2026): a read that fails is said, never shown as an empty list. Only the server's refusal
-  // (403/404: not staff here) leaves the card out. A failed refresh keeps the last rows shown, marked as possibly out
-  // of date: hiding horses on stall rest is the unsafe direction. Answers from before a context lock are ignored.
-  const [failed, setFailed] = useState({ missed: false, rest: false });
+  // FF-01-R006 (lead, 22 Nov 2026): a read that fails is said, never shown as an empty list.
+  // - Only the server's refusal (403 "Staff only"; these routes never answer 404) leaves the card out.
+  // - A failed refresh keeps the last rows shown, marked as possibly out of date: hiding horses on stall rest is the
+  //   unsafe direction. An answer that is not a list is a failed read.
+  // - Only the latest read of each list counts; answers from before a context lock, or an unmount, are ignored.
+  // - While the first stall-rest read is slow, the card says it is still checking rather than nothing.
+  const NONE = { missed: false, rest: false };
+  const [failed, setFailed] = useState(NONE);
+  const [settled, setSettled] = useState(NONE);   // the list's first read has answered, one way or another
+  const [slow, setSlow] = useState(false);
+  const [sealed, setSealed] = useState(false);
   const epoch = useRef(0);
-  const read=useCareRead(()=>{epoch.current+=1;setMisses([]);setOrders([]);setFailed({ missed: false, rest: false });setAckFor(null);});
+  const latest = useRef({ missed: 0, rest: 0 });
+  const read=useCareRead(()=>{epoch.current+=1;setSealed(true);setMisses([]);setOrders([]);setFailed(NONE);setSettled(NONE);setAckFor(null);});
   const load = useCallback(() => {
     const attempt = epoch.current;
-    const one = (path, pick, set, key) => read(path)
-      .then((r) => { if (attempt !== epoch.current) return; set(pick(r.data)); setFailed((f) => ({ ...f, [key]: false })); })
-      .catch((err) => {
-        if (attempt !== epoch.current) return;
-        const refused = [403, 404].includes(err?.response?.status);
-        if (refused) set([]);
-        setFailed((f) => ({ ...f, [key]: !refused }));
-      });
-    return Promise.all([
-      one("/care/missed", (d) => d?.misses || [], setMisses, "missed"),
-      one("/care/stall-rest", (d) => d?.orders || [], setOrders, "rest"),
-    ]);
+    const one = (path, field, set, key) => {
+      const seq = ++latest.current[key];
+      const mine = () => attempt === epoch.current && seq === latest.current[key];
+      return read(path)
+        .then((r) => {
+          if (!mine()) return;
+          const rows = r.data?.[field];
+          if (!Array.isArray(rows)) throw new Error(`${path} did not answer with a list`);
+          set(rows); setFailed((f) => ({ ...f, [key]: false })); setSettled((s) => ({ ...s, [key]: true }));
+        })
+        .catch((err) => {
+          if (!mine()) return;
+          const refused = err?.response?.status === 403;
+          if (refused) set([]);
+          setFailed((f) => ({ ...f, [key]: !refused })); setSettled((s) => ({ ...s, [key]: true }));
+        });
+    };
+    return Promise.all([one("/care/missed", "misses", setMisses, "missed"), one("/care/stall-rest", "orders", setOrders, "rest")]);
   }, [read]);
-  useEffect(() => { load(); }, [load,read]);
+  useEffect(() => { load(); return () => { epoch.current += 1; }; }, [load,read]);
+  useEffect(() => {
+    if (settled.rest) return undefined;
+    const timer = setTimeout(() => setSlow(true), 1500);
+    return () => clearTimeout(timer);
+  }, [settled.rest]);
+  const checking = slow && !settled.rest;
+  const acknowledged = (id) => { setMisses((list) => list.filter((m) => m.id !== id)); setAckFor(null); load(); };
 
-
-  if (misses.length === 0 && orders.length === 0 && !failed.missed && !failed.rest) return null;
+  if (sealed || (misses.length === 0 && orders.length === 0 && !failed.missed && !failed.rest && !checking)) return null;
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6" data-testid="care-watch">
       {(misses.length > 0 || failed.missed) && (
@@ -74,15 +94,16 @@ export default function CareWatch({ recoveryMissId }) {
                 {canAck && ackFor !== m.id && <button type="button" onClick={() => requestRecoveryLeave(() => setAckFor(m.id))} data-testid={`care-miss-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 whitespace-nowrap">Acknowledge</button>}
               </div>
               {canAck && ackFor === m.id && (
-                <MissAcknowledgement key={m.id} miss={m} onDone={() => { setAckFor(null); load(); }} onClose={() => setAckFor(null)} />
+                <MissAcknowledgement key={m.id} miss={m} onDone={() => acknowledged(m.id)} onClose={() => setAckFor(null)} />
               )}
             </div>
           ))}
         </Card>
       )}
-      {(orders.length > 0 || failed.rest) && (
+      {(orders.length > 0 || failed.rest || checking) && (
         <Card hover={false} data-testid="care-stall-rest-card">
           <div className="label-eyebrow mb-1 flex items-center gap-2"><BedDouble className="w-3.5 h-3.5 text-equine-lilac" /> On stall rest</div>
+          {checking && <div role="status" className="text-[13px] text-equine-inkMuted py-2" data-testid="care-stall-rest-checking">Checking which horses are on stall rest…</div>}
           {failed.rest && <ReadFailure testid={orders.length ? "care-stall-rest-stale" : "care-stall-rest-failed"} onRetry={load}>
             {orders.length ? "Stall rest could not be refreshed, so this list may be out of date. Check each horse's page before turnout."
               : "Stall rest could not be loaded. Check each horse's page before turnout; don't assume none is on rest."}</ReadFailure>}
