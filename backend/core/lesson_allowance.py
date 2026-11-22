@@ -11,9 +11,9 @@ What uses a unit: a lesson with the agreement's trainer, for the agreement's rid
 in force, when it is completed or when its family cancels it late. Each use is a row in ``lesson_allowance_uses``,
 written in the completion's (or the cancel's) own transaction, which increments the trainer's coverage fence
 (core.lesson_coverage_safety.transaction) and the rider's authority rows. A row is never deleted: a reopen, or the
-trainer for a late cancel, marks it returned. Remaining = the count of the version in force at the period's start,
-minus uses not returned. The record is what Finance reads for lessons beyond the allowance (E1); nothing here writes
-money.
+trainer for a late cancel, marks it returned. Remaining = the count of the allowance the lesson's day falls in (see
+period_count: its run of days in the period, pro-rated), minus the uses not returned whose lessons fall on those days.
+The record is what Finance reads for lessons beyond the allowance (E1); nothing here writes money.
 
 The founder's answers to AQ1-AQ7 (22 Nov 2026, relayed by the lead) are quoted where each is built, one place each.
 
@@ -159,8 +159,9 @@ def segment(accepted: List[Dict[str, Any]], version: Dict[str, Any], start: date
 # AQ4 "if an agreement begins mid way through the month, the partial month is pro-rated" (22 Nov 2026 00:41:09Z), and
 # AQ4b "AQ4b yes, worked out the same way" (02:38:16Z) for an agreement ending partway through one. The lead's reading:
 # a period's count is the full count x the days the agreement is in force in it / the days in the period, on the
-# barn's clock, a week the same over its 7 days. Only an agreement's first and last periods have fewer days in force:
-# a version change inside a period keeps the start's count, whole. A contract term is the period itself.
+# barn's clock, a week the same over its 7 days. The days are the allowance's own run in the period (period_count):
+# an agreement's first and last periods, a change of kind (each side its own run) and a dated term cut short all have
+# fewer; a count change within one week's or month's run keeps the run-start count, whole.
 def prorated_count(count: int, days: int, period_days: int, version: Dict[str, Any]) -> int:
     if proration_method(version) != "by_day":
         raise RuntimeError("Only by-day pro-rating is built (round 1)")
@@ -314,9 +315,12 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     day = lesson_day(lesson.get("start_time"), zone)
     if day is None:
         return REVIEW
+    student = rider.get("student_profile_id")
+    if student not in (None, "") and not isinstance(student, str):  # a legacy row is a review, never an error
+        return REVIEW
     subjects = {("rider", rider["id"])}
-    if rider.get("student_profile_id"):
-        subjects.add(("student", rider["student_profile_id"]))
+    if student:
+        subjects.add(("student", student))
     programs = await db.trainer_billing_programs.find(barn_filter(user, {"trainer_user_id": trainer}), {"_id": 0},
                                                       **opts).to_list(MAX_ROWS + 1)
     if len(programs) > MAX_ROWS or any(not p.get("id") for p in programs):
@@ -328,6 +332,8 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
         return REVIEW
     found = []
     for row in rows:
+        if row.get("status") is not None and not isinstance(row["status"], str):
+            return REVIEW
         if row.get("status") in {"revoked", "declined"}:
             continue
         accepted = _accepted(row)
@@ -354,6 +360,8 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
             return REVIEW
         if count == 0 or not in_good_standing(row, version):
             continue
+        if not isinstance(row.get("id"), str) or not row["id"]:
+            return REVIEW
         found.append((row, version, accepted))
     if not found:
         return NONE

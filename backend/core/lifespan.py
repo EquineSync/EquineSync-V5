@@ -401,14 +401,6 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     await _ensure_index_on_keys(coll, keys)
                 except Exception:
                     logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
-            # FF-14-R002: agreement allowance uses (core/lesson_allowance). One use not returned per lesson, a backstop
-            # to the trainer's coverage fence, and the period lookup. Made here, never on a request. Its own step: a
-            # failure costs the backstop and speed, never a start or a completion.
-            try:
-                from core import lesson_allowance
-                await lesson_allowance.ensure_indexes(db)
-            except Exception:
-                logger.exception("lesson allowance index creation failed; counting stays fenced, without its backstop")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
@@ -425,6 +417,16 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             runtime_state.mark_index_block("stripe_id_uniqueness", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
+
+        # FF-14-R002: agreement allowance uses (core/lesson_allowance): one use not returned per lesson, a backstop to
+        # the trainer's coverage fence, and the balance lookup by lesson date. Made here, never on a request. Its own
+        # step, outside the blocks above, so their failures can't skip it: its own failure is logged and costs the
+        # backstop and speed, never a start or a completion.
+        try:
+            from core import lesson_allowance
+            await lesson_allowance.ensure_indexes(db)
+        except Exception:
+            logger.exception("lesson allowance index creation failed; counting stays fenced, without its backstop")
 
         # Phase HorseOps-1A — indexes for the 8 new Ledger collections.
         # Index creation MAY create empty collections in Mongo as a

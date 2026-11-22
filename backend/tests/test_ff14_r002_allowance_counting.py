@@ -247,12 +247,12 @@ def test_weeks_run_monday_to_sunday_and_months_by_the_calendar_on_the_barns_cloc
 def test_a_contract_term_is_one_period_and_nothing_counts_outside_it(ctx, monkeypatch):
     """A contract term is its own period. Its days are never walked one by one (a term can run for decades): the run
     of days an allowance holds is found from the versions' own change days."""
-    from core import lesson_allowance
     c = ctx
     c.agreement(count=2, period="contract_term", start="2026-02-01", through="2026-04-30")
+    from core import trainer_billing_authority
     looked_up = []
-    original = lesson_allowance._version_on
-    monkeypatch.setattr(lesson_allowance, "_version_on", lambda *args: looked_up.append(args) or original(*args))
+    original = trainer_billing_authority.version_at  # every lookup of the version on a day goes through it
+    monkeypatch.setattr(trainer_billing_authority, "version_at", lambda *args: looked_up.append(args) or original(*args))
     lessons = [c.lesson(at) for at in ("2026-02-10T10:00:00-06:00", "2026-03-10T10:00:00-05:00",
                                        "2026-04-10T10:00:00-05:00", "2026-05-01T10:00:00-05:00")]
     for lesson in lessons:
@@ -668,6 +668,26 @@ def test_a_beneficiary_id_that_is_not_text_needs_review(ctx, monkeypatch, field)
     assert state(c, late) == "review_required" and c.db[USES].count_documents({}) == 0
 
 
+@pytest.mark.parametrize("shape", ["agreement status", "agreement id", "rider student"])
+def test_a_malformed_row_is_a_review_on_completion_and_on_the_list(ctx, shape):
+    """The independent review of bde0ecdf: an agreement status that isn't a string, a counted agreement with no id, or a
+    rider's student id that isn't a string (legacy rows) is a review, not a 500 for the lesson or the trainer's list."""
+    from core import lesson_allowance
+    c = ctx
+    agreement_id = c.agreement(count=2, period="weekly")
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    if shape == "agreement status":
+        c.db.trainer_billing_agreements.update_one({"id": agreement_id}, {"$set": {"status": ["active"]}})
+    elif shape == "agreement id":
+        c.db.trainer_billing_agreements.update_one({"id": agreement_id}, {"$unset": {"id": ""}})
+    else:
+        c.db.riders.update_one({"id": c.rider}, {"$set": {"student_profile_id": [c.key + "-student"]}})
+    listed = {row["id"]: row for row in ok(c.call("GET", "/lessons"))}
+    assert listed[lesson]["completion_review"]["code"] == "lesson_coverage_review_required"
+    assert refused(c.complete(lesson), "lesson_coverage_review_required")["message"] == lesson_allowance.REVIEW_MESSAGE
+    assert not c.stored(lesson).get("completed") and c.db[USES].count_documents({}) == 0
+
+
 def test_a_unit_left_covers_the_lesson_even_when_its_package_would_need_review(ctx, monkeypatch):
     """CodeRabbit on #1642: the package checks are for a package credit the lesson will use. With a unit left, the
     package isn't used, so neither its hold nor the writers' declaration refuses the lesson; with none left, they do."""
@@ -689,8 +709,10 @@ def test_a_unit_left_covers_the_lesson_even_when_its_package_would_need_review(c
 
 
 def test_no_request_path_sets_up_the_allowance_indexes(ctx, monkeypatch):
-    """CodeRabbit on #1642: the indexes are made at startup, so an index failure can't refuse an early cancel, a group
-    lesson or a replay. The unique index is there before any use is written."""
+    """CodeRabbit on #1642: the indexes are made at startup, never on a request, so with index setup failing a counted
+    completion, its replay, a group lesson and an early and a late cancel all go through. The unique index is there
+    before any use is written. That proves the startup step on a fresh database (each test process boots on one, with
+    the switch off); a database kept from an older head could still hold the index (the independent review)."""
     from core import lesson_allowance
 
     def boom(*args, **kwargs):
@@ -706,6 +728,9 @@ def test_no_request_path_sets_up_the_allowance_indexes(ctx, monkeypatch):
     ok(c.call("POST", f"/lessons/{lesson}/complete", request))
     ok(c.call("POST", f"/lessons/{lesson}/complete", request))  # the replay answers as the lesson stands
     assert state(c, lesson) == "used" and len(c.uses(lesson_id=lesson)) == 1
+    group = c.lesson("2026-03-03T10:00:00-06:00")
+    c.db.lessons.update_one({"id": group}, {"$set": {"group_opening_id": c.key + "-opening", "group_date": "2026-03-03"}})
+    ok(c.complete(group))
     assert ok(_family_cancel(c, early))["late"] is False
     assert ok(_family_cancel(c, late))["late"] is True and state(c, late) == "used"
 
@@ -922,7 +947,8 @@ def test_a_cancel_that_turns_late_before_its_write_takes_the_fenced_path(ctx, mo
 
 @pytest.mark.parametrize("features", ["lessons", "allowance_counting"])
 def test_switch_off_no_request_creates_the_allowance_collection(ctx, monkeypatch, features):
-    """CodeRabbit on #1642: with the switch off, completion and undo make no call for the allowance collection."""
+    """CodeRabbit on #1642: with the switch off, completion and undo neither make the allowance collection nor read or
+    write it."""
     from motor.motor_asyncio import AsyncIOMotorDatabase
     c = ctx
     monkeypatch.setenv("TRAINING_FEATURES", features)
@@ -935,9 +961,17 @@ def test_switch_off_no_request_creates_the_allowance_collection(ctx, monkeypatch
         made.append(name)
         return await original(self, name, *args, **kwargs)
     monkeypatch.setattr(AsyncIOMotorDatabase, "create_collection", recording)
+    touched = []
+    original_item = AsyncIOMotorDatabase.__getitem__
+
+    def item(self, name):
+        touched.append(name)
+        return original_item(self, name)
+    monkeypatch.setattr(AsyncIOMotorDatabase, "__getitem__", item)
     ok(c.complete(lesson))
     ok(c.call("POST", f"/lessons/{lesson}/reopen", {}))
     assert made and USES not in made
+    assert touched and USES not in touched
 
 
 def test_a_failed_collection_check_does_not_refuse_a_counted_completion(ctx, monkeypatch):
