@@ -26,6 +26,7 @@ async def _seed_engagements(db):
         {"id": "ten-tb", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "accepted"},
         {"id": "ten-tb2", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb2", "state": "accepted"},
         {"id": "ten-other-horse", "barn_id": "barn-a", "horse_id": "h-2", "trainer_user_id": "tb", "state": "accepted"},
+        {"id": "ten-stablemate", "barn_id": "barn-b", "horse_id": "h-7", "trainer_user_id": "tb", "state": "accepted"},
         {"id": "ten-old-barn", "barn_id": "barn-a", "horse_id": "h-1", "trainer_user_id": "tb", "state": "ended"},
         {"id": "ten-proposed", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "proposed"},
         {"id": "ten-declined", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "declined"},
@@ -33,8 +34,10 @@ async def _seed_engagements(db):
          "ended_from_state": "accepted"},
         {"id": "ten-never", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "ended",
          "ended_from_state": "proposed"}]])
-    await db.provider_service_plans.insert_one({"id": "psp-1", "subject_id": "h-1", "barn_id": "barn-b",
-                                                "offeror_id": "vet-1", "horse_name": "Bella"})
+    await db.provider_service_plans.insert_many([
+        {"id": "psp-1", "subject_id": "h-1", "barn_id": "barn-b", "offeror_id": "vet-1", "horse_name": "Bella"},
+        {"id": "psp-stablemate", "subject_id": "h-7", "barn_id": "barn-b", "offeror_id": "vet-1", "horse_name": "Gus"}])
+    await db.horses.insert_one({"id": "h-7", "barn_id": "barn-b", "name": "Gus", "owner_id": "olive"})
 
 
 def _ending(**extra):
@@ -180,14 +183,16 @@ def test_a_service_ending_links_the_engagement_that_ends(monkeypatch):
 
 
 @pytest.mark.parametrize("engagement", [
-    {"kind": "training_enrollment", "id": "ten-other-horse"},       # another horse's
+    {"kind": "training_enrollment", "id": "ten-other-horse"},       # another horse's, at another barn
+    {"kind": "training_enrollment", "id": "ten-stablemate"},        # another horse's at this barn
+    {"kind": "provider_service_plan", "id": "psp-stablemate"},      # another horse's plan at this barn
     {"kind": "training_enrollment", "id": "ten-old-barn"},          # this horse at another barn
     {"kind": "training_enrollment", "id": "ten-missing"},
     {"kind": "lesson", "id": "ten-tb"},
     {"kind": "training_enrollment"},
     {"kind": "training_enrollment", "id": "ten-tb", "extra": 1},
     "ten-tb",
-    {"kind": [], "id": "ten-tb"}], ids=["other-horse", "other-barn", "missing", "bad-kind", "no-id", "extra-key",
+    {"kind": [], "id": "ten-tb"}], ids=["other-horse", "stablemate", "stablemate-plan", "other-barn", "missing", "bad-kind", "no-id", "extra-key",
                                        "not-an-object", "kind-not-text"])
 def test_the_engagement_is_checked_against_the_record_itself(monkeypatch, engagement):
     async def check(as_user, db):
