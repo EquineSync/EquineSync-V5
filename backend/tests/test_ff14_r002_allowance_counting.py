@@ -1,0 +1,533 @@
+"""FF-14-R002 round 1: counting agreement allowances (board #1610; design note agreed by the lead, 21 Nov 2026).
+
+Founder rulings (verbatim):
+- A1 "A1 they lapse" (18 Nov 2026 23:55:07Z)
+- A2 "A2 the barn's time zone" (18 Nov 2026 23:55:11Z)
+- GP5b "GP5b yes, a paid agreement goes first" (19 Nov 2026 10:39:21Z)
+- EX5 "EX5 yes, as a completed lesson, but trainer may select for credits to be returned (this applies for any late
+  cancel credit)." (21 Nov 2026 20:39:35Z)
+
+AQ1-AQ6 are open with the founder; these tests pin the defaults the note recommends. The lead's rulings (21 Nov): a
+period's count comes from the version in force at its start, and each lesson is judged by the version in force on its
+own date; a horse beneficiary stays exactly as today until AQ7 is answered.
+
+Real app and a MongoDB replica set (completion runs in a snapshot transaction). Lessons sit on fixed past dates inside
+agreements on fixed dates, so nothing here reads today's date, except the late-cancel tests: a cancel must come before
+its lesson, so those lessons start hours from now, under a contract-term allowance whose one period runs to 2099.
+"""
+from __future__ import annotations
+
+import asyncio
+import secrets
+import time
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+import bcrypt
+import pytest
+
+ZONE = "America/Chicago"
+ON = "lessons,allowance_counting"
+FAMILY_ON = "lessons,lesson_notices,client_cancel,allowance_counting"
+USES = "lesson_allowance_uses"
+
+
+@pytest.fixture
+def ctx(app_client, isolated_app_database, monkeypatch):
+    import server
+    assert not server.app.dependency_overrides
+    # The operator declaration the package path needs (as test_pc05_coverage_safety); synthetic, not fleet evidence.
+    monkeypatch.setenv("LESSON_COVERAGE_WRITERS_READY", "true")
+    monkeypatch.setenv("TRAINING_FEATURES", ON)
+    client, db = app_client, isolated_app_database
+    key = "r002-" + uuid4().hex[:10]
+    barn, trainer, payer, rider = key + "-barn", key + "-trainer", key + "-payer", key + "-rider"
+    db.barns.insert_one({"id": barn, "status": "active", "timezone": ZONE, "profile_in_barns": True})
+    headers = {}
+    for uid, role in ((trainer, "trainer"), (payer, "rider")):
+        password = secrets.token_urlsafe(24)
+        db.users.insert_one({"id": uid, "email": uid + "@example.invalid", "full_name": "Synthetic " + role, "role": role,
+                             "barn_id": barn, "minor_status": "adult", "email_verified": True, "account_status": "active",
+                             "role_status": "active", "status": "active",
+                             "password_hash": bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()})
+        db.account_memberships.insert_one({"id": uid + "-membership", "user_id": uid, "account_type": "facility",
+                                           "account_id": barn, "barn_id": barn, "role": role,
+                                           "membership_status": "active", "role_status": "active"})
+        response = client.post("/api/auth/login", json={"email": uid + "@example.invalid", "password": password})
+        assert response.status_code == 200, response.text
+        headers[role] = {"Authorization": "Bearer " + response.json()["token"], "X-Active-Barn": barn}
+    db.riders.insert_one({"id": rider, "barn_id": barn, "full_name": "Synthetic adult", "minor_status": "adult", "age": 30,
+                          "account_user_id": payer, "trainer_id": trainer, "status": "active"})
+
+    def call(method, path, payload=None, role="trainer"):
+        return client.request(method, "/api" + path, headers=headers[role], **({"json": payload} if payload is not None else {}))
+
+    def agreement(count=2, period="weekly", start="2026-01-01", through="2026-12-31", beneficiary=None):
+        terms = {"request_id": key + "-" + uuid4().hex, "program_name": "Synthetic contract", "payer_user_id": payer,
+                 "beneficiary": beneficiary or {"kind": "rider", "id": rider}, "source_reference": "SYNTHETIC-R002",
+                 "source_version": "1", "reviewed_terms": "Synthetic monthly price includes private lessons for this named rider.",
+                 "price_cents": 30000, "currency": "USD", "cadence": "monthly", "allowance_count": count,
+                 "allowance_unit": "private lessons", "allowance_period": period, "effective_from": start,
+                 "effective_through": through, "issuer_review_confirmed": True}
+        response = call("POST", "/billing/trainer-bindings", terms)
+        assert response.status_code == 200, response.text
+        row = response.json()
+        response = call("POST", f"/billing/trainer-bindings/agreements/{row['agreement_id']}/respond",
+                        {"version": row["version"], "accept": True, "confirmed": True}, role="rider")
+        assert response.status_code == 200, response.text
+        return row["agreement_id"]
+
+    def amend(agreement_id, effective_from, **changes):
+        """An accepted later version. The amendment writer only takes a current or future date, so a version that came
+        into force on a fixed past date is written here as that writer leaves it once accepted (a reachable state)."""
+        stored = db.trainer_billing_agreements.find_one({"id": agreement_id})
+        first = stored["versions"][0]
+        version = {**first, "version": len(stored["versions"]) + 1, "effective_from": effective_from, **changes}
+        db.trainer_billing_agreements.update_one({"id": agreement_id}, {"$push": {"versions": version}})
+
+    def package(credits=4):
+        purchase = key + "-purchase-" + uuid4().hex[:6]
+        db.trainer_package_purchases.insert_one({
+            "id": purchase, "barn_id": barn, "rider_id": rider, "trainer_user_id": trainer, "purchased_by_user_id": payer,
+            "package_name": "Synthetic settled-status fixture only", "status": "active", "settlement_status": "settled",
+            "activated_at": "2026-01-01T00:00:00+00:00", "lesson_credits_total": credits, "lesson_credits_remaining": credits,
+            "lesson_credit_events": [], "refunded_credits": 0, "financial_effect": None, "amount_cents": 20000})
+        return purchase
+
+    def lesson(start, **extra):
+        response = call("POST", "/lessons", {"rider_id": rider, "trainer_id": trainer, "start_time": start, "duration_min": 45,
+                                             "focus": "Synthetic lesson", **extra})
+        assert response.status_code == 200, response.text
+        return response.json()["id"]
+
+    def complete(lesson_id):
+        return call("POST", f"/lessons/{lesson_id}/complete", {})
+
+    def stored(lesson_id):
+        return db.lessons.find_one({"id": lesson_id}, {"_id": 0})
+
+    def uses(**query):
+        return list(db[USES].find({"barn_id": barn, **query}, {"_id": 0}))
+
+    return SimpleNamespace(client=client, db=db, call=call, agreement=agreement, amend=amend, package=package, lesson=lesson,
+                           complete=complete, stored=stored, uses=uses, headers=headers, barn=barn, trainer=trainer,
+                           payer=payer, rider=rider, key=key)
+
+
+def ok(response):
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def refused(response, code, status=409):
+    assert response.status_code == status, response.text
+    assert response.json()["detail"]["code"] == code, response.text
+    return response.json()["detail"]
+
+
+def state(c, lesson_id):
+    return c.stored(lesson_id).get("allowance_state")
+
+
+def one_use(c, lesson_id):
+    rows = c.uses(lesson_id=lesson_id, state="used")
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+# ---------------- with the switch off, today exactly ----------------
+
+@pytest.mark.parametrize("features", ["lessons", "allowance_counting"])
+def test_switch_off_a_package_and_an_allowance_still_refuse(ctx, monkeypatch, features):
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", features)
+    c.agreement()
+    purchase = c.package()
+    before = c.db.trainer_package_purchases.find_one({"id": purchase})
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    detail = refused(c.complete(lesson), "lesson_coverage_review_required")
+    from core import lesson_coverage_safety as coverage
+    assert detail["message"] == coverage.MESSAGE
+    assert c.db.trainer_package_purchases.find_one({"id": purchase}) == before
+    assert not c.stored(lesson).get("completed")
+    assert c.db[USES].count_documents({}) == 0
+
+
+@pytest.mark.parametrize("features", ["lessons", "allowance_counting"])
+def test_switch_off_an_allowance_alone_completes_with_nothing_counted(ctx, monkeypatch, features):
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", features)
+    c.agreement(count=1)
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    ok(c.complete(lesson))
+    row = c.stored(lesson)
+    assert row["completed"] is True
+    assert not {"allowance_use_id", "allowance_state", "allowance_returned_use_id"} & set(row)
+    assert c.db[USES].count_documents({}) == 0
+    ok(c.call("POST", f"/lessons/{lesson}/reopen", {}))
+    assert not {"allowance_use_id", "allowance_state", "allowance_returned_use_id"} & set(c.stored(lesson))
+
+
+# ---------------- counting ----------------
+
+def test_weekly_uses_are_counted_and_unused_units_lapse(ctx):
+    """A1: a week's unused unit doesn't carry into the next week. The record names the period on the barn's clock."""
+    c = ctx
+    agreement_id = c.agreement(count=2, period="weekly")
+    first_week = c.lesson("2026-03-02T10:00:00-06:00")  # Monday 2 March: one of two used, one lapses
+    monday, tuesday, wednesday = (c.lesson(f"2026-03-{day:02d}T10:00:00-05:00") for day in (9, 10, 11))
+    response = ok(c.complete(first_week))
+    assert agreement_id not in str(response)  # operational users get no agreement id (as lesson_coverage_safety.review)
+    assert state(c, first_week) == "used"
+    for lesson in (monday, tuesday):
+        ok(c.complete(lesson))
+        assert state(c, lesson) == "used"
+    ok(c.complete(wednesday))
+    assert state(c, wednesday) == "none_left" and not c.stored(wednesday).get("allowance_use_id")
+    assert c.uses(lesson_id=wednesday) == []
+    use = one_use(c, monday)
+    assert c.stored(monday)["allowance_use_id"] == use["id"]
+    assert {k: use[k] for k in ("agreement_id", "version", "count_version", "beneficiary", "rider_id", "lesson_date", "period",
+                                "period_start", "period_end", "zone", "count", "kind", "state", "used_by_user_id",
+                                "returned_at", "returned_by_user_id", "return_reason")} == {
+        "agreement_id": agreement_id, "version": 1, "count_version": 1, "beneficiary": {"kind": "rider", "id": c.rider},
+        "rider_id": c.rider, "lesson_date": "2026-03-09", "period": "weekly", "period_start": "2026-03-09",
+        "period_end": "2026-03-15", "zone": ZONE, "count": 2, "kind": "completed", "state": "used",
+        "used_by_user_id": c.trainer, "returned_at": None, "returned_by_user_id": None, "return_reason": None}
+    assert {u["period_start"] for u in c.uses()} == {"2026-03-02", "2026-03-09"}
+    assert all(row["lesson_id"] != wednesday for row in c.uses())
+
+
+@pytest.mark.parametrize("period,late,early,periods", [
+    # Sunday 22 Feb 23:30 Central is Monday in UTC; Monday 23 Feb 00:30 Central starts the next week.
+    ("weekly", "2026-02-23T05:30:00Z", "2026-02-23T06:30:00Z",
+     [("2026-02-16", "2026-02-22"), ("2026-02-23", "2026-03-01")]),
+    # Saturday 28 Feb 23:30 Central is 1 March in UTC; 1 March 00:30 Central starts the next month.
+    ("monthly", "2026-03-01T05:30:00Z", "2026-03-01T06:30:00Z",
+     [("2026-02-01", "2026-02-28"), ("2026-03-01", "2026-03-31")]),
+])
+def test_weeks_run_monday_to_sunday_and_months_by_the_calendar_on_the_barns_clock(ctx, period, late, early, periods):
+    """A2 and AQ3: the lesson's start date at the barn decides its period, not the UTC date."""
+    c = ctx
+    c.agreement(count=1, period=period)
+    before_midnight, after_midnight = c.lesson(late), c.lesson(early)
+    ok(c.complete(before_midnight))
+    ok(c.complete(after_midnight))
+    assert state(c, before_midnight) == "used" and state(c, after_midnight) == "used"
+    got = [(one_use(c, lesson)["period_start"], one_use(c, lesson)["period_end"]) for lesson in (before_midnight, after_midnight)]
+    assert got == periods
+
+
+def test_a_contract_term_is_one_period_and_nothing_counts_outside_it(ctx):
+    c = ctx
+    c.agreement(count=2, period="contract_term", start="2026-02-01", through="2026-04-30")
+    lessons = [c.lesson(at) for at in ("2026-02-10T10:00:00-06:00", "2026-03-10T10:00:00-05:00",
+                                       "2026-04-10T10:00:00-05:00", "2026-05-01T10:00:00-05:00")]
+    for lesson in lessons:
+        ok(c.complete(lesson))
+    assert [state(c, lesson) for lesson in lessons] == ["used", "used", "none_left", None]
+    assert {(u["period_start"], u["period_end"]) for u in c.uses()} == {("2026-02-01", "2026-04-30")}
+
+
+def test_a_first_partial_week_gets_its_full_count(ctx):
+    """AQ4: an agreement starting on a Thursday still has two lessons that week."""
+    c = ctx
+    c.agreement(count=2, period="weekly", start="2026-03-05")
+    lessons = [c.lesson(f"2026-03-{day:02d}T10:00:00-06:00") for day in (5, 6, 7)]
+    for lesson in lessons:
+        ok(c.complete(lesson))
+    assert [state(c, lesson) for lesson in lessons] == ["used", "used", "none_left"]
+
+
+def test_a_period_counts_from_the_version_in_force_at_its_start(ctx):
+    """The lead, 21 Nov: version 2 (one a week) comes into force on Wednesday 4 March, inside a week version 1 (two a
+    week) began. That week keeps version 1's count; each lesson is recorded against the version on its own date."""
+    c = ctx
+    agreement_id = c.agreement(count=2, period="weekly")
+    c.amend(agreement_id, "2026-03-04", allowance_count=1)
+    monday, thursday, friday = (c.lesson(f"2026-03-{day:02d}T10:00:00-06:00") for day in (2, 5, 6))
+    next_monday, next_tuesday = (c.lesson(f"2026-03-{day:02d}T10:00:00-05:00") for day in (9, 10))
+    for lesson in (monday, thursday, friday, next_monday, next_tuesday):
+        ok(c.complete(lesson))
+    assert [state(c, lesson) for lesson in (monday, thursday, friday)] == ["used", "used", "none_left"]
+    assert [state(c, lesson) for lesson in (next_monday, next_tuesday)] == ["used", "none_left"]
+    assert (one_use(c, monday)["version"], one_use(c, monday)["count_version"], one_use(c, monday)["count"]) == (1, 1, 2)
+    assert (one_use(c, thursday)["version"], one_use(c, thursday)["count_version"], one_use(c, thursday)["count"]) == (2, 1, 2)
+    assert (one_use(c, next_monday)["version"], one_use(c, next_monday)["count"]) == (2, 1)
+
+
+def test_reopen_returns_the_unit_and_the_record_keeps_the_returned_use(ctx):
+    c = ctx
+    c.agreement(count=1, period="weekly")
+    first, second = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T10:00:00-06:00")
+    ok(c.complete(first))
+    ok(c.complete(second))
+    assert (state(c, first), state(c, second)) == ("used", "none_left")
+    used_id = c.stored(first)["allowance_use_id"]
+    ok(c.call("POST", f"/lessons/{first}/reopen", {"reason": "Marked on the wrong lesson"}))
+    returned = c.db[USES].find_one({"id": used_id}, {"_id": 0})
+    assert (returned["state"], returned["return_reason"], returned["returned_by_user_id"]) == ("returned", "reopened", c.trainer)
+    assert returned["returned_at"]
+    row = c.stored(first)
+    assert (row.get("allowance_use_id"), row.get("allowance_state")) == (None, None)
+    ok(c.call("POST", f"/lessons/{second}/reopen", {}))
+    assert c.stored(second).get("allowance_state") is None
+    ok(c.complete(second))  # the returned unit is there again
+    assert state(c, second) == "used"
+    ok(c.complete(first))
+    assert state(c, first) == "none_left"
+    assert [u["state"] for u in c.uses(lesson_id=first)] == ["returned"]  # never deleted
+    assert len(c.uses(state="used")) == 1
+
+
+def test_a_unit_left_covers_the_lesson_before_a_package_credit(ctx):
+    """GP5b's first step: the agreement's unit is used first; with none left, the package credit is used as before."""
+    c = ctx
+    c.agreement(count=1, period="weekly")
+    purchase = c.package(credits=4)
+    first, second, later = (c.lesson(f"2026-03-{day:02d}T10:00:00-06:00") for day in (2, 3, 4))
+    listed = {row["id"]: row for row in ok(c.call("GET", "/lessons"))}
+    assert "completion_review" not in listed[first]  # the list no longer shows today's refusal
+    ok(c.complete(first))
+    package = c.db.trainer_package_purchases.find_one({"id": purchase})
+    assert package["lesson_credits_remaining"] == 4 and package["lesson_credit_events"] == []
+    assert state(c, first) == "used" and not c.stored(first).get("package_credit_purchase_id")
+    ok(c.complete(second))
+    package = c.db.trainer_package_purchases.find_one({"id": purchase})
+    assert package["lesson_credits_remaining"] == 3 and len(package["lesson_credit_events"]) == 1
+    assert state(c, second) == "none_left" and c.stored(second)["package_credit_purchase_id"] == purchase
+    ok(c.call("POST", f"/lessons/{first}/reopen", {}))
+    assert c.db.trainer_package_purchases.find_one({"id": purchase})["lesson_credits_remaining"] == 3
+    ok(c.complete(later))
+    assert state(c, later) == "used"
+    assert c.db.trainer_package_purchases.find_one({"id": purchase})["lesson_credits_remaining"] == 3
+
+
+@pytest.mark.parametrize("with_package", [True, False])
+def test_a_horse_agreement_stays_exactly_as_today_with_the_switch_on(ctx, with_package):
+    """The lead, 21 Nov: until AQ7 is answered, a horse beneficiary isn't counted and needs_review's refusal stands."""
+    c = ctx
+    horse = c.key + "-horse"
+    c.db.horses.insert_one({"id": horse, "barn_id": c.barn, "name": "Synthetic horse", "status": "active"})
+    c.agreement(count=2, period="weekly", beneficiary={"kind": "horse", "id": horse})
+    purchase = c.package() if with_package else None
+    before = c.db.trainer_package_purchases.find_one({"id": purchase}) if purchase else None
+    lesson = c.lesson("2026-03-02T10:00:00-06:00", horse_id=horse)
+    if with_package:
+        listed = {row["id"]: row for row in ok(c.call("GET", "/lessons"))}
+        assert listed[lesson]["completion_review"]["code"] == "lesson_coverage_review_required"
+        from core import lesson_coverage_safety as coverage
+        assert refused(c.complete(lesson), "lesson_coverage_review_required")["message"] == coverage.MESSAGE
+        assert c.db.trainer_package_purchases.find_one({"id": purchase}) == before
+        assert not c.stored(lesson).get("completed")
+    else:
+        ok(c.complete(lesson))
+        assert not {"allowance_use_id", "allowance_state"} & set(c.stored(lesson))
+    assert c.db[USES].count_documents({}) == 0
+
+
+def _student(c):
+    student = c.key + "-student"
+    c.db.student_profiles.insert_one({"id": student, "barn_id": c.barn, "full_name": "Synthetic adult student",
+                                      "minor_status": "adult", "status": "active"})
+    c.db.riders.update_one({"id": c.rider}, {"$set": {"student_profile_id": student}})
+    return student
+
+
+def test_a_student_agreement_counts(ctx):
+    c = ctx
+    student = _student(c)
+    c.agreement(count=1, period="weekly", beneficiary={"kind": "student", "id": student})
+    first, second = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T10:00:00-06:00")
+    ok(c.complete(first))
+    ok(c.complete(second))
+    assert (state(c, first), state(c, second)) == ("used", "none_left")
+    assert one_use(c, first)["beneficiary"] == {"kind": "student", "id": student}
+
+
+def test_two_counting_agreements_for_one_lesson_need_review(ctx):
+    c = ctx
+    student = _student(c)
+    c.agreement(count=1, period="weekly")
+    c.agreement(count=1, period="weekly", beneficiary={"kind": "student", "id": student})
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    listed = {row["id"]: row for row in ok(c.call("GET", "/lessons"))}
+    assert listed[lesson]["completion_review"]["code"] == "lesson_coverage_review_required"
+    detail = refused(c.complete(lesson), "lesson_coverage_review_required")
+    assert set(detail) == {"code", "message", "effect"} and detail["effect"] == "not_recorded"
+    assert not c.stored(lesson).get("completed") and c.db[USES].count_documents({}) == 0
+
+
+@pytest.mark.parametrize("with_package", [True, False])
+def test_a_group_lesson_stays_as_today_in_round_one(ctx, with_package):
+    """AQ6's default: a group lesson uses the trainer's fraction only where the version says it covers group lessons.
+    No version says so yet, and the fraction is round 2, so a group lesson is decided as today."""
+    c = ctx
+    c.agreement(count=2, period="weekly")
+    if with_package:
+        c.package()
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    c.db.lessons.update_one({"id": lesson}, {"$set": {"group_opening_id": c.key + "-opening", "group_date": "2026-03-02"}})
+    if with_package:
+        refused(c.complete(lesson), "lesson_coverage_review_required")
+    else:
+        ok(c.complete(lesson))
+        assert not {"allowance_use_id", "allowance_state"} & set(c.stored(lesson))
+    assert c.db[USES].count_documents({}) == 0
+
+
+def test_a_completion_that_fails_after_allocating_leaves_no_use(ctx, monkeypatch):
+    """The use is written in the completion's own transaction: a later failure in it takes the use with it."""
+    from fastapi import HTTPException
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    c = ctx
+    c.agreement(count=1, period="weekly")
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    original = AsyncIOMotorCollection.insert_one
+
+    async def fail_event(self, document, *args, **kwargs):
+        if self.name == "lesson_training_events" and kwargs.get("session") is not None:
+            raise HTTPException(409, "Synthetic failure after the allocation")
+        return await original(self, document, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", fail_event)
+    assert c.complete(lesson).status_code == 409
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", original)
+    assert c.db[USES].count_documents({}) == 0
+    assert not c.stored(lesson).get("completed") and "allowance_state" not in c.stored(lesson)
+    ok(c.complete(lesson))
+    assert state(c, lesson) == "used"
+
+
+def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
+    """A rival completion starts while the first holds its transaction open, after the first has counted. The trainer's
+    coverage fence makes the rival wait and count again, so the last unit is used once."""
+    import httpx
+    import server
+    from core import lesson_allowance
+    c = ctx
+    c.agreement(count=1, period="weekly")
+    first, rival = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T10:00:00-06:00")
+    original = lesson_allowance.open_uses
+    results, tasks, started, held = [], [], [], []
+
+    async def rival_completion():
+        started.append(True)
+        transport = httpx.ASGITransport(app=server.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(f"/api/lessons/{rival}/complete", json={}, headers=c.headers["trainer"])
+            results.append((response.status_code, response.text))
+
+    async def counted_then_rival(*args, **kwargs):
+        count = await original(*args, **kwargs)
+        if not tasks:
+            tasks.append(asyncio.get_running_loop().create_task(rival_completion()))
+            await asyncio.sleep(1.0)  # far longer than a completion takes: the rival runs while this one is open
+            held.append((bool(started), not results))  # it started, and it can't finish before this one commits
+        return count
+    monkeypatch.setattr(lesson_allowance, "open_uses", counted_then_rival)
+    ok(c.complete(first))
+    assert held == [(True, True)]
+    deadline = time.monotonic() + 60
+    while not results and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert results and results[0][0] == 200, results
+    assert (state(c, first), state(c, rival)) == ("used", "none_left")
+    assert len(c.uses(state="used")) == 1
+
+
+def test_one_open_use_per_lesson_is_enforced_by_the_store(ctx):
+    from pymongo.errors import DuplicateKeyError
+    c = ctx
+    c.agreement(count=2, period="weekly")
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    ok(c.complete(lesson))
+    use = one_use(c, lesson)
+    with pytest.raises(DuplicateKeyError):
+        c.db[USES].insert_one({**use, "id": use["id"] + "-copy", "_id": use["id"] + "-copy"})
+
+
+# ---------------- late cancels (AQ2, EX5) ----------------
+
+def _soon(hours):
+    return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+
+
+def _family_cancel(c, lesson):
+    return c.call("POST", f"/my-lessons/{lesson}/cancel", {"request_id": "cancel-" + uuid4().hex}, role="rider")
+
+
+def test_a_late_cancel_uses_a_unit_and_the_trainer_can_return_it(ctx, monkeypatch):
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=1, period="contract_term", start="2026-01-01", through="2099-12-31")
+    trainer_cancelled, early, late, later_late = (c.lesson(_soon(hours)) for hours in (2, 72, 3, 4))
+    ok(c.call("POST", f"/lessons/{trainer_cancelled}/cancel", {"reason": "Trainer unwell"}))
+    assert ok(_family_cancel(c, early))["late"] is False
+    assert c.db[USES].count_documents({}) == 0  # a trainer's cancel and an ordinary cancel use nothing
+    assert state(c, trainer_cancelled) is None and state(c, early) is None
+    view = ok(_family_cancel(c, late))
+    assert view["late"] is True and "allowance_state" not in view and "allowance_use_id" not in view
+    use = one_use(c, late)
+    assert (use["kind"], use["used_by_user_id"], state(c, late)) == ("late_cancel", c.payer, "used")
+    assert ok(_family_cancel(c, later_late))["late"] is True
+    assert state(c, later_late) == "none_left"
+    request = {"request_id": "return-" + uuid4().hex, "reason": "Family emergency"}
+    returned = ok(c.call("POST", f"/lessons/{late}/allowance-return", request))
+    assert returned["allowance_state"] == "returned" and returned.get("allowance_use_id") is None
+    row = c.db[USES].find_one({"id": use["id"]}, {"_id": 0})
+    assert (row["state"], row["return_reason"], row["returned_by_user_id"], row["return_note"]) == (
+        "returned", "trainer_returned", c.trainer, "Family emergency")
+    replay = ok(c.call("POST", f"/lessons/{late}/allowance-return", request))
+    assert replay["allowance_state"] == "returned"
+    assert c.db[USES].find_one({"id": use["id"]}, {"_id": 0}) == row
+    refused(c.call("POST", f"/lessons/{late}/allowance-return", {**request, "reason": "Something else"}), "request_id_reused")
+    refused(c.call("POST", f"/lessons/{late}/allowance-return", {"request_id": "return-" + uuid4().hex}),
+            "lesson_allowance_not_returnable")
+    past = c.lesson("2026-03-02T10:00:00-06:00")
+    ok(c.complete(past))
+    assert state(c, past) == "used"  # the returned unit is there again
+
+
+def test_only_a_late_cancels_use_is_returned_by_the_trainer(ctx, monkeypatch):
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=3, period="contract_term", start="2026-01-01", through="2099-12-31")
+    completed, booked, late = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson(_soon(48)), c.lesson(_soon(2))
+    ok(c.complete(completed))
+    body = lambda: {"request_id": "return-" + uuid4().hex}  # noqa: E731
+    refused(c.call("POST", f"/lessons/{completed}/allowance-return", body()), "lesson_allowance_not_returnable")
+    refused(c.call("POST", f"/lessons/{booked}/allowance-return", body()), "lesson_allowance_not_returnable")
+    assert one_use(c, completed)["state"] == "used"
+    ok(_family_cancel(c, late))
+    assert c.call("POST", f"/lessons/{late}/allowance-return", body(), role="rider").status_code == 403
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,lesson_notices,client_cancel")
+    assert c.call("POST", f"/lessons/{late}/allowance-return", body()).status_code == 404
+    assert one_use(c, late)["state"] == "used"
+
+
+# ---------------- the period rules on their own (no database) ----------------
+
+def test_period_bounds_and_the_lesson_day():
+    from zoneinfo import ZoneInfo
+    from core import lesson_allowance as allowance
+    sunday, monday = date(2026, 2, 22), date(2026, 2, 23)
+    assert allowance.period_bounds("weekly", sunday, {}) == (date(2026, 2, 16), date(2026, 2, 22))
+    assert allowance.period_bounds("weekly", monday, {}) == (date(2026, 2, 23), date(2026, 3, 1))
+    assert allowance.period_bounds("monthly", date(2028, 2, 29), {}) == (date(2028, 2, 1), date(2028, 2, 29))
+    assert allowance.period_bounds("monthly", date(2026, 12, 31), {}) == (date(2026, 12, 1), date(2026, 12, 31))
+    assert allowance.period_bounds("contract_term", monday, {"effective_from": "2026-02-01", "effective_through": None}) == (
+        date(2026, 2, 1), None)
+    chicago = ZoneInfo(ZONE)
+    assert allowance.lesson_day("2026-02-23T05:30:00Z", chicago) == sunday
+    assert allowance.lesson_day("2026-02-22T23:30:00-06:00", chicago) == sunday
+    assert allowance.lesson_day("2026-02-22T23:30:00", chicago) == sunday  # a wall-clock start is the barn's
+    assert allowance.lesson_day("not a time", chicago) is None and allowance.lesson_day(None, chicago) is None
+
+
+def test_the_period_count_version_and_a_first_partial_period():
+    from core import lesson_allowance as allowance
+    v1 = {"version": 1, "status": "accepted", "effective_from": "2026-01-01", "effective_through": None}
+    v2 = {"version": 2, "status": "accepted", "effective_from": "2026-03-04", "effective_through": None}
+    assert allowance.count_version([v1, v2], date(2026, 3, 2), date(2026, 3, 5))["version"] == 1
+    assert allowance.count_version([v2], date(2026, 3, 2), date(2026, 3, 5))["version"] == 2  # AQ4: full count

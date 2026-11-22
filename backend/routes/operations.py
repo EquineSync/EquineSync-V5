@@ -262,6 +262,12 @@ class LessonReopenIn(BaseModel):
     request_id: Optional[str] = None  # FF-15-R010: a retry with the same id answers the lesson as it stands
 
 
+class LessonAllowanceReturnIn(BaseModel):
+    """FF-14-R002 (EX5): return the allowance unit a family's late cancel used."""
+    request_id: str = Field(min_length=8, max_length=128)  # a retry with the same id answers the lesson as it stands
+    reason: Optional[str] = Field(None, max_length=500)
+
+
 class TrainingCancelIn(BaseModel):
     reason: str
     cancelled_at: Optional[str] = None
@@ -1614,6 +1620,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         reaches into them, mirroring how it already reaches into
         db.lesson_training_events for its own audit trail.
         """
+        from core import lesson_allowance as allowance
         from core import lesson_coverage_safety as coverage
         from core import lesson_notices
         from core import lesson_op_identity as op_identity
@@ -1658,8 +1665,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     coverage.reject(user,lesson_id,condition['code'],condition['message'])
                 if coverage.package_hold(purchase):
                     coverage.reject(user,lesson_id,"lesson_package_review_required","Completion not recorded — package status needs review.")
-            if purchase and await coverage.needs_review(db, user, existing, session):
+            # FF-14-R002: with allowance_counting on, rider and student agreements are counted, not refused.
+            counted = allowance.counted_kinds(existing)
+            if purchase and await coverage.needs_review(db, user, existing, session, counted=counted):
                 coverage.reject(user, lesson_id, "lesson_coverage_review_required", coverage.MESSAGE)
+            decision = await allowance.decide(db, user, existing, session) if counted else None
+            if decision is not None and decision.state == "review":
+                coverage.reject(user, lesson_id, allowance.REVIEW_CODE, allowance.REVIEW_MESSAGE)
+            if not allowance.package_used(decision):
+                purchase = None  # GP5b: the agreement's unit covers this lesson first
             await coverage.bind_authority(db,user,existing,session)
             updates = {"completed": True, "completed_at": completed_at,
                 "completed_by_user_id": user["id"], "complete_request": op_identity.stamp(op, user) or None, "updated_at": now,
@@ -1691,6 +1705,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     "lesson_credits_remaining": remaining}
                 updates.update(package_credit_purchase_id=purchase["id"], package_credit_event_id=allocation_id,
                     package_allocation_state="completed", lesson_credits_remaining=remaining)
+            if decision is not None and decision.state == "use":
+                updates.update(await allowance.allocate(db, user, existing, decision, "completed", at=now, session=session))
+                metadata["allowance_use_id"] = updates["allowance_use_id"]
+            updates.update(allowance.outcome(decision))
             changed = await db.lessons.update_one({**current_scope, **{key: existing[key] if key in existing else {"$exists": False}
                 for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}},
                 proven_update(lesson_notices.with_owed({"$set": updates}, "completed", event_id, user["id"])),
@@ -1704,6 +1722,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             result = await db.lessons.find_one(current_scope, {"_id": 0}, session=session)
             return result, rider_id, metadata
 
+        if allowance.on():
+            await allowance.ensure(db)
         result, rider_id, decrement_metadata = await coverage.transaction(db, user, trainer_id, apply, completion_id=lesson_id)
         await lesson_notices.deliver_safely(db, lesson_id, result.get("barn_id"))  # a retry sends what is still owed
         if decrement_metadata is None:  # a retry of the request that completed this lesson
@@ -1934,6 +1954,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """Undo a completion. The lesson returns to scheduled and, when the
         completion spent a package credit, that credit is restored to the
         same purchase (a depleted purchase becomes active again)."""
+        from core import lesson_allowance as allowance
         from core import lesson_coverage_safety as coverage
         from core import lesson_notices
         from core import lesson_op_identity as op_identity
@@ -2001,7 +2022,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 restore={"trainer_package_purchase_id":purchase_id,"lesson_credits_remaining":restored}
             elif existing.get("package_allocation_state")=="held":
                 coverage.reject(user,lesson_id,"lesson_restore_review_required","Delivery is recorded, but its package use needs review before undo.")
-            updates={"reopen_command":None,"completed":False,"completed_at":None,"completed_by_user_id":None,
+            # FF-14-R002: a reopened lesson returns its allowance unit, read from the lesson, so a use written while the
+            # switch was on is returned after it is turned off too.
+            if existing.get("allowance_use_id"):
+                if not await allowance.return_use(db,user,existing,kind="completed",reason="reopened",at=now,session=session):
+                    coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Exact allowance evidence needs review.")
+                restore["allowance_use_id"]=existing["allowance_use_id"]
+            updates={**allowance.cleared(existing),"reopen_command":None,"completed":False,"completed_at":None,"completed_by_user_id":None,
                 "package_credit_purchase_id":None,"package_credit_event_id":None,"package_allocation_state":None,
                 "package_allocation_reason":None,"lesson_credits_remaining":None,"reopened_at":now,"reopened_by_user_id":user["id"],
                 "reopen_reason":(body.reason or "")[:500] or None,"reopen_request":op_identity.stamp(op,user) or None,"updated_at":now,
@@ -2022,6 +2049,70 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return clean(result)
         await audit.record(action="lesson.reopened",user=user,request=request,resource_type="lesson",resource_id=lesson_id,
             outcome="success",status_code=200,metadata={"reason":(body.reason or "")[:500] or None,**restore})
+        return clean(result)
+
+    @router.post("/lessons/{lesson_id}/allowance-return", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def return_lesson_allowance(lesson_id: str, body: LessonAllowanceReturnIn, request: Request, user=Depends(get_current_user)):
+        """FF-14-R002, EX5 ("trainer may select for credits to be returned (this applies for any late cancel credit)",
+        21 Nov 2026 20:39:35Z): return the allowance unit a family's late cancel used, in the trainer's coverage
+        transaction. A completed lesson's unit is returned by undoing the completion. Behind allowance_counting; no
+        screen reaches this yet (round 3)."""
+        from core import lesson_allowance as allowance
+        from core import lesson_coverage_safety as coverage
+        from core.finance_editor_commands import assert_source_record
+        if not allowance.on():
+            raise HTTPException(404, "Not found")
+        initial = await db.lessons.find_one(await _session_scope(user, lesson_id), {"_id": 0})
+        if not initial:
+            raise HTTPException(404, "Lesson not found")
+        trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
+        now = _iso(_now_utc())
+        note = (body.reason or "")[:500] or None
+        not_returnable = {"code": "lesson_allowance_not_returnable", "effect": "not_recorded",
+                          "message": "Nothing to return. Only a lesson cancelled late, with an allowance unit used, can have its unit returned here."}
+
+        async def apply(session):
+            scope = await _session_scope(user, lesson_id)
+            existing = await db.lessons.find_one(scope, {"_id": 0}, session=session)
+            if not existing:
+                raise HTTPException(404, "Lesson not found")
+            if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
+                raise HTTPException(409, "The lesson trainer changed; refresh this lesson before acting.")
+            if existing.get("allowance_returned_use_id"):
+                prior = await db[allowance.COLLECTION].find_one(barn_filter(user, {
+                    "id": existing["allowance_returned_use_id"], "lesson_id": lesson_id}), {"_id": 0}, session=session)
+                if prior and prior.get("return_request_id") == body.request_id:
+                    if prior.get("returned_by_user_id") != user["id"] or prior.get("return_note") != note:
+                        raise HTTPException(409, {"code": "request_id_reused", "effect": "not_recorded",
+                                                  "message": "This request id was already used for a different return."})
+                    return existing, None  # a retry of the return that was recorded: nothing written
+            cancelled = bool(existing.get("cancelled") or existing.get("status") == "cancelled")
+            if not (cancelled and existing.get("cancel_late") is True and existing.get("allowance_state") == "used"
+                    and existing.get("allowance_use_id")):
+                raise HTTPException(409, not_returnable)
+            assert_source_record("lessons", existing)
+            await coverage.bind_authority(db, user, existing, session, check_safety=False)
+            use_id = existing["allowance_use_id"]
+            if not await allowance.return_use(db, user, existing, kind="late_cancel", reason="trainer_returned", at=now,
+                                              session=session, request_id=body.request_id, note=note):
+                raise HTTPException(409, not_returnable)
+            changed = await db.lessons.update_one({**scope, "allowance_use_id": use_id, "allowance_state": "used", "cancel_late": True,
+                "updated_at": existing["updated_at"] if "updated_at" in existing else {"$exists": False}},
+                proven_update({"$set": {"allowance_use_id": None, "allowance_state": "returned",
+                                        "allowance_returned_use_id": use_id, "updated_at": now}}), session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            await db.lesson_training_events.insert_one({"id": new_id(), "barn_id": user.get("barn_id") or "primary",
+                "collection": "lessons", "record_id": lesson_id, "event_type": "lesson.allowance_returned",
+                "metadata": {"allowance_use_id": use_id, "rider_id": existing.get("rider_id"), "trainer_id": trainer_id},
+                "created_at": now, "created_by_user_id": user["id"]}, session=session)
+            return await db.lessons.find_one(scope, {"_id": 0}, session=session), use_id
+
+        result, use_id = await coverage.transaction(db, user, trainer_id, apply)
+        if use_id is not None:
+            await audit.record(action="lesson.allowance_returned", user=user, request=request, resource_type="lesson",
+                               resource_id=lesson_id, outcome="success", status_code=200,
+                               metadata={"allowance_use_id": use_id, "trainer_id": trainer_id})
         return clean(result)
 
     # Founder, 15 Nov 2026: calendar import, step C1 (core/calendar_import): what each event of a calendar file would

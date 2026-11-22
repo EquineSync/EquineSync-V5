@@ -83,11 +83,14 @@ async def _close_waiting_move(db, barn_id: Optional[str], lesson_id: str) -> Non
         logger.exception("closing the move waiting on cancelled lesson %s failed; the cancel stands", lesson_id)
 
 
-async def _apply_cancel(db, row, user, op, request, *, session=None):
-    from core import audit, lesson_group_vacancies as vacancies, lesson_notices, lesson_op_identity as op_identity
-    from core import lesson_group_bookings as groups, lesson_openings as lo
+async def _apply_cancel(db, row, user, op, request, *, session=None, group=None, fenced=False):
+    """``group``: the group-lesson checks, on by default in a transaction (the group path). ``fenced``: the caller holds
+    the trainer's coverage transaction (FF-14-R002), so a late cancel may use an agreement's allowance unit."""
+    from core import audit, lesson_allowance as allowance, lesson_group_vacancies as vacancies, lesson_notices
+    from core import lesson_group_bookings as groups, lesson_op_identity as op_identity, lesson_openings as lo
     from core.finance_editor_commands import assert_source_record, proven_update
 
+    group = session is not None if group is None else group
     lesson_id = row["id"]
     assert_source_record("lessons", row)
     if session is not None:
@@ -107,7 +110,7 @@ async def _apply_cancel(db, row, user, op, request, *, session=None):
         raise _refused("start_unknown", "This lesson's start time can't be read, so ask your trainer to cancel it.")
     other = None
     opening_exists = False
-    if session is not None:
+    if group:
         opening_exists = await vacancies.fence_existing(db, row, session)
         different_rider = {"$nin": [None, "", row["rider_id"]], "$exists": True}
         other = await db.lessons.find_one({"barn_id": row["barn_id"], "group_opening_id": row["group_opening_id"],
@@ -118,11 +121,11 @@ async def _apply_cancel(db, row, user, op, request, *, session=None):
         if other and not opening_exists:
             # Even without the shared opening row, a cancellation of our last fellow rider must conflict.
             await db.lessons.update_one({"_id": other["_id"]}, {"$inc": {"lesson_group_waitlist_revision": 1}}, session=session)
-    moment = lo._now() if session is not None else datetime.now(timezone.utc)
+    moment = lo._now() if group else datetime.now(timezone.utc)
     if start <= moment:
         raise _refused("lesson_started", "This lesson has already started, so ask your trainer about it.")
     late = is_late(start, moment)
-    if session is not None:
+    if group:
         grace = bool(row.get("group_waitlist_entry_id")) and moment <= start - vacancies.CUTOFF
         late = late and other is None and not grace
     now = moment.isoformat()
@@ -137,6 +140,16 @@ async def _apply_cancel(db, row, user, op, request, *, session=None):
         update["$push"] = {"actuals_history": {"$each": [{
             "request_id": op["id"] if op else None, "actual_horse_id": None, "attendance": "late_cancel", "reason": None, "previous": None,
             "lesson_start_time": row.get("start_time"), "by_user_id": user["id"], "at": now}], "$slice": -50}}
+    if late and fenced and "late_cancel" in allowance.USES:
+        # FF-14-R002, AQ2's default (EX5): a late cancel uses a unit as a completed lesson does. The cancel itself is
+        # never refused for the count: agreements that can't be resolved are marked for the trainer to review.
+        decision = await allowance.decide(db, user, row, session)
+        if decision.state == "use":
+            sets.update(await allowance.allocate(db, user, row, decision, "late_cancel", at=now, session=session))
+        elif decision.state == "review":
+            sets["allowance_state"] = "review_required"
+        else:
+            sets.update(allowance.outcome(decision))
     match = {"id": lesson_id, "barn_id": row["barn_id"],
              **{key: row[key] if key in row else {"$exists": False} for key in op_identity.CANCEL_FENCE}}
     txn = {"session": session} if session is not None else {}
@@ -156,8 +169,34 @@ async def _apply_cancel(db, row, user, op, request, *, session=None):
         await db.audit_log.insert_one(audit.build_entry(**audit_fields), session=session)
 
 
+def _trainer(row: Dict[str, Any]) -> Optional[str]:
+    return row.get("trainer_id") or row.get("trainer_user_id")
+
+
+async def _counted_cancel(db, user, row, op, request) -> None:
+    """FF-14-R002: with allowance_counting on, the cancel runs in the trainer's coverage transaction (the fence completion
+    and every agreement writer increment), so a late cancel's use is counted against the uses already recorded."""
+    from core import lesson_allowance as allowance, lesson_coverage_safety as coverage
+    trainer = _trainer(row)
+
+    async def apply(session):
+        fresh = await db.lessons.find_one({"barn_id": row["barn_id"], "id": row["id"]}, {"_id": 0}, session=session)
+        if (not fresh or fresh.get("deleted_at") or fresh.get("rider_id") != row["rider_id"] or _trainer(fresh) != trainer
+                or not allowance.counts(fresh)):
+            raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
+        await _apply_cancel(db, fresh, user, op, request, session=session, group=False, fenced=True)
+    await allowance.ensure(db)
+    try:
+        await coverage.transaction(db, user, trainer, apply)
+    except HTTPException as error:
+        if error.status_code == 503:
+            raise HTTPException(503, "Cancellation could not be confirmed. Refresh the lesson before trying again.") from None
+        raise
+
+
 async def cancel(db, user, lesson_id: str, body: Any, request: Any, *, operations_router=None) -> Dict[str, Any]:
-    from core import lesson_group_vacancies as vacancies, lesson_notices, lesson_op_identity as op_identity
+    from core import lesson_allowance as allowance, lesson_group_vacancies as vacancies, lesson_notices
+    from core import lesson_op_identity as op_identity
     row = await _family_lesson(db, user, lesson_id)
     op = op_identity.request_of("cancel", lesson_id, body)
     if vacancies.is_group(row) and vacancies.available():
@@ -167,6 +206,8 @@ async def cancel(db, user, lesson_id: str, body: Any, request: Any, *, operation
                 raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
             await _apply_cancel(db, fresh, user, op, request, session=session)
         await vacancies.transaction(db, apply)
+    elif allowance.counts(row) and _trainer(row):
+        await _counted_cancel(db, user, row, op, request)
     else:
         await _apply_cancel(db, row, user, op, request)
     await _close_waiting_move(db, row["barn_id"], lesson_id)

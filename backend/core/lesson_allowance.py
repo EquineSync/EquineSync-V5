@@ -1,0 +1,333 @@
+"""FF-14-R002 round 1: counting agreement allowances (design note agreed by the lead, 21 Nov 2026; board #1610).
+
+Founder rulings (verbatim):
+- A1 "A1 they lapse" (18 Nov 2026 23:55:07Z): unused units lapse at the period's end; no version has a carryover term.
+- A2 "A2 the barn's time zone" (18 Nov 2026 23:55:11Z): periods and a lesson's date are read on the barn's clock.
+- GP5b "GP5b yes, a paid agreement goes first" (19 Nov 2026 10:39:21Z).
+- EX5 "EX5 yes, as a completed lesson, but trainer may select for credits to be returned (this applies for any late
+  cancel credit)." (21 Nov 2026 20:39:35Z)
+
+What uses a unit: a lesson with the agreement's trainer, for the agreement's rider or student, dated inside the version
+in force, when it is completed or when its family cancels it late. Each use is a row in ``lesson_allowance_uses``,
+written in the completion's (or the cancel's) own transaction, which increments the trainer's coverage fence
+(core.lesson_coverage_safety.transaction) and the rider's authority rows. A row is never deleted: a reopen, or the
+trainer for a late cancel, marks it returned. Remaining = the count of the version in force at the period's start,
+minus uses not returned. The record is what Finance reads for lessons beyond the allowance (E1); nothing here writes
+money.
+
+Off unless ``TRAINING_FEATURES`` names ``allowance_counting`` and ``lessons``. Off, completion and cancel behave as
+before and needs_review's refusal stands. Until AQ7 is answered (the lead, 21 Nov 2026), a horse beneficiary isn't
+counted: needs_review's refusal stands for it with the switch on too. Round 1 has no screens. Operational users get no
+agreement id, terms or payer: a lesson carries only an opaque use id and its state.
+"""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError, PyMongoError
+
+from core.tenancy import barn_filter, resolve_barn_id
+
+COLLECTION = "lesson_allowance_uses"
+COUNTED_KINDS = frozenset({"rider", "student"})  # the lead, 21 Nov: a horse beneficiary waits for AQ7
+PERIODS = ("weekly", "monthly", "contract_term")
+MAX_ROWS = 10000  # as needs_review: more agreements or programs than this is a review, not a partial read
+LESSON_FIELDS = ("allowance_use_id", "allowance_state", "allowance_returned_use_id")
+
+REVIEW_CODE = "lesson_coverage_review_required"
+REVIEW_MESSAGE = "Completion not recorded — agreement coverage needs review."
+
+# AQ1 (open with the founder; the note's default is built): a booked lesson holds nothing. Only these events use a unit.
+# AQ2 (open; default built): a late cancel uses a unit as a completed lesson does (EX5), and the trainer can return it.
+USES = ("completed", "late_cancel")
+
+
+def on() -> bool:
+    from core import training_features as tf
+    return tf.enabled(tf.LESSONS) and tf.enabled(tf.ALLOWANCE_COUNTING)
+
+
+# AQ6 (open; default built): a group lesson uses the trainer's fraction only where the version says its allowance covers
+# group lessons. No version says so yet, and the fraction is round 2, so a group lesson isn't counted here: it is
+# decided as before.
+def unit_applies(lesson: Dict[str, Any]) -> bool:
+    from core import lesson_group_vacancies
+    return not lesson_group_vacancies.is_group(lesson)
+
+
+def counts(lesson: Dict[str, Any]) -> bool:
+    """Whether this lesson's rider and student agreements are counted here rather than refused by needs_review."""
+    return on() and unit_applies(lesson)
+
+
+def counted_kinds(lesson: Dict[str, Any]) -> frozenset:
+    """The beneficiary kinds needs_review leaves to this module for this lesson (none while the switch is off)."""
+    return COUNTED_KINDS if counts(lesson) else frozenset()
+
+
+# AQ3 (open; default built): a week runs Monday to Sunday and a month is the calendar month, on the barn's clock (A2).
+# A contract term is the version's own dates, its end open when the version has none.
+def period_bounds(period: str, day: date, version: Dict[str, Any]) -> Tuple[date, Optional[date]]:
+    if period == "weekly":
+        start = day - timedelta(days=day.weekday())
+        return start, start + timedelta(days=6)
+    if period == "monthly":
+        start = day.replace(day=1)
+        return start, (start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    through = version.get("effective_through")
+    return date.fromisoformat(version["effective_from"]), (date.fromisoformat(through) if through else None)
+
+
+# AQ4 (open; default built): a version that starts inside a period gets its full count for that first period.
+def count_version(accepted: List[Dict[str, Any]], start: date, day: date) -> Optional[Dict[str, Any]]:
+    """The version whose count the period uses: the one in force at the period's start (the lead, 21 Nov), or, when
+    none was, the first one in force after it (AQ4). Each lesson is still judged by the version in force on its own
+    date, so a version change inside a period keeps the period's first count (a limit, rare before the pilot)."""
+    from core.trainer_billing_authority import version_at
+    current = start
+    while current <= day:
+        found = version_at({"versions": accepted}, current.isoformat())
+        if found is not None:
+            return found
+        current += timedelta(days=1)
+    return None
+
+
+# AQ5 (open; default built): an unpaid period invoice doesn't stop an accepted, in-force version covering lessons; the
+# invoice follows the normal unpaid path.
+def in_good_standing(agreement: Dict[str, Any], version: Dict[str, Any]) -> bool:
+    return True
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What one lesson's counted agreements say: ``none`` (no counted agreement covers it), ``use`` (a unit is left),
+    ``none_left`` (a counted agreement covers it with no unit left) or ``review`` (the agreements can't be resolved)."""
+    state: str
+    agreement: Optional[Dict[str, Any]] = None
+    version: Optional[Dict[str, Any]] = None
+    count_version: Optional[Dict[str, Any]] = None
+    start: Optional[date] = None
+    end: Optional[date] = None
+    day: Optional[date] = None
+    zone: Optional[str] = None
+    count: int = 0
+    used: int = 0
+
+
+NONE = Decision("none")
+REVIEW = Decision("review")
+
+
+# GP5b, "a paid agreement goes first", round 1 builds its first step only: a unit left covers the lesson and no package
+# credit is used; with none left, the package credit is used as before. Group credits and the fraction are round 2.
+def package_used(decision: Optional[Decision]) -> bool:
+    return decision is None or decision.state != "use"
+
+
+def review() -> Dict[str, str]:
+    return {"code": REVIEW_CODE, "message": REVIEW_MESSAGE, "effect": "not_recorded"}
+
+
+def lesson_day(start_time: Any, zone) -> Optional[date]:
+    """The lesson's start date on the barn's clock; a start with no offset is the barn's wall clock already."""
+    try:
+        parsed = datetime.fromisoformat(str(start_time).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return (parsed.astimezone(zone) if parsed.tzinfo else parsed).date()
+
+
+def _date(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
+
+
+def _accepted(row: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The agreement's accepted versions, or None when any version can't be read (as needs_review, which refuses)."""
+    versions = row.get("versions")
+    if not isinstance(versions, list):
+        return None
+    accepted = []
+    for version in versions:
+        if not isinstance(version, dict):
+            return None
+        status = version.get("status")
+        if not isinstance(status, str) or status not in {"pending", "accepted", "declined"}:
+            return None
+        if status != "accepted":
+            continue
+        first, through = _date(version.get("effective_from")), version.get("effective_through")
+        last = _date(through) if through is not None else None
+        if not first or (through is not None and not last) or (last and last < first):
+            return None
+        if not isinstance(version.get("version"), int) or isinstance(version.get("version"), bool):
+            return None
+        accepted.append({**version, "effective_from": first, "effective_through": last})
+    keys = [(v["effective_from"], v["version"]) for v in accepted]
+    return accepted if len(keys) == len(set(keys)) else None
+
+
+def _count(version: Optional[Dict[str, Any]]) -> Optional[int]:
+    """A version's count for a period: 0 for none included, None when it can't be read."""
+    if version is None:
+        return None
+    count, period = version.get("allowance_count"), version.get("allowance_period")
+    if type(count) is not int:
+        return None
+    if period == "not_included":
+        return 0 if count == 0 else None
+    return count if period in PERIODS and 0 <= count <= MAX_ROWS else None
+
+
+async def _zone(db, user, session):
+    from core import barn_clock
+    from core.lesson_coverage_safety import _SessionDB
+    from core.tenancy import find_barn_doc
+    store = _SessionDB(db, session) if session is not None else db
+    return barn_clock.zone_for(((await find_barn_doc(store, resolve_barn_id(user))) or {}).get("timezone"))
+
+
+async def open_uses(db, user, agreement_id: str, period: str, start: date, end: Optional[date], session=None) -> int:
+    """Uses not returned in one agreement's period."""
+    return await db[COLLECTION].count_documents(barn_filter(user, {
+        "agreement_id": agreement_id, "period": period, "period_start": start.isoformat(),
+        "period_end": end.isoformat() if end else None, "state": "used"}), **({"session": session} if session is not None else {}))
+
+
+async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
+    """What this lesson's rider and student agreements say, read in the caller's transaction when it passes one.
+    Checks the agreement rows as needs_review does, so whatever it would refuse is a review here too."""
+    if not counts(lesson):
+        return NONE
+    from core.trainer_billing_authority import version_at
+    opts = {"session": session} if session is not None else {}
+    trainer = lesson.get("trainer_id") or lesson.get("trainer_user_id")
+    if not trainer:
+        return NONE
+    rider = await db.riders.find_one(barn_filter(user, {"id": lesson.get("rider_id")}), {"_id": 0}, **opts)
+    if not rider:
+        return REVIEW
+    if lesson.get("student_profile_id") and lesson["student_profile_id"] != rider.get("student_profile_id"):
+        return REVIEW
+    zone = await _zone(db, user, session)
+    day = lesson_day(lesson.get("start_time"), zone)
+    if day is None:
+        return REVIEW
+    subjects = {("rider", rider["id"])}
+    if rider.get("student_profile_id"):
+        subjects.add(("student", rider["student_profile_id"]))
+    programs = await db.trainer_billing_programs.find(barn_filter(user, {"trainer_user_id": trainer}), {"_id": 0},
+                                                      **opts).to_list(MAX_ROWS + 1)
+    if len(programs) > MAX_ROWS or any(not p.get("id") for p in programs):
+        return REVIEW
+    rows = await db.trainer_billing_agreements.find(barn_filter(user, {"$or": [
+        {"trainer_user_id": trainer}, {"program_id": {"$in": [p["id"] for p in programs]}}]}), {"_id": 0},
+        **opts).to_list(MAX_ROWS + 1)
+    if len(rows) > MAX_ROWS:
+        return REVIEW
+    found = []
+    for row in rows:
+        if row.get("status") in {"revoked", "declined"}:
+            continue
+        accepted = _accepted(row)
+        if accepted is None:
+            return REVIEW
+        version = version_at({"versions": accepted}, day.isoformat())
+        if version is None:
+            continue
+        beneficiary = version.get("beneficiary")
+        if not isinstance(beneficiary, dict) or beneficiary.get("kind") not in {"rider", "student", "horse"} or not beneficiary.get("id"):
+            return REVIEW
+        if beneficiary["kind"] not in COUNTED_KINDS or (beneficiary["kind"], beneficiary["id"]) not in subjects:
+            continue
+        program = next((p for p in programs if p["id"] == row.get("program_id")), None)
+        if not program or program.get("status") != "active" or row.get("trainer_user_id") != trainer:
+            return REVIEW
+        if (not version.get("source_hash") or version.get("accepted_source_hash") != version.get("source_hash")
+                or not version.get("payer_user_id") or version.get("accepted_by") != version.get("payer_user_id")):
+            return REVIEW
+        count = _count(version)
+        if count is None:
+            return REVIEW
+        if count == 0 or not in_good_standing(row, version):
+            continue
+        found.append((row, version, accepted))
+    if not found:
+        return NONE
+    if len(found) > 1:  # which agreement goes first is not decided yet
+        return REVIEW
+    row, version, accepted = found[0]
+    start, end = period_bounds(version["allowance_period"], day, version)
+    counted = count_version(accepted, start, day)
+    count = _count(counted)
+    if count is None:
+        return REVIEW
+    used = await open_uses(db, user, row["id"], version["allowance_period"], start, end, session)
+    return Decision("use" if used < count else "none_left", agreement=row, version=version, count_version=counted,
+                    start=start, end=end, day=day, zone=getattr(zone, "key", str(zone)), count=count, used=used)
+
+
+async def ensure(db) -> None:
+    """The collection and its indexes, before the transaction that writes to it (a collection can't be created in it)."""
+    try:
+        await db[COLLECTION].create_index([("barn_id", 1), ("lesson_id", 1)], unique=True, name="one_open_use_per_lesson",
+                                          partialFilterExpression={"state": "used"})
+        await db[COLLECTION].create_index([("barn_id", 1), ("agreement_id", 1), ("period_start", 1), ("state", 1)],
+                                          name="uses_by_period")
+    except PyMongoError:
+        raise HTTPException(503, "Lesson coverage is unavailable. Refresh the lesson before trying again.") from None
+
+
+async def allocate(db, user, lesson: Dict[str, Any], decision: Decision, kind: str, *, at: str, session) -> Dict[str, Any]:
+    """Write one use in the caller's transaction; returns the lesson fields that name it."""
+    if decision.state != "use" or kind not in USES or session is None:
+        raise RuntimeError("An allowance use is written only for a unit left, by a counted event, in a transaction")
+    use_id = "alu_" + uuid.uuid4().hex
+    row, version = decision.agreement, decision.version
+    use = {"_id": use_id, "id": use_id, "barn_id": resolve_barn_id(user), "agreement_id": row["id"],
+           "program_id": row.get("program_id"), "trainer_user_id": row.get("trainer_user_id"),
+           "version": version["version"], "count_version": decision.count_version["version"],
+           "beneficiary": {"kind": version["beneficiary"]["kind"], "id": version["beneficiary"]["id"]},
+           "rider_id": lesson.get("rider_id"), "lesson_id": lesson["id"], "lesson_date": decision.day.isoformat(),
+           "period": version["allowance_period"], "period_start": decision.start.isoformat(),
+           "period_end": decision.end.isoformat() if decision.end else None, "zone": decision.zone, "count": decision.count,
+           "kind": kind, "state": "used", "used_at": at, "used_by_user_id": user["id"],
+           "returned_at": None, "returned_by_user_id": None, "return_reason": None}
+    try:
+        await db[COLLECTION].insert_one(use, session=session)
+    except DuplicateKeyError:  # this lesson already has a use not returned
+        raise HTTPException(409, review()) from None
+    return {"allowance_use_id": use_id, "allowance_state": "used"}
+
+
+def outcome(decision: Optional[Decision]) -> Dict[str, Any]:
+    """The lesson field for a counted agreement that used nothing (Finance's "beyond the allowance" reads none_left)."""
+    if decision is not None and decision.state == "none_left":
+        return {"allowance_state": "none_left"}
+    return {}
+
+
+async def return_use(db, user, lesson: Dict[str, Any], *, kind: str, reason: str, at: str, session,
+                     request_id: Optional[str] = None, note: Optional[str] = None) -> bool:
+    """Mark the lesson's use returned, once. False when no use of that kind, not yet returned, matches."""
+    changes = {"state": "returned", "returned_at": at, "returned_by_user_id": user["id"], "return_reason": reason}
+    if request_id is not None:
+        changes.update(return_request_id=request_id, return_note=note)
+    changed = await db[COLLECTION].update_one(barn_filter(user, {
+        "id": lesson.get("allowance_use_id"), "lesson_id": lesson["id"], "kind": kind, "state": "used"}),
+        {"$set": changes}, session=session)
+    return changed.matched_count == 1
+
+
+def cleared(lesson: Dict[str, Any]) -> Dict[str, None]:
+    """The allowance fields a reopen clears; only those the lesson has, so an uncounted lesson gains none."""
+    return {field: None for field in LESSON_FIELDS if field in lesson}
