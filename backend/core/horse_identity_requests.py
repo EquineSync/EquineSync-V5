@@ -21,6 +21,13 @@ linked), ``owner_inactive`` (the only accounts reached aren't active), ``no_deci
 the barn to decide) or ``delivery_failed`` (the notice wasn't written). A request that wasn't notified still stands,
 and its requester may try again, which reuses the saved request (``notify_decider``).
 
+FF-06-R007: the decision's own notice to the person who asked is kept the same way, apart from the decision
+(``outcome_notice``: ``notified``, or ``not_notified`` with ``delivery_failed`` or ``requester_unreachable``). A failure
+never undoes the decision; whoever decided, or decides for the horse now, may try again, which reuses it
+(``tell_the_requester``, ``may_retry_outcome_notice``). A request keeps the operation id it was sent with
+(``request_id``: sent again, it is the saved request) and the profile version it was asked against
+(``base_profile_version``).
+
 Behind ``HLC_FEATURES=identity_authority``.
 """
 from __future__ import annotations
@@ -515,8 +522,8 @@ async def tell_the_requester(db, row: Dict[str, Any], horse: Dict[str, Any], *, 
         state = {"state": NOT_NOTIFIED, "reason": DELIVERY_FAILED, "at": now}
     state["outcome"] = outcome
     try:
-        await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"outcome_notice": state},
-                                                           "$inc": {"outcome_notice_attempts": 1}})
+        await db[COLLECTION].update_one({"id": row["id"]},
+                                        {"$set": {"outcome_notice": state}, "$inc": {"outcome_notice_attempts": 1}})
     except Exception:  # noqa: BLE001 - the answer still says what happened
         log.exception("horse identity outcome notice state not kept")
     return state
