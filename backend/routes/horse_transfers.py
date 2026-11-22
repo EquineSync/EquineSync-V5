@@ -852,7 +852,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "owner_user_ids": [transfer.get("to_owner_user_id")],
             "ownership_transfer_last_id": transfer_id,
             "ownership_transfer_last_at": now,
-            **emergency_vet_record.transfer_updates(horse, transfer["to_owner_user_id"], transfer_id, now),
+            **await emergency_vet_record.transfer_updates_for(db, horse, transfer["to_owner_user_id"], transfer_id, now),
         }
         # The barn the horse is at now, which a facility move since the transfer began may have changed.
         here = horse.get("barn_id")

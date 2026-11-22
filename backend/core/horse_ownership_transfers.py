@@ -373,8 +373,8 @@ async def _apply_plan_in_session(db, *, session, plan):
             raise OwnershipHeld("request_source_changed")
     # Read the previous instruction inside the transaction. The ownership plan and its receipts carry no private care text.
     from core import emergency_vet_record
-    changes = {**doc["horse_after"], **emergency_vet_record.transfer_updates(
-        observed_horse, doc["target_owner_id"], doc["transfer_id"], doc["recorded_at"])}
+    changes = {**doc["horse_after"], **await emergency_vet_record.transfer_updates_for(
+        db, observed_horse, doc["target_owner_id"], doc["transfer_id"], doc["recorded_at"], session=session)}
     removed = observed_horse.get("removed_custodian_user_ids") or []
     if doc["target_owner_id"] in removed:   # FD-27: the owner removed them, and now they are the owner. Outside the frozen plan.
         changes = {**changes, "removed_custodian_user_ids": [uid for uid in removed if uid != doc["target_owner_id"]]}

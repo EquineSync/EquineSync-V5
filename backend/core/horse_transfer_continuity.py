@@ -206,7 +206,7 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
     ownership = {"owner_id": new_owner, "primary_owner_id": new_owner, "owner_user_id": new_owner,
                  "secondary_owner_ids": [], "owner_user_ids": [new_owner],
                  "ownership_transfer_last_id": tid, "ownership_transfer_last_at": now,
-                 **emergency_vet_record.transfer_updates(horse, new_owner, tid, now)}
+                 **await emergency_vet_record.transfer_updates_for(db, horse, new_owner, tid, now)}
 
     async def apply(session):
         claimed = await db[REQUESTS].update_one(

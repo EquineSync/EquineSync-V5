@@ -223,7 +223,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def _for_reader(user, rows):
         """FD-2026-10-02-43 item 7: staff and the horse's own people get the
         record; a fellow barn member gets what its owner chose to share."""
-        rows = [emergency_vet_record.for_horse_response(row) for row in rows]
+        rows = [emergency_vet_record.for_horse_response(await emergency_vet_record.resolve_historical_notes(db, row)) for row in rows]
         if barn_scope.is_barn_staff(user):
             return rows
         own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
@@ -302,7 +302,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if is_provider_user(user):
             grants = await provider_grants(db, user)
             rows = await list_collection("horses", {**grant_horse_filter(grants), **live})
-            return [provider_horse_view(h, grants) for h in rows]  # FD-27 redactions, no barn access lists
+            return [provider_horse_view(await emergency_vet_record.resolve_historical_notes(db, h), grants) for h in rows]  # FD-27 redactions, no barn access lists
         # Read scope is the request's active barn (core.account_route_context.active_read_account: a named account
         # that is not it answers 404); writes remain legacy-scoped.
         rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id, extra=dict(live)))
@@ -407,7 +407,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             h = await db.horses.find_one(grant_horse_filter(grants, horse_id), {"_id": 0})
             if not h:
                 raise HTTPException(404, "Horse not found")
-            return provider_horse_view(h, grants)  # FD-27 redactions, no barn access lists
+            return provider_horse_view(await emergency_vet_record.resolve_historical_notes(db, h), grants)  # FD-27 redactions, no barn access lists
         # Scope is the request's active barn (core.account_route_context.active_read_account: a named account that is not it answers 404).
         h = await db.horses.find_one(await account_horse_read_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})
         if not h:
@@ -1010,14 +1010,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             copied = owners_to_copy(current_target, current_source or source) if moving else {}   # founder C99; undo reads what came across
             # F5a-1: with the records moving, the kept horse takes the newer ownership stamp, so rows from before the
             # merged profile's sale stay fenced from its new owner (the lead, 17 Nov 2026).
-            from core.horse_owner_needed import merge_fence_marker, stamp_to_carry
+            from core.horse_owner_needed import merge_fence_marker, owners_named, stamp_to_carry
             stamp = stamp_to_carry(current_target, current_source or source) if moving else {}
             fence = merge_fence_marker(current_target, current_source or source) if moving else {}
+            # The before-sale fence follows the newer profile, but the kept owner's instruction
+            # stays in its own care period. The guard above already verified owner equivalence,
+            # including an account and its linked owner record. Require both sides to name owners.
+            care = {}
+            if stamp and owners_named(current_target) and owners_named(current_source or source):
+                proven = await emergency_vet_record.resolve_historical_notes(db, current_target, session=session)
+                care[emergency_vet_record.CHANGE] = emergency_vet_record.through_transfer(
+                    proven, stamp.get("ownership_transfer_last_id"), stamp.get("ownership_transfer_last_at"))
             # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
             # it: one commits, the other retries, reads the target merged and is refused.
             held = await db.horses.update_one(
                 horse_read_filter(user, {"id": target["id"], "lifecycle_state": {"$ne": "merged"}}),
-                {"$set": {"updated_at": now, **copied, **stamp, **fence}}, session=session)
+                {"$set": {"updated_at": now, **copied, **stamp, **fence, **care}}, session=session)
             if not held.matched_count:
                 raise HTTPException(409, "This profile was itself merged into another horse")
             marked = await db.horses.update_one(
@@ -1350,7 +1358,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             horse_updates.update({"owner_id": to_owner_id, "primary_owner_id": to_owner_id, "secondary_owner_ids": [],
                                   "pending_owner_id": None, "ownership_transfer_last_id": transfer["id"],
                                   "ownership_transfer_last_at": now,
-                                  **emergency_vet_record.transfer_updates(before, to_owner_id, transfer["id"], now)})
+                                  **await emergency_vet_record.transfer_updates_for(db, before, to_owner_id, transfer["id"], now)})
             if await db.users.find_one({"id": to_owner_id}, {"_id": 0, "id": 1}):
                 horse_updates.update({"owner_user_id": to_owner_id, "owner_user_ids": [to_owner_id]})
             else:

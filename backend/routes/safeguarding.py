@@ -88,6 +88,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/emergency-authorization")
     async def read_emergency_authorization(horse_id: str, user=Depends(get_current_user)):
         horse, viewer = await resolve_horse_for_reader(db, user, horse_id)
+        from core.emergency_vet_record import resolve_historical_notes
+        horse = await resolve_historical_notes(db, horse)
         return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": viewer == VIEWER_OWNER,
                 **sg.authorization_view(horse)}
 

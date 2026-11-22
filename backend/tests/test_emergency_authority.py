@@ -182,3 +182,81 @@ def test_a_later_ownership_stamp_from_an_older_writer_ends_the_buyers_record():
              "emergency_vet_authorization": {**BODY, "owner_period": [previous["transfer_id"], previous["at"]]}}
     assert sg.authorization_view(horse)["state"] == "lapsed"
     assert not sg.authorization_view(horse)["authorized"]
+
+
+@pytest.fixture
+def historical_note(world):
+    db, hid, owner = world["db"], world["hid"], world["owner_id"]
+    grant = {**BODY, "notes": "Owner instruction", "updated_at": "2024-01-01T00:00:00Z",
+             "updated_by_user_id": owner, "set_as": "owner"}
+    note = {"id": hid + "-note", "horse_id": hid, "from_owner_id": owner, "to_owner_id": owner,
+            "created_at": "2024-01-03T00:00:00Z", "status": "completed", "from_owner_people": [owner]}
+    db.horses.update_one({"id": hid}, {"$set": {"emergency_vet_authorization": grant,
+                         "ownership_transfer_last_id": note["id"], "ownership_transfer_last_at": note["created_at"]}})
+    db.horse_transfers.insert_one(dict(note))
+    return note
+
+
+@pytest.mark.parametrize("origin", ["legacy", "no-prior-sale", "recorded-sale"])
+def test_historical_same_owner_notes_preserve_the_record_across_reads(client, world, historical_note, origin):
+    db, hid = world["db"], world["hid"]
+    if origin == "recorded-sale":
+        previous = {"id": hid + "-acquisition", "horse_id": hid, "status": "accepted", "accepted_at": "2023-12-01T00:00:00Z"}
+        db.horse_transfer_requests.insert_one(dict(previous))
+        bound = [previous["id"], previous["accepted_at"]]
+    elif origin == "no-prior-sale":
+        bound = [None, None]
+    if origin != "legacy":
+        db.horses.update_one({"id": hid}, {"$set": {"emergency_vet_authorization.owner_period": bound}})
+    for role in ("owner", "mgr", "prov"):
+        assert _read(client, world, world[role])["max_amount"] == 500, role
+    assert client.get(f"/api/horses/{hid}", headers=world["owner"]).json()["emergency_vet_authorization"]["authorized"]
+    review = client.get("/api/editor-sources/care_editor_emergency",
+                        params={"subject_id": hid, "review": True}, headers=world["owner"])
+    assert review.status_code == 200, review.text
+    assert any(r["values"].get("notes") == "Owner instruction" for r in review.json()["review"])
+
+
+def test_return_to_an_earlier_owner_never_restores_their_old_instruction(client, world, historical_note):
+    db, hid = world["db"], world["hid"]
+    db.horse_transfers.insert_one({**historical_note, "id": hid + "-away", "created_at": "2024-01-02T00:00:00Z",
+                                   "to_owner_id": "B"})
+    db.horse_transfer_requests.insert_one({"id": hid + "-back", "horse_id": hid, "status": "accepted",
+                                          "accepted_at": "2024-01-02T12:00:00Z", "from_owner_user_id": "B",
+                                          "to_owner_user_id": world["owner_id"]})
+    assert _read(client, world).get("state") == "lapsed"
+    assert not client.get(f"/api/horses/{hid}", headers=world["owner"]).json().get("emergency_vet_authorization")
+
+
+def test_inconclusive_historical_ownership_keeps_the_legacy_record_lapsed(client, world, historical_note):
+    db, hid, owner = world["db"], world["hid"], world["owner_id"]
+    note = {"id": historical_note["id"]}
+    # An incomplete before-list could hide a removed co-owner, even if the issuer remained.
+    db.horse_transfers.update_one(note, {"$unset": {"from_owner_people": ""}})
+    assert _read(client, world).get("state") == "lapsed"
+    db.horse_transfers.update_one(note, {"$set": {"from_owner_people": [owner, "co-owner"]}})
+    assert _read(client, world).get("state") == "lapsed"
+    db.horse_transfers.update_one(note, {"$set": {"from_owner_people": [owner]}})
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": ["new-owner-without-history"]}})
+    assert _read(client, world).get("state") == "lapsed"
+    db.horses.update_one({"id": hid}, {"$unset": {"secondary_owner_ids": ""}})
+    db.horses.update_one({"id": hid}, {"$set": {"emergency_vet_owner_change": {
+        "transfer_id": "verified-sale", "at": "2024-01-02T00:00:00Z", "ended_record": True}}})
+    assert _read(client, world).get("state") == "lapsed"
+    db.horses.update_one({"id": hid}, {"$unset": {"emergency_vet_owner_change": ""}})
+    db.horse_transfers.update_one(note, {"$unset": {"from_owner_id": ""}})
+    assert _read(client, world).get("state") == "lapsed"
+    db.horse_transfers.delete_one(note)
+    assert _read(client, world).get("state") == "lapsed"
+
+
+def test_a_new_sale_records_the_end_of_a_proven_historical_instruction(client, world, historical_note):
+    db, hid = world["db"], world["hid"]
+    buyer = db.users.find_one({"barn_id": world["bid"], "role": "horse_owner", "id": {"$ne": world["owner_id"]}})
+    response = client.post(f"/api/horses/{hid}/transfer", headers=world["mgr"],
+                           json={"transfer_status": "completed", "to_owner_id": buyer["id"], "reason": "Sale"})
+    assert response.status_code == 200, response.text
+    assert _read(client, world, world["other"]).get("state") == "lapsed"
+    horse = db.horses.find_one({"id": hid})
+    assert horse["emergency_vet_owner_change"]["ended_record"] is True
+    assert horse["emergency_vet_authorization"] is None

@@ -308,6 +308,25 @@ def test_the_kept_horse_takes_the_merged_profiles_newer_ownership_stamp(client, 
     assert "owner_copied" not in merge   # not an owner coming across
 
 
+@pytest.mark.parametrize("duplicate_owner", ["same-owner", "linked-owner-record"])
+def test_same_owner_merge_preserves_the_kept_vet_record_and_its_general_sale_fence(client, isolated_app_database, duplicate_owner):
+    from core.safeguarding import authorization_view
+    db = isolated_app_database
+    _seed(db)
+    db.owners.insert_one({"id": "linked-owner-record", "user_id": "same-owner"})
+    db.horses.update_one({"id": "h_main"}, {"$set": {"owner_id": "same-owner"}})
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"owner_id": duplicate_owner}})
+    db.horses.update_one({"id": "h_main"}, {"$set": {"emergency_vet_authorization": {
+        "owner_period": [None, None], "authorized": True, "max_amount": 275,
+        "updated_by_user_id": "same-owner", "updated_at": "2026-09-01T12:00:00Z"}}})
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"ownership_transfer_last_id": "duplicate-sale",
+                                                      "ownership_transfer_last_at": SALE_AT}})
+    assert _merged(client)["state"] == "completed"
+    kept = db.horses.find_one({"id": "h_main"})
+    assert kept["ownership_transfer_last_id"] == "duplicate-sale"
+    assert authorization_view(kept)["max_amount"] == 275
+
+
 def test_the_kept_horses_own_newer_stamp_stands(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
