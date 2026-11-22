@@ -57,8 +57,9 @@ async function searchAIWithRejectedEntities() {
   // Settle the actual mocked rejections and Promise.allSettled state update.
   await act(async () => { jest.advanceTimersByTime(1); });
   expect(screen.getByTestId("global-search-unavailable")).toBeInTheDocument();
+  // Every record source failed, so the search says it could not search (FF-01-AC004).
   expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent(
-    "Some records could not be searched. Try again for missing records.");
+    "Could not search horses, owners or riders. Try again.");
   expect(searchRequests()).toEqual([["/horses"], ["/owners"], ["/riders"]]);
 }
 
