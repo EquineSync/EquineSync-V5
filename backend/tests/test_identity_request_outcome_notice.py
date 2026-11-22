@@ -317,7 +317,10 @@ def _fake_db(reads, saves=False):
             return self
 
         async def find_one(self, *args, **kwargs):
-            return next(reads)
+            read = next(reads)
+            if isinstance(read, Exception):   # a read that fails
+                raise read
+            return read
 
         async def insert_one(self, *args, **kwargs):
             if saves:
@@ -1005,8 +1008,13 @@ def test_a_passport_saved_again_tells_the_owner_about_its_request_if_its_first_s
     restart). Saving the passport again finds that request and, once the first send has had time, tells the owner, as a
     resend does. Within that time the first send may still be telling, so it doesn't, and the uploader is told it isn't
     confirmed yet that the owner was told; once told, nothing is sent twice and nothing more is said."""
+    from datetime import datetime, timedelta, timezone
+    import routes.horses as horses_routes
     db = isolated_app_database
     _seed(db)
+    first = datetime(2026, 11, 22, 10, 0, tzinfo=timezone.utc)
+    clock = [first]
+    monkeypatch.setattr(horses_routes, "_now_utc", lambda: clock[0])   # the route's own clock, so CI's pace can't matter
     real = requests.notify_decider
 
     async def never_kept(db_, row, horse, *, now):
@@ -1016,12 +1024,11 @@ def test_a_passport_saved_again_tells_the_owner_about_its_request_if_its_first_s
     monkeypatch.setattr(requests, "notify_decider", real)
     row = db[requests.COLLECTION].find_one({"source": "passport"}, {"_id": 0})
     assert row["updates"] == {"microchip_number": "222"} and not row.get("notification")
-    within = _upload(client, "222", "P-2")   # within the grace: the first send may still be telling
+    clock[0] = first + timedelta(seconds=5)   # within the grace: the first send may still be telling
+    within = _upload(client, "222", "P-2")
     assert within["identity_request"] == {"state": "unconfirmed"}
     assert _owner_asked(db) == 0 and not _row(db, row["id"]).get("notification")
-    from datetime import datetime, timedelta
-    earlier = (datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")) - timedelta(minutes=1)).isoformat()
-    db[requests.COLLECTION].update_one({"id": row["id"]}, {"$set": {"created_at": earlier}})   # a minute has passed
+    clock[0] = first + timedelta(minutes=1)   # past it
     assert "identity_request" not in _upload(client, "222", "P-3")
     assert _row(db, row["id"])["notification"]["state"] == "notified" and _owner_asked(db) == 1
     assert "identity_request" not in _upload(client, "222", "P-4")
@@ -1189,3 +1196,30 @@ def test_an_identity_change_whose_serial_cannot_be_set_up_is_a_change_not_saved(
     assert edited.status_code == 409 and edited.json()["detail"]["code"] == "horse_correction_retry", edited.text
     assert db.horses.find_one({"id": "h_comet"})["breed"] != "Thoroughbred"
     assert db.horse_corrections.count_documents({"horse_id": "h_comet"}) == 0
+
+
+def test_two_sends_that_meet_and_cannot_read_the_first_back_ask_to_be_sent_again():
+    """Two sends of one operation id meet on the unique index, and reading the first back fails (a primary stepping
+    down): it may have been saved, so the person is told so and to send it again, never a 500."""
+    from fastapi import HTTPException
+    from pymongo.errors import PyMongoError
+    with pytest.raises(HTTPException) as refused:
+        _create(_fake_db([None, None, {"profile_version": 3}, None, PyMongoError("primary stepped down")]))
+    assert refused.value.status_code == 409 and refused.value.detail["code"] == "identity_request_unknown"
+
+
+def test_a_passport_answers_with_what_this_upload_saved_even_if_another_saved_since(client, isolated_app_database,
+                                                                                    monkeypatch):
+    """Another upload saves a different passport while this one asks the owner about its number: this upload's answer
+    is the passport it saved, with its own word about its own number, never the other upload's passport."""
+    db = isolated_app_database
+    _seed(db)
+    real = requests.create
+
+    async def another_upload_saves_meanwhile(*args, **kwargs):
+        db.horse_passports.update_one({"horse_id": "h_comet"}, {"$set": {"passport_number": "P-B", "microchip_number": "333"}})
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(requests, "create", another_upload_saves_meanwhile)
+    answer = _upload(client, "222", "P-A")
+    assert (answer["passport_number"], answer["microchip_number"]) == ("P-A", "222")
+    assert answer["id"] == db.horse_passports.find_one({"horse_id": "h_comet"})["id"]

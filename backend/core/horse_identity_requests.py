@@ -239,10 +239,14 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
             return await session.with_transaction(save, read_concern=ReadConcern("snapshot"),
                                                   write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
     except DuplicateKeyError:
-        prior = await _replayed(db, user, horse, operation_id, asked) if operation_id else None   # the same request, sent twice at once
+        try:   # the same request, sent twice at once
+            prior = await _replayed(db, user, horse, operation_id, asked) if operation_id else None
+        except PyMongoError:
+            prior = None   # not readable: not known to be saved
         if prior:
             return prior
-        # The other send's save isn't yet held by a majority (it may still be rolled back): not known to be saved.
+        # The other send's save isn't yet held by a majority (it may still be rolled back), or couldn't be read: not
+        # known to be saved.
         raise HTTPException(409, {"code": "identity_request_unknown", "message": "The request may or may not have been "
                                   "saved. Send it again: it won't be asked twice."}) from None
     except PyMongoError as exc:

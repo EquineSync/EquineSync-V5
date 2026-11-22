@@ -620,6 +620,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         })
         not_asked = await _passport_values_to_owner(user, horse_id, passport, now)
         saved = await db.horse_passports.find_one(barn_filter(user, {"horse_id": horse_id}), {"_id": 0})
+        if saved:   # what this upload saved, even if another upload saved since: its word is about its own number
+            saved = {**saved, **{k: v for k, v in passport.items() if k != "_id"}}
         return {**saved, "identity_request": not_asked} if not_asked and saved else saved
 
     @router.post(

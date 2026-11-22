@@ -83,29 +83,29 @@ const IdentityCard = ({ horse, fields }) => (
 );
 
 const PASSPORT_NOT_ASKED = "Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the owner.";
-const PASSPORT_UNCONFIRMED = "Passport recorded. Its microchip number was sent to the owner a moment ago, and it isn't confirmed yet that they were told. Check the request in a minute, and try again there if it says they weren't.";
+const PASSPORT_UNCONFIRMED = "Passport recorded. Its microchip number was sent to the owner a moment ago, and it isn't confirmed yet that they were told. In a minute, reload the page and check the request, and try again there if it says they weren't.";
 const PASSPORT_REQUEST_OPEN = "Passport recorded. Its microchip number wasn't sent to the owner, because your earlier request to change the microchip number is still waiting for a decision. To send this one, withdraw that request, then enter the number as the Microchip number in the form above and choose Send to the owner.";
 
 function PassportCard({ horseId, passport, onSaved, disabled }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
+  // FF-06-R007: the passport stands either way. A microchip number it couldn't ask of the owner is said, with how to send
+  // it, and so is one sent a moment ago whose notice to the owner isn't confirmed yet. Said here, where a direct answer
+  // and a receipt recovered after a reload both complete, so it is said once either way.
+  const passportSaved = (ack) => {
+    const notAsked = ack?.identity_request;
+    if (notAsked?.state === "not_asked") toast.warning(notAsked.reason === "request_open" ? PASSPORT_REQUEST_OPEN : PASSPORT_NOT_ASKED);
+    else if (notAsked?.state === "unconfirmed") toast.warning(PASSPORT_UNCONFIRMED);
+    else toast.success("Passport recorded");
+    setEditing(false); onSaved();
+  };
   const editor = useCareEditor({ name: "passport", subjectId: horseId, form, setForm, enabled: !disabled,
-    label: "Horse passport", onSuccess: () => { setEditing(false); onSaved(); }, onRestore: () => setEditing(true), onLock: () => setEditing(false) });
+    label: "Horse passport", onSuccess: passportSaved, onRestore: () => setEditing(true), onLock: () => setEditing(false) });
   const begin = () => { setForm({ passport_number: passport?.passport_number || "", registry_name: passport?.registry_name || "", microchip_number: passport?.microchip_number || "", issued_by: passport?.issued_by || "", document_url: passport?.document_url || "", notes: passport?.notes || "" }); setEditing(true); };
   const save = async (e) => {
     e.preventDefault(); if (editor.disabled) return; setBusy(true);
-    try {
-      const result = await editor.execute("save", form);
-      if (!result) return;
-      // FF-06-R007: the passport stands either way. A microchip number it couldn't ask of the owner is said, with how to send it,
-      // and so is one already sent a moment ago whose notice to the owner isn't confirmed yet.
-      const notAsked = result.data?.identity_request;
-      if (notAsked?.state === "not_asked") toast.warning(notAsked.reason === "request_open" ? PASSPORT_REQUEST_OPEN : PASSPORT_NOT_ASKED);
-      else if (notAsked?.state === "unconfirmed") toast.warning(PASSPORT_UNCONFIRMED);
-      else toast.success("Passport recorded");
-      setEditing(false); onSaved();
-    }
+    try { await editor.execute("save", form); }   // completes through onSuccess (passportSaved, above)
     catch (err) { toast.error(err?.response?.data?.detail || "Could not record the passport"); }
     finally { setBusy(false); }
   };
