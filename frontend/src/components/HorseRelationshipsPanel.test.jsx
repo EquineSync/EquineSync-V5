@@ -93,3 +93,18 @@ test("providers come without an account id: each reads by name, and its own reco
   expect(screen.getByTestId("horse-relationship-provider_assignment:pa-2:none")).toHaveTextContent("Fay");
   expect(screen.getByTestId("horse-relationships-provider").querySelectorAll("li")).toHaveLength(3);
 });
+
+// FF-07-R009: the owner's horse page asks to be told of a failure everywhere, and of a refusal only where a link asked
+// for this panel. A failure is never news about what the person may see; a refusal on a page that didn't ask is.
+test("asked only about failures, a failed read says it couldn't be loaded and a refusal still shows nothing", async () => {
+  api.get.mockClear();
+  api.get.mockRejectedValueOnce({ response: { status: 503 } });
+  const { unmount } = render(<HorseRelationshipsPanel horseId="h1" showFailure />);
+  expect(await screen.findByTestId("horse-relationships-failed")).toHaveTextContent("couldn't be loaded");
+  unmount();
+  api.get.mockRejectedValueOnce({ response: { status: 403 } });
+  const { container } = render(<HorseRelationshipsPanel horseId="h1" showFailure />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+  expect(screen.queryByTestId("horse-relationships-unavailable")).toBeNull();
+});

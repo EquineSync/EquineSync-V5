@@ -6,7 +6,8 @@ import { StaffSuppliesCard } from "../components/RecurringSuppliesCard";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ArrivalEntryLink } from "./HorseStays";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useParams, useSearchParams, Link } from "react-router-dom";
+import { useLocation, useParams, useSearchParams, Link } from "react-router-dom";
+import useHashLanding from "../hooks/useHashLanding";
 import { api, fmtDate, money, activeBarn } from "../lib/api";
 import { Card, StatusPill } from "../components/Primitives";
 import BackLink from "../components/BackLink";
@@ -82,6 +83,10 @@ function HorseProfileBody({id,user}) {
   const [tab, setTab] = useState("Overview");
   // FF-06-R009: the tab is part of the address, replaced in place so Back still returns to where the page was opened from.
   // The address chooses the tab (the effect below), so a navigation the draft guard holds back changes nothing.
+  // FF-07-R009 (lead L1): Share Passport opens the reviewed share in Ledger access, and the page lands on it there.
+  const { hash } = useLocation();
+  const sharing = hash === "#share-passport";
+  useHashLanding(tab === "Ledger access", ["share-passport"]);
   const chooseTab = (t) => {
     const next = new URLSearchParams(query);
     if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
@@ -201,6 +206,11 @@ function HorseProfileBody({id,user}) {
 
       {horse.id === id && <div className="mb-6"><LifeEventsPanel horseId={id} /></div>}
 
+      {canManage && <div className="mb-3">
+        <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-lilac"
+          data-testid="horse-share-passport-link">Share Passport</Link>
+      </div>}
+
       {/* Tabs — the strip scrolls sideways at any width where the tabs don't fit; ≥44px hit targets.
           shrink-0 keeps each tab as wide as its label: tap-44 sets a min-width, which replaces the flex default
           and would let a full strip squeeze the tabs to 44px and print their labels over each other. */}
@@ -288,7 +298,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
         <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
-      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable /></Card>}
+      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} /></Card>}
       {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} showUnavailable /></Card>}
     </div>
   );

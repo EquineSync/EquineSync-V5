@@ -1,0 +1,90 @@
+// FF-07-R009 with the lead's L1 (22 Nov): the existing reviewed share is "Share Passport", and its last button says
+// "Share with [recipient]" (founder 13a, 2026-11-09T01:54:27Z), after the person has seen what that person receives.
+// A page may open it straight away (a Share Passport link), and is told whether this person can share at all.
+import React from "react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner-1", role: "horse_owner" } }) }));
+jest.mock("./PrivacyNudge", () => () => null);
+jest.mock("./CareEditorStatus", () => () => null);
+jest.mock("../hooks/useCareEditor", () => () => {
+  const { api } = require("../lib/api");
+  return { read: api.get, execute: jest.fn(), disabled: false, busy: false, pending: false, locked: false,
+           requestConfig: {}, guardLeave: (action) => action() };
+});
+
+import { api } from "../lib/api";
+import HorseLedgerAccessPanel from "./HorseLedgerAccessPanel";
+
+const REVIEW = {
+  recipient: { user_id: "vet-1", full_name: "Vic", role: "veterinarian", has_account: true },
+  category: "provider", category_label: "Provider", purpose: "Pre-purchase exam", redactions: [], redacted_fields: [],
+  ends_at: null, duration: "open-ended", limitations: [], projection: { sections: {} },
+  projection_version: "lpv1:abc", generated_at: "2026-11-01T06:00:00Z",
+};
+const OWNER_READ = { items: [], viewer_role: "owner", owner_controls: true, listing: "not_listed", no_hide_rule: "No hiding care.",
+  categories: [{ key: "provider", label: "Provider", allowed_now: true, grantee_roles: ["veterinarian"] }], redactions: [] };
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  api.post.mockResolvedValue({ data: REVIEW });
+  api.get.mockResolvedValue({ data: OWNER_READ });
+});
+
+test("the reviewed share is offered as Share Passport, and its last button names the person it is for", async () => {
+  render(<HorseLedgerAccessPanel horseId="h1" />);
+  const open = await screen.findByTestId("ledger-grant-open");
+  expect(open).toHaveTextContent("Share Passport");
+  await userEvent.click(open);
+  await userEvent.type(screen.getByTestId("ledger-grant-target"), "vet-1");
+  await userEvent.type(screen.getByTestId("ledger-grant-purpose"), "Pre-purchase exam");
+  expect(screen.getByTestId("ledger-grant-review")).toHaveTextContent("Review");
+  await userEvent.click(screen.getByTestId("ledger-grant-review"));
+  await screen.findByTestId("ledger-share-review");
+  expect(screen.getByTestId("ledger-grant-submit")).toHaveTextContent("Share with Vic");
+});
+
+test("someone with no account yet is named by the email it goes to", async () => {
+  api.post.mockResolvedValue({ data: { ...REVIEW, recipient: { email: "dr.lee@example.test", has_account: false, note: "n" } } });
+  render(<HorseLedgerAccessPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("ledger-grant-open"));
+  await userEvent.type(screen.getByTestId("ledger-grant-target"), "dr.lee@example.test");
+  await userEvent.type(screen.getByTestId("ledger-grant-purpose"), "Pre-purchase exam");
+  await userEvent.click(screen.getByTestId("ledger-grant-review"));
+  expect(await screen.findByTestId("ledger-grant-submit")).toHaveTextContent("Share with dr.lee@example.test");
+});
+
+test("a Share Passport link opens the share straight away, for someone who can share, and the page is told so", async () => {
+  const canShare = jest.fn();
+  render(<HorseLedgerAccessPanel horseId="h1" startShare onCanShare={canShare} />);
+  expect(await screen.findByTestId("ledger-grant-form")).toHaveAttribute("id", "share-passport");
+  await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(true));
+});
+
+test("someone who can't share gets no share form from the link, and the page is told they can't", async () => {
+  api.get.mockResolvedValue({ data: { ...OWNER_READ, viewer_role: null, owner_controls: false } });
+  const canShare = jest.fn();
+  render(<HorseLedgerAccessPanel horseId="h1" startShare onCanShare={canShare} />);
+  await screen.findByTestId("horse-ledger-access-panel");
+  expect(screen.queryByTestId("ledger-grant-form")).toBeNull();
+  expect(screen.queryByTestId("ledger-grant-open")).toBeNull();
+  await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(false));
+});
+
+test("a refused read tells the page this person can't share", async () => {
+  api.get.mockRejectedValue({ response: { status: 403 } });
+  const canShare = jest.fn();
+  render(<HorseLedgerAccessPanel horseId="h1" onCanShare={canShare} />);
+  await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(false));
+});
+
+test("where the page asks to be told of failures, a failed first read says it couldn't be loaded", async () => {
+  const { toast } = require("sonner");
+  api.get.mockRejectedValue({ response: { status: 503 } });
+  render(<HorseLedgerAccessPanel horseId="h1" showFailure />);
+  expect(await screen.findByTestId("horse-ledger-access-failed")).toBeInTheDocument();
+  expect(toast.error).not.toHaveBeenCalled();
+});

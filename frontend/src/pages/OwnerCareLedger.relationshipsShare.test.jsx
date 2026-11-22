@@ -1,0 +1,129 @@
+// FF-07-R009 on the owner's horse page: Relationships and Ledger access have anchors a link lands on; a refusal there
+// says so where a link asked for it, and a failure says so everywhere; "Pending" transfers keep the horse; and Share
+// Passport (the lead's L1) is offered only to someone who can share, opening the existing reviewed share.
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+let mockActor = { id: "alex", role: "horse_owner", barn_id: "barn-a", workspace: "barn" };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => mockActor.barn_id } }));
+// The ledger access panel as a page sees it: what the page asked of it, and whether this person can share.
+let mockLedgerProps = [];
+let mockCanShare = true;
+jest.mock("../components/HorseLedgerAccessPanel", () => function Stub(props) {
+  const React = require("react");
+  mockLedgerProps.push(props);
+  const { onCanShare } = props;
+  React.useEffect(() => { onCanShare?.(mockCanShare); }, [onCanShare]);
+  return props.startShare ? <form id="share-passport" data-testid="stub-share-form" /> : <div data-testid="stub-ledger" />;
+});
+jest.mock("../components/LeaseeGrantsPanel", () => () => null);
+jest.mock("../components/HorseDocumentsSection", () => () => null);
+jest.mock("../components/EmergencyVetAuthorizationCard", () => () => null);
+jest.mock("../components/StallRestPanel", () => () => null);
+jest.mock("../components/CarePlanChangesPanel", () => () => null);
+jest.mock("../components/ProviderDocumentsList", () => () => null);
+jest.mock("../components/CuratedTimeline", () => () => <p>Timeline rows</p>);
+import OwnerCareLedger from "./OwnerCareLedger";
+import { NavigationOriginTracker, resetNavigationOrigins } from "../lib/navigationOrigin";
+import { api } from "../lib/api";
+
+const SUMMARY = { horse_id: "Juniper", care_status: "all_clear", summary_cards: [],
+  visible_sections: { identity: { name: "Juniper", breed: "Warmblood" } }, recent_owner_requests: [], training_summary: {} };
+const refused = () => Promise.reject({ response: { status: 404 } });
+let summary;
+let relationships;
+const serve = () => api.get.mockImplementation((url) => {
+  if (url.includes("/owner-summary")) return summary();
+  if (url.endsWith("/relationships")) return relationships();
+  return refused();
+});
+
+function Where() { const { pathname, search, hash } = useLocation(); return <output data-testid="where">{pathname}{search}{hash}</output>; }
+const app = (entry) => render(
+  <MemoryRouter initialEntries={[entry]}>
+    <NavigationOriginTracker identity="alex:horse_owner" />
+    <Routes><Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} /></Routes>
+    <Where />
+  </MemoryRouter>,
+);
+
+let scrolledTo;
+beforeEach(() => {
+  jest.clearAllMocks();
+  resetNavigationOrigins();
+  mockActor = { id: "alex", role: "horse_owner", barn_id: "barn-a", workspace: "barn" };
+  mockLedgerProps = [];
+  mockCanShare = true;
+  summary = () => Promise.resolve({ data: SUMMARY });
+  relationships = refused;
+  scrolledTo = [];
+  Element.prototype.scrollIntoView = function scroll() { scrolledTo.push(this.id); };
+  serve();
+});
+
+test("a link to the horse's relationships lands on them, and a refusal there says so instead of an empty place", async () => {
+  app("/owner/horses/Juniper#relationships");
+  expect(await screen.findByTestId("horse-relationships-unavailable")).toHaveTextContent("aren't available to you");
+  await waitFor(() => expect(scrolledTo).toContain("relationships"));
+});
+
+test("without a link to them, refused relationships show nothing, as before", async () => {
+  app("/owner/horses/Juniper");
+  await screen.findByTestId("owner-care-ledger");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(expect.stringMatching(/\/relationships$/)));
+  expect(screen.queryByTestId("horse-relationships-unavailable")).toBeNull();
+});
+
+test("relationships that fail to load say so, with or without a link to them", async () => {
+  relationships = () => Promise.reject({ response: { status: 503 } });
+  app("/owner/horses/Juniper");
+  expect(await screen.findByTestId("horse-relationships-failed")).toHaveTextContent("couldn't be loaded");
+});
+
+test("the ledger access section is told of failures always, and of a refusal only where a link asked for it", async () => {
+  const { unmount } = app("/owner/horses/Juniper");
+  await waitFor(() => expect(mockLedgerProps.length).toBeGreaterThan(0));
+  expect(mockLedgerProps.at(-1)).toEqual(expect.objectContaining({ showFailure: true, showUnavailable: false, startShare: false }));
+  unmount();
+  mockLedgerProps = [];
+  app("/owner/horses/Juniper#ledger-access");
+  await waitFor(() => expect(mockLedgerProps.at(-1)).toEqual(expect.objectContaining({ showUnavailable: true })));
+  await waitFor(() => expect(scrolledTo).toContain("ledger-access"));
+});
+
+test("Pending transfers keep the horse, so the Transfers page shows this horse's", async () => {
+  app("/owner/horses/Juniper");
+  expect(await screen.findByTestId("horse-passport-transfer-pending-link")).toHaveAttribute("href", "/horse-transfers?horse_id=Juniper");
+});
+
+test("Share Passport is offered to someone who can share, and opens the reviewed share where it lands", async () => {
+  app("/owner/horses/Juniper");
+  const link = await screen.findByTestId("owner-share-passport-link");
+  expect(link).toHaveTextContent("Share Passport");
+  expect(link).toHaveAttribute("href", "/owner/horses/Juniper#share-passport");
+  fireEvent.click(link);
+  await waitFor(() => expect(mockLedgerProps.at(-1)).toEqual(expect.objectContaining({ startShare: true, showUnavailable: true })));
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo).toContain("share-passport"));
+});
+
+test("someone who can't share is offered no Share Passport link", async () => {
+  mockCanShare = false;
+  app("/owner/horses/Juniper");
+  await waitFor(() => expect(mockLedgerProps.length).toBeGreaterThan(0));
+  await screen.findByTestId("owner-care-ledger");
+  expect(screen.queryByTestId("owner-share-passport-link")).toBeNull();
+});
+
+test("Pat follows the Share Passport link with no access: no horse, no share, and a way back", async () => {
+  mockActor = { id: "pat", role: "horse_owner", barn_id: "barn-z", workspace: "barn" };
+  summary = refused;
+  app("/owner/horses/Juniper#share-passport");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Care is unavailable in this account or facility.");
+  expect(screen.queryByText("Juniper")).toBeNull();
+  expect(screen.queryByTestId("stub-share-form")).toBeNull();
+  expect(mockLedgerProps).toEqual([]);
+  // A deep link has no page it came from, so the way back is the owner's own home.
+  expect(screen.getByText("Back to My Horses")).toHaveAttribute("href", "/my-horses");
+});

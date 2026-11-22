@@ -210,6 +210,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const [refreshing, setRefreshing] = useState(false);
   const readEpoch = useRef(0);
   const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
+  const [canShare, setCanShare] = useState(false);   // FF-07-R009: this person can share (the ledger access panel says)
 
   const read=useCareRead(()=>{setData(null);setDrawerOpen(false);setTransferOpen(false);},horseId);
   const refetch = useCallback(() => {
@@ -242,7 +243,11 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   useEffect(() => { if (data && new URLSearchParams(location.search).get("careDraft") === "transfer") setTransferOpen(true); }, [data, location.search]);
   // FF-06-R009: a link to this page's care history or passport lands on it, and stays there while panels above load.
   // A passport link waits until there is a passport on the page, so it never lands on an empty place.
-  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown), ["care-history", "passport"]);
+  // FF-07-R009: and so do links to its relationships, its ledger access and the share (which opens it).
+  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown),
+                 ["care-history", "passport", "relationships", "ledger-access", "share-passport"]);
+  // A link that asked for one of these panels hears when it is refused; a failure is said wherever it happens.
+  const askedFor = (...ids) => ids.some((id) => location.hash === `#${id}`);
   // As BackLink does: through history when the origin is entries back, so no new entry offers a way "back" here.
   const backThroughHistory = (event) => {
     if (!cameFrom?.origin || !cameFrom.steps || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -328,6 +333,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         {/* FF-06-R009: offered only while the passport section is on the page (it hides when the read is off or refused). */}
         {passportShown && <Link to={`${location.pathname}${location.search}#passport`} className="inline-flex items-center min-h-11 underline"
           data-testid="owner-passport-link">Passport</Link>}
+        {/* FF-07-R009 (lead L1): the reviewed share below, offered only to someone the panel says can share. */}
+        {canShare && <Link to={`${location.pathname}${location.search}#share-passport`} className="inline-flex items-center min-h-11 underline"
+          data-testid="owner-share-passport-link">Share Passport</Link>}
       </div>
       <OwnerCareDetails sections={data.visible_sections} />
       <OwnerWellnessPulse horseId={horseId} />
@@ -380,8 +388,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <CarePlanChangesPanel horseId={horseId} ownerView />
 
       {/* FF-07-R001: everyone this horse is related to, in one read (hidden unless the viewer may see it) */}
-      <section data-testid="owner-relationships-section" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden">
-        <HorseRelationshipsPanel horseId={horseId} />
+      <section id="relationships" data-testid="owner-relationships-section" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden">
+        <HorseRelationshipsPanel horseId={horseId} showUnavailable={askedFor("relationships")} showFailure />
       </section>
 
       {/* FD-2026-09-09-08: leasee access, owner oversight (hidden unless the viewer may see it) */}
@@ -398,10 +406,12 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
 
       {/* FD-2026-09-09-27 / -28: who else may read this horse's ledger; the owner decides and may end any access */}
       <section
+        id="ledger-access"
         data-testid="owner-ledger-access-section"
         className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden"
       >
-        <HorseLedgerAccessPanel key={accessRead} horseId={horseId} />
+        <HorseLedgerAccessPanel key={accessRead} horseId={horseId} showUnavailable={askedFor("ledger-access", "share-passport")}
+          showFailure startShare={askedFor("share-passport")} onCanShare={setCanShare} />
       </section>
 
       {/* G1 A9 (D-V11): the horse's certificates, the owner's documents */}
@@ -447,7 +457,7 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
         </div>
         <div className="flex flex-col sm:flex-row gap-2">
           <Link
-            to="/horse-transfers"
+            to={`/horse-transfers?horse_id=${encodeURIComponent(horseId)}`}
             data-testid="horse-passport-transfer-pending-link"
             className="min-h-11 inline-flex items-center justify-center text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded"
           >
