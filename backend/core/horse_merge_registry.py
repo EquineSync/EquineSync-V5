@@ -147,6 +147,9 @@ STAYS: Tuple[str, ...] = (
     # a planned ride stays beside its lease (a live lease already holds the merge, and ridden or cancelled ones are charge
     # facts).
     "training_event_results", "rider_assessments", "provider_visit_notes", "planned_rides",
+    # FF-48-R005 PR D: a ride's day and length a rider added from their own device is a record of a past ride, the
+    # rider's own choice for that profile: it stays, like a planned ride.
+    "rider_ride_entries",
     # Providers 5b: a request asks about one grant; an open one exists only while its grant is active, which holds the
     # merge (HOLDS), so the rest are evidence and stay.
     "provider_access_requests",
@@ -160,6 +163,9 @@ SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "h
                                  # Not provider_visit_notes: they still stay, but they reach anyone only through a share the
                                  # owner side gave (#1505), so the person merging is never told they exist (lead, 15 Nov 2026).
                                  "planned_rides": "horse_id",
+                                 # FF-48-R005 PR D (HLC, 22 Nov 2026): a ride a rider added to the training log is read
+                                 # there by staff, the trainer and the horse's people, so the person merging is told it stays.
+                                 "rider_ride_entries": "horse_id",
                                  "lease_agreement_copies": "horse_id", "medication_logs": "horse_id", "provider_visits": "horse_ids"}
 NAME_ONLY: Tuple[str, ...] = ("waitlist_entries", "arena_schedule_blocks", "health_reminders", "health_documents",
                               "medication_administration_logs", "injury_lameness_cases", "weight_condition_entries", "owner_media_updates",

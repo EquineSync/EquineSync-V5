@@ -55,6 +55,11 @@ Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple 
 | GET | `/sessions/{id}/ride-draft` | A ride draft from a closed session, built in code with no AI model (readings never go to a model provider): corrected start, stop and duration, moving time, pauses, missing segments, and the heart-rate and energy summaries. Every field names its session and device, the moving time, pauses and summaries their segments, and the summaries their reading count; `basis` observation, `proves_ride_occurred` false, `model_used` false. Reading it changes nothing |
 | POST | `/sessions/{id}/ride-draft/confirm` | The rider confirms the draft they read (`request_id`, `version`, the draft's hash of what they saw: a correction, or a late reading that changes the figures, since then refuses; a ride past the readings limit whose late reading falls past the cut does not change it). Kept on the session as `confirmed_ride` (the values, `confirmed_by_rider`, who and when), in the rider's own rider-health store only. Only types whose consent is in force are copied (`left_out` names the rest), checked again after the write, so a deletion or revoke landing during the confirmation takes its type back out. The confirmation is stored with `consent_checked` false until that recheck finishes: ride consent withdrawn during the confirmation takes all of it back (403); otherwise the recheck marks it checked. An exact replay of an unchecked confirmation finishes the full recheck, consent included; of a checked one it takes back only types whose readings are gone (a revoke after confirming keeps them), so a failure between the write and the recheck is repaired by retrying. While a confirmed ride holds a type's figures, that type counts as stored for the consent ledger's retention clock. A ride deleted while it is being saved answers 410: nothing of it is kept. Exported with their sessions and deleted with them; deleting one reading type also removes it from every confirmed ride; linked to no training record (`training_record_id` null), still an observation (`proves_ride_occurred` false). The answer says "Saved to your rider health. Only you can see it." What, if anything, may leave the private store for a barn-visible ride or training record waits for the founder (lead, 15 Nov 2026) |
 | POST | `/data/delete` | Explicit deletion by type |
+| GET | `/sessions/{id}/ride-entry-horses` | The horses this saved ride may be added to, by name (PR D) |
+| POST | `/sessions/{id}/ride-entries` | Add a saved ride's day and length to one horse's training log (`request_id`, `horse_id`); once per ride per horse |
+| GET | `/ride-entries` | The rider's own entries |
+| POST | `/ride-entries/{id}/remove` | The rider takes an entry off the horse's log (kept, marked removed, shown to no one) |
+| GET | `/horses/{id}/ride-entries` | The entries on one horse's training log, for its readers |
 
 ## Still needed before this is usable
 
@@ -62,3 +67,23 @@ Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple 
 - The HealthKit capability enabled on the App ID.
 - The native capture: a HealthKit read plus an Apple Watch `HKWorkoutSession` that posts here.
 - A guardian scope in Identity, if minors are ever to be included.
+
+## A ride on a horse's training log (PR D)
+
+Founder FF48-1 (2026-11-15T12:50:01Z): "FF48-1 duration may be shared". Code: `backend/core/rider_ride_entries.py`; screen: `frontend/src/components/RiderRideEntriesPanel.jsx` on the horse's Training tab. Same switch.
+
+- **What leaves the rider's store:** a saved ride's day (barn time, from its corrected start) and its length (start to stop, corrected). No reading, no device, no confidence.
+- **Its own collection, `rider_ride_entries`, never a row in `training`** (lead, 22 Nov 2026). It is never a training session (founder TQ1, 2026-11-22T02:40:55Z: "Training sessions only occur when trainer is the rider."), never counts toward an agreement's allowance, and never reaches an AI draft or the model provider. A test lists every backend file that may name the collection.
+- **Who may add:** an active adult (L20), from their own saved ride (once its consent recheck has finished), with ride sessions on, at the barn the request is in (the active barn). Which horses: founder RH-1 (2026-11-22T10:56:46Z), "RH-1 a horse they own, lease, or rode in a lesson that day", in `may_add_to`:
+  - a horse they own (its owner fields name them or one of their own owner records, co-owners included, never a record they only pay for) or lease now (an active, unexpired lease). Not one they are only the assigned rider of, nor a minor owner's horse they guard;
+  - or the horse they rode in a lesson that day, barn time. That covers a lesson booked for them or with them as the substitute rider, and the horse actually ridden or substituted in. It never covers a lesson that was cancelled, deleted, a no-show or a late cancel.
+  - The rider's own lesson records are found through their own student profile, never through `account_user_id`, which is the account that pays for a rider.
+  - A merged profile is never offered.
+  - Any other horse is refused with the same words, naming nothing.
+- **Who reads it:** the horse's training-log readers (`may_read_horse_log`): barn staff other than trainers, the horse's named trainer, and the horse's people. The rider reads their own. Each entry reads "Ride added by the rider from their own device", and the list says these are not lessons or training sessions.
+- **Once per ride per horse,** idempotent by every request id that reached it. Adding again brings the entry up to date with the ride as saved now, and puts it back if the rider removed it. The rider may remove an entry.
+- **A deleted rider's entries** are shown to no one on the horse's log while their removal is pending or a legal hold keeps them.
+- **Deleting rides or rider health:** founder RH-2 (2026-11-22T10:56:35Z), "RH-2 the entry stays, and the rider can remove it any time", decided only by `ENTRIES_SURVIVE_RIDE_DELETION`: the entries stay. **Account deletion removes them** (lead ruling, 22 Nov 2026): `purge_for_account` runs it, retried with the rest of rider health, and a legal hold on the person keeps them. The account export carries them, removed ones included, even after their rides are deleted.
+- **A horse merge** leaves them on the old profile, like other records of what was done (`horse_merge_registry.STAYS`).
+- **Not built yet:** the rider's "Add to a horse's training log" button on a saved ride. It sits on the ride screen from PR C (#1629) and follows once that merges.
+
