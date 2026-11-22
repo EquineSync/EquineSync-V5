@@ -312,8 +312,8 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     if not trainer:
         return NONE
     rider = await db.riders.find_one(barn_filter(user, {"id": lesson.get("rider_id")}), {"_id": 0}, **opts)
-    if not rider or not isinstance(rider.get("id"), str) or rider["id"] != lesson.get("rider_id"):
-        return REVIEW  # a list id still matches the lookup; a legacy row is a review, never an error
+    if not rider or not isinstance(rider.get("id"), str) or not rider["id"] or rider["id"] != lesson.get("rider_id"):
+        return REVIEW  # a list or empty id still matches the lookup; a legacy row is a review, never an error
     if lesson.get("student_profile_id") and lesson["student_profile_id"] != rider.get("student_profile_id"):
         return REVIEW
     zone = await _zone(db, user, session)

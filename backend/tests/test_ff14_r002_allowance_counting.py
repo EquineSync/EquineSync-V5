@@ -680,7 +680,7 @@ def test_a_beneficiary_id_that_is_not_text_needs_review(ctx, monkeypatch, field)
     assert state(c, late) == "review_required" and c.db[USES].count_documents({}) == 0
 
 
-@pytest.mark.parametrize("shape", ["agreement status", "agreement id", "rider student", "rider id"])
+@pytest.mark.parametrize("shape", ["agreement status", "agreement id", "rider student", "rider id", "empty rider id"])
 def test_a_malformed_row_is_a_review_on_completion_and_on_the_list(ctx, shape):
     """The independent review of bde0ecdf: an agreement status that isn't a string, a counted agreement with no id, or a
     rider's student id that isn't a string (legacy rows) is a review, not a 500 for the lesson or the trainer's list."""
@@ -694,10 +694,15 @@ def test_a_malformed_row_is_a_review_on_completion_and_on_the_list(ctx, shape):
         c.db.trainer_billing_agreements.update_one({"id": agreement_id}, {"$unset": {"id": ""}})
     elif shape == "rider student":
         c.db.riders.update_one({"id": c.rider}, {"$set": {"student_profile_id": [c.key + "-student"]}})
-    else:  # a list id still matches the lesson's rider id in MongoDB
+    elif shape == "rider id":  # a list id still matches the lesson's rider id in MongoDB
         c.db.riders.update_one({"id": c.rider}, {"$set": {"id": [c.rider]}})
+    else:  # CodeRabbit on 32fa2d15: an empty id on both sides still matches, so it's a review too
+        c.db.riders.update_one({"id": c.rider}, {"$set": {"id": ""}})
+        c.db.lessons.update_one({"id": lesson}, {"$set": {"rider_id": ""}})
     listed = {row["id"]: row for row in ok(c.call("GET", "/lessons"))}
-    assert listed[lesson]["completion_review"]["code"] == "lesson_coverage_review_required"
+    # On the list, today's safety check refuses a rider with no id first; completion decides the allowance before it.
+    expected = "lesson_safety_status_unavailable" if shape == "empty rider id" else "lesson_coverage_review_required"
+    assert listed[lesson]["completion_review"]["code"] == expected
     assert refused(c.complete(lesson), "lesson_coverage_review_required")["message"] == lesson_allowance.REVIEW_MESSAGE
     assert not c.stored(lesson).get("completed") and c.db[USES].count_documents({}) == 0
 
