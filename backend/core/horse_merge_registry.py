@@ -160,6 +160,9 @@ SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "h
                                  # Not provider_visit_notes: they still stay, but they reach anyone only through a share the
                                  # owner side gave (#1505), so the person merging is never told they exist (lead, 15 Nov 2026).
                                  "planned_rides": "horse_id",
+                                 # FF-48-R005 PR D (HLC, 22 Nov 2026): a ride a rider added to the training log is read
+                                 # there by staff, the trainer and the horse's people, so the person merging is told it stays.
+                                 "rider_ride_entries": "horse_id",
                                  "lease_agreement_copies": "horse_id", "medication_logs": "horse_id", "provider_visits": "horse_ids"}
 NAME_ONLY: Tuple[str, ...] = ("waitlist_entries", "arena_schedule_blocks", "health_reminders", "health_documents",
                               "medication_administration_logs", "injury_lameness_cases", "weight_condition_entries", "owner_media_updates",

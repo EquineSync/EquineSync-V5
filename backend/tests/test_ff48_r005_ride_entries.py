@@ -525,6 +525,13 @@ def test_a_capped_export_says_it_is_not_complete():
     run(go())
 
 
+def test_a_horse_merge_leaves_entries_on_the_old_profile_and_tells_the_person_merging():
+    """HLC (22 Nov 2026): past rides stay, like past training, and are named on the merge preview as staying."""
+    from core import horse_merge_registry as registry
+    assert entries.COLLECTION in registry.STAYS and entries.COLLECTION not in registry.MOVES
+    assert registry.SHOWN_STAYING[entries.COLLECTION] == "horse_id"
+
+
 def test_legal_holds_and_deletion_bookkeeping_name_the_collection():
     from core import account_lifecycle
     assert account_lifecycle.deletion_rows()[entries.COLLECTION] == ("rider_user_id",)
