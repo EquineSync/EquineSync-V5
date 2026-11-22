@@ -43,8 +43,9 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
             What is set up, what still needs attention, and what is not available yet.
           </p>
         </div>
-        <StatusPill tone={progress?.completed ? "success" : "warning"} dot>
-          {progress?.completed ? "setup complete" : "setup in progress"}
+        {/* FF-01-R003: setup steps finished is not operational readiness, so it carries no green ready claim. */}
+        <StatusPill tone={progress?.completed ? "neutral" : "warning"}>
+          {progress?.completed ? "Setup steps finished" : "Setup in progress"}
         </StatusPill>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">

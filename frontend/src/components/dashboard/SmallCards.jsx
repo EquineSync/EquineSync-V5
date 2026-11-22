@@ -1,5 +1,5 @@
 import React from "react";
-import { Card } from "../Primitives";
+import { Card, StatusPill } from "../Primitives";
 import { GraduationCap } from "lucide-react";
 import { money, parseDate } from "../../lib/api";
 
@@ -44,8 +44,8 @@ export const UpcomingCareCard = ({
     <Card data-testid="upcoming-care-card">
       <div className="flex items-start justify-between mb-4">
         <div>
-          <div className="label-eyebrow">Care · Looking ahead</div>
-          <h3 className="font-display text-2xl text-equine-ivory mt-1">Upcoming visits</h3>
+          <div className="label-eyebrow">Care · This week</div>
+          <h3 className="font-display text-2xl text-equine-ivory mt-1">Care visits</h3>
         </div>
       </div>
       {checkedAt && (
@@ -73,13 +73,13 @@ export const UpcomingCareCard = ({
       )}
       {!loading && !failed && checkedAt && items.length === 0 && (
         <div className="text-[12.5px] text-equine-inkMuted py-3 leading-relaxed">
-          No scheduled vet, farrier or rehab visits in the next week. A quiet stretch.
+          No overdue or upcoming vet, farrier or rehab visits this week. A quiet stretch.
         </div>
       )}
       {items.length > 0 && (
         <ul className="space-y-2.5">
           {items.map((t) => (
-            <li key={t.id} className="flex items-start gap-3 text-[13px]">
+            <li key={t.id} data-testid={`care-visit-${t.id}`} className="flex items-start gap-3 text-[13px]">
               <span className="uppercase tracking-[0.18em] text-[10px] text-equine-ink mt-0.5 w-14 flex-shrink-0">
                 {t.category}
               </span>
@@ -88,6 +88,12 @@ export const UpcomingCareCard = ({
                 <div className="text-equine-inkMuted text-[11.5px] truncate">
                   {fmtDay(t.scheduled_at)}
                 </div>
+                {/* FF-01-R003 (AC003): each visit's own due state, in words; the task engine decides it. */}
+                <div className="mt-1">
+                  <StatusPill tone={DUE_STATE[t.status]?.tone || "neutral"}>
+                    {DUE_STATE[t.status]?.label || "Upcoming"}
+                  </StatusPill>
+                </div>
               </div>
             </li>
           ))}
@@ -95,6 +101,11 @@ export const UpcomingCareCard = ({
       )}
     </Card>
   );
+};
+
+const DUE_STATE = {
+  overdue: { label: "Overdue · needs action", tone: "warning" },
+  due: { label: "Due now", tone: "info" },
 };
 
 const fmtDay = (iso) => {

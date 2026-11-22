@@ -91,9 +91,10 @@ test("initial care failure is unavailable, with a bounded GET-only retry that re
   fireEvent.click(care().getByRole("button", { name: "Retry upcoming visits" }));
   expect(care().getByRole("button", { name: "Retrying upcoming visits…" })).toBeDisabled();
   expect(care().getByRole("status")).toHaveTextContent("Checking upcoming visits");
+  // FF-01-R003 (AC003): the read reaches back a week, so a visit overdue by its own rule is still shown.
   expect(api.get.mock.calls).toEqual([["/tasks", {
     _expectedUser: "synthetic-manager", _expectedBarn: "synthetic-barn-a",
-    params: { start: START, end: "2026-10-28T12:00:00.000Z", limit: 200 },
+    params: { start: "2026-10-14T12:00:00.000Z", end: "2026-10-28T12:00:00.000Z", limit: 200 },
   }]]);
   jest.setSystemTime(new Date(LATER));
   await act(async () => retry.resolve(response([visit("recovered")])));
