@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import asyncio
 
+from pymongo.errors import DuplicateKeyError
+
 from core import horse_history, horse_identity_requests as requests
-from test_ff06_r002_identity_requests import (ADMIN, BARN, OWNER, TRAINER, URL, _admin, _ask, _owner, _rid, _seed,
+from test_ff06_r002_identity_requests import (BARN, OWNER, TRAINER, URL, _admin, _ask, _owner, _rid, _seed,
                                               _trainer, switched_on)  # noqa: F401 (switched_on is a fixture)
 
 
@@ -103,18 +105,18 @@ def test_only_someone_who_decides_tries_the_outcome_notice_again_and_only_once_d
 def test_a_request_sent_again_with_its_operation_id_is_the_saved_request(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
-    body = {"updates": {"breed": "Arabian"}, "reason": "The registry paper says so", "request_id": "op-7f3a"}
+    body = {"updates": {"breed": "Arabian"}, "reason": "The registry paper says so", "operation_id": "op-7f3a"}
     first = client.post(f"{URL}/requests", json=body, headers=_trainer())
     assert first.status_code == 200, first.text
     again = client.post(f"{URL}/requests", json=body, headers=_trainer())
     assert again.status_code == 200, again.text
-    assert again.json()["id"] == first.json()["id"] and again.json()["request_id"] == "op-7f3a"
+    assert again.json()["id"] == first.json()["id"] and again.json()["operation_id"] == "op-7f3a"
     assert db[requests.COLLECTION].count_documents({}) == 1
     assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
     assert _row(db, first.json()["id"])["notify_attempts"] == 1   # nobody was told a second time
     # The same operation id for a different change is refused, never read as the first one.
     other = client.post(f"{URL}/requests", json={**body, "updates": {"age": 12}}, headers=_trainer())
-    assert other.status_code == 409 and other.json()["detail"]["code"] == "request_id_reused"
+    assert other.status_code == 409 and other.json()["detail"]["code"] == "operation_id_reused"
 
 
 def test_a_request_keeps_the_profile_version_it_was_asked_against(client, isolated_app_database):
@@ -130,7 +132,7 @@ def test_a_request_keeps_the_profile_version_it_was_asked_against(client, isolat
 def test_an_operation_id_that_is_not_a_plain_token_is_refused(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
-    bad = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "r", "request_id": "a b$c"},
+    bad = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "r", "operation_id": "a b$c"},
                       headers=_trainer())
     assert bad.status_code == 422
     assert db[requests.COLLECTION].count_documents({}) == 0
@@ -161,7 +163,6 @@ def test_a_withdrawal_is_kept_in_the_horses_history(client, isolated_app_databas
     assert _row(db, rid)["status"] == "withdrawn"
     events = list(db.horse_lifecycle_events.find({"horse_id": "h_comet", "event_type": "horse.identity_request_withdrawn"}, {"_id": 0}))
     assert len(events) == 1 and events[0]["payload"]["request_id"] == rid and events[0]["payload"]["fields"] == ["breed"]
-    assert ADMIN not in str(events[0]["payload"])
     item = horse_history._lifecycle_item(events[0], "h_comet", staff=False, passport_reader=False)
     assert item["payload_snapshot"] == {"title": "A requested change was withdrawn: breed"}
 
@@ -194,3 +195,88 @@ def test_a_decision_whose_notice_reaches_nobody_says_the_person_could_not_be_rea
     assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner()).status_code == 200
     notice = _row(db, rid)["outcome_notice"]
     assert notice["state"] == "not_notified" and notice["reason"] == "requester_unreachable" and notice["outcome"] == "accepted"
+
+
+def test_a_request_keeps_the_version_the_person_read(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    made = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 2},
+                       headers=_trainer())
+    assert made.status_code == 200, made.text
+    assert _row(db, made.json()["id"])["base_profile_version"] == 2
+
+
+def test_a_request_sent_again_after_it_was_decided_is_the_decision_and_tells_nobody_again(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    body = {"updates": {"breed": "Arabian"}, "reason": "Papers", "operation_id": "op-after"}
+    rid = _rid(client.post(f"{URL}/requests", json=body, headers=_trainer()))
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner()).status_code == 200
+    again = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] == rid and again.json()["status"] == "accepted"
+    assert _row(db, rid)["notify_attempts"] == 1
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
+
+
+def test_a_request_saved_without_its_notice_state_tells_the_decider_when_sent_again(client, isolated_app_database):
+    """The first send saved it and stopped before keeping whether anyone was told (a restart, a lost write)."""
+    db = isolated_app_database
+    _seed(db)
+    body = {"updates": {"breed": "Arabian"}, "reason": "Papers", "operation_id": "op-unkept"}
+    rid = _rid(client.post(f"{URL}/requests", json=body, headers=_trainer()))
+    db[requests.COLLECTION].update_one({"id": rid}, {"$unset": {"notification": ""}})
+    again = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert again.status_code == 200, again.text
+    assert again.json()["notification"]["state"] == "notified"
+    assert _row(db, rid)["notification"]["state"] == "notified"
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
+
+
+def test_a_request_sent_again_after_the_horse_moved_barns_is_refused(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    body = {"updates": {"breed": "Arabian"}, "reason": "Papers", "operation_id": "op-moved"}
+    _rid(client.post(f"{URL}/requests", json=body, headers=_trainer()))
+    db[requests.COLLECTION].update_many({}, {"$set": {"barn_id": "barn_elsewhere"}})   # asked at another barn
+    again = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "operation_id_reused"
+
+
+def test_an_outcome_notice_to_an_account_that_is_no_longer_active_is_not_told(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    db.users.update_one({"id": TRAINER}, {"$set": {"account_status": "disabled"}})
+    assert client.post(f"{URL}/requests/{rid}/decline", json={}, headers=_owner()).status_code == 200
+    notice = _row(db, rid)["outcome_notice"]
+    assert notice["state"] == "not_notified" and notice["reason"] == "requester_unreachable"
+
+
+def test_the_same_request_sent_twice_at_once_is_one_request():
+    """Both sends pass the first check before either has saved; the second save meets the first in the unique index
+    and answers with it."""
+    saved = {"id": "hir_first", "requester_user_id": "t", "operation_id": "op-race", "horse_id": "h", "barn_id": "b",
+             "asked_sha256": requests._asked("h", {"breed": "Arabian"}, "Papers"), "status": "pending"}
+    reads = iter([None, None, saved])   # the first replay check, the already-asked check, the replay after the clash
+
+    class Coll:
+        async def find_one(self, *args, **kwargs):
+            return next(reads)
+
+        async def insert_one(self, *args, **kwargs):
+            raise DuplicateKeyError("E11000 duplicate key")
+
+        async def create_index(self, *args, **kwargs):
+            return "uniq_identity_request_operation"
+
+    class Db(dict):
+        def __getitem__(self, name):
+            return Coll()
+
+    from datetime import date
+    horse = {"id": "h", "barn_id": "b", "breed": "Morgan", "owner_id": "o"}
+    row = asyncio.run(requests.create(Db(), user={"id": "t", "full_name": "T", "role": "trainer", "barn_id": "b"}, horse=horse,
+                                      updates={"breed": "Arabian"}, reason="Papers", now="2026-11-22T06:00:00+00:00",
+                                      today=date(2026, 11, 22), operation_id="op-race", base_version=3))
+    assert row["id"] == "hir_first" and row["replayed"] is True

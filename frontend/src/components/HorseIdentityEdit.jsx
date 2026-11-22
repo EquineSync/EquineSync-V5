@@ -73,11 +73,16 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
       if (canEdit) await api.post(`/horses/${encodeURIComponent(horseId)}/identity/edit`, { version: data.version, updates, note });
       else {
         if (!operation.current) operation.current = newOperationId();
-        told = (await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests`, { updates, reason: note, request_id: operation.current }))?.data?.notification?.state !== "not_notified";
+        // Told only when the server says so: a state it never kept is not a notice sent.
+        told = (await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests`,
+          { updates, reason: note, operation_id: operation.current, base_version: data.version }))?.data?.notification?.state === "notified";
         operation.current = null;
       }
       editing.current = false; toast.success(canEdit ? "Saved" : told ? "Sent to the owner" : NOT_NOTIFIED); await load(); onChanged?.();
-    } catch (err) { setError(message(err)); }
+    } catch (err) {
+      // A request whose answer never arrived may have been saved: sending it again is the same request, never a second.
+      setError(!canEdit && !err?.response ? "The answer didn't arrive, so the request may or may not have been saved. Send it again: it won't be asked twice." : message(err));
+    }
     finally { setBusy(false); }
   };
   const retry = async (row) => {

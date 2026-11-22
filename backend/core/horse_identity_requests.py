@@ -25,7 +25,7 @@ FF-06-R007: the decision's own notice to the person who asked is kept the same w
 (``outcome_notice``: ``notified``, or ``not_notified`` with ``delivery_failed`` or ``requester_unreachable``). A failure
 never undoes the decision; whoever decided, or decides for the horse now, may try again, which reuses it
 (``tell_the_requester``, ``may_retry_outcome_notice``). A request keeps the operation id it was sent with
-(``request_id``: sent again, it is the saved request) and the profile version it was asked against
+(``operation_id``: sent again, it is the saved request) and the profile version it was asked against
 (``base_profile_version``).
 
 Behind ``HLC_FEATURES=identity_authority``.
@@ -70,32 +70,35 @@ def _asked(horse_id: str, updates: Dict[str, Any], reason: Any) -> str:
     return hashlib.sha256(body.encode()).hexdigest()
 
 
-async def _replayed(db, user: Dict[str, Any], request_id: str, asked: str) -> Optional[Dict[str, Any]]:
+async def _replayed(db, user: Dict[str, Any], horse: Dict[str, Any], operation_id: str,
+                    asked: str) -> Optional[Dict[str, Any]]:
     """FF-06-R007: a request sent again with its operation id (a retry after a lost answer) is the saved request, as it
-    stands now. The same id with a different body is refused, never read as the first."""
-    prior = await db[COLLECTION].find_one({"requester_user_id": user.get("id"), "request_id": request_id}, {"_id": 0})
+    stands now. The same id with a different body, or for the horse at another barn than the one it was asked at, is
+    refused, never read as the first: the whole saved request is shown only where it was asked (as ``mine`` does)."""
+    prior = await db[COLLECTION].find_one({"requester_user_id": user.get("id"), "operation_id": operation_id}, {"_id": 0})
     if not prior:
         return None
-    if prior.get("asked_sha256") != asked:
-        raise HTTPException(409, {"code": "request_id_reused",
-                                  "message": "That request id was already used for a different request."})
+    if prior.get("asked_sha256") != asked or prior.get("horse_id") != horse.get("id") \
+            or prior.get("barn_id") != horse.get("barn_id"):
+        raise HTTPException(409, {"code": "operation_id_reused",
+                                  "message": "That operation id was already used for a different request."})
     return {**prior, "replayed": True}
 
 
 async def _ensure_operation_index(db) -> None:
-    await db[COLLECTION].create_index([("requester_user_id", 1), ("request_id", 1)], unique=True,
-                                      partialFilterExpression={"request_id": {"$type": "string"}},
+    await db[COLLECTION].create_index([("requester_user_id", 1), ("operation_id", 1)], unique=True,
+                                      partialFilterExpression={"operation_id": {"$type": "string"}},
                                       name="uniq_identity_request_operation")
 
 
 async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Dict[str, Any], reason: Any,
-                 now: str, today: date, source: str = "request", request_id: Optional[str] = None,
+                 now: str, today: date, source: str = "request", operation_id: Optional[str] = None,
                  base_version: Optional[int] = None) -> Dict[str, Any]:
-    """Saves the request. ``request_id`` is the sender's operation id; ``base_version`` the horse's profile version it
+    """Saves the request. ``operation_id`` is the sender's operation id; ``base_version`` the horse's profile version it
     was asked against. A row marked ``replayed`` is one saved earlier, sent again: nothing new is saved or told."""
-    asked = _asked(horse["id"], updates, reason) if request_id else None
-    if request_id:
-        prior = await _replayed(db, user, request_id, asked)
+    asked = _asked(horse["id"], updates, reason) if operation_id else None
+    if operation_id:
+        prior = await _replayed(db, user, horse, operation_id, asked)
         if prior:
             return prior
     note = authority.clean_note(reason)
@@ -116,13 +119,13 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
            "reason": note, "source": source, "requester_user_id": user.get("id"), "requester_name": user.get("full_name"),
            "requester_role": barn_scope.role_of(user), "horse_name": horse.get("name"), "created_at": now,
            "base_profile_version": base_version}
-    if request_id:
-        row.update(request_id=request_id, asked_sha256=asked)
+    if operation_id:
+        row.update(operation_id=operation_id, asked_sha256=asked)
         await _ensure_operation_index(db)
     try:
         await db[COLLECTION].insert_one(dict(row))
     except DuplicateKeyError:
-        prior = await _replayed(db, user, request_id, asked) if request_id else None   # the same request, sent twice at once
+        prior = await _replayed(db, user, horse, operation_id, asked) if operation_id else None   # the same request, sent twice at once
         if prior:
             return prior
         raise
@@ -191,7 +194,7 @@ async def open_fields(db, horse: Dict[str, Any]) -> List[str]:
 def public(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "status", "fields", "updates", "previous", "reason", "requester_user_id",
                                     "requester_name", "requester_role", "created_at", "decided_at", "decision_note",
-                                    "notification", "last_reminded_at", "outcome_notice", "request_id",
+                                    "notification", "last_reminded_at", "outcome_notice", "operation_id",
                                     "base_profile_version")}
 
 
@@ -516,7 +519,9 @@ async def tell_the_requester(db, row: Dict[str, Any], horse: Dict[str, Any], *, 
                            summary=f"The change to {_named(row)} was {OUTCOMES[outcome]}.{_reference(row)}",
                            horse_id=horse["id"], now=now,
                            link=f"{MY_REQUESTS}?request={row['id']}")   # founder 14b: the notice opens the durable receipt
-        state = {"state": NOTIFIED, "at": now} if told else {"state": NOT_NOTIFIED, "reason": REQUESTER_UNREACHABLE, "at": now}
+        # Told means an active account was reached, as for the decider (a disabled or deleted inbox reads nothing).
+        state = {"state": NOTIFIED, "at": now} if await _any_active(db, told) else \
+            {"state": NOT_NOTIFIED, "reason": REQUESTER_UNREACHABLE, "at": now}
     except Exception:  # noqa: BLE001 - the decision stands; the request says its notice wasn't written
         log.exception("horse identity outcome notice failed")
         state = {"state": NOT_NOTIFIED, "reason": DELIVERY_FAILED, "at": now}

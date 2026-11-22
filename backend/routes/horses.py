@@ -115,7 +115,9 @@ class HorseIdentityRequestIn(BaseModel):
     updates: Dict[str, Any] = Field(default_factory=dict)
     reason: Optional[str] = None
     # FF-06-R007: the sender's operation id. Sent again (a retry after a lost answer), it returns the saved request.
-    request_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    operation_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    # The horse's profile version the person read when they asked, kept with the request (none: the version now).
+    base_version: Optional[int] = Field(None, ge=0)
 
 
 class HorseIdentityDecisionIn(BaseModel):
@@ -776,8 +778,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, {"code": "identity_edit_directly", "message": "You can change this directly."})
         now = _iso(_now_utc())
         row = await requests.create(db, user=user, horse=horse, updates=body.updates, reason=body.reason, now=now,
-                                    today=_now_utc().date(), request_id=body.request_id, base_version=_profile_version(horse))
-        if row.get("replayed"):   # sent again with its operation id: the saved request, told once already
+                                    today=_now_utc().date(), operation_id=body.operation_id,
+                                    base_version=body.base_version if body.base_version is not None else _profile_version(horse))
+        if row.get("replayed"):   # sent again with its operation id: the saved request, as it stands now
+            if row.get("status") == requests.PENDING and not (row.get("notification") or {}).get("state"):
+                # Its first send saved it but never kept whether anyone was told: tell now (once per person).
+                row["notification"] = await requests.notify_decider(db, row, horse, now=now)
             return requests.public(row)
         # Founder 14b: saving, notifying and deciding are separate. The request is saved; this says whether the owner was told.
         row["notification"] = await requests.notify_decider(db, row, horse, now=now)
