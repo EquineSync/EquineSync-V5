@@ -245,7 +245,8 @@ async def _engagement(db, raw: Any, horse: Dict[str, Any], barn_id: str):
         return None, None
     if not links_enabled():
         raise HTTPException(422, "Linking a service ending to what ends is not switched on here.")
-    if not isinstance(raw, dict) or set(raw) != {"kind", "id"} or raw.get("kind") not in ENGAGEMENTS \
+    if not isinstance(raw, dict) or set(raw) != {"kind", "id"} or not isinstance(raw.get("kind"), str) \
+            or raw["kind"] not in ENGAGEMENTS \
             or not isinstance(raw.get("id"), str) or not 1 <= len(raw["id"]) <= 120:
         raise HTTPException(422, "engagement is {kind, id}, kind training_enrollment or provider_service_plan.")
     collection, horse_key, party_key = ENGAGEMENTS[raw["kind"]]

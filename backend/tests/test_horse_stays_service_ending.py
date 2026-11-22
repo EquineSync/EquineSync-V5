@@ -22,7 +22,7 @@ def _links_on(monkeypatch):
 
 
 async def _seed_engagements(db):
-    await db.training_enrollments.insert_many([
+    await db.training_enrollments.insert_many([{**row, "create_request_id": f"req-{row['id']}"} for row in [
         {"id": "ten-tb", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "accepted"},
         {"id": "ten-tb2", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb2", "state": "accepted"},
         {"id": "ten-other-horse", "barn_id": "barn-a", "horse_id": "h-2", "trainer_user_id": "tb", "state": "accepted"},
@@ -32,7 +32,7 @@ async def _seed_engagements(db):
         {"id": "ten-ended", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "ended",
          "ended_from_state": "accepted"},
         {"id": "ten-never", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "ended",
-         "ended_from_state": "proposed"}])
+         "ended_from_state": "proposed"}]])
     await db.provider_service_plans.insert_one({"id": "psp-1", "subject_id": "h-1", "barn_id": "barn-b",
                                                 "offeror_id": "vet-1", "horse_name": "Bella"})
 
@@ -186,7 +186,9 @@ def test_a_service_ending_links_the_engagement_that_ends(monkeypatch):
     {"kind": "lesson", "id": "ten-tb"},
     {"kind": "training_enrollment"},
     {"kind": "training_enrollment", "id": "ten-tb", "extra": 1},
-    "ten-tb"], ids=["other-horse", "other-barn", "missing", "bad-kind", "no-id", "extra-key", "not-an-object"])
+    "ten-tb",
+    {"kind": [], "id": "ten-tb"}], ids=["other-horse", "other-barn", "missing", "bad-kind", "no-id", "extra-key",
+                                       "not-an-object", "kind-not-text"])
 def test_the_engagement_is_checked_against_the_record_itself(monkeypatch, engagement):
     async def check(as_user, db):
         _links_on(monkeypatch)
@@ -221,7 +223,8 @@ def test_the_trainer_whose_training_ends_opens_it_and_no_other_professional_does
         assert (await _plan(as_user, uid="groom", rid="plan-00076", **_ending(engagement=own))).status_code == 403
         # Named on an enrollment but not the horse's trainer: holding the record is not the trainer's role.
         await db.training_enrollments.insert_one({"id": "ten-groom", "barn_id": "barn-b", "horse_id": "h-1",
-                                                  "trainer_user_id": "groom", "state": "accepted"})
+                                                  "trainer_user_id": "groom", "state": "accepted",
+                                                  "create_request_id": "req-ten-groom"})
         named = {"kind": "training_enrollment", "id": "ten-groom"}
         assert (await _plan(as_user, uid="groom", rid="plan-00078", **_ending(engagement=named))).status_code == 403
         made = await _plan(as_user, uid="tb", rid="plan-00077", **_ending(engagement=own))
