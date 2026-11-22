@@ -3149,9 +3149,10 @@ def test_paying_the_plan_that_holds_the_barn_leaves_the_barn_at_its_own_plans_st
 def test_a_lift_overtaken_by_the_barns_own_plan_falling_behind_is_not_made(monkeypatch):
     """Final independent review, 22 Nov 2026. Two subscriptions now write one barn: the plan that holds it from the
     person's own account, and the barn's own plan. The held plan is paid; its recovery finds nothing else owed.
-    Before its lift is written, the barn's own plan falls behind and stamps the barn. The lift is written only on
-    the barn as it was read: it must not clear a stage another plan has just set, which that plan's later syncs at
-    an unchanged stage would never put back."""
+    Before its lift is written, the barn's own plan falls behind and stamps the barn, at the stage the barn already
+    showed: no mirror changes, so a lift written "only on the barn as it was read" still goes through. Recovery
+    therefore asks once more what is owed after its lift, and puts the barn's own plan's stage back. Without that
+    the barn stayed lifted: its own plan's later syncs at an unchanged stage would never stamp it again."""
     from core import dunning
 
     async def check(w):
