@@ -17,9 +17,12 @@ signer's own documents page shows and the signer cannot act on. ``signed_copy`` 
 parsed and stored as UTC."""
 import asyncio
 import hashlib
+import json
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Mapping, Optional
+from urllib.parse import urlparse
 
 from core import comms_features
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
@@ -36,6 +39,10 @@ MAX_ATTEMPTS = 5
 BACKOFF = (timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2), timedelta(hours=6))   # between tries
 CLAIM = timedelta(minutes=10)   # one check at a time per copy; a check that died is taken over after this
 RETRY_LIMIT = 50
+READ_DEADLINE = 120             # seconds for one DocuSign read in all, not only each wait on the socket
+JSON_LIMIT = 2 * 1024 * 1024    # an envelope or a refusal is small
+HOLD = timedelta(hours=24)      # a copy sent in the other mode waits, its tries unchanged
+_clock = time.monotonic
 DOCUMENT_KIND, CERTIFICATE_KIND = "signed_agreement", "signed_agreement_certificate"
 PDF_TYPE = "application/pdf"
 
@@ -122,52 +129,75 @@ def check_envelope(row: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, A
                          "signed_at": _utc(s["signedDateTime"], "envelope_time_unreadable")} for s in signers]}
 
 
+def _trusted_base(base: Any) -> bool:
+    """The bearer token goes only to DocuSign itself, over HTTPS (CodeRabbit on #1668)."""
+    parsed = urlparse(str(base or ""))
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and (host == "docusign.net" or host.endswith(".docusign.net"))
+
+
 def _session(env: Optional[Mapping[str, str]]) -> Dict[str, str]:
     """One DocuSign sign-in for a whole check (synchronous: run it in a thread). Raises Transient."""
     from core import docusign_envelopes
     try:
-        return docusign_envelopes._session(docusign_envelopes._env(env))
+        session = docusign_envelopes._session(docusign_envelopes._env(env))
     except Exception:  # noqa: BLE001 - a sign-in that failed is retried; its detail is not recorded
         raise Transient("docusign_sign_in_failed")
+    if not _trusted_base(session.get("base")):
+        raise Transient("docusign_host_refused")
+    return session
 
 
-def _error_code(response: Any) -> str:
+def _read(response: Any, limit: int, deadline: float) -> bytes:
+    """The body, no further than just past ``limit``, within the read's total deadline: each wait on the socket is
+    bounded by its own timeout, but a slow trickle is not (CodeRabbit on #1668)."""
+    data = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        data.extend(chunk)
+        if len(data) > limit:
+            break
+        if _clock() > deadline:
+            raise Transient("docusign_read_timeout")
+    return bytes(data)
+
+
+def _error_code(body: bytes) -> str:
     """DocuSign's error code on a refusal, only to compare: it is never recorded."""
     try:
-        body = response.json()
+        parsed = json.loads(body)
     except Exception:  # noqa: BLE001 - an unreadable refusal is only "not this code"
         return ""
-    return str(body.get("errorCode") or "") if isinstance(body, dict) else ""
+    return str(parsed.get("errorCode") or "") if isinstance(parsed, dict) else ""
 
 
 def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str]] = None, kind: str = "json") -> Any:
     """One GET against the DocuSign account (synchronous: run it in a thread). JSON for ``kind="json"``, else the
     body's bytes, read no further than just past MAX_BYTES. A 404, or DocuSign's 400 ENVELOPE_DOES_NOT_EXIST, means
-    the envelope is not in this account (Mismatch); any other failure is Transient. The response is always closed."""
+    the envelope is not in this account (Mismatch); any other failure is Transient. The whole read is bounded by
+    READ_DEADLINE, and the response is always closed."""
     import requests
+    deadline = _clock() + READ_DEADLINE
     try:
         response = requests.get(f"{session['base']}{path}", headers={"Authorization": session["auth"]},
-                                params=params, timeout=30, stream=kind != "json")
+                                params=params, timeout=30, stream=True)
     except requests.RequestException:
         raise Transient("docusign_unreachable")
     try:
         missing = response.status_code == 404 or (
-            response.status_code == 400 and _error_code(response) == "ENVELOPE_DOES_NOT_EXIST")
+            response.status_code == 400
+            and _error_code(_read(response, JSON_LIMIT, deadline)) == "ENVELOPE_DOES_NOT_EXIST")
         if missing:
             raise Mismatch("envelope_not_found" if kind == "json" else f"{kind}_not_found")
         if response.status_code != 200:
             raise Transient("docusign_read_failed")
         if kind == "json":
             try:
-                return response.json()
+                return json.loads(_read(response, JSON_LIMIT, deadline))
             except ValueError:
                 raise Transient("docusign_read_failed")
-        data = bytearray()
-        for chunk in response.iter_content(chunk_size=64 * 1024):
-            data.extend(chunk)
-            if len(data) > MAX_BYTES:
-                break
-        return bytes(data)
+        return _read(response, MAX_BYTES, deadline)
+    except requests.RequestException:
+        raise Transient("docusign_read_failed")
     finally:
         response.close()
 
@@ -207,21 +237,21 @@ async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, st
 
 
 async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime, claim: Optional[str] = None) -> str:
-    """Compare-and-set from a state that is not final, so a replay or a slower check never changes a final one. A
-    try that came to nothing (pending, failed) is written only by the check that still holds the claim; what DocuSign
-    holds (verified, mismatch) is the same for any check."""
+    """Compare-and-set from a state that is not final, so a replay or a slower check never changes a final one, and
+    only by the check that still holds the claim: one whose claim was taken over records nothing (CodeRabbit on
+    #1668), whatever it found."""
     state = fields["state"]
     update: Dict[str, Any] = {FIELD: fields}
     if state == VERIFIED:
         update["provider_completion_evidence"] = EVIDENCE
     match: Dict[str, Any] = {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}}
-    if state in (PENDING, FAILED) and claim:
+    if claim:
         match[f"{FIELD}.claimed_until"] = claim
     result = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(match, {"$set": update})
     if not getattr(result, "matched_count", 0):
         current = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": row["id"], "barn_id": row["barn_id"]},
                                                                   {"_id": 0, FIELD: 1}) or {}
-        return (current.get(FIELD) or {}).get("state") or state
+        return (current.get(FIELD) or {}).get("state") or PENDING   # what is stored, never what was refused
     if state in FINAL:
         from core import audit
         await audit.record(action=f"document_request.signed_copy_{state}", actor_email="docusign-signed-copies@system",
@@ -234,9 +264,10 @@ async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime, 
 
 
 async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str, str]] = None,
-                           now: Optional[datetime] = None) -> Optional[str]:
+                           now: Optional[datetime] = None, report: Optional[Dict[str, bool]] = None) -> Optional[str]:
     """Check one completed request's envelope and keep its signed copy. Returns the state reached, or None when
-    there is nothing to check. Never raises: the webhook and the retry call it."""
+    there is nothing to check. Never raises: the webhook and the retry call it. ``report`` (the retry's) is told
+    whether a check ran and whether its result could not be recorded."""
     if not enabled(env):
         return None
     at = _now(now)
@@ -251,25 +282,39 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         if signed.get("state") == PENDING and signed.get("next_at") and \
                 datetime.fromisoformat(signed["next_at"]) > at:
             return PENDING                                  # a replayed event waits for the backoff
+        tried = {f"{FIELD}.attempts": signed["attempts"] if "attempts" in signed else {"$exists": False}}
+        sent_mode = ((row.get("docusign_send") or {}).get("sent") or {}).get("mode")
+        if sent_mode and sent_mode != _mode(env):
+            # Read only from the account that sent it: another account answers "not found", which must never finalize
+            # the copy (CodeRabbit on #1668). Held, its tries unchanged, until this deployment is in that mode again.
+            await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
+                {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}, **tried},
+                {"$set": {FIELD: {"state": PENDING, "attempts": int(signed.get("attempts") or 0),
+                                  "next_at": (at + HOLD).isoformat(), "last_error": "docusign_mode_changed",
+                                  "last_attempt_at": at.isoformat()}}})
+            return PENDING
         attempts = int(signed.get("attempts") or 0) + 1
         # Claim the check: DocuSign's envelope-completed and recipient-completed events arrive together, and the
         # retry may meet a check still running. One check at a time; one that died is taken over after CLAIM.
         # The tries it read must still be the tries stored: a check that read the row before another moved it on
         # does not run again before its backoff.
-        claim = (at + CLAIM).isoformat()
+        # Its time is taken when the claim is made, not when the row was read (CodeRabbit on #1668).
+        claim_from = _now(now)
+        claim = (claim_from + CLAIM).isoformat()
         claimed = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
-            {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)},
-             f"{FIELD}.attempts": signed["attempts"] if "attempts" in signed else {"$exists": False},
+            {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}, **tried,
              "$or": [{f"{FIELD}.claimed_until": {"$exists": False}},
-                     {f"{FIELD}.claimed_until": {"$lte": at.isoformat()}}]},
+                     {f"{FIELD}.claimed_until": {"$lte": claim_from.isoformat()}}]},
             {"$set": {f"{FIELD}.claimed_until": claim}})
         if not getattr(claimed, "matched_count", 0):
             return PENDING
+        if report is not None:
+            report["ran"] = True
         try:
             kept = await _check_and_store(row, env=env)
         except Mismatch as exc:
             return await _write(db, row, {"state": MISMATCH, "reason": exc.args[0], "attempts": attempts,
-                                          "at": at.isoformat()}, at)
+                                          "at": at.isoformat()}, at, claim)
         except Transient as exc:
             code = exc.args[0]
         except Exception as exc:  # noqa: BLE001 - its text may hold a provider value
@@ -277,7 +322,7 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             code = "unexpected"
         else:
             return await _write(db, row, {"state": VERIFIED, **kept, "attempts": attempts,
-                                          "fetched_at": at.isoformat()}, at)
+                                          "fetched_at": at.isoformat()}, at, claim)
         if attempts >= MAX_ATTEMPTS:
             return await _write(db, row, {"state": FAILED, "attempts": attempts, "last_error": code,
                                           "failed_at": at.isoformat()}, at, claim)
@@ -286,6 +331,8 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
                                       "last_attempt_at": at.isoformat()}, at, claim)
     except Exception as exc:  # noqa: BLE001 - never fail the caller; the retry finds a pending copy again
         logger.warning("signed copy check could not be recorded: %s", type(exc).__name__)
+        if report is not None:
+            report["unrecorded"] = True
         return None
 
 
@@ -315,16 +362,24 @@ async def drain() -> None:
 
 
 async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optional[datetime] = None,
-                    limit: int = RETRY_LIMIT) -> int:
+                    limit: int = RETRY_LIMIT) -> Dict[str, int]:
     """The hourly retry: pending copies whose time has come, oldest first, at most ``limit``. Reads nothing with the
-    switch off."""
+    switch off. Says how many were selected, how many checks ran, how many results could not be recorded, and the
+    states reached (CodeRabbit on #1668: a copy another check holds is selected, not checked)."""
+    counts = {"selected": 0, "ran": 0, "unrecorded": 0, VERIFIED: 0, PENDING: 0, FAILED: 0, MISMATCH: 0}
     if not enabled(env):
-        return 0
+        return counts
     at = _now(now)
     rows = await db[DOCUMENT_REQUESTS_COLLECTION].find(
         {f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}}, {"_id": 0}
     ).sort(f"{FIELD}.next_at", 1).to_list(limit)
+    counts["selected"] = len(rows)
     for row in rows:
+        report: Dict[str, bool] = {}
         # Each check takes its own time (None in production), so a long pass never claims with a time already past.
-        await fetch_and_verify(db, row, env=env, now=now)
-    return len(rows)
+        state = await fetch_and_verify(db, row, env=env, now=now, report=report)
+        counts["ran"] += bool(report.get("ran"))
+        counts["unrecorded"] += bool(report.get("unrecorded"))
+        if state in counts:
+            counts[state] += 1
+    return counts

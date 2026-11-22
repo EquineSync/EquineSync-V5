@@ -239,7 +239,11 @@ class S3CompatibleStorage(StorageProvider):
 
     async def put_private(self, key: str, data: bytes, content_type: str) -> str:
         import asyncio
-        # No ACL: the bucket's own access applies, and no public URL is built for the object.
+        from urllib.parse import urlparse
+        # A signed agreement never travels in clear text: an endpoint that is not HTTPS stores nothing (CodeRabbit on
+        # #1668). No ACL: the bucket's own access applies, and no public URL is built for the object.
+        if self.endpoint_url and urlparse(self.endpoint_url).scheme != "https":
+            raise StorageUnavailable("insecure_endpoint")
         await asyncio.to_thread(self._client.put_object, Bucket=self.bucket, Key=key, Body=data,
                                 ContentType=content_type)
         return key

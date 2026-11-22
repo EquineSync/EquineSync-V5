@@ -120,6 +120,7 @@ def test_put_private_stores_with_its_type_and_no_acl_and_builds_no_url():
 
     s3 = object.__new__(storage.S3CompatibleStorage)
     s3._client, s3.bucket, s3.public_base_url = Client(), "bucket-x", "https://public.example"
+    s3.endpoint_url = "https://account.r2.cloudflarestorage.com"
     s3.public_url_for = lambda key: (_ for _ in ()).throw(AssertionError("no public URL may be built"))
     key = asyncio.run(s3.put_private("barn-1/signed_agreement/req-1/abc.pdf", PDF, "application/pdf"))
     assert key == "barn-1/signed_agreement/req-1/abc.pdf"
@@ -247,12 +248,15 @@ def test_a_check_that_finishes_after_another_verified_the_copy_changes_nothing(o
         real = copies._check_and_store
 
         async def overtaken(row, *, env):
-            # Another check verifies the copy while this one is still asking DocuSign.
-            await db[REQUESTS].update_one({"id": row["id"]}, {"$set": {"signed_copy": {"state": "verified"}}})
+            # A final state lands while this check is still asking DocuSign, and (unlike any real writer) leaves this
+            # check's claim in place: only the final-state guard can refuse the mismatch that follows.
+            claim = (await stored(db))["signed_copy"]["claimed_until"]
+            await db[REQUESTS].update_one({"id": row["id"]},
+                                          {"$set": {"signed_copy": {"state": "verified", "claimed_until": claim}}})
             return await real(row, env=env)
         monkeypatch.setattr(copies, "_check_and_store", overtaken)
         assert await copies.fetch_and_verify(db, row, now=NOW) == copies.VERIFIED
-        assert (await stored(db))["signed_copy"] == {"state": "verified"}   # the later mismatch was refused
+        assert (await stored(db))["signed_copy"]["state"] == "verified"      # the later mismatch was refused
     on_db(scenario)
 
 
@@ -349,7 +353,9 @@ def test_the_mode_recorded_is_the_one_the_envelope_was_sent_in(on_db, monkeypatc
         live = request_row()
         live["docusign_send"]["sent"]["mode"] = "live"
         await db[REQUESTS].insert_many([live, request_row("req-2")])
+        monkeypatch.setattr(copies, "_mode", lambda env=None: "live")
         await copies.fetch_and_verify(db, live, now=NOW)
+        monkeypatch.setattr(copies, "_mode", lambda env=None: "sandbox")
         wire(monkeypatch, FakeDocuSign(envelope_json=envelope("req-2")))
         await copies.fetch_and_verify(db, request_row("req-2"), now=NOW)
         assert (await stored(db))["signed_copy"]["mode"] == "live"
@@ -389,9 +395,9 @@ def test_the_retry_takes_due_copies_oldest_first_and_at_most_its_limit(on_db, mo
     order = []
     real = copies.fetch_and_verify
 
-    async def spy(db, doc, *, env=None, now=None):
+    async def spy(db, doc, *, env=None, now=None, report=None):
         order.append(doc["id"])
-        return await real(db, doc, env=env, now=now)
+        return await real(db, doc, env=env, now=now, report=report)
     monkeypatch.setattr(copies, "fetch_and_verify", spy)
 
     async def scenario(db):
@@ -401,9 +407,10 @@ def test_the_retry_takes_due_copies_oldest_first_and_at_most_its_limit(on_db, mo
             pending = {"state": "pending", "attempts": 1, "next_at": at.isoformat()}
             await db[REQUESTS].insert_one(request_row(rid, signed_copy=pending))
         await db[REQUESTS].insert_one(request_row("done", signed_copy={"state": "verified"}))
-        assert await copies.retry_due(db, now=NOW, limit=2) == 2
-        assert order == ["early", "later"]
-        assert await copies.retry_due(db, now=NOW) == 1 and order[-1] == "late"
+        first = await copies.retry_due(db, now=NOW, limit=2)
+        assert (first["selected"], first["ran"]) == (2, 2) and order == ["early", "later"]
+        again = await copies.retry_due(db, now=NOW)
+        assert again["selected"] == 1 and order[-1] == "late"
     on_db(scenario)
 
 
@@ -414,7 +421,7 @@ def test_the_retry_reads_nothing_with_the_switch_off(monkeypatch):
         def __getitem__(self, name):
             raise AssertionError("the retry must not read the database with the switch off")
         __getattr__ = __getitem__
-    assert asyncio.run(copies.retry_due(NoDb(), now=NOW)) == 0
+    assert asyncio.run(copies.retry_due(NoDb(), now=NOW))["selected"] == 0
 
 
 from test_signature_webhook_gate import event as gate_event, on_mongo, request_row as gate_row  # noqa: E402,F401
@@ -540,19 +547,24 @@ def test_an_envelope_answer_that_is_not_an_object_is_tried_again(on_db, monkeypa
 
 
 def test_two_checks_at_once_ask_docusign_once(on_db, monkeypatch):
-    import time
+    import threading
+    entered, release = threading.Event(), threading.Event()
 
-    class Slow(FakeDocuSign):
+    class Held(FakeDocuSign):
         def __call__(self, session, path, *, params=None, kind="json"):
-            time.sleep(0.3)                          # the second event arrives while the first is still asking
+            if not entered.is_set():
+                entered.set()
+                release.wait(5)                      # the first check waits, holding its claim
             return super().__call__(session, path, params=params, kind=kind)
-    docusign, store = wire(monkeypatch, Slow())
+    docusign, store = wire(monkeypatch, Held())
 
     async def scenario(db):
         await db[REQUESTS].insert_one(request_row())
-        results = await asyncio.gather(copies.fetch_and_verify(db, request_row(), now=NOW),
-                                       copies.fetch_and_verify(db, request_row(), now=NOW))
-        assert sorted(results) == [copies.PENDING, copies.VERIFIED]
+        first = asyncio.create_task(copies.fetch_and_verify(db, request_row(), now=NOW))
+        assert await asyncio.to_thread(entered.wait, 5)               # the first check holds the claim now
+        assert await copies.fetch_and_verify(db, request_row(), now=NOW) == copies.PENDING   # the second runs none
+        release.set()
+        assert await first == copies.VERIFIED
         assert len(docusign.calls) == 3 and len(store.puts) == 2
     on_db(scenario)
 
@@ -624,13 +636,11 @@ def test_a_completed_event_replayed_through_the_webhook_checks_nothing_again(on_
 
 class Response:
     def __init__(self, status=200, body=None, chunks=(), bad_json=False):
-        self.status_code, self.body, self.chunks, self.bad_json = status, body, list(chunks), bad_json
+        import json
+        if not chunks:
+            chunks = [b"{not json"] if bad_json else [json.dumps(body).encode()] if body is not None else []
+        self.status_code, self.chunks = status, list(chunks)
         self.closed, self.read = False, 0
-
-    def json(self):
-        if self.bad_json:
-            raise ValueError("no json")
-        return self.body
 
     def iter_content(self, chunk_size):
         for chunk in self.chunks:
@@ -663,6 +673,7 @@ def test_fetch_reads_json_with_the_session_and_closes(monkeypatch):
     assert copies._fetch(SESSION, "/envelopes/e", params={"include": "recipients"}) == {"status": "completed"}
     assert seen["url"] == "https://docusign.test/accounts/a/envelopes/e"
     assert seen["headers"] == {"Authorization": "Bearer t"} and seen["timeout"] == 30 and r.closed
+    assert seen["stream"] is True                                     # read within the total deadline
 
 
 @pytest.mark.parametrize("kind,code", [("json", "envelope_not_found"), ("document", "document_not_found"),
@@ -765,15 +776,15 @@ def test_each_retried_copy_is_checked_at_its_own_time(on_db, monkeypatch):
     seen = []
     real = copies.fetch_and_verify
 
-    async def spy(db, doc, *, env=None, now=None):
+    async def spy(db, doc, *, env=None, now=None, report=None):
         seen.append(now)
-        return await real(db, doc, env=env, now=now)
+        return await real(db, doc, env=env, now=now, report=report)
     monkeypatch.setattr(copies, "fetch_and_verify", spy)
 
     async def scenario(db):
         due = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         await db[REQUESTS].insert_one(request_row(signed_copy={"state": "pending", "attempts": 1, "next_at": due}))
-        assert await copies.retry_due(db) == 1
+        assert (await copies.retry_due(db))["selected"] == 1
         assert seen == [None]                        # not the time the pass began
     on_db(scenario)
 
@@ -825,3 +836,130 @@ def test_a_check_whose_claim_was_taken_over_writes_nothing(on_db, monkeypatch):
         signed = (await stored(db))["signed_copy"]
         assert signed == {"claimed_until": other}       # its pending write was refused; the holder's stays to come
     on_db(scenario)
+
+
+# ---------- CodeRabbit on #1668 ----------
+
+def test_fetch_gives_up_a_read_that_runs_past_its_total_deadline(monkeypatch):
+    ticks = iter([0, 10, 60, copies.READ_DEADLINE + 1, copies.READ_DEADLINE + 2])
+    monkeypatch.setattr(copies, "_clock", lambda: next(ticks))
+    r = Response(chunks=[b"%PDF-" + b"x" * 1024] * 10)          # a slow trickle: each piece within the socket timeout
+    _get(monkeypatch, r)
+    with pytest.raises(copies.Transient) as caught:
+        copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
+    assert caught.value.args[0] == "docusign_read_timeout" and r.closed and r.read < 10
+
+
+@pytest.mark.parametrize("base,ok", [
+    ("https://demo.docusign.net/restapi/v2.1/accounts/a", True),
+    ("https://na4.docusign.net/restapi/v2.1/accounts/a", True),
+    ("http://demo.docusign.net/restapi/v2.1/accounts/a", False),
+    ("https://docusign.net.attacker.example/restapi", False),
+    ("https://attacker.example/restapi", False)], ids=["demo", "live", "plain-http", "lookalike", "other-host"])
+def test_the_token_goes_only_to_docusign_over_https(monkeypatch, base, ok):
+    from core import docusign_envelopes
+    monkeypatch.setattr(docusign_envelopes, "_session", lambda env: {"base": base, "auth": "Bearer t"})
+    if ok:
+        assert copies._session({})["base"] == base
+    else:
+        with pytest.raises(copies.Transient) as caught:
+            copies._session({})
+        assert caught.value.args[0] == "docusign_host_refused"
+
+
+def test_a_copy_sent_in_the_other_mode_waits_and_is_never_finalized(on_db, monkeypatch):
+    docusign, _ = wire(monkeypatch)                  # this deployment is in sandbox mode (on_db)
+
+    async def scenario(db):
+        live = request_row()
+        live["docusign_send"]["sent"]["mode"] = "live"
+        await db[REQUESTS].insert_one(live)
+        assert await copies.fetch_and_verify(db, live, now=NOW) == copies.PENDING
+        signed = (await stored(db))["signed_copy"]
+        assert docusign.calls == [] and signed["attempts"] == 0 and signed["last_error"] == "docusign_mode_changed"
+        assert signed["next_at"] == (NOW + copies.HOLD).isoformat()
+        monkeypatch.setattr(copies, "_mode", lambda env=None: "live")    # back in the mode it was sent in
+        assert await copies.fetch_and_verify(db, await stored(db), now=NOW + copies.HOLD) == copies.VERIFIED
+    on_db(scenario)
+
+
+def test_a_check_whose_claim_was_taken_over_records_nothing_it_found(on_db, monkeypatch):
+    wire(monkeypatch)
+
+    async def scenario(db):
+        await db[REQUESTS].insert_one(request_row())
+        other = (NOW + timedelta(hours=1)).isoformat()
+        real = copies._check_and_store
+
+        async def taken_over(row, *, env):
+            kept = await real(row, env=env)
+            # This check outlived its claim, and another took it over before this one wrote what it found.
+            await db[REQUESTS].update_one({"id": row["id"]}, {"$set": {"signed_copy.claimed_until": other}})
+            return kept
+        monkeypatch.setattr(copies, "_check_and_store", taken_over)
+        assert await copies.fetch_and_verify(db, request_row(), now=NOW) == copies.PENDING
+        assert (await stored(db))["signed_copy"] == {"claimed_until": other}   # the holder records the result
+    on_db(scenario)
+
+
+def test_the_claim_runs_from_when_it_is_made(on_db, monkeypatch):
+    wire(monkeypatch)
+    late = NOW + timedelta(minutes=20)                 # the row was read; the claim is made twenty minutes later
+    times = iter([NOW, late])
+    monkeypatch.setattr(copies, "_now", lambda now=None: next(times, late))
+    seen = {}
+
+    async def scenario(db):
+        await db[REQUESTS].insert_one(request_row())
+
+        async def look(row, *, env):
+            seen["claimed_until"] = (await stored(db))["signed_copy"]["claimed_until"]
+            raise copies.Transient("docusign_unreachable")
+        monkeypatch.setattr(copies, "_check_and_store", look)
+        await copies.fetch_and_verify(db, request_row())
+        assert seen["claimed_until"] == (late + copies.CLAIM).isoformat()
+    on_db(scenario)
+
+
+def test_the_retry_reports_a_copy_another_check_holds_as_selected_not_checked(on_db, monkeypatch):
+    docusign, _ = wire(monkeypatch)
+
+    async def scenario(db):
+        held = {"state": "pending", "attempts": 1, "next_at": (NOW - timedelta(minutes=5)).isoformat(),
+                "claimed_until": (NOW + timedelta(minutes=5)).isoformat()}
+        await db[REQUESTS].insert_one(request_row(signed_copy=held))
+        counts = await copies.retry_due(db, now=NOW)
+        assert (counts["selected"], counts["ran"], counts["unrecorded"]) == (1, 0, 0) and docusign.calls == []
+    on_db(scenario)
+
+
+def test_a_storage_endpoint_that_is_not_https_stores_nothing():
+    sent = []
+
+    class Client:
+        def put_object(self, **kw):
+            sent.append(kw)
+    s3 = object.__new__(storage.S3CompatibleStorage)
+    s3._client, s3.bucket, s3.endpoint_url = Client(), "bucket-x", "http://minio.local:9000"
+    with pytest.raises(storage.StorageUnavailable):
+        asyncio.run(s3.put_private("barn-1/signed_agreement/req-1/abc.pdf", PDF, "application/pdf"))
+    assert sent == []
+
+
+def test_a_mark_that_fails_is_logged_with_its_type_only(on_mongo, monkeypatch, caplog):
+    # Review at fe4fa2dd: the log line names the request and the error's type, never its text.
+    monkeypatch.setenv("COMMS_FEATURES", "signature_webhook_gate,docusign_signed_copies")
+    wire(monkeypatch)
+
+    async def failing_mark(db, doc, *, now=None):
+        raise RuntimeError("private detail that must not be logged")
+    monkeypatch.setattr(copies, "mark_pending", failing_mark)
+
+    async def scenario(db, send, audits):
+        with caplog.at_level("WARNING"):
+            with pytest.raises(RuntimeError):
+                await send(gate_event("completed", "2026-10-27T12:00:00Z"))
+        logged = [r.getMessage() for r in caplog.records if "not marked" in r.getMessage()]
+        assert logged == ["signed copy for document request req-1 not marked: RuntimeError"]
+        assert "private detail" not in caplog.text
+    on_mongo(scenario, rows=[_sent(gate_row())])
