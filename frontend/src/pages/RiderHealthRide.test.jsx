@@ -47,7 +47,7 @@ function draftFor({version=VERSION,corrected=false}={}){
 
 let state;
 function routes({session=BASE,on=['workout','heart_rate','active_energy'],collecting,draft,draftFail=null}={}){
-  state={session,draft:draft||draftFor()};
+  state={session,draft:draft||draftFor(),draftFail};
   api.get.mockImplementation((url)=>{
     if(url==='/rider-health/consent-text') return Promise.resolve({data:TEXT});
     if(url==='/rider-health/consents') return Promise.resolve({data:consents(on)});
@@ -57,7 +57,7 @@ function routes({session=BASE,on=['workout','heart_rate','active_energy'],collec
       return Promise.resolve({data:collecting?{...r,collecting}:r});
     }
     if(url==='/rider-health/sessions/rhs_1/ride-draft'){
-      if(draftFail) return Promise.reject({response:{status:draftFail}});
+      if(state.draftFail) return Promise.reject({response:{status:state.draftFail}});
       return Promise.resolve({data:state.draft});
     }
     return Promise.reject(new Error('unexpected '+url));
@@ -429,6 +429,95 @@ test('a correction refused because the ride changed closes the form, says so, an
   expect(within(ride).queryByTestId('rider-health-correct')).not.toBeInTheDocument();   // no form holding the old times
   expect(within(ride).getByRole('alert')).toHaveTextContent('The ride changed while you were correcting it. Check its times, then correct it again.');
   await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/readings')).toBeGreaterThan(before));
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).toHaveFocus());   // focus comes back
+});
+
+test('Cancel puts focus back on Correct the times',async()=>{
+  routes();
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  fireEvent.click(within(within(ride).getByTestId('rider-health-correct')).getByRole('button',{name:'Cancel'}));
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).toHaveFocus());
+});
+
+test('a correction that landed without an answer, retried after Cancel, reuses its request id (times compared as instants)',async()=>{
+  routes();
+  let landed=null;
+  api.post.mockImplementationOnce((url,body)=>{
+    landed=body;   // the server stored it, but the answer was lost
+    const after={started_at:'2026-10-26T14:02:00+00:00',ended_at:T1};   // the server's own spelling of the same instants
+    state.session={...state.session,updated_at:'2026-10-27T08:00:01+00:00',
+      corrections:[{id:'rhk_1',target:'session',segment_id:null,reason:body.reason,before:{started_at:T0,ended_at:T1},after,created_at:'2026-10-27T08:00:00+00:00'}],
+      effective:{...BASE.effective,...after,corrected:true}};
+    return Promise.reject({request:{}});
+  }).mockResolvedValueOnce({data:{session:BASE}});
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  let form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T14:02:00Z')}});
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  expect(await within(ride).findByTestId('rider-health-corrections')).toHaveTextContent('Late start');   // the reload shows it landed
+  fireEvent.click(within(form).getByRole('button',{name:'Cancel'}));
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  const second=api.post.mock.calls[1][1];
+  expect(second.started_at).toBe('2026-10-26T14:02:00+00:00');   // pre-filled from the landed correction, sent as stored
+  expect(second.request_id).toBe(landed.request_id);           // the same change: an exact replay, never appended twice
+});
+
+test('one change reloads the ride once',async()=>{
+  routes();
+  api.post.mockResolvedValue({data:{session:BASE}});
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  const base=api.get.getMockImplementation();   // the page's list answers a little later, as over a network
+  api.get.mockImplementation((url)=>url==='/rider-health/sessions'?new Promise(r=>setTimeout(()=>r(base(url)),15)):base(url));
+  const before=calls('/rider-health/sessions/rhs_1/readings');
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await act(async()=>{await new Promise(r=>setTimeout(r,60));});
+  expect(calls('/rider-health/sessions/rhs_1/readings')).toBe(before+1);
+});
+
+test('the ride still reloads when the page reload after a change fails',async()=>{
+  routes();
+  api.post.mockResolvedValue({data:{session:BASE}});
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  const base=api.get.getMockImplementation();
+  api.get.mockImplementation((url)=>url==='/rider-health/sessions'?Promise.reject({response:{status:500}}):base(url));
+  const before=calls('/rider-health/sessions/rhs_1/readings');
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/readings')).toBe(before+1));
+});
+
+test('a saved line stays when the draft reload after it fails',async()=>{
+  routes();
+  api.post.mockImplementation(()=>{
+    state.session={...state.session,updated_at:'2026-10-27T09:00:00+00:00'};
+    state.draftFail=500;
+    return Promise.resolve({data:{confirmed_ride:{},label:'Saved to your rider health. Only you can see it.'}});
+  });
+  const ride=await openRide();
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save this ride'}));});
+  expect(await within(ride).findByText('The ride draft could not be loaded. Try again.')).toBeInTheDocument();
+  expect(within(ride).getByRole('status')).toHaveTextContent('Saved to your rider health. Only you can see it.');
+});
+
+test('with no Save button, a correction after saving is described without asking to save again',async()=>{
+  routes({on:['heart_rate'],collecting:{workout:false,heart_rate:false,active_energy:false},session:{...BASE,corrected_since_confirmed:true,
+    confirmed_ride:{status:'confirmed_by_rider',confirmed_at:'2026-10-27T09:00:00+00:00',values:{},left_out:[]}}});
+  const ride=await openRide();
+  const saved=await within(ride).findByTestId('rider-health-saved');
+  await within(ride).findByTestId('rider-health-draft');
+  expect(saved).toHaveTextContent('You corrected the times after saving. The saved ride still has the times from before.');
+  expect(saved).not.toHaveTextContent('Save again');
 });
 
 test('correcting is refused for an account under 18 or of unknown age in plain words, with no guardian wording',async()=>{

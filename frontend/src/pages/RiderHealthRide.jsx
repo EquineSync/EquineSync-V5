@@ -153,7 +153,9 @@ function CorrectForm({ ride, pending, onSaved, onStale, onUnsure, onCancel }) {
     if (new Date(ended) <= new Date(started)) { setError("The end has to be after the start."); return; }
     const body = { target: target === "session" ? "session" : "segment", segment_id: target === "session" ? null : target,
                    started_at: started, ended_at: ended, reason: reason.trim() };
-    const key = JSON.stringify(body);
+    // Times compared as instants: a landed correction pre-fills in the server's spelling ("+00:00"), the browser
+    // writes "Z", and a retry of the same change must still find its id.
+    const key = JSON.stringify({ ...body, started_at: Date.parse(started), ended_at: Date.parse(ended) });
     const id = pending.get(memory)?.key === key ? pending.get(memory).id : newRequestId();
     pending.set(memory, { key, id });
     setBusy(true);
@@ -245,7 +247,7 @@ function DraftFigures({ draft }) {
   );
 }
 
-function Saved({ ride }) {
+function Saved({ ride, canSave }) {
   const saved = ride.confirmed_ride;
   if (!saved) return null;
   const left = (saved.left_out || []).map((t) => LABEL[t] || t);
@@ -259,7 +261,9 @@ function Saved({ ride }) {
         </p>
       )}
       {ride.corrected_since_confirmed && (
-        <p className="text-[12.5px] text-equine-ink mt-1">You corrected the times after saving. Save again to keep the corrected times.</p>
+        <p className="text-[12.5px] text-equine-ink mt-1">
+          You corrected the times after saving. {canSave ? "Save again to keep the corrected times." : "The saved ride still has the times from before."}
+        </p>
       )}
     </div>
   );
@@ -279,6 +283,14 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
   const memory = `save:${ride.id}`; // {version, id} in the page's memory: a retry of the same save keeps its request id
   const latest = useRef(0);
   const opener = useRef(null);
+  const heading = useRef(null);
+  const wasCorrecting = useRef(false);
+  // When the form closes, for any reason, focus goes back to the button that opened it, once it is on screen again;
+  // if it isn't (the draft failed to load), to the section's heading.
+  useEffect(() => {
+    if (wasCorrecting.current && !correcting) (opener.current || heading.current)?.focus();
+    wasCorrecting.current = correcting;
+  }, [correcting]);
 
   useEffect(() => {
     const mine = ++latest.current; // only the newest read may show: an older one landing late must not win
@@ -313,7 +325,9 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
 
   return (
     <section className="mt-4 border-t border-equine-hairline pt-3" aria-labelledby={`rider-health-draft-${ride.id}`}>
-      <p id={`rider-health-draft-${ride.id}`} className="text-[14px] text-equine-ink font-medium">Your ride, from these readings</p>
+      <p id={`rider-health-draft-${ride.id}`} ref={heading} tabIndex={-1} className="text-[14px] text-equine-ink font-medium">
+        Your ride, from these readings
+      </p>
       {draftError && (
         <div className="mt-2 flex items-center gap-3 flex-wrap">
           <p className="text-[13.5px] text-equine-clay" role="alert">The ride draft could not be loaded. Try again.</p>
@@ -328,7 +342,7 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
         </div>
       )}
       <Corrections ride={ride} />
-      <Saved ride={ride} />
+      <Saved ride={ride} canSave={Boolean(draft && canChange)} />
       {draft && (
         <div>
           {canChange ? (
@@ -351,28 +365,26 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
           )}
           {correcting && canChange && (
             <CorrectForm ride={ride} pending={pending}
-              onCancel={() => { setCorrecting(false); setTimeout(() => opener.current?.focus(), 0); }}
+              onCancel={() => setCorrecting(false)}
               onUnsure={onChanged}
               onStale={(text) => {
                 setCorrecting(false);
                 setNotice({ kind: "alert", text });
                 setTick((n) => n + 1);
                 onChanged();
-                setTimeout(() => opener.current?.focus(), 0);
               }}
               onSaved={() => {
                 setCorrecting(false);
                 setNotice({ kind: "status",
                             text: "Correction saved. The times your device recorded are kept as they were; the ride now uses yours." });
                 onChanged();
-                setTimeout(() => opener.current?.focus(), 0);
               }} />
           )}
-          {notice && (
-            <p className={`text-[13.5px] mt-2 ${notice.kind === "alert" ? "text-equine-clay" : "text-equine-ink"}`}
-              role={notice.kind === "alert" ? "alert" : "status"}>{notice.text}</p>
-          )}
         </div>
+      )}
+      {notice && (   /* outside the draft: a draft read that fails after a save must not take its answer away */
+        <p className={`text-[13.5px] mt-2 ${notice.kind === "alert" ? "text-equine-clay" : "text-equine-ink"}`}
+          role={notice.kind === "alert" ? "alert" : "status"}>{notice.text}</p>
       )}
     </section>
   );

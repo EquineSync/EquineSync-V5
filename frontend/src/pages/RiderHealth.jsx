@@ -197,7 +197,10 @@ function RideDetail({ sessionId, refresh, pending, onPageChanged }) {
       <DevicePermissions ride={ride} />
       {ride.state === "closed" && (
         <RideDraft ride={ride} canChange={Boolean(collecting.workout)} pending={pending}
-          onChanged={() => { setChanged((n) => n + 1); onPageChanged(); }} />
+          onChanged={async () => {
+            // One reload: the page's reload reads this ride again through ``refresh``; only if it fails, read it here.
+            if (!(await onPageChanged())) setChanged((n) => n + 1);
+          }} />
       )}
     </div>
   );
@@ -288,21 +291,24 @@ export default function RiderHealth() {
   const pending = useRef(new Map());
 
   const latest = useRef(0); // only the newest load may write: an older one finishing late must not undo a change
+  // True once loaded (or overtaken by a newer load, which reloads instead); false when it failed.
   const load = useCallback(async () => {
     const mine = ++latest.current;
     try {
       const [, c, s] = await Promise.all([
         api.get("/rider-health/consent-text"), api.get("/rider-health/consents"), api.get("/rider-health/sessions")]);
-      if (mine !== latest.current) return;
+      if (mine !== latest.current) return true;
       setConsents(c.data?.consents || []);
       setSessions(s.data?.sessions || []);
       setLoadError(null);
       setAvailable(true);
       setRefresh((n) => n + 1);
+      return true;
     } catch (e) {
-      if (mine !== latest.current) return;
+      if (mine !== latest.current) return true;
       if (e?.response?.status === 404) setAvailable(false);  // the switch is off: every route answers 404
       else setLoadError("Rider health could not be loaded. Try again.");  // keep what was shown
+      return false;
     }
   }, []);
   useEffect(() => { load(); }, [load]);
