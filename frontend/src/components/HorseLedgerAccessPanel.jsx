@@ -85,10 +85,11 @@ function ShareReview({ review, muted, text }) {
 // it is for (founder 13a). ``startShare`` opens it for someone who can share (a Share Passport link): it is a value
 // that changes each time the link is followed (the navigation's key), so following it again reopens a closed form.
 // ``onCanShare`` tells the page whether this person can, from the first render (no until a read says yes).
-// ``onShareTarget`` tells it when there is something for the link to land on (``#share-passport``): the share once it
-// opens, or what the panel says instead (a refusal, a failure, or the panel itself for someone who can't share, which
-// says sharing isn't available to them). ``shareOpened``: the page already opened the share for this link, so a new
-// panel (one remounted after a handover) doesn't open it again. ``showFailure``: a first read that failed for another
+// ``onShareTarget`` tells it when there is something for the link to land on (``#share-passport``), and what: "share"
+// once it opens, or what the panel says instead: "refused", "failed" (a first read that failed; Try again may still
+// open the share) or "panel" (someone who can't share, told sharing isn't available to them); false while nothing is
+// there. ``shareOpened``: the share already opened for this link, so a new panel (one remounted after a handover)
+// doesn't open it again. ``showFailure``: a first read that failed for another
 // reason says so.
 const recipientName = (recipient) => (!recipient?.has_account ? recipient?.email
   : recipient.full_name || recipient.email || recipient.user_id) || "them";
@@ -172,8 +173,12 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   useEffect(() => { onCanShare?.(canShare); }, [canShare, onCanShare]);
   useEffect(() => { if (startShare && canShare && !shareOpened) setShowForm(true); }, [startShare, canShare, shareOpened]);
   const shareAnchor = startShare ? "share-passport" : undefined;
-  const shareTarget = Boolean(startShare) && ((failed && showFailure && !data) || (forbidden && showUnavailable)
-    || (!forbidden && Boolean(data) && (showForm || !canShare)));
+  // What a Share Passport link has to land on, and what it is: the share open, a refusal, a failed read (Try again
+  // may still open the share), or the panel itself for someone who can't share. false: nothing yet.
+  const shareTarget = !startShare ? false : (failed && showFailure && !data) ? "failed"
+    : (forbidden && showUnavailable) ? "refused"
+    : (!forbidden && data && showForm) ? "share"
+    : (!forbidden && data && !canShare) ? "panel" : false;
   useEffect(() => { onShareTarget?.(shareTarget); }, [shareTarget, onShareTarget]);
 
   if (failed && showFailure && !data) {

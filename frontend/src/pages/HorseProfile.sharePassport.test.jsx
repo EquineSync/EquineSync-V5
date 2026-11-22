@@ -28,6 +28,7 @@ jest.mock("../components/LeaseeGrantsPanel", () => stub("leasee"));
 let mockLedgerProps = [];
 let mockShareLate = false;   // the share opens only when mockOpenShare() is called (a slow read)
 let mockOpenShare = null;
+let mockShareFails = false;   // the first read fails; Try again reads it
 // As the panel: the share opens once for a link (not again for one the page already opened), closes and opens again
 // with its own button, and tells the page when there is something to land on.
 jest.mock("../components/HorseLedgerAccessPanel", () => function Stub(props) {
@@ -35,11 +36,15 @@ jest.mock("../components/HorseLedgerAccessPanel", () => function Stub(props) {
   mockLedgerProps.push(props);
   const { onShareTarget, startShare, shareOpened } = props;
   const [ready, setReady] = React.useState(!mockShareLate);
+  const [failed, setFailed] = React.useState(mockShareFails);   // a first read that failed, until Try again
   const [opened, setOpened] = React.useState(false);
   mockOpenShare = () => setReady(true);
-  React.useEffect(() => { if (startShare && ready && !shareOpened) setOpened(true); }, [startShare, ready, shareOpened]);
+  React.useEffect(() => { if (startShare && ready && !failed && !shareOpened) setOpened(true); }, [startShare, ready, failed, shareOpened]);
   const open = Boolean(startShare) && opened;
-  React.useEffect(() => { onShareTarget?.(open); }, [open, onShareTarget]);
+  const kind = !startShare ? false : failed ? "failed" : open ? "share" : false;
+  React.useEffect(() => { onShareTarget?.(kind); }, [kind, onShareTarget]);
+  if (failed) return <p id={startShare ? "share-passport" : undefined} data-testid="stub-failed">Couldn&apos;t be loaded.
+    <button type="button" onClick={() => setFailed(false)}>Try again</button></p>;
   return <>{open ? <form id="share-passport" data-testid="stub-share-form" /> : <div data-testid="stub-ledger" />}
     <button type="button" onClick={() => setOpened((now) => !now)}>Toggle share</button></>;
 });
@@ -73,6 +78,7 @@ beforeEach(() => {
   api.get.mockReset();
   mockLedgerProps = [];
   mockShareLate = false;
+  mockShareFails = false;
   scrolledTo = [];
   Element.prototype.scrollIntoView = function scroll() { scrolledTo.push(this.id); };
 });
@@ -166,3 +172,15 @@ test("once the link has landed, closing the share and opening it with the panel'
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
   expect(scrolledTo.length).toBe(landings);
 }, 10000);
+
+test("a share link that lands on a failed read lands again on the share that Try again opens", async () => {
+  manager();
+  mockShareFails = true;
+  app("/horses/h-1?tab=ledger#share-passport", "mgr-1:barn_manager");
+  expect(await screen.findByTestId("stub-failed")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo).toContain("share-passport"));
+  const landings = scrolledTo.length;
+  fireEvent.click(screen.getByText("Try again"));
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo.length).toBeGreaterThan(landings));
+});

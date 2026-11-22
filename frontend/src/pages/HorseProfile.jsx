@@ -89,11 +89,18 @@ function HorseProfileBody({id,user}) {
   const sharing = hash === "#share-passport" ? navigation : null;
   const [shareTarget, setShareTarget] = useState(false);   // the panel says the share (or what it says instead) is there
   // Once the link has landed, the page stays landed for that navigation: the share closed and opened again with the
-  // panel's own button, or a new panel, neither reopens it nor moves the page.
+  // panel's own button, or a new panel, moves nothing, and a share opened isn't opened again. A failed read is no
+  // landing to keep: Try again lands on what it brings, the share it opens included.
   const [shareLandedFor, setShareLandedFor] = useState(null);
-  useEffect(() => { if (sharing && shareTarget) setShareLandedFor(sharing); }, [sharing, shareTarget]);
+  const [shareOpenedFor, setShareOpenedFor] = useState(null);
+  useEffect(() => {
+    if (!sharing || !shareTarget) return;
+    if (shareTarget !== "failed") setShareLandedFor(sharing);
+    if (shareTarget === "share") setShareOpenedFor(sharing);
+  }, [sharing, shareTarget]);
   const shareLanded = Boolean(sharing) && shareLandedFor === sharing;
-  useHashLanding(tab === "Ledger access" && (shareTarget || shareLanded), ["share-passport"]);
+  const shareOpened = Boolean(sharing) && shareOpenedFor === sharing;
+  useHashLanding(tab === "Ledger access" && (Boolean(shareTarget) || shareLanded), ["share-passport"]);
   const chooseTab = (t) => {
     const next = new URLSearchParams(query);
     if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
@@ -307,7 +314,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
         <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
-      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} shareOpened={shareLanded} onShareTarget={setShareTarget} /></Card>}
+      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} shareOpened={shareOpened} onShareTarget={setShareTarget} /></Card>}
       {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} showUnavailable /></Card>}
     </div>
   );

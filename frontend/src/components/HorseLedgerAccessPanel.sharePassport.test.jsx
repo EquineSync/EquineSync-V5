@@ -124,7 +124,7 @@ test("the share's landing target is reported only once the share is there", asyn
   const target = jest.fn((there) => { if (there) landedOn.push(document.getElementById("share-passport")?.tagName); });
   render(<HorseLedgerAccessPanel horseId="h1" startShare="nav-1" onShareTarget={target} />);
   expect(target).toHaveBeenCalledWith(false);
-  await waitFor(() => expect(target).toHaveBeenLastCalledWith(true));
+  await waitFor(() => expect(target).toHaveBeenLastCalledWith("share"));
   expect(landedOn[0]).toBe("FORM");
   expect(document.getElementById("share-passport")).toBe(screen.getByTestId("ledger-grant-form"));
 });
@@ -135,7 +135,7 @@ test("a refused share still has something to land on: the refusal", async () => 
   render(<HorseLedgerAccessPanel horseId="h1" startShare="nav-1" showUnavailable onShareTarget={target} />);
   const refusal = await screen.findByTestId("horse-ledger-access-unavailable");
   expect(refusal).toHaveAttribute("id", "share-passport");
-  await waitFor(() => expect(target).toHaveBeenLastCalledWith(true));
+  await waitFor(() => expect(target).toHaveBeenLastCalledWith("refused"));
 });
 
 test("someone who can't share, sent to the share, lands on the ledger access panel itself", async () => {
@@ -143,7 +143,7 @@ test("someone who can't share, sent to the share, lands on the ledger access pan
   const target = jest.fn();
   render(<HorseLedgerAccessPanel horseId="h1" startShare="nav-1" onShareTarget={target} />);
   expect(await screen.findByTestId("horse-ledger-access-panel")).toHaveAttribute("id", "share-passport");
-  await waitFor(() => expect(target).toHaveBeenLastCalledWith(true));
+  await waitFor(() => expect(target).toHaveBeenLastCalledWith("panel"));
 });
 
 test("a share the page already opened for this link isn't opened again by a new panel (one remounted after a handover)", async () => {
@@ -163,4 +163,15 @@ test("someone who can read the access but not share, sent to the share, is told 
   render(<HorseLedgerAccessPanel horseId="h1" />);   // without the link, nothing new is said
   await screen.findByTestId("horse-ledger-access-panel");
   expect(screen.queryByTestId("horse-ledger-share-unavailable")).toBeNull();
+});
+
+test("a failed first read is a landing target of its own, and Try again opens the share and says so", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValue({ data: OWNER_READ });
+  const target = jest.fn();
+  render(<HorseLedgerAccessPanel horseId="h1" startShare="nav-1" showFailure onShareTarget={target} />);
+  expect(await screen.findByTestId("horse-ledger-access-failed")).toHaveAttribute("id", "share-passport");
+  await waitFor(() => expect(target).toHaveBeenLastCalledWith("failed"));
+  await userEvent.click(screen.getByText("Try again"));
+  expect(await screen.findByTestId("ledger-grant-form")).toHaveAttribute("id", "share-passport");
+  await waitFor(() => expect(target).toHaveBeenLastCalledWith("share"));
 });
