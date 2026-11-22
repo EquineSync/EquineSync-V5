@@ -230,8 +230,8 @@ def test_a_contract_term_is_one_period_and_nothing_counts_outside_it(ctx, monkey
     c = ctx
     c.agreement(count=2, period="contract_term", start="2026-02-01", through="2026-04-30")
     walked = []
-    original = lesson_allowance.days_in_force
-    monkeypatch.setattr(lesson_allowance, "days_in_force", lambda *args: walked.append(args) or original(*args))
+    original = lesson_allowance.segment
+    monkeypatch.setattr(lesson_allowance, "segment", lambda *args: walked.append(args) or original(*args))
     lessons = [c.lesson(at) for at in ("2026-02-10T10:00:00-06:00", "2026-03-10T10:00:00-05:00",
                                        "2026-04-10T10:00:00-05:00", "2026-05-01T10:00:00-05:00")]
     for lesson in lessons:
@@ -355,6 +355,22 @@ def test_a_change_of_period_kind_ends_the_old_allowance_and_starts_the_new_one(c
         ("monthly", "2025-06-01", "2025-06-30", 7, 1, 1), ("weekly", "2025-06-23", "2025-06-29", 2, 2, 2),
         ("weekly", "2025-06-30", "2025-07-06", 2, 2, 2)}
     assert len(c.uses(state="used")) == 7 + 2 + 2
+
+
+def test_a_kind_that_resumes_inside_a_period_starts_a_new_allowance(ctx):
+    """CodeRabbit on #1642, per the lead's ruling: seven a week, then four a month from Wednesday 4 March, then fourteen
+    a week from Friday 6 March. Monday and Tuesday are their own allowance (7 x 2/7 = 2); Friday to Sunday a new one
+    (14 x 3/7 = 6), its uses counted apart from Monday's."""
+    c = ctx
+    agreement_id = c.agreement(count=7, period="weekly")
+    c.amend(agreement_id, "2026-03-04", allowance_period="monthly", allowance_count=4)
+    c.amend(agreement_id, "2026-03-06", allowance_period="weekly", allowance_count=14)
+    monday = [c.lesson(f"2026-03-02T{hour:02d}:00:00-06:00") for hour in (9, 11, 13)]
+    assert _counts(c, monday) == ["used", "used", "none_left"]
+    later = [c.lesson(f"2026-03-0{day}T{hour:02d}:00:00-0{5 if day == 8 else 6}:00") for day in (6, 7, 8) for hour in (9, 13)]
+    later.append(c.lesson("2026-03-08T17:00:00-05:00"))
+    assert _counts(c, later) == ["used"] * 6 + ["none_left"]
+    assert {(u["segment_start"], u["count"], u["version"]) for u in c.uses()} == {("2026-03-02", 2, 1), ("2026-03-06", 6, 3)}
 
 
 def test_an_allowance_added_where_none_was_starts_on_its_day(ctx):
@@ -554,6 +570,63 @@ def test_a_group_lesson_stays_as_today_in_round_one(ctx, with_package):
     assert c.db[USES].count_documents({}) == 0
 
 
+def test_a_beneficiary_id_that_is_not_text_needs_review(ctx, monkeypatch):
+    """A stored id that isn't a string (a legacy row) is a review, not an error: completion is refused, and a family's
+    late cancel is recorded and marked for review."""
+    from core import lesson_allowance
+    c = ctx
+    agreement_id = c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    c.db.trainer_billing_agreements.update_one({"id": agreement_id}, {"$set": {"versions.0.beneficiary.id": [c.rider]}})
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    assert refused(c.complete(lesson), "lesson_coverage_review_required")["message"] == lesson_allowance.REVIEW_MESSAGE
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    late = c.lesson(_soon(2))
+    assert ok(_family_cancel(c, late))["late"] is True
+    assert state(c, late) == "review_required" and c.db[USES].count_documents({}) == 0
+
+
+def test_a_unit_left_covers_the_lesson_even_when_its_package_would_need_review(ctx, monkeypatch):
+    """CodeRabbit on #1642: the package checks are for a package credit the lesson will use. With a unit left, the
+    package isn't used, so neither its hold nor the writers' declaration refuses the lesson; with none left, they do."""
+    c = ctx
+    c.agreement(count=1, period="weekly")
+    purchase = c.package(credits=4)
+    c.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {"lesson_credit_events": [{"unreadable": True}]}})
+    before = c.db.trainer_package_purchases.find_one({"id": purchase})
+    monkeypatch.delenv("LESSON_COVERAGE_WRITERS_READY")
+    first, second = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T10:00:00-06:00")
+    listed = {row["id"]: row for row in ok(c.call("GET", "/lessons"))}
+    assert "completion_review" not in listed[first]
+    ok(c.complete(first))
+    assert state(c, first) == "used" and c.db.trainer_package_purchases.find_one({"id": purchase}) == before
+    refused(c.complete(second), "lesson_coverage_protocol_unavailable")
+    monkeypatch.setenv("LESSON_COVERAGE_WRITERS_READY", "true")
+    refused(c.complete(second), "lesson_package_review_required")
+    assert c.db.trainer_package_purchases.find_one({"id": purchase}) == before
+
+
+def test_no_request_path_sets_up_the_allowance_indexes(ctx, monkeypatch):
+    """CodeRabbit on #1642: the indexes are made at startup, so an index failure can't refuse an early cancel, a group
+    lesson or a replay. The unique index is there before any use is written."""
+    from core import lesson_allowance
+
+    def boom(*args, **kwargs):
+        raise AssertionError("index setup on a request path")
+    for name in ("ensure", "ensure_indexes"):
+        monkeypatch.setattr(lesson_allowance, name, boom, raising=False)
+    c = ctx
+    assert "one_open_use_per_lesson" in c.db[USES].index_information()
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson, early, late = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson(_soon(72)), c.lesson(_soon(2))
+    request = {"request_id": "complete-" + uuid4().hex}
+    ok(c.call("POST", f"/lessons/{lesson}/complete", request))
+    ok(c.call("POST", f"/lessons/{lesson}/complete", request))  # the replay answers as the lesson stands
+    assert state(c, lesson) == "used" and len(c.uses(lesson_id=lesson)) == 1
+    assert ok(_family_cancel(c, early))["late"] is False
+    assert ok(_family_cancel(c, late))["late"] is True and state(c, late) == "used"
+
+
 def test_a_completion_that_fails_after_allocating_leaves_no_use(ctx, monkeypatch):
     """The use is written in the completion's own transaction: a later failure in it takes the use with it."""
     from fastapi import HTTPException
@@ -685,6 +758,33 @@ def test_only_a_late_cancels_use_is_returned_by_the_trainer(ctx, monkeypatch):
     assert c.db[USES].find_one({"id": use_id})["state"] == "returned"
 
 
+def test_a_late_cancel_with_a_substitute_trainer_needs_review(ctx, monkeypatch):
+    """CodeRabbit on #1642: a lesson another trainer has taken isn't the original trainer's agreement's to count, so a
+    late cancel of it is marked for review and uses nothing (completion already refuses substituted parties)."""
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+    c.db.lessons.update_one({"id": lesson}, {"$set": {"substitute_trainer_id": c.key + "-other-trainer",
+                                                      "substitution_state": "substituted"}})
+    assert ok(_family_cancel(c, lesson))["late"] is True
+    assert state(c, lesson) == "review_required" and c.db[USES].count_documents({}) == 0
+
+
+def test_a_return_retried_after_the_switch_is_off_answers_as_it_stands(ctx, monkeypatch):
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=1, period="contract_term", start="2026-01-01", through="2099-12-31")
+    late = c.lesson(_soon(2))
+    ok(_family_cancel(c, late))
+    request = {"request_id": "return-" + uuid4().hex, "reason": "Family emergency"}
+    ok(c.call("POST", f"/lessons/{late}/allowance-return", request))
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,lesson_notices,client_cancel")
+    assert ok(c.call("POST", f"/lessons/{late}/allowance-return", request))["allowance_state"] == "returned"
+    refused(c.call("POST", f"/lessons/{late}/allowance-return", {"request_id": "return-" + uuid4().hex}),
+            "lesson_allowance_not_returnable")
+
+
 def test_a_late_cancel_racing_a_completion_for_the_last_unit_uses_it_once(ctx, monkeypatch):
     """The family's late cancel takes the trainer's coverage fence too: started while a completion holds the last
     unit open, it waits, counts again and finds none left."""
@@ -745,19 +845,25 @@ def test_period_bounds_and_the_lesson_day():
 
 def test_the_period_count_version_and_a_first_partial_period():
     from core import lesson_allowance as allowance
-    v1 = {"version": 1, "status": "accepted", "effective_from": "2026-01-01", "effective_through": None, "allowance_period": "weekly"}
-    v2 = {"version": 2, "status": "accepted", "effective_from": "2026-03-04", "effective_through": None, "allowance_period": "weekly"}
-    monday, thursday, sunday = date(2026, 3, 2), date(2026, 3, 5), date(2026, 3, 8)
-    assert allowance.count_version([v1, v2], "weekly", monday, thursday)["version"] == 1  # in force at the start
-    assert allowance.count_version([v2], "weekly", monday, thursday)["version"] == 2  # began inside it
-    assert allowance.days_in_force([v1, v2], "weekly", monday, sunday) == 7  # a count change: still the whole week
-    assert allowance.days_in_force([v2], "weekly", monday, sunday) == 5
+    v1 = {"version": 1, "status": "accepted", "effective_from": "2026-01-01", "effective_through": None,
+          "allowance_period": "weekly", "allowance_count": 2}
+    v2 = {"version": 2, "status": "accepted", "effective_from": "2026-03-04", "effective_through": None,
+          "allowance_period": "weekly", "allowance_count": 1}
+    monday, thursday, friday, sunday = date(2026, 3, 2), date(2026, 3, 5), date(2026, 3, 6), date(2026, 3, 8)
+    assert allowance.segment([v1, v2], "weekly", monday, sunday, thursday) == (monday, sunday)  # a count change: one run
+    counted, count, first = allowance.period_count([v1, v2], v2, monday, sunday, thursday)
+    assert (counted["version"], count, first) == (1, 2, monday)  # the count of the version at the run's start
+    assert allowance.segment([v2], "weekly", monday, sunday, thursday) == (date(2026, 3, 4), sunday)  # began inside it
     ended = {**v1, "effective_through": "2026-03-03"}
-    assert allowance.days_in_force([ended], "weekly", monday, sunday) == 2
-    assert allowance.days_in_force([{**v2, "effective_through": "2026-03-06"}], "weekly", monday, sunday) == 3
-    monthly = {**v2, "allowance_period": "monthly"}  # a change of kind on 4 March: the week ends on the 3rd
-    assert allowance.days_in_force([v1, monthly], "weekly", monday, sunday) == 2
-    assert allowance.count_version([v1, monthly], "monthly", monday, thursday)["version"] == 2
+    assert allowance.segment([ended], "weekly", monday, sunday, monday) == (monday, date(2026, 3, 3))
+    assert allowance.segment([{**v2, "effective_through": "2026-03-06"}], "weekly", monday, sunday, thursday) == (
+        date(2026, 3, 4), friday)
+    monthly = {**v2, "allowance_period": "monthly", "allowance_count": 4}  # a change of kind on 4 March
+    assert allowance.segment([v1, monthly], "weekly", monday, sunday, monday) == (monday, date(2026, 3, 3))
+    resumed = {**v1, "version": 3, "effective_from": "2026-03-06", "allowance_count": 14}  # weekly again from Friday
+    assert allowance.segment([v1, monthly, resumed], "weekly", monday, sunday, friday) == (friday, sunday)
+    counted, count, first = allowance.period_count([v1, monthly, resumed], resumed, monday, sunday, friday)
+    assert (counted["version"], count, first) == (3, 6, friday)  # 14 x 3/7
     assert allowance.proration_method(v1) == "by_day"
     assert allowance.prorated_count(8, 21, 30, v1) == 6  # the lead's example: 8 a month from 10 Nov, 5.6 rounds up
     assert allowance.prorated_count(4, 15, 30, v1) == 2 and allowance.prorated_count(1, 1, 30, v1) == 1

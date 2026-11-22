@@ -401,6 +401,14 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     await _ensure_index_on_keys(coll, keys)
                 except Exception:
                     logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
+            # FF-14-R002: agreement allowance uses (core/lesson_allowance). One use not returned per lesson, a backstop
+            # to the trainer's coverage fence, and the period lookup. Made here, never on a request. Its own step: a
+            # failure costs the backstop and speed, never a start or a completion.
+            try:
+                from core import lesson_allowance
+                await lesson_allowance.ensure_indexes(db)
+            except Exception:
+                logger.exception("lesson allowance index creation failed; counting stays fenced, without its backstop")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt

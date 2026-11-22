@@ -34,7 +34,9 @@ async def transaction(db, user, trainer_id, callback, *, completion_id=None):
     barn_id=resolve_barn_id(user)
     key=f'{barn_id}:{trainer_id}'
     try:
-        for name in (FENCES, 'lessons', 'lesson_training_events', 'trainer_package_purchases', 'trainer_billing_agreements'):
+        # lesson_allowance_uses (FF-14-R002): a completion or a counted late cancel writes its use in this transaction.
+        for name in (FENCES, 'lessons', 'lesson_training_events', 'trainer_package_purchases', 'trainer_billing_agreements',
+                     'lesson_allowance_uses'):
             try: await db.create_collection(name, check_exists=False)
             except CollectionInvalid: pass
             except OperationFailure as error:
@@ -205,13 +207,15 @@ async def status(db,user,lesson):
         return _safety_hold(unavailable=True)
     try:
         from core import lesson_allowance as allowance
-        purchase=await purchase_for(db,user,lesson)
+        # FF-14-R002: the allowance is decided first; the package checks are for a credit the lesson will use.
+        decision=await allowance.decide(db,user,lesson) if allowance.counts(lesson) else None
+        if decision is not None and decision.state=='review': return allowance.review()
+        purchase=await purchase_for(db,user,lesson) if allowance.package_used(decision) else None
         if purchase:
             if not protocol_ready(): return protocol_review()
             if package_hold(purchase):
                 return {'code':'lesson_package_review_required','message':'Completion not recorded — package status needs review.','effect':'not_recorded'}
             if await needs_review(db,user,lesson,decided=allowance.decided_kinds(lesson)): return review()
-        if allowance.counts(lesson) and (await allowance.decide(db,user,lesson)).state=='review': return allowance.review()
     except PyMongoError:
         return {'code':'lesson_coverage_status_unavailable','message':'Coverage status is unavailable. Refresh status before recording completion.','effect':'not_recorded'}
     return None

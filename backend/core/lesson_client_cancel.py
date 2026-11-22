@@ -144,8 +144,10 @@ async def _apply_cancel(db, row, user, op, request, *, session=None, group=None,
     if late and fenced and "late_cancel" in allowance.USES:
         # FF-14-R002, AQ2 "AQ2 yes, and the trainer can return it" (22 Nov 2026 00:38:55Z; EX5): a late cancel uses a
         # unit as a completed lesson does. The cancel itself is never refused for the count: agreements that can't be
-        # resolved are marked for the trainer to review.
-        decision = await allowance.decide(db, user, row, session)
+        # resolved, or a lesson whose parties were substituted (another trainer's lesson now: completion refuses those
+        # too), are marked for the trainer to review.
+        from core.lesson_coverage_safety import parties_review
+        decision = allowance.REVIEW if parties_review(row) else await allowance.decide(db, user, row, session)
         if decision.state == "use":
             sets.update(await allowance.allocate(db, user, row, decision, "late_cancel", at=now, session=session))
         elif decision.state == "review":
@@ -189,7 +191,6 @@ async def _counted_cancel(db, user, row, op, request) -> None:
         await _apply_cancel(db, fresh, user, op, request, session=session, group=False, fenced=True)
     # Families read these refusals: the coverage machinery's own wording (completion, undo) never reaches them.
     try:
-        await allowance.ensure(db)
         await coverage.transaction(db, user, trainer, apply)
     except HTTPException as error:
         if error.status_code == 503:

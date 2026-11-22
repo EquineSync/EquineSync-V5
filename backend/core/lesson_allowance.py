@@ -30,7 +30,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
-from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.errors import DuplicateKeyError
 
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -93,22 +93,27 @@ def period_bounds(period: str, day: date, version: Dict[str, Any]) -> Tuple[date
 
 
 def period_count(accepted: List[Dict[str, Any]], version: Dict[str, Any], start: date, end: Optional[date],
-                 day: date) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
-    """The period's count, and the version it comes from; the count is None when that version can't be read.
+                 day: date) -> Tuple[Optional[Dict[str, Any]], Optional[int], date]:
+    """The count of the allowance the lesson falls in, the version it comes from, and the day that allowance began in
+    the period; the count is None when that version can't be read.
 
     The lesson is judged by ``version``, the one in force on its own date, and its period by that version's allowance
-    period. Within the period, a day belongs to the allowance kind of the version in force that day: a change of kind
-    ends the old allowance the day before the new version and starts the new one that day, each pro-rated by its own
-    days in force (the lead, 22 Nov 2026). A count change within one kind keeps the count of the version in force at
-    the period's start (the lead, 21 Nov). An agreement's first and last periods are pro-rated the same way (AQ4,
-    AQ4b). A contract term is the version's own dates, so it is never pro-rated and its days are never walked; a term
-    cut short by a version of another kind keeps its whole count (a limit)."""
+    period. Within the period, a day belongs to the allowance kind of the version in force that day, and an allowance is
+    one uninterrupted run of days of one kind: a change of kind ends the old allowance the day before the new version and
+    starts the new one that day, each pro-rated by its own days in force (the lead, 22 Nov 2026), and a kind that
+    resumes later in the period starts a new allowance (CodeRabbit on #1642, per that ruling). A count change within a
+    run keeps the count of the version in force at the run's start (the lead, 21 Nov). An agreement's first and last
+    periods are pro-rated the same way (AQ4, AQ4b). A contract term is the version's own dates: one run, never
+    pro-rated, its days never walked; a term cut short by a version of another kind keeps its whole count (a limit)."""
     kind = version["allowance_period"]
-    counted = count_version(accepted, kind, start, day)
+    if kind == "contract_term":
+        return version, _count(version), start
+    first, last = segment(accepted, kind, start, end, day)
+    counted = _version_on(accepted, first)
     count = _count(counted)
-    if count is None or kind == "contract_term":
-        return counted, count
-    return counted, prorated_count(count, days_in_force(accepted, kind, start, end), (end - start).days + 1, counted)
+    if count is None:
+        return counted, None, first
+    return counted, prorated_count(count, (last - first).days + 1, (end - start).days + 1, counted), first
 
 
 def _version_on(accepted: List[Dict[str, Any]], day: date) -> Optional[Dict[str, Any]]:
@@ -116,26 +121,21 @@ def _version_on(accepted: List[Dict[str, Any]], day: date) -> Optional[Dict[str,
     return version_at({"versions": accepted}, day.isoformat())
 
 
-def count_version(accepted: List[Dict[str, Any]], kind: str, start: date, day: date) -> Optional[Dict[str, Any]]:
-    """The version of this allowance kind whose count the period uses: the one in force at the period's start, or,
-    when the kind began inside the period, the first one in force after."""
-    current = start
-    while current <= day:
-        found = _version_on(accepted, current)
-        if found is not None and found.get("allowance_period") == kind:
-            return found
-        current += timedelta(days=1)
-    return None
+def _of_kind(accepted: List[Dict[str, Any]], kind: str, day: date) -> bool:
+    found = _version_on(accepted, day)
+    return found is not None and found.get("allowance_period") == kind
 
 
-def days_in_force(accepted: List[Dict[str, Any]], kind: str, start: date, end: date) -> int:
-    """The days of a period, both ends included, on which a version of this allowance kind is in force."""
-    days, current = 0, start
-    while current <= end:
-        found = _version_on(accepted, current)
-        days += found is not None and found.get("allowance_period") == kind
-        current += timedelta(days=1)
-    return days
+def segment(accepted: List[Dict[str, Any]], kind: str, start: date, end: date, day: date) -> Tuple[date, date]:
+    """The uninterrupted run of days of this allowance kind, inside the period and both ends included, that holds the
+    lesson's day (which is of that kind: its own version is in force)."""
+    first = day
+    while first > start and _of_kind(accepted, kind, first - timedelta(days=1)):
+        first -= timedelta(days=1)
+    last = day
+    while last < end and _of_kind(accepted, kind, last + timedelta(days=1)):
+        last += timedelta(days=1)
+    return first, last
 
 
 # AQ4 "if an agreement begins mid way through the month, the partial month is pro-rated" (22 Nov 2026 00:41:09Z), and
@@ -181,6 +181,7 @@ class Decision:
     start: Optional[date] = None
     end: Optional[date] = None
     day: Optional[date] = None
+    segment_start: Optional[date] = None  # the day the allowance holding the lesson began in the period
     zone: Optional[str] = None
     count: int = 0
     used: int = 0
@@ -263,11 +264,13 @@ async def _zone(db, user, session):
     return barn_clock.zone_for(((await find_barn_doc(store, resolve_barn_id(user))) or {}).get("timezone"))
 
 
-async def open_uses(db, user, agreement_id: str, period: str, start: date, end: Optional[date], session=None) -> int:
-    """Uses not returned in one agreement's period."""
+async def open_uses(db, user, agreement_id: str, period: str, start: date, end: Optional[date], segment_start: date,
+                    session=None) -> int:
+    """Uses not returned of one allowance: one agreement's period, from the day that allowance began in it."""
     return await db[COLLECTION].count_documents(barn_filter(user, {
         "agreement_id": agreement_id, "period": period, "period_start": start.isoformat(),
-        "period_end": end.isoformat() if end else None, "state": "used"}), **({"session": session} if session is not None else {}))
+        "period_end": end.isoformat() if end else None, "segment_start": segment_start.isoformat(), "state": "used"}),
+        **({"session": session} if session is not None else {}))
 
 
 async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
@@ -312,7 +315,8 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
         if version is None:
             continue
         beneficiary = version.get("beneficiary")
-        if not isinstance(beneficiary, dict) or beneficiary.get("kind") not in {"rider", "student", "horse"} or not beneficiary.get("id"):
+        if (not isinstance(beneficiary, dict) or beneficiary.get("kind") not in {"rider", "student", "horse"}
+                or not isinstance(beneficiary.get("id"), str) or not beneficiary["id"]):  # a legacy row is a review
             return REVIEW
         if beneficiary["kind"] not in COUNTED_KINDS or (beneficiary["kind"], beneficiary["id"]) not in subjects:
             continue
@@ -334,23 +338,22 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
         return REVIEW
     row, version, accepted = found[0]
     start, end = period_bounds(version["allowance_period"], day, version)
-    counted, count = period_count(accepted, version, start, end, day)
+    counted, count, segment_start = period_count(accepted, version, start, end, day)
     if count is None:
         return REVIEW
-    used = await open_uses(db, user, row["id"], version["allowance_period"], start, end, session)
+    used = await open_uses(db, user, row["id"], version["allowance_period"], start, end, segment_start, session)
     return Decision("use" if used < count else "none_left", agreement=row, version=version, count_version=counted,
-                    start=start, end=end, day=day, zone=getattr(zone, "key", str(zone)), count=count, used=used)
+                    start=start, end=end, day=day, segment_start=segment_start, zone=getattr(zone, "key", str(zone)),
+                    count=count, used=used)
 
 
-async def ensure(db) -> None:
-    """The collection and its indexes, before the transaction that writes to it (a collection can't be created in it)."""
-    try:
-        await db[COLLECTION].create_index([("barn_id", 1), ("lesson_id", 1)], unique=True, name="one_open_use_per_lesson",
-                                          partialFilterExpression={"state": "used"})
-        await db[COLLECTION].create_index([("barn_id", 1), ("agreement_id", 1), ("period_start", 1), ("state", 1)],
-                                          name="uses_by_period")
-    except PyMongoError:
-        raise HTTPException(503, "Lesson coverage is unavailable. Refresh the lesson before trying again.") from None
+async def ensure_indexes(db) -> None:
+    """At startup (core/lifespan), never on a request: one use not returned per lesson, a backstop to the trainer's
+    coverage fence, and the period lookup. The collection itself is made with the coverage transaction's others."""
+    await db[COLLECTION].create_index([("barn_id", 1), ("lesson_id", 1)], unique=True, name="one_open_use_per_lesson",
+                                      partialFilterExpression={"state": "used"})
+    await db[COLLECTION].create_index([("barn_id", 1), ("agreement_id", 1), ("period_start", 1), ("state", 1)],
+                                      name="uses_by_period")
 
 
 async def allocate(db, user, lesson: Dict[str, Any], decision: Decision, kind: str, *, at: str, session) -> Dict[str, Any]:
@@ -365,7 +368,8 @@ async def allocate(db, user, lesson: Dict[str, Any], decision: Decision, kind: s
            "beneficiary": {"kind": version["beneficiary"]["kind"], "id": version["beneficiary"]["id"]},
            "rider_id": lesson.get("rider_id"), "lesson_id": lesson["id"], "lesson_date": decision.day.isoformat(),
            "period": version["allowance_period"], "period_start": decision.start.isoformat(),
-           "period_end": decision.end.isoformat() if decision.end else None, "zone": decision.zone, "count": decision.count,
+           "period_end": decision.end.isoformat() if decision.end else None,
+           "segment_start": decision.segment_start.isoformat(), "zone": decision.zone, "count": decision.count,
            "kind": kind, "state": "used", "used_at": at, "used_by_user_id": user["id"],
            "returned_at": None, "returned_by_user_id": None, "return_reason": None}
     try:
