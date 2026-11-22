@@ -141,8 +141,9 @@ async def _apply_cancel(db, row, user, op, request, *, session=None, group=None,
             "request_id": op["id"] if op else None, "actual_horse_id": None, "attendance": "late_cancel", "reason": None, "previous": None,
             "lesson_start_time": row.get("start_time"), "by_user_id": user["id"], "at": now}], "$slice": -50}}
     if late and fenced and "late_cancel" in allowance.USES:
-        # FF-14-R002, AQ2's default (EX5): a late cancel uses a unit as a completed lesson does. The cancel itself is
-        # never refused for the count: agreements that can't be resolved are marked for the trainer to review.
+        # FF-14-R002, AQ2 "AQ2 yes, and the trainer can return it" (22 Nov 2026 00:38:55Z; EX5): a late cancel uses a
+        # unit as a completed lesson does. The cancel itself is never refused for the count: agreements that can't be
+        # resolved are marked for the trainer to review.
         decision = await allowance.decide(db, user, row, session)
         if decision.state == "use":
             sets.update(await allowance.allocate(db, user, row, decision, "late_cancel", at=now, session=session))

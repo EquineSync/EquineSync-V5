@@ -18,9 +18,9 @@ money.
 The founder's answers to AQ1-AQ7 (22 Nov 2026, relayed by the lead) are quoted where each is built, one place each.
 
 Off unless ``TRAINING_FEATURES`` names ``allowance_counting`` and ``lessons``. Off, completion and cancel behave as
-before and needs_review's refusal stands. A horse beneficiary is never counted for a lesson (AQ7); whether its
-agreement still holds a lesson for review is HORSE_AGREEMENTS_HOLD_LESSONS. Round 1 has no screens. Operational users
-get no agreement id, terms or payer: a lesson carries only an opaque use id and its state.
+before and needs_review's refusal stands. On, a horse agreement is out of a lesson's coverage (AQ7; the lead, 22 Nov):
+it neither counts nor refuses. Round 1 has no screens. Operational users get no agreement id, terms or payer: a lesson
+carries only an opaque use id and its state.
 """
 from __future__ import annotations
 
@@ -38,9 +38,10 @@ COLLECTION = "lesson_allowance_uses"
 # AQ7 "Lessons refer to rider and training sessions refer to horse only training" (22 Nov 2026 02:25:37Z): a lesson
 # counts against a rider's or student's agreement, never a horse's (horse-only training sessions are a later addendum).
 COUNTED_KINDS = frozenset({"rider", "student"})
-# Whether a horse agreement in force still refuses a lesson that would use a package credit, as needs_review does
-# today. The lead's standing ruling (21 Nov) keeps the refusal; AQ7 suggests it could go, and that is with the lead.
-HORSE_AGREEMENTS_HOLD_LESSONS = True
+# Whether a horse agreement in force still refuses a lesson that would use a package credit, as needs_review does with
+# the switch off. The lead, 22 Nov 2026, per AQ7: with the switch on it is out of a lesson's coverage, so it neither
+# counts nor refuses (an over-refusal the switch removes).
+HORSE_AGREEMENTS_HOLD_LESSONS = False
 PERIODS = ("weekly", "monthly", "contract_term")
 MAX_ROWS = 10000  # as needs_review: more agreements or programs than this is a review, not a partial read
 LESSON_FIELDS = ("allowance_use_id", "allowance_state", "allowance_returned_use_id")
@@ -72,10 +73,10 @@ def counts(lesson: Dict[str, Any]) -> bool:
 
 
 def decided_kinds(lesson: Dict[str, Any]) -> frozenset:
-    """The beneficiary kinds needs_review leaves to this module for this lesson (none while the switch is off)."""
-    if not counts(lesson):
-        return frozenset()
-    return COUNTED_KINDS if HORSE_AGREEMENTS_HOLD_LESSONS else COUNTED_KINDS | {"horse"}
+    """The beneficiary kinds needs_review leaves to this module for this lesson (none while the switch is off): the
+    counted kinds for a counted lesson, and with the switch on, a horse for any lesson (AQ7: it covers none)."""
+    horse = frozenset({"horse"}) if on() and not HORSE_AGREEMENTS_HOLD_LESSONS else frozenset()
+    return horse | (COUNTED_KINDS if counts(lesson) else frozenset())
 
 
 # AQ3 "AQ3 Monday, and the calendar month" (22 Nov 2026 00:39:28Z), on the barn's clock (A2). A contract term is the
@@ -91,33 +92,53 @@ def period_bounds(period: str, day: date, version: Dict[str, Any]) -> Tuple[date
     return date.fromisoformat(version["effective_from"]), (date.fromisoformat(through) if through else None)
 
 
-def count_version(accepted: List[Dict[str, Any]], start: date, day: date) -> Tuple[Optional[Dict[str, Any]], Optional[date]]:
-    """The version whose count the period uses, and the day it was first in force in the period: the version in force
-    at the period's start (the lead, 21 Nov), or, when none was, the first one in force after it (AQ4 pro-rates that
-    one). Each lesson is still judged by the version in force on its own date, so a version change inside a period
-    keeps the period's first count (a limit, rare before the pilot)."""
+def count_version(accepted: List[Dict[str, Any]], start: date, day: date) -> Optional[Dict[str, Any]]:
+    """The version whose count the period uses: the one in force at the period's start (the lead, 21 Nov), or, when
+    none was, the first one in force after it. Each lesson is still judged by the version in force on its own date, so
+    a version change inside a period keeps the period's first count (a limit, rare before the pilot)."""
     from core.trainer_billing_authority import version_at
     current = start
     while current <= day:
         found = version_at({"versions": accepted}, current.isoformat())
         if found is not None:
-            return found, current
+            return found
         current += timedelta(days=1)
-    return None, None
+    return None
 
 
-# AQ4 "if an agreement begins mid way through the month, the partial month is pro-rated" (22 Nov 2026 00:41:09Z). The
-# lead's reading: when no version was in force at the period's start, that first period's count is the full count x
-# the days left (its first day in force through the period's last day, both included) / the days in the period, on the
-# barn's clock; a week the same over its 7 days. A contract term is the period itself, so it is never pro-rated. An
-# agreement ending partway through a period keeps that period's full count (not answered yet: a limit).
-def first_period_count(count: int, first: date, start: date, end: date) -> int:
-    return round_share(count * ((end - first).days + 1), (end - start).days + 1)
+def days_in_force(accepted: List[Dict[str, Any]], start: date, end: date) -> int:
+    """The days of a period, both ends included, on which some version is in force."""
+    from core.trainer_billing_authority import version_at
+    days, current = 0, start
+    while current <= end:
+        days += version_at({"versions": accepted}, current.isoformat()) is not None
+        current += timedelta(days=1)
+    return days
 
 
-# Rounding a pro-rated count isn't answered (training-lessons proposes a rule on #1610): round down for now.
+# AQ4 "if an agreement begins mid way through the month, the partial month is pro-rated" (22 Nov 2026 00:41:09Z), and
+# AQ4b "AQ4b yes, worked out the same way" (02:38:16Z) for an agreement ending partway through one. The lead's reading:
+# a period's count is the full count x the days the agreement is in force in it / the days in the period, on the
+# barn's clock, a week the same over its 7 days. Only an agreement's first and last periods have fewer days in force:
+# a version change inside a period keeps the start's count, whole. A contract term is the period itself.
+def prorated_count(count: int, days: int, period_days: int, version: Dict[str, Any]) -> int:
+    if proration_method(version) != "by_day":
+        raise RuntimeError("Only by-day pro-rating is built (round 1)")
+    return round_share(count * days, period_days)
+
+
+# AQ4a "Most trainers split monthly across weeks. trainer may choose to split lessons by week, or to round partial
+# credits up. So if agreement allows for 8 lessons a month and theres only one week left in the month 2 lessons credits
+# are given. Other wise- always round up" (22 Nov 2026 02:38:33Z), back with the founder to confirm as AQ4a-r.
+# Round 1 pro-rates by day for every agreement; by week, and the trainer's choice of method, come in round 2, as a term
+# of the version the payer accepts.
+def proration_method(version: Dict[str, Any]) -> str:
+    return "by_day"
+
+
 def round_share(numerator: int, denominator: int) -> int:
-    return numerator // denominator
+    """AQ4a: always round up (integers only)."""
+    return -(-numerator // denominator)
 
 
 # AQ5 "AQ5 yes, lessons go on" (22 Nov 2026 00:42:38Z): an unpaid period invoice doesn't stop an accepted, in-force
@@ -290,12 +311,12 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
         return REVIEW
     row, version, accepted = found[0]
     start, end = period_bounds(version["allowance_period"], day, version)
-    counted, first = count_version(accepted, start, day)
+    counted = count_version(accepted, start, day)
     count = _count(counted)
     if count is None:
         return REVIEW
-    if first > start and end is not None:  # began inside this period (AQ4)
-        count = first_period_count(count, first, start, end)
+    if end is not None:  # a whole period keeps its count; an agreement's first or last one is pro-rated (AQ4, AQ4b)
+        count = prorated_count(count, days_in_force(accepted, start, end), (end - start).days + 1, counted)
     used = await open_uses(db, user, row["id"], version["allowance_period"], start, end, session)
     return Decision("use" if used < count else "none_left", agreement=row, version=version, count_version=counted,
                     start=start, end=end, day=day, zone=getattr(zone, "key", str(zone)), count=count, used=used)
