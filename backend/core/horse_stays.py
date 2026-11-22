@@ -241,7 +241,7 @@ async def _engagement(db, raw: Any, horse: Dict[str, Any], barn_id: str):
         raise HTTPException(422, "engagement is {kind, id}, kind training_enrollment or provider_service_plan.")
     collection, horse_key, party_key = ENGAGEMENTS[raw["kind"]]
     record = await db[collection].find_one({"id": raw["id"]}, {"_id": 0, "id": 1, horse_key: 1, "barn_id": 1,
-                                                               party_key: 1})
+                                                               party_key: 1, "state": 1, "ended_from_state": 1})
     if not record or record.get(horse_key) != horse.get("id") or record.get("barn_id") != barn_id:
         raise HTTPException(422, "That engagement is not this horse's at this barn.")
     return {"kind": raw["kind"], "id": record["id"]}, record
@@ -253,7 +253,10 @@ def _ending_professional(user, roles: Set[str], engagement: Optional[Dict[str, A
     own training enrollment. Never a different professional. A provider's own plan comes with their read (S3)."""
     if not engagement or not record or engagement["kind"] != "training_enrollment":
         return False
-    return TRAINER in _acts(roles) and bool(user.get("id")) and record.get("trainer_user_id") == user.get("id")
+    engaged = record.get("state") == "accepted" or (record.get("state") == "ended"
+                                                    and record.get("ended_from_state") == "accepted")
+    return engaged and TRAINER in _acts(roles) and bool(user.get("id")) \
+        and record.get("trainer_user_id") == user.get("id")
 
 
 def _obligation(kind: str, description: str, responsible_role: str, *, source_item: Optional[str] = None,
@@ -449,8 +452,7 @@ def _obligation_view(ob: Dict[str, Any], case: Dict[str, Any], roles: Set[str]) 
 
 
 def _sees_engagement(case: Dict[str, Any], roles: Set[str]) -> bool:
-    link = case.get("engagement") or {}
-    return bool(roles & _OWNER_AND_MANAGEMENT) or (TRAINER in roles and link.get("kind") == "training_enrollment")
+    return bool(case.get("engagement")) and bool(roles & _OWNER_AND_MANAGEMENT)
 
 
 def _departure_projection(case: Dict[str, Any], roles: Set[str]) -> Dict[str, Any]:
@@ -812,11 +814,14 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
     roles = await acting_roles(db, user, horse, barn_id) if barn_id else set()
     if not roles:
         raise HTTPException(404, "Horse not found")
+    may_plan = bool(_acts(roles) & {MANAGEMENT, OWNER})
+    if not may_plan and not (TRAINER in _acts(roles) and links_enabled()):
+        raise HTTPException(403, "Only barn management or the owner can plan a departure.")
     plan = _plan_fields(departure_type, planned_date, destination, notice_reference)
     if engagement is not None and plan["departure_type"] != SERVICE_ENDING:
         raise HTTPException(422, "Only a service ending names the engagement that ends.")
     link, record = await _engagement(db, engagement, horse, barn_id)
-    if not _acts(roles) & {MANAGEMENT, OWNER} and not _ending_professional(user, roles, link, record):
+    if not may_plan and not _ending_professional(user, roles, link, record):
         raise HTTPException(403, "Only barn management or the owner can plan a departure.")
     if transfer_id and not await db.horse_transfer_requests.find_one({"id": transfer_id, "horse_id": horse_id},
                                                                     {"_id": 0, "id": 1}):
@@ -1154,6 +1159,6 @@ async def correct_event(db, user, stay_id: str, *, request_id: str, version: int
         return await _refused(db, user, stay_id, request_id, op, _changed(
             "stay_changed", "This record changed since you opened it. Review it again."))
     await notify(db, case, horse, event_key=f"correction:{case['kind']}:{len(updated['corrections'])}",
-                 title=f"{case['kind'].title()} record corrected for {horse.get('name') or 'a horse'}",
+                 title=f"{_checklist_name(case)} record corrected for {horse.get('name') or 'a horse'}",
                  roles_wanted={OWNER, MANAGEMENT, CARE_STAFF}, actor=user)
     return await _view(db, user, stay_id)

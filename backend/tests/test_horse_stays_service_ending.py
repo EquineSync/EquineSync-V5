@@ -26,7 +26,13 @@ async def _seed_engagements(db):
         {"id": "ten-tb", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "accepted"},
         {"id": "ten-tb2", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb2", "state": "accepted"},
         {"id": "ten-other-horse", "barn_id": "barn-a", "horse_id": "h-2", "trainer_user_id": "tb", "state": "accepted"},
-        {"id": "ten-old-barn", "barn_id": "barn-a", "horse_id": "h-1", "trainer_user_id": "tb", "state": "ended"}])
+        {"id": "ten-old-barn", "barn_id": "barn-a", "horse_id": "h-1", "trainer_user_id": "tb", "state": "ended"},
+        {"id": "ten-proposed", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "proposed"},
+        {"id": "ten-declined", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "declined"},
+        {"id": "ten-ended", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "ended",
+         "ended_from_state": "accepted"},
+        {"id": "ten-never", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "ended",
+         "ended_from_state": "proposed"}])
     await db.provider_service_plans.insert_one({"id": "psp-1", "subject_id": "h-1", "barn_id": "barn-b",
                                                 "offeror_id": "vet-1", "horse_name": "Bella"})
 
@@ -218,6 +224,9 @@ def test_the_trainer_whose_training_ends_opens_it_and_no_other_professional_does
         assert made.status_code == 200, made.text
         view = made.json()
         assert "trainer" in view["my_roles"] and view["plan"]["departure_type"] == "service_ending"
+        assert "engagement" not in view["plan"]                                     # owner and management only
+        managed = (await as_user("mgr").get(f"/api/horse-stays/{view['id']}")).json()
+        assert managed["plan"]["engagement"] == own
         assert view["can_change_plan"] is False                                    # re-planning stays as it was
         handoff = next(i for i in _items(view) if i["key"] == "training_handoff")
         assert handoff["can_update"] is True
@@ -242,4 +251,61 @@ def test_changing_away_from_a_service_ending_drops_its_engagement(monkeypatch):
         assert moved.status_code == 200 and moved.json()["plan"].get("engagement") is None
         stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
         assert stored.get("engagement") is None
+    _run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["links-on", "links-off"])
+def test_someone_who_may_not_plan_is_refused_before_anything_in_the_body_is_read(monkeypatch, links):
+    async def check(as_user, db):
+        if links:
+            _links_on(monkeypatch)
+        await _seed_engagements(db)
+        own = {"kind": "training_enrollment", "id": "ten-tb"}
+        assert (await _plan(as_user, uid="groom", **_ending(engagement=own))).status_code == 403
+        assert (await _plan(as_user, uid="groom", rid="plan-00091",
+                            **_ending(engagement={"kind": "x"}))).status_code == 403
+        assert (await _plan(as_user, uid="groom", rid="plan-00092", departure_type="leaving")).status_code == 403
+        assert (await _plan(as_user, uid="groom", rid="plan-00093", planned_date="soon")).status_code == 403
+        assert await db[hs.COLLECTION].count_documents({}) == 0
+    _run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("enrollment,code", [("ten-tb", 200), ("ten-ended", 200), ("ten-proposed", 403),
+                                             ("ten-declined", 403), ("ten-never", 403)])
+def test_the_trainers_engagement_is_one_that_was_accepted(monkeypatch, enrollment, code):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await _seed_engagements(db)
+        made = await _plan(as_user, uid="tb", **_ending(engagement={"kind": "training_enrollment", "id": enrollment}))
+        assert made.status_code == code, made.text
+    _run(check, monkeypatch)
+
+
+def test_a_read_only_barn_still_refuses_a_service_ending_whoever_opens_it(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await _seed_engagements(db)
+
+        async def read_only(_db, _user):
+            return True
+        monkeypatch.setattr("routes.horse_stays.read_only_for", read_only)
+        own = {"kind": "training_enrollment", "id": "ten-tb"}
+        assert (await _plan(as_user, uid="tb", **_ending(engagement=own))).status_code == 403
+        assert (await _plan(as_user, uid="mgr", rid="plan-00095", **_ending())).status_code == 403
+        assert (await _plan(as_user, uid="mgr", rid="plan-00096")).status_code == 200   # a horse leaving still can
+    _run(check, monkeypatch)
+
+
+def test_a_corrected_service_ending_is_named_as_one(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user, **_ending())).json()
+        url = f"/api/horse-stays/{stay['id']}"
+        done = (await as_user("groom").post(f"{url}/departure", json={
+            "request_id": "dep-000097", "actual_at": "2026-11-20T15:00:00Z"})).json()
+        fixed = await as_user("mgr").post(f"{url}/corrections", json={
+            "request_id": "fix-000098", "version": done["version"], "reason": "Wrong hour",
+            "actual_at": "2026-11-20T16:00:00Z"})
+        assert fixed.status_code == 200, fixed.text
+        stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
+        assert any(n["title"] == "Service-ending record corrected for Bella" for n in stored["notices"])
     _run(check, monkeypatch)
