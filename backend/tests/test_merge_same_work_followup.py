@@ -389,6 +389,48 @@ def test_kept_instruction_follows_the_duplicates_recorded_history(client, isolat
         assert not authorization_view(kept).get("owner_changed_at")
 
 
+@pytest.mark.parametrize(("signed_at", "verified_owner", "keep"), [
+    ("2026-10-05T12:00:00Z", True, True),
+    ("2026-09-25T12:00:00Z", True, False),
+    (SALE_AT, True, False),
+    ("2026-10-05T12:00:00Z", False, False),
+], ids=["sale-before-signature", "sale-after-signature", "same-instant", "unverified-owner"])
+def test_merge_carries_an_accepted_sale_without_discarding_the_buyers_later_instruction(
+        client, isolated_app_database, signed_at, verified_owner, keep):
+    from core.emergency_vet_record import CHANGE, RECORD
+    from test_merge_same_work import BARN
+
+    db = isolated_app_database
+    _seed(db)
+    owner = _headers("k21_owner", "horse_owner")
+    path = "/api/horses/h_main/emergency-authorization"
+    saved = client.put(path, headers=owner, json={"authorized": True, "max_amount": 275})
+    assert saved.status_code == 200, saved.text
+    db.horses.update_one({"id": "h_main"}, {"$set": {f"{RECORD}.updated_at": signed_at}})
+    owner_ref = "k21_owner"
+    if not verified_owner:
+        # Billing contact alone cannot prove that the sole owners of the two profiles are the same.
+        owner_ref = "buyer-contact"
+        db.owners.insert_one({"id": owner_ref, "barn_id": BARN, "account_user_id": "k21_owner"})
+    sale = {"id": "duplicate-sale", "horse_id": "h_dup", "status": "accepted", "accepted_at": SALE_AT,
+            "from_owner_user_id": "seller", "from_owner_people": ["seller"], "to_owner_user_id": "k21_owner"}
+    db.horse_transfer_requests.insert_one(dict(sale))
+    db.horses.update_one({"id": "h_dup"}, {"$set": {
+        "owner_id": owner_ref, "ownership_transfer_last_id": sale["id"], "ownership_transfer_last_at": SALE_AT}})
+    assert _merged(client)["state"] == "completed"
+    kept = db.horses.find_one({"id": "h_main"})
+    assert (kept["ownership_transfer_last_id"], kept["ownership_transfer_last_at"]) == (sale["id"], SALE_AT)
+    card = client.get(path, headers=owner)
+    assert card.status_code == 200, card.text
+    assert card.json()["set"] is keep
+    if keep:
+        assert card.json()["max_amount"] == 275
+        assert kept[RECORD]["updated_at"] == signed_at
+        assert kept[CHANGE]["through_transfer"] == {"transfer_id": sale["id"], "at": SALE_AT}
+    else:
+        assert kept[RECORD] is None and kept[CHANGE]["ended_record"] is True
+
+
 def test_a_billing_only_merge_then_a_same_owner_note_stays_lapsed_for_all_readers(client, isolated_app_database):
     from core.emergency_vet_record import RECORD, CHANGE
     from test_merge_same_work import BARN

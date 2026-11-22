@@ -275,6 +275,14 @@ def test_a_new_sale_records_the_end_of_a_proven_historical_instruction(client, w
     assert horse["emergency_vet_owner_change"]["ended_record"] is True
     assert horse["emergency_vet_authorization"] is None
 
+    # No fresh instruction was issued before the second sale. The returning owner still needs one.
+    returned = client.post(f"/api/horses/{hid}/transfer", headers=world["mgr"],
+                           json={"transfer_status": "completed", "to_owner_id": world["owner_id"], "reason": "Sale"})
+    assert returned.status_code == 200, returned.text
+    again = _read(client, world)
+    assert again.get("state") == "lapsed" and not again["set"]
+    assert not again.get("owner_change_confirmed") and not again.get("owner_changed_at")
+
 
 @pytest.mark.parametrize("write_mode", ["ordinary", "with-request-id"])
 def test_horse_edit_returns_only_the_current_emergency_record(client, world, historical_note, write_mode):

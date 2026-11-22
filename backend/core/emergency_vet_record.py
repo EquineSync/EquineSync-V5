@@ -120,9 +120,6 @@ async def _continuous_history(db, horse_id, stamp_id, latest, written, bound, ow
                 found_anchor = True
                 continue
             if anchor and at < anchor:
-                # A duplicate's final same-owner note may already predate the kept instruction.
-                if entry.get("id") == stamp_id and at == latest and collection == "horse_transfers" and _same_owner_note(entry, owner):
-                    found_stamp = True
                 continue
             if collection != "horse_transfers" or not _same_owner_note(entry, owner):
                 return False
@@ -279,6 +276,9 @@ async def _duplicate_history_keeps_record(db, kept, duplicate, active, transfer_
         boundary_at = _moment(boundary.get("at"))
         if not boundary_at or boundary_at >= written:
             return False
+    # The two profiles name the same owner, who signed after the duplicate's latest ownership change.
+    if written > latest:
+        return True
     options = {"session": session}
     try:
         owner = await _latest_note_owner(db, duplicate["id"], transfer_id, latest, options)
