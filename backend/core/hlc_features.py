@@ -47,6 +47,9 @@ HISTORICAL_ATTRIBUTION = "historical_attribution"
 # Founder 14b; the lead's six conditions, 9 Nov 19:52Z: barn management invites an owner record's owner, and accepting
 # links the record to their account (core/owner_record_links.py), the first writer of that link.
 OWNER_INVITATIONS = "owner_invitations"
+# FF-46-R007 (lead, 22 Nov 2026): a service ending names the engagement that ends, and the professional whose own
+# engagement it is may open it (core/horse_stays.py).
+SERVICE_ENDING_LINKS = "service_ending_links"
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (env if env is not None else os.environ).get(ENV_VAR) or ""

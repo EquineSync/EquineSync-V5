@@ -44,7 +44,7 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
-from core import barn_clock, barn_scope
+from core import barn_clock, barn_scope, hlc_features
 from core.leasee_grants import is_assigned_trainer, is_owner_of
 
 log = logging.getLogger(__name__)
@@ -111,14 +111,13 @@ DEPARTURE_ITEMS = (
 TYPE_TITLES = {SERVICE_ENDING: {"departure_confirmed": "Service end confirmed with the owner"}}
 OPENED_TITLES = {PHYSICAL: "Departure planned for {horse}", TEMPORARY: "Temporary absence planned for {horse}",
                  SERVICE_ENDING: "Service ending planned for {horse}"}
-DEPARTED_TITLES = {PHYSICAL: "{horse} has left", TEMPORARY: "{horse} has left",
-                   SERVICE_ENDING: "{horse}'s service has ended; {horse} stays at the barn"}
 NOT_APPLICABLE_REASONS = {TEMPORARY: "Not part of a temporary absence.",
                           SERVICE_ENDING: "Not part of a service ending: the horse stays."}
-STILL_OPEN = "Finish or cancel the open departure first, then plan the new one."
+STILL_OPEN = "Barn management can finish or cancel the open departure; then plan the new one."
+SERVICE_CARE = "Care, feeding and turnout at this barn continue; only the service ends."
 # FF-46-R007 S2, behind HLC_FEATURES=service_ending_links: a service ending may name the engagement that ends, and
 # the professional whose engagement it is may open it (lead, 22 Nov 2026). Only {kind, id} is kept.
-LINKS_FEATURE = "service_ending_links"
+LINKS_FEATURE = hlc_features.SERVICE_ENDING_LINKS
 ENGAGEMENTS = {"training_enrollment": ("training_enrollments", "horse_id", "trainer_user_id"),
                "provider_service_plan": ("provider_service_plans", "subject_id", "offeror_id")}
 # Each space step waits for the one before it: a space is never reused dirty.
@@ -225,7 +224,6 @@ def _not_applicable(case: Dict[str, Any], stage: str, roles: Set[str]) -> List[D
 
 
 def links_enabled(env=None) -> bool:
-    from core import hlc_features
     return hlc_features.enabled(LINKS_FEATURE, env)
 
 
@@ -247,16 +245,29 @@ async def _engagement(db, raw: Any, horse: Dict[str, Any], barn_id: str):
     return {"kind": raw["kind"], "id": record["id"]}, record
 
 
-def _ending_professional(user, roles: Set[str], engagement: Optional[Dict[str, Any]],
-                         record: Optional[Dict[str, Any]]) -> bool:
-    """The professional whose own engagement is ending (lead, 22 Nov 2026): the horse's assigned trainer, for their
-    own training enrollment. Never a different professional. A provider's own plan comes with their read (S3)."""
-    if not engagement or not record or engagement["kind"] != "training_enrollment":
-        return False
-    engaged = record.get("state") == "accepted" or (record.get("state") == "ended"
-                                                    and record.get("ended_from_state") == "accepted")
-    return engaged and TRAINER in _acts(roles) and bool(user.get("id")) \
-        and record.get("trainer_user_id") == user.get("id")
+async def _own_training(db, user, roles: Set[str], horse: Dict[str, Any], barn_id: str,
+                        raw: Any) -> Optional[Dict[str, str]]:
+    """The link a professional whose own engagement is ending may open a service ending with (lead, 22 Nov 2026):
+    the horse's assigned trainer, for their own training enrollment, accepted or ended after being accepted. Never a
+    different professional. Only that one record is looked up, by its trainer, horse and barn, so a miss of any kind
+    reads the same. A provider's own plan comes with their read (S3)."""
+    if not links_enabled() or TRAINER not in _acts(roles) or not user.get("id"):
+        return None
+    if not isinstance(raw, dict) or set(raw) != {"kind", "id"} or raw.get("kind") != "training_enrollment" \
+            or not isinstance(raw.get("id"), str) or not 1 <= len(raw["id"]) <= 120:
+        return None
+    record = await db.training_enrollments.find_one(
+        {"id": raw["id"], "trainer_user_id": user["id"], "horse_id": horse.get("id"), "barn_id": barn_id,
+         "$or": [{"state": "accepted"}, {"state": "ended", "ended_from_state": "accepted"}]}, {"_id": 0, "id": 1})
+    return {"kind": "training_enrollment", "id": record["id"]} if record else None
+
+
+def _departed_title(case: Dict[str, Any], horse: Dict[str, Any]) -> str:
+    name = horse.get("name")
+    if case.get("departure_type") == SERVICE_ENDING:
+        return f"{name}'s service has ended; {name} stays at the barn" if name \
+            else "A service has ended; the horse stays at the barn"
+    return f"{name or 'The horse'} has left"
 
 
 def _obligation(kind: str, description: str, responsible_role: str, *, source_item: Optional[str] = None,
@@ -452,7 +463,7 @@ def _obligation_view(ob: Dict[str, Any], case: Dict[str, Any], roles: Set[str]) 
 
 
 def _sees_engagement(case: Dict[str, Any], roles: Set[str]) -> bool:
-    return bool(case.get("engagement")) and bool(roles & _OWNER_AND_MANAGEMENT)
+    return links_enabled() and bool(case.get("engagement")) and bool(roles & _OWNER_AND_MANAGEMENT)
 
 
 def _departure_projection(case: Dict[str, Any], roles: Set[str]) -> Dict[str, Any]:
@@ -470,7 +481,7 @@ def _departure_projection(case: Dict[str, Any], roles: Set[str]) -> Dict[str, An
                                                if roles & _OWNER_AND_MANAGEMENT else ()))},
                  **({"engagement": case.get("engagement")} if _sees_engagement(case, roles) else {})},
         "departure": public,
-        "care_continues": None if departure else
+        "care_continues": None if departure else SERVICE_CARE if case.get("departure_type") == SERVICE_ENDING else
         "Current care, feeding and turnout continue at this barn until the departure is recorded.",
         "obligations": [_obligation_view(o, case, roles) for o in obligations],
         "open_obligations": sum(1 for o in obligations if o["status"] == "open"),
@@ -814,15 +825,19 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
     roles = await acting_roles(db, user, horse, barn_id) if barn_id else set()
     if not roles:
         raise HTTPException(404, "Horse not found")
-    may_plan = bool(_acts(roles) & {MANAGEMENT, OWNER})
-    if not may_plan and not (TRAINER in _acts(roles) and links_enabled()):
-        raise HTTPException(403, "Only barn management or the owner can plan a departure.")
-    plan = _plan_fields(departure_type, planned_date, destination, notice_reference)
-    if engagement is not None and plan["departure_type"] != SERVICE_ENDING:
-        raise HTTPException(422, "Only a service ending names the engagement that ends.")
-    link, record = await _engagement(db, engagement, horse, barn_id)
-    if not may_plan and not _ending_professional(user, roles, link, record):
-        raise HTTPException(403, "Only barn management or the owner can plan a departure.")
+    if _acts(roles) & {MANAGEMENT, OWNER}:
+        plan = _plan_fields(departure_type, planned_date, destination, notice_reference)
+        if engagement is not None and plan["departure_type"] != SERVICE_ENDING:
+            raise HTTPException(422, "Only a service ending names the engagement that ends.")
+        link, _record = await _engagement(db, engagement, horse, barn_id)
+    else:
+        # Authority before the body: only the ending professional's own service ending, with nothing they could not
+        # read (no transfer, no notice reference), and the same refusal for every miss.
+        link = await _own_training(db, user, roles, horse, barn_id, engagement) \
+            if departure_type == SERVICE_ENDING and not transfer_id and not (notice_reference or "").strip() else None
+        if not link:
+            raise HTTPException(403, "Only barn management or the owner can plan a departure.")
+        plan = _plan_fields(departure_type, planned_date, destination, None)
     if transfer_id and not await db.horse_transfer_requests.find_one({"id": transfer_id, "horse_id": horse_id},
                                                                     {"_id": 0, "id": 1}):
         raise HTTPException(422, "That transfer is not for this horse.")
@@ -901,7 +916,9 @@ async def record_departure(db, user, stay_id: str, *, request_id: str, actual_at
     instant = _parse_instant(actual_at)
     local_date = instant.astimezone(await barn_clock.barn_zone(db, case["barn_id"])).date()
     open_items = [i for i in case["items"] if i["stage"] == "last_week" and i["status"] in ("open", "needs_info")]
-    obligations = [_obligation(CARRIED_TO_OBLIGATION[i["key"]], f"Still open at departure: {i['title']}",
+    still = "Still open when the service ended" if case.get("departure_type") == SERVICE_ENDING \
+        else "Still open at departure"
+    obligations = [_obligation(CARRIED_TO_OBLIGATION[i["key"]], f"{still}: {i['title']}",
                                i["responsible_role"], source_item=i["key"], by_user_id=user.get("id"))
                    for i in open_items if i["key"] in CARRIED_TO_OBLIGATION]
     departure = {
@@ -923,8 +940,7 @@ async def record_departure(db, user, stay_id: str, *, request_id: str, actual_at
         return await _refused(db, user, stay_id, request_id, "departure", _changed(
             "stay_changed", "The checklist changed while you were recording. Review it and record again."))
     await notify(db, case, horse, event_key="departure",
-                 title=DEPARTED_TITLES.get(case.get("departure_type"), DEPARTED_TITLES[PHYSICAL]).format(
-                     horse=horse.get("name") or "The horse"), roles_wanted=set(ROLES), actor=user)
+                 title=_departed_title(case, horse), roles_wanted=set(ROLES), actor=user)
     return await _view(db, user, stay_id)
 
 

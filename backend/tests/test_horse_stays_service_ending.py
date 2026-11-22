@@ -68,7 +68,7 @@ def test_a_service_ending_is_never_announced_as_the_horse_leaving(monkeypatch):
     _run(check, monkeypatch)
 
 
-def test_a_physical_departure_and_a_temporary_absence_keep_their_words(monkeypatch):
+def test_a_physical_departure_keeps_its_words_and_a_temporary_absence_is_named(monkeypatch):
     async def check(as_user, db):
         stay = (await _plan(as_user)).json()
         await as_user("groom").post(f"/api/horse-stays/{stay['id']}/departure",
@@ -128,9 +128,10 @@ def test_the_refusals_say_how_to_go_on(monkeypatch):
             "request_id": "item-00041", "rev": 0, "status": "done"})
         retyped = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/plan", json={
             "request_id": "plan-00042", "version": ticked.json()["version"], "departure_type": "physical_departure"})
-        assert retyped.status_code == 409 and "Finish or cancel" in retyped.json()["detail"]
-        second = await _plan(as_user, rid="plan-00043")
-        assert second.status_code == 409 and "Finish or cancel" in second.json()["detail"]
+        said = "Barn management can finish or cancel the open departure; then plan the new one."
+        assert retyped.status_code == 409 and said in retyped.json()["detail"]
+        second = await _plan(as_user, uid="olive", rid="plan-00043")              # an owner can't finish it
+        assert second.status_code == 409 and said in second.json()["detail"]
     _run(check, monkeypatch)
 
 
@@ -213,7 +214,7 @@ def test_the_trainer_whose_training_ends_opens_it_and_no_other_professional_does
         assert (await _plan(as_user, uid="tb2", rid="plan-00073", **_ending(engagement=other))).status_code == 404
         assert (await _plan(as_user, uid="tb", rid="plan-00074", **_ending(engagement=other))).status_code == 403
         assert (await _plan(as_user, uid="tb", rid="plan-00075",
-                            engagement=own)).status_code == 422                    # a physical departure is not theirs
+                            engagement=own)).status_code == 403                    # a physical departure is not theirs
         assert (await _plan(as_user, uid="groom", rid="plan-00076", **_ending(engagement=own))).status_code == 403
         # Named on an enrollment but not the horse's trainer: holding the record is not the trainer's role.
         await db.training_enrollments.insert_one({"id": "ten-groom", "barn_id": "barn-b", "horse_id": "h-1",
@@ -236,8 +237,83 @@ def test_the_trainer_whose_training_ends_opens_it_and_no_other_professional_does
 def test_the_trainer_cannot_open_one_while_the_switch_is_off(monkeypatch):
     async def check(as_user, db):
         await _seed_engagements(db)
-        made = await _plan(as_user, uid="tb", **_ending())
-        assert made.status_code == 403
+        made = await _plan(as_user, uid="tb", **_ending(engagement={"kind": "training_enrollment", "id": "ten-tb"}))
+        assert made.status_code == 403                                             # not a 422 about the switch
+        assert (await _plan(as_user, uid="tb", rid="plan-00101", **_ending())).status_code == 403
+    _run(check, monkeypatch)
+
+
+def test_every_miss_by_a_trainer_reads_the_same(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await _seed_engagements(db)
+        own = {"kind": "training_enrollment", "id": "ten-tb"}
+        tries = [_ending(engagement={"kind": "training_enrollment", "id": "ten-tb2"}),    # another trainer's
+                 _ending(engagement={"kind": "training_enrollment", "id": "ten-missing"}),
+                 _ending(engagement={"kind": "provider_service_plan", "id": "psp-1"}),     # a provider's plan
+                 _ending(engagement={"kind": "training_enrollment", "id": "ten-proposed"}),
+                 _ending(engagement={"kind": "x"}), _ending(engagement="ten-tb"), _ending(),
+                 _ending(engagement=own, notice_reference="Notice given"),                 # fields they can't read
+                 _ending(engagement=own, transfer_id="tr-1"),
+                 {"departure_type": "physical_departure", "planned_date": "2026-11-20", "engagement": own},
+                 _ending(engagement=own, planned_date="soon")]
+        answers = [await _plan(as_user, uid="tb", rid=f"plan-0011{n}", **body) for n, body in enumerate(tries)]
+        assert [a.status_code for a in answers[:-1]] == [403] * (len(tries) - 1)
+        assert len({a.json()["detail"] for a in answers[:-1]}) == 1
+        assert answers[-1].status_code == 422                     # their own ending, a bad date: told about the date
+        assert await db[hs.COLLECTION].count_documents({}) == 0
+    _run(check, monkeypatch)
+
+
+def test_a_trainers_retry_returns_the_case_already_opened(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await _seed_engagements(db)
+        body = _ending(engagement={"kind": "training_enrollment", "id": "ten-tb"})
+        first = await _plan(as_user, uid="tb", rid="plan-00121", **body)
+        again = await _plan(as_user, uid="tb", rid="plan-00121", **body)
+        assert first.status_code == again.status_code == 200 and first.json()["id"] == again.json()["id"]
+        assert await db[hs.COLLECTION].count_documents({}) == 1
+    _run(check, monkeypatch)
+
+
+def test_a_stored_link_is_not_shown_once_the_switch_is_off(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await _seed_engagements(db)
+        stay = (await _plan(as_user, **_ending(engagement={"kind": "training_enrollment", "id": "ten-tb"}))).json()
+        assert stay["plan"]["engagement"]
+        monkeypatch.setenv(hlc_features.ENV_VAR, "arrivals")
+        for uid in ("mgr", "olive", "tb"):
+            view = (await as_user(uid).get(f"/api/horse-stays/{stay['id']}")).json()
+            assert "engagement" not in view["plan"], uid
+    _run(check, monkeypatch)
+
+
+def test_a_service_ending_says_care_goes_on_and_names_its_follow_up(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user, **_ending())).json()
+        assert stay["care_continues"] == "Care, feeding and turnout at this barn continue; only the service ends."
+        done = (await as_user("groom").post(f"/api/horse-stays/{stay['id']}/departure", json={
+            "request_id": "dep-000131", "actual_at": "2026-11-20T15:00:00Z"})).json()
+        mgr = (await as_user("mgr").get(f"/api/horse-stays/{stay['id']}")).json()
+        assert mgr["obligations"] and all(o["description"].startswith("Still open when the service ended: ")
+                                          for o in mgr["obligations"])
+        assert done["care_continues"] is None
+        physical = (await _plan(as_user, horse_id="h-3", uid="mgr-a", rid="plan-00132")).json()
+        assert "until the departure is recorded" in physical["care_continues"]
+    _run(check, monkeypatch)
+
+
+def test_a_nameless_horses_service_ending_reads_as_a_sentence(monkeypatch):
+    async def check(as_user, db):
+        await db.horses.update_one({"id": "h-1"}, {"$unset": {"name": ""}})
+        stay = (await _plan(as_user, **_ending())).json()
+        await as_user("groom").post(f"/api/horse-stays/{stay['id']}/departure",
+                                    json={"request_id": "dep-000141", "actual_at": "2026-11-20T15:00:00Z"})
+        stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
+        assert [n["title"] for n in stored["notices"] if n["event_key"] == "departure"] == [
+            "A service has ended; the horse stays at the barn"]
     _run(check, monkeypatch)
 
 
