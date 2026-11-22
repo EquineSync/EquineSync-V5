@@ -238,12 +238,8 @@ def test_a_copy_that_is_not_a_pdf_or_too_large_is_never_verified(on_db, monkeypa
 
 
 def test_a_check_that_finishes_after_another_verified_the_copy_changes_nothing(on_db, monkeypatch):
-    calls = []
-
-    def slow(env, path, *, params=None, kind="json"):
-        calls.append(path)
-        raise copies.Transient("docusign_unreachable")
-    wire(monkeypatch, slow)
+    # Its own answer is final too (a mismatch, written without a claim), so only the final-state guard stops it.
+    wire(monkeypatch, FakeDocuSign(envelope_json=envelope(status="sent")))
 
     async def scenario(db):
         await db[REQUESTS].insert_one(request_row())
@@ -256,7 +252,7 @@ def test_a_check_that_finishes_after_another_verified_the_copy_changes_nothing(o
             return await real(row, env=env)
         monkeypatch.setattr(copies, "_check_and_store", overtaken)
         assert await copies.fetch_and_verify(db, row, now=NOW) == copies.VERIFIED
-        assert (await stored(db))["signed_copy"] == {"state": "verified"}   # the later pending write was refused
+        assert (await stored(db))["signed_copy"] == {"state": "verified"}   # the later mismatch was refused
     on_db(scenario)
 
 
