@@ -136,7 +136,7 @@ def test_a_store_that_cannot_write_says_so():
     ("docusign_signed_copies,signature_webhook_gate", True),
     ("docusign_signed_copies", False),          # without the gate nothing is checked, so nothing may wait on it later
     ("signature_webhook_gate", False),
-    ("", False)])
+    ("", False)], ids=["both", "signed-copies-alone", "gate-alone", "neither"])
 def test_on_only_with_both_switches(value, on):
     assert copies.enabled({"COMMS_FEATURES": value}) is on
 
@@ -195,7 +195,9 @@ def test_a_replay_changes_nothing_and_asks_docusign_nothing(on_db, monkeypatch):
         {"recipientId": "2", "routingOrder": "2", "status": "delivered"}]}}, "envelope_signer_not_completed"),
     ("a signer with no signing time", {"recipients": {"signers": [
         {"recipientId": "1", "routingOrder": "1", "status": "completed", "signedDateTime": "2026-11-22T17:50:00Z"},
-        {"recipientId": "2", "routingOrder": "2", "status": "completed"}]}}, "envelope_signer_not_completed")])
+        {"recipientId": "2", "routingOrder": "2", "status": "completed"}]}}, "envelope_signer_not_completed")],
+    ids=["status", "no-completion-time", "another-request", "no-request-field", "other-signers", "a-signer-not-done",
+         "a-signer-with-no-signing-time"])
 def test_an_envelope_that_does_not_check_out_is_never_verified(on_db, monkeypatch, case, over, code):
     docusign, store = wire(monkeypatch, FakeDocuSign(envelope_json=envelope(**over)))
 
@@ -213,7 +215,8 @@ def test_an_envelope_that_does_not_check_out_is_never_verified(on_db, monkeypatc
     ("document", b"<html>not a pdf</html>", "document_not_pdf"),
     ("certificate", b"PK\x03\x04 a zip", "certificate_not_pdf"),
     ("document", b"%PDF-" + b"x" * (20 * 1024 * 1024), "document_too_large"),
-    ("certificate", b"%PDF-" + b"x" * (20 * 1024 * 1024), "certificate_too_large")])
+    ("certificate", b"%PDF-" + b"x" * (20 * 1024 * 1024), "certificate_too_large")],
+    ids=["document-not-pdf", "certificate-not-pdf", "document-too-large", "certificate-too-large"])
 def test_a_copy_that_is_not_a_pdf_or_too_large_is_never_verified(on_db, monkeypatch, which, data, code):
     fake = FakeDocuSign(**{which: data})
     docusign, store = wire(monkeypatch, fake)
@@ -223,6 +226,29 @@ def test_a_copy_that_is_not_a_pdf_or_too_large_is_never_verified(on_db, monkeypa
         assert await copies.fetch_and_verify(db, request_row(), now=NOW) == copies.MISMATCH
         row = await stored(db)
         assert row["signed_copy"]["reason"] == code and row["provider_attention"] is True and store.puts == []
+    on_db(scenario)
+
+
+def test_a_check_that_finishes_after_another_verified_the_copy_changes_nothing(on_db, monkeypatch):
+    calls = []
+
+    def slow(env, path, *, params=None, kind="json"):
+        calls.append(path)
+        raise copies.Transient("docusign_unreachable")
+    wire(monkeypatch, slow)
+
+    async def scenario(db):
+        await db[REQUESTS].insert_one(request_row())
+        row = await stored(db)
+        real = copies._check_and_store
+
+        async def overtaken(row, *, env):
+            # Another check verifies the copy while this one is still asking DocuSign.
+            await db[REQUESTS].update_one({"id": row["id"]}, {"$set": {"signed_copy": {"state": "verified"}}})
+            return await real(row, env=env)
+        monkeypatch.setattr(copies, "_check_and_store", overtaken)
+        assert await copies.fetch_and_verify(db, row, now=NOW) == copies.VERIFIED
+        assert (await stored(db))["signed_copy"] == {"state": "verified"}   # the later pending write was refused
     on_db(scenario)
 
 
@@ -289,7 +315,8 @@ def test_an_unexpected_error_is_pending_and_never_raises(on_db, monkeypatch):
 
 
 @pytest.mark.parametrize("over", [{"docusign_send": {"state": "sending"}}, {"local_status": "sent"},
-                                  {"provider_envelope_id": None}])
+                                  {"provider_envelope_id": None}], ids=["not-sent-by-equinesync", "not-completed",
+                                                                        "no-envelope"])
 def test_only_a_completed_envelope_equinesync_sent_is_checked(on_db, monkeypatch, over):
     docusign, store = wire(monkeypatch)
 
