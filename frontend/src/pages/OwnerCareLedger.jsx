@@ -211,6 +211,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const readEpoch = useRef(0);
   const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
   const [canShare, setCanShare] = useState(false);   // FF-07-R009: this person can share (the ledger access panel says)
+  const [shareTarget, setShareTarget] = useState(false);   // and there is something for a Share Passport link to land on
 
   const read=useCareRead(()=>{setData(null);setDrawerOpen(false);setTransferOpen(false);},horseId);
   const refetch = useCallback(() => {
@@ -244,7 +245,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   // FF-06-R009: a link to this page's care history or passport lands on it, and stays there while panels above load.
   // A passport link waits until there is a passport on the page, so it never lands on an empty place.
   // FF-07-R009: and so do links to its relationships, its ledger access and the share (which opens it).
-  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown),
+  // A share link waits for the share (or what the panel says instead), however long its read takes.
+  useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown) && (location.hash !== "#share-passport" || shareTarget),
                  ["care-history", "passport", "relationships", "ledger-access", "share-passport"]);
   // A link that asked for one of these panels hears when it is refused; a failure is said wherever it happens.
   const askedFor = (...ids) => ids.some((id) => location.hash === `#${id}`);
@@ -411,7 +413,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden"
       >
         <HorseLedgerAccessPanel key={accessRead} horseId={horseId} showUnavailable={askedFor("ledger-access", "share-passport")}
-          showFailure startShare={askedFor("share-passport") ? location.key : null} onCanShare={setCanShare} />
+          showFailure startShare={askedFor("share-passport") ? location.key : null} onCanShare={setCanShare}
+          onShareTarget={setShareTarget} />
       </section>
 
       {/* G1 A9 (D-V11): the horse's certificates, the owner's documents */}

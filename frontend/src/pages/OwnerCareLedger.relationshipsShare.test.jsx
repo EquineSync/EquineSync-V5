@@ -10,12 +10,18 @@ jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get
 // The ledger access panel as a page sees it: what the page asked of it, and whether this person can share.
 let mockLedgerProps = [];
 let mockCanShare = true;
+let mockShareLate = false;   // the share opens only when mockOpenShare() is called (a slow read)
+let mockOpenShare = null;
 jest.mock("../components/HorseLedgerAccessPanel", () => function Stub(props) {
   const React = require("react");
   mockLedgerProps.push(props);
-  const { onCanShare } = props;
+  const { onCanShare, onShareTarget, startShare } = props;
+  const [ready, setReady] = React.useState(!mockShareLate);
+  mockOpenShare = () => setReady(true);
   React.useEffect(() => { onCanShare?.(mockCanShare); }, [onCanShare]);
-  return props.startShare ? <form id="share-passport" data-testid="stub-share-form" /> : <div data-testid="stub-ledger" />;
+  const open = Boolean(startShare) && ready;
+  React.useEffect(() => { onShareTarget?.(open); }, [open, onShareTarget]);
+  return open ? <form id="share-passport" data-testid="stub-share-form" /> : <div data-testid="stub-ledger" />;
 });
 jest.mock("../components/LeaseeGrantsPanel", () => () => null);
 jest.mock("../components/HorseDocumentsSection", () => () => null);
@@ -55,6 +61,7 @@ beforeEach(() => {
   mockActor = { id: "alex", role: "horse_owner", barn_id: "barn-a", workspace: "barn" };
   mockLedgerProps = [];
   mockCanShare = true;
+  mockShareLate = false;
   summary = () => Promise.resolve({ data: SUMMARY });
   relationships = refused;
   scrolledTo = [];
@@ -134,3 +141,14 @@ test("Pat follows the Share Passport link with no access: no horse, no share, an
   // A deep link has no page it came from, so the way back is the owner's own home.
   expect(screen.getByText("Back to My Horses")).toHaveAttribute("href", "/my-horses");
 });
+
+test("a share whose read takes longer than the landing's hold is still landed on once it opens", async () => {
+  mockShareLate = true;
+  app("/owner/horses/Juniper#share-passport");
+  await screen.findByTestId("owner-care-ledger");
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 3300)); });   // past the 3 s hold
+  expect(scrolledTo).not.toContain("share-passport");
+  act(() => mockOpenShare());
+  expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
+  await waitFor(() => expect(scrolledTo).toContain("share-passport"));
+}, 10000);

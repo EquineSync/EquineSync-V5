@@ -27,8 +27,11 @@ jest.mock("../components/HorseOwnerUpdates", () => stub("updates"));
 jest.mock("../components/LeaseeGrantsPanel", () => stub("leasee"));
 let mockLedgerProps = [];
 jest.mock("../components/HorseLedgerAccessPanel", () => function Stub(props) {
+  const React = require("react");
   mockLedgerProps.push(props);
-  return props.startShare ? <form id="share-passport" data-testid="stub-share-form" /> : <div data-testid="stub-ledger" />;
+  const { onShareTarget, startShare } = props;
+  React.useEffect(() => { onShareTarget?.(Boolean(startShare)); }, [startShare, onShareTarget]);
+  return startShare ? <form id="share-passport" data-testid="stub-share-form" /> : <div data-testid="stub-ledger" />;
 });
 jest.mock("../components/HorseRelationshipsPanel", () => stub("relationships"));
 jest.mock("../components/StallRestPanel", () => stub("stall-rest"));

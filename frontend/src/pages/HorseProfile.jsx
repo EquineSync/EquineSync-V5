@@ -87,7 +87,8 @@ function HorseProfileBody({id,user}) {
   // Each following of the link is a new navigation, so the share opens again even after it was closed.
   const { hash, key: navigation } = useLocation();
   const sharing = hash === "#share-passport" ? navigation : null;
-  useHashLanding(tab === "Ledger access", ["share-passport"]);
+  const [shareTarget, setShareTarget] = useState(false);   // the panel says the share (or what it says instead) is there
+  useHashLanding(tab === "Ledger access" && shareTarget, ["share-passport"]);
   const chooseTab = (t) => {
     const next = new URLSearchParams(query);
     if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
@@ -301,7 +302,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
         <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
-      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} /></Card>}
+      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} onShareTarget={setShareTarget} /></Card>}
       {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} showUnavailable /></Card>}
     </div>
   );
