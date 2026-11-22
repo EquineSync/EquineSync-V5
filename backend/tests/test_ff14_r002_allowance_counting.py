@@ -431,6 +431,29 @@ def test_a_kind_that_resumes_inside_a_period_starts_a_new_allowance(ctx):
     assert {(u["segment_start"], u["count"], u["version"]) for u in c.uses()} == {("2026-03-02", 2, 1), ("2026-03-06", 6, 3)}
 
 
+def test_a_use_counts_against_the_allowance_its_lessons_day_now_falls_in(ctx):
+    """CodeRabbit on #1642: two a week, a Friday lesson used one, and then a version of one a month from that Friday is
+    accepted. Each lesson is judged by the version in force on its own date (the lead, 21 Nov), so that Friday use now
+    belongs to March's monthly allowance (1 x 26/31, rounded up, so 1): a second Friday lesson finds none left. Monday
+    to Thursday stay the week's (2 x 4/7, so 2), and the Friday use isn't counted there."""
+    c = ctx
+    agreement_id = c.agreement(count=2, period="weekly")
+    friday = c.lesson("2026-03-06T09:00:00-06:00")
+    assert _counts(c, [friday]) == ["used"]
+    assert one_use(c, friday)["period"] == "weekly"
+    c.amend(agreement_id, "2026-03-06", allowance_period="monthly", allowance_count=1)
+    assert _counts(c, [c.lesson("2026-03-06T15:00:00-06:00")]) == ["none_left"]
+    assert _counts(c, [c.lesson(f"2026-03-0{day}T10:00:00-06:00") for day in (2, 3, 4)]) == ["used", "used", "none_left"]
+
+
+def test_a_version_ending_on_the_last_date_there_is_still_counts(ctx):
+    """CodeRabbit on #1642: an accepted version may end on 31 December 9999, and the day after it doesn't exist."""
+    c = ctx
+    c.agreement(count=1, period="weekly", start="2026-01-01", through="9999-12-31")
+    lessons = [c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T10:00:00-06:00")]
+    assert _counts(c, lessons) == ["used", "none_left"]
+
+
 def test_an_allowance_added_where_none_was_starts_on_its_day(ctx):
     """None included, then two a week from Wednesday 4 March: Wednesday to Sunday is 5 of 7 days, 2 x 5/7 rounds up to 2.
     Monday's lesson, under the version with none, uses nothing."""
@@ -729,13 +752,28 @@ def _count_fence_tries(monkeypatch):
 
 async def _rival_reaches_the_fence(watch, tries, rival):
     """Start the rival and wait (at most 15 s) for its first attempt on the fence this transaction holds."""
-    watch.update(after=len(tries), reached=asyncio.Event())
-    task = asyncio.get_running_loop().create_task(rival())
+    watch.update(after=len(tries), reached=asyncio.Event(), loop=asyncio.get_running_loop())
+    task = watch["loop"].create_task(rival())
     try:
         await asyncio.wait_for(watch["reached"].wait(), timeout=15)
     except asyncio.TimeoutError:
         pass
     return task, watch["reached"].is_set()
+
+
+def _join_rival(tasks, watch):
+    """If a failure left the rival running, cancel it and wait for it, on the app's own loop (the test thread isn't
+    that loop's), so it can't write after its test ends (CodeRabbit on #1642)."""
+    if not tasks or tasks[0].done():
+        return
+
+    async def stop(task):
+        task.cancel()
+        try:
+            await task
+        except BaseException:  # noqa: BLE001 - its cancellation, or the failure it ended on
+            pass
+    asyncio.run_coroutine_threadsafe(stop(tasks[0]), watch["loop"]).result(timeout=30)
 
 
 def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
@@ -767,14 +805,17 @@ def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
             held.append((reached, not results))
         return count
     monkeypatch.setattr(lesson_allowance, "open_uses", counted_then_rival)
-    ok(c.complete(first))
-    assert held == [(True, True)]
-    deadline = time.monotonic() + 60
-    while not results and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert results and results[0][0] == 200, results
-    assert (state(c, first), state(c, rival)) == ("used", "none_left")
-    assert len(c.uses(state="used")) == 1
+    try:
+        ok(c.complete(first))
+        assert held == [(True, True)]
+        deadline = time.monotonic() + 60
+        while not results and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert results and results[0][0] == 200, results
+        assert (state(c, first), state(c, rival)) == ("used", "none_left")
+        assert len(c.uses(state="used")) == 1
+    finally:
+        _join_rival(tasks, watch)
 
 
 def test_one_open_use_per_lesson_is_enforced_by_the_store(ctx):
@@ -975,14 +1016,17 @@ def test_a_late_cancel_racing_a_completion_for_the_last_unit_uses_it_once(ctx, m
             held.append((reached, not results))
         return count
     monkeypatch.setattr(lesson_allowance, "open_uses", counted_then_rival)
-    ok(c.complete(completed))
-    assert held == [(True, True)]
-    deadline = time.monotonic() + 60
-    while not results and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert results and results[0][0] == 200, results
-    assert (state(c, completed), state(c, cancelled)) == ("used", "none_left")
-    assert c.stored(cancelled)["cancel_late"] is True and len(c.uses(state="used")) == 1
+    try:
+        ok(c.complete(completed))
+        assert held == [(True, True)]
+        deadline = time.monotonic() + 60
+        while not results and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert results and results[0][0] == 200, results
+        assert (state(c, completed), state(c, cancelled)) == ("used", "none_left")
+        assert c.stored(cancelled)["cancel_late"] is True and len(c.uses(state="used")) == 1
+    finally:
+        _join_rival(tasks, watch)
 
 
 # ---------------- the period rules on their own (no database) ----------------
@@ -1012,7 +1056,7 @@ def test_the_period_count_version_and_a_first_partial_period():
           "allowance_period": "weekly", "allowance_count": 1}
     monday, thursday, friday, sunday = date(2026, 3, 2), date(2026, 3, 5), date(2026, 3, 6), date(2026, 3, 8)
     assert allowance.segment([v1, v2], v2, monday, sunday, thursday) == (monday, sunday)  # a count change: one run
-    counted, count, first = allowance.period_count([v1, v2], v2, monday, sunday, thursday)
+    counted, count, first, _ = allowance.period_count([v1, v2], v2, monday, sunday, thursday)
     assert (counted["version"], count, first) == (1, 2, monday)  # the count of the version at the run's start
     assert allowance.segment([v2], v2, monday, sunday, thursday) == (date(2026, 3, 4), sunday)  # began inside it
     ended = {**v1, "effective_through": "2026-03-03"}
@@ -1023,15 +1067,17 @@ def test_the_period_count_version_and_a_first_partial_period():
     assert allowance.segment([v1, monthly], v1, monday, sunday, monday) == (monday, date(2026, 3, 3))
     resumed = {**v1, "version": 3, "effective_from": "2026-03-06", "allowance_count": 14}  # weekly again from Friday
     assert allowance.segment([v1, monthly, resumed], resumed, monday, sunday, friday) == (friday, sunday)
-    counted, count, first = allowance.period_count([v1, monthly, resumed], resumed, monday, sunday, friday)
+    counted, count, first, _ = allowance.period_count([v1, monthly, resumed], resumed, monday, sunday, friday)
     assert (counted["version"], count, first) == (3, 6, friday)  # 14 x 3/7
     term = {"version": 1, "status": "accepted", "effective_from": "2026-01-01", "effective_through": "2026-06-30",
             "allowance_period": "contract_term", "allowance_count": 4}
     new_term = {**term, "version": 2, "effective_from": "2026-04-01"}  # a new term cuts the old one short
     assert allowance.segment([term, new_term], term, date(2026, 1, 1), date(2026, 6, 30), date(2026, 2, 2)) == (
         date(2026, 1, 1), date(2026, 3, 31))
-    counted, count, first = allowance.period_count([term, new_term], term, date(2026, 1, 1), date(2026, 6, 30), date(2026, 2, 2))
+    counted, count, first, _ = allowance.period_count([term, new_term], term, date(2026, 1, 1), date(2026, 6, 30), date(2026, 2, 2))
     assert (counted["version"], count) == (1, 2)  # 4 x 90/181, rounded up
+    last_date = {**v1, "effective_through": "9999-12-31"}  # the day after it doesn't exist
+    assert allowance.segment([last_date], last_date, monday, sunday, thursday) == (monday, sunday)
     open_term = {**term, "effective_through": None}
     assert allowance.period_count([open_term], open_term, date(2026, 1, 1), None, date(2026, 2, 2))[1] == 4  # whole
     assert allowance.proration_method(v1) == "by_day"
