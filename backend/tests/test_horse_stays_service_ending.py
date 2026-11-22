@@ -545,3 +545,14 @@ def test_the_flag_is_not_shown_while_the_switch_is_off(monkeypatch):
         refused = await _cancel(as_user, stay, "olive")
         assert refused.json()["detail"] == "Only barn management can close a departure."
     _run(check, monkeypatch)
+
+
+def test_someone_who_is_both_owner_and_management_opens_it_as_the_owner_side(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"secondary_owner_ids": ["bo"]}})   # bo also manages barn-b
+        stay = (await _plan(as_user, uid="bo", **_ending())).json()
+        stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
+        assert stored["opened_as"] == "owner"                                      # the owner side first
+        assert (await _cancel(as_user, stay, "olive")).status_code == 403
+    _run(check, monkeypatch)
