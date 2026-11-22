@@ -281,9 +281,13 @@ def test_the_owner_side_the_barns_management_and_the_horses_trainer_ask(client, 
         OWNER: "owner", RECORD: "owner", MANAGER: "management", TRAINER: "trainer"}
 
 
-def test_a_guardian_asks_only_while_guardian_visit_requests_are_on(client, isolated_app_database, enabled,
-                                                                    monkeypatch):
-    seed(isolated_app_database)
+@pytest.mark.parametrize("guardians_on", [False, True], ids=["guardian-requests-off", "guardian-requests-on"])
+def test_a_guardian_asks_only_while_guardian_visit_requests_are_on(client, isolated_app_database, monkeypatch,
+                                                                    guardians_on):
+    """Lead, 22 Nov 2026: "the owner side" reads as visit requests read it; a minor owner's verified guardian sends only
+    while PROVIDER_FEATURES=guardian_visit_requests is on (C20), never more than visit requests give."""
+    monkeypatch.setenv("PROVIDER_FEATURES", SWITCHES + (",guardian_visit_requests" if guardians_on else ""))
+    db = seed(isolated_app_database)
     lid = ready(client)
     from core import care_item_instructions as cii
     real = cii.owner_side_basis
@@ -292,8 +296,18 @@ def test_a_guardian_asks_only_while_guardian_visit_requests_are_on(client, isola
         if user.get("id") == OWNER2 and horse.get("id") == "bk-h1":
             return cii.OWNER_SIDE_GUARDIAN                                      # a minor owner's guardian
         return await real(db, user, horse, barn_id, guardian_scope=guardian_scope)
+
+    async def verified(db, user, horse, barn_id, *, guardian_scope=None, known_only=False):
+        return user.get("id") == OWNER2 and horse.get("id") == "bk-h1" and guardian_scope is not None
     monkeypatch.setattr(cii, "owner_side_basis", basis)
-    assert send(client, lid, OWNER2, horse_ids=["bk-h1"]).status_code == 404
+    monkeypatch.setattr(cii, "guardian_of_minor_owner", verified)
+    r = send(client, lid, OWNER2, horse_ids=["bk-h1"])
+    if guardians_on:
+        assert r.status_code == 201, r.text
+        assert r.json()["requested_as"] == "owner"
+    else:
+        assert r.status_code == 404
+        assert db.provider_booking_requests.count_documents({}) == 0
 
 
 def test_a_minor_does_not_ask(client, isolated_app_database, enabled, monkeypatch):
