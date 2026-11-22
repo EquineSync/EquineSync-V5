@@ -16,7 +16,6 @@ signer's own documents page shows and the signer cannot act on. ``signed_copy`` 
 (``PRIVATE_DOCUMENT_FIELDS``). Records and logs carry an error code only, never a value from DocuSign: its times are
 parsed and stored as UTC."""
 import asyncio
-import functools
 import hashlib
 import json
 import logging
@@ -46,10 +45,11 @@ FINAL = (VERIFIED, FAILED, MISMATCH)
 MAX_BYTES = 20 * 1024 * 1024
 MAX_ATTEMPTS = 5
 BACKOFF = (timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2), timedelta(hours=6))   # between tries
-CLAIM = timedelta(minutes=10)   # one check at a time per copy; a check that died is taken over after this
+CLAIM = timedelta(minutes=15)   # one check at a time per copy; a check that died is taken over after this
 RETRY_LIMIT = 50
 READ_DEADLINE = 120             # seconds for one DocuSign read in all, not only each wait on the socket
 WAIT_MARGIN = 5                 # past the deadline, the check stops waiting for a read that is still blocked
+STORE_DEADLINE = 60             # seconds for each private write
 JSON_LIMIT = 2 * 1024 * 1024    # an envelope or a refusal is small
 HOLD = timedelta(hours=24)      # a copy sent in the other mode waits, its tries unchanged
 _clock = time.monotonic
@@ -69,6 +69,12 @@ class Transient(Exception):
 
 class Mismatch(Exception):
     """What DocuSign holds does not match what EquineSync sent. ``args[0]`` is an error code."""
+
+
+def _whole_check() -> float:
+    """The longest a check can take, in seconds: its sign-in and three reads, each to its deadline and margin, and its
+    two writes, each to theirs. A claim must cover it (CodeRabbit on #1668)."""
+    return 4 * (READ_DEADLINE + WAIT_MARGIN) + 2 * STORE_DEADLINE
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -189,11 +195,13 @@ class _Watch:
             if self.fired.is_set():          # the deadline passed while it was connecting
                 _shut(held)
 
-    def fire(self) -> None:
+    def fire(self) -> bool:
+        """Whether it held any socket to shut down."""
         with self._lock:
             self.fired.set()
             for held in self._held:
                 _shut(held)
+            return bool(self._held)
 
     def close(self) -> None:
         with self._lock:
@@ -231,9 +239,8 @@ class _HTTPSPool(HTTPSConnectionPool):
 
 
 class _Adapter(HTTPAdapter):
-    """requests' own adapter, whose connections hand their sockets to the read's watch. Through a proxy the proxy's
-    pool connects instead; then the response's body is still shut down through urllib3 (``_abort``), and DocuSign's
-    own workers bound the rest."""
+    """requests' own adapter, whose connections hand their sockets to the read's watch. A proxy's pool would connect
+    instead, unwatched, so DocuSign reads use no proxy (``trust_env`` off in ``_fetch``; CodeRabbit on #1668)."""
 
     def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
         super().init_poolmanager(*args, **kwargs)
@@ -241,10 +248,12 @@ class _Adapter(HTTPAdapter):
 
 
 def _abort(watch: _Watch, box: Dict[str, Any]) -> None:
-    """The watchdog, at the deadline: every socket the read connected is shut down, and the response's own through
-    urllib3, which keeps the socket's shutdown even once http.client has let the connection go (review at 4c22f533).
-    Anything read after this is refused."""
-    watch.fire()
+    """The watchdog, at the deadline: every socket the read connected is shut down. Only when it held none (a test's
+    fake response) is the response's own shut down through urllib3, which keeps the socket's shutdown even once
+    http.client has let the connection go (review at 4c22f533); a held socket is shut under the watch's lock, so never
+    once the read has closed it (review at 0763a87b). Anything read after this is refused."""
+    if watch.fire():
+        return
     raw = getattr(box.get("response"), "raw", None)
     try:
         shutdown = getattr(raw, "shutdown", None)
@@ -293,19 +302,23 @@ def _error_code(body: bytes) -> str:
 def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str]] = None, kind: str = "json") -> Any:
     """One GET against the DocuSign account (synchronous: run it in a thread). JSON for ``kind="json"``, else the
     body's bytes, read no further than just past MAX_BYTES. A 404, or DocuSign's 400 ENVELOPE_DOES_NOT_EXIST, means
-    the envelope is not in this account (Mismatch); any other failure is Transient. The whole read, from the
-    connection on, is bounded by READ_DEADLINE: the watchdog is armed before the request (CodeRabbit on #1668). The
-    response is always closed."""
+    the envelope is not in this account (Mismatch); any other failure is Transient. From the moment its socket
+    connects, the read is bounded by READ_DEADLINE: the watchdog is armed before the request (CodeRabbit on #1668).
+    The connect itself has its own 30-second timeout for each address, and a name lookup none; either holds one of
+    DocuSign's own workers (review at 0763a87b). The response is always closed."""
     deadline = _clock() + READ_DEADLINE
     watch, box = _Watch(), {}
     watchdog = threading.Timer(max(0.0, deadline - _clock()), _abort, args=(watch, box))
     watchdog.daemon = True
     http = requests.Session()               # its own connections, so the sockets it holds are this read's alone
+    # No proxy (its pool would connect unwatched), no netrc (it would replace the token) and no CA bundle from the
+    # environment: a DocuSign read connects itself, to DocuSign (CodeRabbit on #1668).
+    http.trust_env = False
     http.mount("https://", _Adapter())
     http.mount("http://", _Adapter())
-    _watching.watch = watch
-    watchdog.start()
     try:
+        _watching.watch = watch
+        watchdog.start()
         try:
             response = box["response"] = http.get(f"{session['base']}{path}", headers={"Authorization": session["auth"]},
                                                   params=params, timeout=30, stream=True)
@@ -344,14 +357,19 @@ def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str
 
 async def _within(code: str, call: Any, *args: Any, **kwargs: Any) -> Any:
     """``call`` on DocuSign's own workers, and the check waits for it no longer than the deadline and a margin
-    (CodeRabbit on #1668); Transient ``code`` when it is still running then. A read's own watchdog ends its thread at
-    the deadline; what no deadline reaches holds one of DocuSign's workers, never a shared one."""
+    (CodeRabbit on #1668); Transient ``code`` when it is still running then, or ``docusign_busy`` when it never
+    started because every worker was taken (review at 0763a87b): DocuSign was never asked. A read's own watchdog ends
+    its thread at the deadline; what no deadline reaches holds one of DocuSign's workers, never a shared one."""
     loop = asyncio.get_running_loop()
+    started = threading.Event()
+
+    def run() -> Any:
+        started.set()
+        return call(*args, **kwargs)
     try:
-        return await asyncio.wait_for(loop.run_in_executor(_READS, functools.partial(call, *args, **kwargs)),
-                                      timeout=READ_DEADLINE + WAIT_MARGIN)
+        return await asyncio.wait_for(loop.run_in_executor(_READS, run), timeout=READ_DEADLINE + WAIT_MARGIN)
     except asyncio.TimeoutError:
-        raise Transient(code)
+        raise Transient(code if started.is_set() else "docusign_busy")
 
 
 async def _fetch_within(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str]] = None,
@@ -376,10 +394,15 @@ async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, st
     certificate_sha = await asyncio.to_thread(lambda: hashlib.sha256(certificate).hexdigest())
     provider = storage.get_provider()
     try:
-        document_key = await provider.put_private(
-            key_for(DOCUMENT_KIND, row["barn_id"], row["id"], document_sha), document, PDF_TYPE)
-        certificate_key = await provider.put_private(
-            key_for(CERTIFICATE_KIND, row["barn_id"], row["id"], certificate_sha), certificate, PDF_TYPE)
+        # Each write within its own deadline, which the claim's length counts (CodeRabbit on #1668). A write still
+        # running after it puts the same bytes at the same key a later check would: the key is their sha256.
+        document_key = await asyncio.wait_for(provider.put_private(
+            key_for(DOCUMENT_KIND, row["barn_id"], row["id"], document_sha), document, PDF_TYPE), STORE_DEADLINE)
+        certificate_key = await asyncio.wait_for(provider.put_private(
+            key_for(CERTIFICATE_KIND, row["barn_id"], row["id"], certificate_sha), certificate, PDF_TYPE),
+            STORE_DEADLINE)
+    except asyncio.TimeoutError:
+        raise Transient("storage_write_timeout")
     except storage.StorageUnavailable:
         raise Transient("storage_unavailable")
     except Exception:  # noqa: BLE001 - the store's own error is not recorded
@@ -474,9 +497,9 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         if not getattr(claimed, "matched_count", 0):
             return PENDING
         # The claim's end was set before its update ran. An update so slow that the claim no longer covers a whole
-        # check (its sign-in and three reads, each to its deadline) starts none: another check could take the copy
-        # over halfway and repeat the work (CodeRabbit on #1668). No try is counted; the claim runs out on its own.
-        if _clock() - asked > CLAIM.total_seconds() - 4 * (READ_DEADLINE + WAIT_MARGIN):
+        # check (its sign-in, three reads and two writes, each to its deadline) starts none: another check could take
+        # the copy over halfway and repeat the work (CodeRabbit on #1668). No try is counted; the claim runs out.
+        if _clock() - asked > CLAIM.total_seconds() - _whole_check():
             return PENDING
         if report is not None:
             report["ran"] = True

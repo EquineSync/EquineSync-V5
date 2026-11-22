@@ -1165,7 +1165,7 @@ def test_a_check_stops_waiting_for_headers_that_trickle_in(monkeypatch):
         started = clock.monotonic()
         with pytest.raises(copies.Transient) as caught:
             await copies._fetch_within({"base": base, "auth": "Bearer t"}, "/envelopes/e")
-        return caught.value.args[0], clock.monotonic() - started   # timed here: asyncio.run then waits for the thread
+        return caught.value.args[0], clock.monotonic() - started   # timed in the check, which is what this bounds
     try:
         code, took = asyncio.run(check())
     finally:
@@ -1401,11 +1401,12 @@ def test_a_read_closes_the_sockets_its_watch_held(monkeypatch):
 @pytest.mark.parametrize("late", [False, True], ids=["in-time", "too-slow"])
 def test_a_claim_recorded_too_late_for_a_whole_check_starts_none(on_db, monkeypatch, late):
     # CodeRabbit on #1668: claimed_until is set before the claim's update runs. An update so slow that the claim no
-    # longer covers a whole check (its sign-in and three reads, each to its deadline) starts none, since another check
-    # could take the copy over halfway and repeat DocuSign's and the store's work. No try is counted; the claim runs
-    # out on its own.
+    # longer covers a whole check (its sign-in, three reads and two writes, each to its deadline) starts none, since
+    # another check could take the copy over halfway and repeat DocuSign's and the store's work. No try is counted; the
+    # claim runs out on its own. The room is worked out here, not taken from the module.
     docusign, store = wire(monkeypatch)
-    room = copies.CLAIM.total_seconds() - 4 * (copies.READ_DEADLINE + copies.WAIT_MARGIN)
+    whole = 4 * (copies.READ_DEADLINE + copies.WAIT_MARGIN) + 2 * copies.STORE_DEADLINE
+    room = copies.CLAIM.total_seconds() - whole
     readings = [0.0, room + (1 if late else -1)]                 # before the claim's update, then after it
     monkeypatch.setattr(copies, "_clock", lambda: readings.pop(0) if readings else 0.0)
 
@@ -1450,3 +1451,78 @@ def test_an_odd_error_from_a_read_the_watchdog_woke_is_the_deadline(monkeypatch,
         with pytest.raises(ssl.SSLError):
             copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
         assert r.closed
+
+
+# ---------- CodeRabbit and the review at 0763a87b: the store's time, proxies, a worker never free ----------
+
+def test_a_claim_leaves_room_for_a_whole_check():
+    # Review at 0763a87b: were a deadline raised past what the claim covers, every check would stop before it starts.
+    whole = 4 * (copies.READ_DEADLINE + copies.WAIT_MARGIN) + 2 * copies.STORE_DEADLINE
+    assert copies._whole_check() == whole
+    assert copies.CLAIM.total_seconds() - whole >= 60
+
+
+def test_a_store_that_does_not_answer_is_given_up_and_tried_again(on_db, monkeypatch):
+    # CodeRabbit on #1668: each private write has its own deadline, which the claim's length counts.
+    import time as clock
+
+    class Silent(FakeStore):
+        async def put_private(self, key, data, content_type):
+            await asyncio.sleep(5)
+            return key
+    docusign, _ = wire(monkeypatch, store=Silent())
+    monkeypatch.setattr(copies, "STORE_DEADLINE", 0.2)
+
+    async def scenario(db):
+        await db[REQUESTS].insert_one(request_row())
+        started = clock.monotonic()
+        assert await copies.fetch_and_verify(db, request_row(), now=NOW) == copies.PENDING
+        took = clock.monotonic() - started
+        signed = (await stored(db))["signed_copy"]
+        assert signed["last_error"] == "storage_write_timeout" and signed["attempts"] == 1 and took < 2
+    on_db(scenario)
+
+
+def test_reads_never_go_through_a_proxy(monkeypatch):
+    # CodeRabbit on #1668: a proxy's pool would connect unwatched, so a DocuSign read uses none, whatever the
+    # environment says, and its worker ends at the deadline. The proxy here never answers.
+    import time as clock
+    _no_proxies(monkeypatch)
+    proxy, proxy_base = _trickle_server(b"", _forever(b""), lasts=6)
+    server, base = _trickle_server(b"HTTP/1.1 200 OK\r\n", _forever(b"X"), lasts=6)     # a header that never ends
+    for key in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(key, proxy_base)
+    monkeypatch.setattr(copies, "READ_DEADLINE", 1)
+    started = clock.monotonic()
+    try:
+        with pytest.raises(copies.Transient) as caught:
+            copies._fetch({"base": base, "auth": "Bearer t"}, "/envelopes/e")
+    finally:
+        server.close()
+        proxy.close()
+    assert caught.value.args[0] == "docusign_read_timeout" and clock.monotonic() - started < 3
+
+
+def test_a_read_that_never_got_a_worker_is_busy_not_a_docusign_timeout(monkeypatch):
+    # Review at 0763a87b: with every one of DocuSign's workers taken, a call that never started was never sent.
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    release = threading.Event()
+    one = ThreadPoolExecutor(max_workers=1, thread_name_prefix="docusign-read")
+    monkeypatch.setattr(copies, "_READS", one)
+    monkeypatch.setattr(copies, "READ_DEADLINE", 0.3)
+    monkeypatch.setattr(copies, "WAIT_MARGIN", 0.1)
+
+    async def check():
+        stuck = asyncio.ensure_future(copies._within("docusign_read_timeout", release.wait, 5))
+        await asyncio.sleep(0.05)                                   # the one worker is now taken
+        with pytest.raises(copies.Transient) as queued:
+            await copies._within("docusign_read_timeout", lambda: "never")
+        with pytest.raises(copies.Transient) as running:
+            await stuck
+        return queued.value.args[0], running.value.args[0]
+    try:
+        assert asyncio.run(check()) == ("docusign_busy", "docusign_read_timeout")
+    finally:
+        release.set()
+        one.shutdown(wait=True)
