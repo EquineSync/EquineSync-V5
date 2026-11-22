@@ -2206,13 +2206,22 @@ async def _fee_payment_figures(db, pi_id: Optional[str]) -> Optional[dict]:
     return {"amount": amount, "created": intent.get("created")}
 
 
-async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optional[dict]) -> Tuple[Optional[str], Optional[str]]:
+# What the log line starts with when Stripe refuses our key while a disputed payment is looked up. The dispute is then
+# acknowledged without its fee record (see _reinstatement_fee_payment), so this code, with the dispute and the payment
+# intent beside it, is what a person searches the logs for to enter that record by hand once the key works.
+DISPUTE_FEE_LOOKUP_AUTH_REFUSED = "dispute_fee_lookup_auth_refused"
+
+
+async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optional[dict], *,
+                                     dispute_id: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
     """The (barn, ended subscription) a fee-only Checkout's payment belongs to, or (None, None) for any other
     charge. #960: it has no invoice to tie it back. Our payment row says so, else a charge's own metadata, which
     Stripe copies from the payment intent; a dispute has none of its own (``metadata`` None), so that is read
     from the payment intent. A blip (``_STRIPE_BLIPS``) is raised for Stripe to send the event again, or the dispute
     would be lost. Anything else goes on as a dispute that isn't a fee: Stripe having no such intent is a charge from
-    elsewhere, and a key it refuses needs fixing before any retry could help, so that one is logged as an error."""
+    elsewhere, and a key it refuses needs fixing before any retry could help, so that one is logged as an error under
+    ``DISPUTE_FEE_LOOKUP_AUTH_REFUSED`` with the dispute (``dispute_id``) and the payment intent (lead, 22 Nov 2026:
+    raising here would have Stripe resend every such event for days)."""
     row = await db.payments.find_one({"stripe_payment_intent_id": pi_id}, {"_id": 0, "barn_id": 1, "dunning_fee_for": 1}) if pi_id else None
     if row and row.get("dunning_fee_for"):
         return row.get("barn_id"), row["dunning_fee_for"]
@@ -2222,7 +2231,8 @@ async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optiona
         except _STRIPE_BLIPS as error:
             raise _TransientStripeError(type(error).__name__) from error
         except (stripe.error.AuthenticationError, stripe.error.PermissionError) as error:
-            logger.error("Stripe refused our key on a disputed payment (%s); handled as another charge", type(error).__name__)
+            logger.error("%s: Stripe refused our key on a disputed payment (%s); handled as another charge. "
+                         "dispute=%s payment_intent=%s", DISPUTE_FEE_LOOKUP_AUTH_REFUSED, type(error).__name__, dispute_id, pi_id)
         except Exception as error:
             logger.warning("a disputed payment could not be read (%s); handled as another charge", type(error).__name__)
     metadata = metadata or {}
@@ -2281,7 +2291,7 @@ async def _h_charge_dispute(db, event):
     pi_id = _ref_id(obj.get("payment_intent"))
     barn_id, fee_for = await _subscription_account_for_payment(db, pi_id, None), None
     if not barn_id:
-        barn_id, fee_for = await _reinstatement_fee_payment(db, pi_id, None)
+        barn_id, fee_for = await _reinstatement_fee_payment(db, pi_id, None, dispute_id=obj.get("id"))
     if not barn_id:
         # FF-34-R005: a chargeback on an invoice, package or provider payment is Finance's case,
         # matched to our own recorded payment (core/chargeback_intake.py); off, acknowledged as before.
