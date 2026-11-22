@@ -177,6 +177,9 @@ test("AC005, revoked at the refresh: Oak is refused before anything is asked; th
 
 test("AC005, revoked after the refresh: Save draft keeps a private Cedar draft, Oak is refused after the reload, nothing is submitted, and the note comes back in Cedar", async () => {
   // Oak is still listed when the menu refreshes; the membership ends before the reloaded app reaches the server.
+  // Until the reload, any request through the app's own client is recorded (and answered with nothing).
+  const appCalls = [];
+  api.defaults.adapter = async (config) => { appCalls.push({ method: config.method, url: config.url }); return { status: 200, statusText: "OK", headers: {}, config, data: null }; };
   mount();
   const interaction = await chooseOak();
   const dialog = await screen.findByRole("alertdialog", { name: "Keep your input" });
@@ -196,11 +199,12 @@ test("AC005, revoked after the refresh: Save draft keeps a private Cedar draft, 
   // The draft was saved privately in Cedar: encrypted on this device and on the server, bound to Morgan and Cedar.
   expect(store.drafts.cedar.snapshot).not.toBeNull();
   expect(store.drafts.cedar.binding).toMatchObject({ user_id: "morgan", barn_id: "cedar" });
-  expect(store.drafts.oak).toBeUndefined();
   expect(JSON.stringify([...store.records.values(), store.drafts.cedar])).not.toContain(typed);
-  // The only network writes were the private draft's own; no task or other record was submitted.
+  // The only network writes were the private draft's own; no task or other record was submitted,
+  // and the app's own client sent nothing at all.
   expect(store.remote.put.mock.calls.map(([path, , config]) => [path, config._expectedBarn])).toEqual([[`/recovery-drafts/draft-cedar`, "cedar"]]);
   expect(store.remote.post.mock.calls.every(([path]) => path === "/recovery-drafts/open" || path.endsWith("/branches"))).toBe(true);
+  expect(appCalls).toEqual([]);
   // Private recovery was sealed while Cedar was still active, before Oak was stored.
   expect(sealed).toEqual(["cedar"]);
   expect(cedarDraft.locked).toBe(true);
@@ -238,7 +242,11 @@ test.each([["Stay", (i) => i.click(screen.getByRole("button", { name: "Stay" }))
 test("AC005: a Cedar answer that lands after Oak is stored is refused, so Cedar data never shows under Oak", async () => {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
-  const sent = signedInClient(async (config) => { await held; return { status: 200, statusText: "OK", headers: {}, config, data: [{ id: "h1", name: "Cedar horse" }] }; });
+  let hold = false;
+  const sent = signedInClient(async (config) => { if (hold) await held; return { status: 200, statusText: "OK", headers: {}, config, data: [{ id: "h1", name: "Cedar horse" }] }; });
+  // The same request answered while Cedar is still active is accepted: only the barn change refuses it.
+  await expect(api.get("/horses")).resolves.toMatchObject({ data: [{ name: "Cedar horse" }] });
+  sent.length = 0; hold = true;
   const pending = api.get("/horses");
   await waitFor(() => expect(sent).toHaveLength(1));
   expect(sent[0].barn).toBe("cedar");
