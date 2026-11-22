@@ -154,6 +154,18 @@ PATHS: Tuple[Dict[str, object], ...] = (
                 "note, the requester's name and the source tag (kind and the barn's group-visit id)"),
      "purpose_recorded": "the requested service",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_booking_requests", "modules": ("core/provider_booking_requests.py",),
+     "recipient": ("a provider user in any barn whose published directory listing takes booking requests "
+                   "(opted in on their own listing)"),
+     "authority": ("FF-27-R009 (PROVIDER_FEATURES=directory_bookings, honoured only with directory; founder 27 Oct "
+                   "2026, build dormant): the horse's adult owner side sends it; provider_grants is read only to "
+                   "tell whether the provider already holds a grant on every horse, when a visit request is used "
+                   "instead; a request never creates access"),
+     "fields": ("allowlist: horse names and count, the requester's name, category, the service as offered or a "
+                "custom title, details, note, preferred timing, respond-by and availability; no horse id, barn id "
+                "or account id"),
+     "purpose_recorded": "the requested service",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "care_group_visit_provider_access", "modules": ("core/care_group_visits.py",),
      "recipient": ("the barn's own management and a horse's own owner side (nothing goes to the provider: the "
                    "request itself is sent through provider_visit_requests)"),
