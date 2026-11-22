@@ -126,6 +126,15 @@ async def _withheld_summary(db, barn_id: str, visibility: Dict[str, Any]) -> Dic
 def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
     router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
+    @router.get("/readiness")
+    async def readiness(account_id: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-01-R003 (R003-2b): readiness by area, each from its own source, for the barn's setup roles."""
+        from core import facility_readiness
+        from core.permissions import require_setup_role
+        require_setup_role(user)
+        barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
+        return await facility_readiness.readiness(db, barn_id)
+
     @router.get("/summary")
     async def dashboard(account_id: Optional[str] = None, as_of_date: Optional[date] = None, user=Depends(get_current_user)):
         """Engine-derived dashboard counts. Feed/meds/lesson counts come from
