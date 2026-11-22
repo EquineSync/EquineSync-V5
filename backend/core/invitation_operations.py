@@ -30,3 +30,8 @@ async def reserve(db, barn_id, email, invitation_id):
     result = await db[COLLECTION].update_one({'_id': key, 'invitation_id': previous['invitation_id']}, {'$set': {'invitation_id': invitation_id}})
     if not result.matched_count:
         raise HTTPException(409, 'Another invitation is already being prepared for this address.')
+
+
+# FF-04-R001: an acceptance's claim on the invitation (core/invite_acceptance) is never shown to the sender or the
+# invitee. Added here, below, so the projection above keeps its own lines.
+RESPONSE_PROJECTION['accept_claim'] = 0

@@ -15,6 +15,8 @@ export default function AcceptInvite() {
   const token = params.get("token");
   const [invite, setInvite] = useState(null);
   const [error, setError] = useState("");
+  // FF-04-R001: a link that was valid once (revoked, accepted, expired) tells the invitee how to go on.
+  const [askAgain, setAskAgain] = useState(false);
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -26,7 +28,10 @@ export default function AcceptInvite() {
     if (!token) { setError("Missing invitation token"); return; }
     api.get(`/invites/verify?token=${encodeURIComponent(token)}`)
       .then((r) => { setInvite(r.data); setFullName(r.data.full_name || ""); })
-      .catch((e) => setError(e?.response?.data?.detail || "This invitation link is no longer valid."));
+      .catch((e) => {
+        setAskAgain(e?.response?.status === 410);
+        setError(e?.response?.data?.detail || "This invitation link is no longer valid.");
+      });
   }, [token]);
 
   const isRider = invite?.role === "rider";
@@ -51,6 +56,9 @@ export default function AcceptInvite() {
         navigate("/", { replace: true });
       }
     } catch (e) {
+      // FF-04-R001: revoked (or claimed by another attempt) while the form was open: the form gives way to the answer.
+      if (e?.response?.data?.detail?.code === "invitation_no_longer_valid") { setError(e.response.data.detail.message); return; }
+
       const detail = e?.response?.data?.detail;
       toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
     } finally { setSubmitting(false); }
@@ -89,6 +97,11 @@ export default function AcceptInvite() {
               <AlertTriangle className="mx-auto text-equine-clay mb-3" />
               <h2 className="font-display text-2xl text-equine-ivory mb-2">Invitation unavailable</h2>
               <p className="text-equine-inkMuted text-[14px]">{error}</p>
+              {askAgain && (
+                <p className="mt-3 text-equine-inkMuted text-[14px]" data-testid="invite-ask-again">
+                  If you've already joined, sign in. If not, ask the person who invited you to send a new invitation.
+                </p>
+              )}
               <button onClick={() => navigate("/login")} className="btn-secondary mt-6">Go to sign in</button>
             </div>
           )}

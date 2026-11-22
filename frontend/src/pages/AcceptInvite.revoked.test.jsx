@@ -1,0 +1,49 @@
+// FF-04-R001 (#1616): an invitation revoked after it was emailed stays revoked, and the invitee is told a safe way on:
+// sign in if they already joined, or ask the person who invited them for a new invitation. The page never offers a
+// way to reopen the old link itself.
+import React from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import AcceptInvite from "./AcceptInvite";
+import { api } from "../lib/api";
+import { toast } from "sonner";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ setSession: jest.fn() }) }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, tokens: { set: jest.fn() }, fmtDate: (s) => s }));
+
+const ASK = "If you've already joined, sign in. If not, ask the person who invited you to send a new invitation.";
+const NO_LONGER_VALID = { code: "invitation_no_longer_valid",
+  message: "This invitation is no longer valid. Ask the person who invited you to send a new one." };
+const show = () => render(<MemoryRouter initialEntries={["/accept-invite?token=t1"]}><AcceptInvite /></MemoryRouter>);
+const refused = (status, detail) => Promise.reject({ response: { status, data: { detail } } });
+
+beforeEach(() => jest.clearAllMocks());
+
+test("a revoked link says so and how to ask for a new invitation", async () => {
+  api.get.mockImplementation(() => refused(410, "This invitation is revoked"));
+  show();
+  expect(await screen.findByText("This invitation is revoked")).toBeTruthy();
+  expect(screen.getByTestId("invite-ask-again").textContent).toBe(ASK);
+  expect(screen.queryByTestId("accept-form")).toBeNull();
+});
+
+test("a link that was never valid does not suggest asking again", async () => {
+  api.get.mockImplementation(() => refused(404, "Invalid invitation link"));
+  show();
+  expect(await screen.findByText("Invalid invitation link")).toBeTruthy();
+  expect(screen.queryByTestId("invite-ask-again")).toBeNull();
+});
+
+test("revoked while the form was open: the form gives way to the no-longer-valid answer", async () => {
+  api.get.mockResolvedValue({ data: { email: "new@example.com", role: "horse_owner", full_name: "New",
+    invited_by_name: "Admin", expires_at: "2026-12-01", barn: { name: "Barn" } } });
+  api.post.mockImplementation(() => refused(410, NO_LONGER_VALID));
+  show();
+  fireEvent.change(await screen.findByTestId("accept-password"), { target: { value: "longenough1" } });
+  fireEvent.change(screen.getByTestId("accept-confirm"), { target: { value: "longenough1" } });
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  expect(await screen.findByText(NO_LONGER_VALID.message)).toBeTruthy();
+  expect(screen.queryByTestId("accept-form")).toBeNull();
+  expect(toast.error).not.toHaveBeenCalled();
+});

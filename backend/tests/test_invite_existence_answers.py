@@ -173,7 +173,8 @@ def test_the_editor_commands_answer_alike(_require_mongo):
 def test_the_shared_projection_drops_the_token_hash_and_the_account_id():
     from core.invitation_operations import RESPONSE_PROJECTION
     assert RESPONSE_PROJECTION == {"_id": 0, "token_hash": 0, "existing_user_id": 0, "accepted_existing_user": 0,
-                                   "held_for_guardian": 0}   # C47 silent hold (core/invite_holds)
+                                   "held_for_guardian": 0,   # C47 silent hold (core/invite_holds)
+                                   "accept_claim": 0}        # FF-04-R001: an acceptance's claim (core/invite_acceptance)
 
 
 @pytest.mark.requires_mongo
