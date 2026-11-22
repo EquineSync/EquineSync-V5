@@ -8,7 +8,7 @@ export function presentedAgreements(values) {
 
 export const uncheckedAgreements = { accept_terms: false, accept_privacy: false };
 
-export default function AccountAgreements({ values, onChange, prefix }) {
+export default function AccountAgreements({ values, onChange, prefix, forRider }) {
   return (
     <div className="space-y-3" data-testid={prefix + "-consent"}>
       {["terms", "privacy"].map((key) => {
@@ -18,7 +18,7 @@ export default function AccountAgreements({ values, onChange, prefix }) {
           <label key={key} className="flex items-start gap-3 text-sm">
             <input type="checkbox" required checked={values[field]} onChange={e => onChange(field, e.target.checked)}
               className="mt-1" data-testid={prefix + "-accept-" + key} />
-            <span>I agree to the EquineSync{" "}
+            <span>I agree{forRider ? " for " + forRider : ""} to the EquineSync{" "}
               <a href={doc.path} target="_blank" rel="noopener noreferrer" className="underline"
                 data-testid={prefix + "-" + key + "-link"}>{doc.title}</a>{" "}
               (version {doc.version}).

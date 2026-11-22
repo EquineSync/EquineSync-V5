@@ -16,6 +16,7 @@ const show = () => render(<MemoryRouter initialEntries={["/accept-invite?token=t
 
 test("switch on: an owner invitation asks for the date and sends it", async () => {
   api.get.mockResolvedValue(invite(true));
+  api.post.mockResolvedValueOnce({ data: { agreement_actor: "self" } });
   api.post.mockResolvedValue({ data: { token: "a", refresh_token: "r", user: {} } });
   show();
   const field = await screen.findByTestId("accept-birthdate");
@@ -24,8 +25,11 @@ test("switch on: an owner invitation asks for the date and sends it", async () =
   const confirm = screen.getAllByDisplayValue("").find((el) => el.type === "password");
   fireEvent.change(confirm, { target: { value: "longenough1" } });
   fireEvent.submit(screen.getByTestId("accept-form"));
-  await waitFor(() => expect(api.post).toHaveBeenCalled());
-  expect(api.post.mock.calls[0][1]).toMatchObject({ birthdate: "1985-03-04" });
+  fireEvent.click(await screen.findByTestId("invite-accept-terms"));
+  fireEvent.click(screen.getByTestId("invite-accept-privacy"));
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1]).toMatchObject({ birthdate: "1985-03-04", accept_terms: true, accept_privacy: true });
 });
 
 test("switch off: an owner invitation does not ask, as on main", async () => {

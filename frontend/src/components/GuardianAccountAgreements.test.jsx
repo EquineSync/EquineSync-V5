@@ -1,6 +1,7 @@
 import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import GuardianAccountAgreements from "./GuardianAccountAgreements";
+import { MemoryRouter, Routes, Route } from "react-router-dom";
+import GuardianAccountAgreements, { GuardianAgreementLanding } from "./GuardianAccountAgreements";
 import { api } from "../lib/api";
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "guardian1" } }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
@@ -29,12 +30,14 @@ test("each rider has independent unchecked agreements, and only that rider is su
 
 test("two invitations for one rider are approved separately from the guardian dashboard", async () => {
   api.get.mockResolvedValue({ data: { requests: [
-    { invite_id: "west", student_id: "one", name: "One", barn_name: "West Barn" },
-    { invite_id: "east", student_id: "one", name: "One", barn_name: "East Barn" },
+    { invite_id: "west", student_id: "one", name: "One", barn_name: "West Barn", role: "rider" },
+    { invite_id: "east", student_id: "one", name: "One", barn_name: "East Barn", role: "rider" },
   ] } });
   api.post.mockResolvedValue({ data: { ok: true } });
   render(<GuardianAccountAgreements />);
   await screen.findByText("Invitation to West Barn for One");
+  expect(screen.getAllByText("Invited role: Rider")).toHaveLength(2);
+  expect(screen.getAllByRole("checkbox", { name: /for One.*Terms of Service/i })).toHaveLength(2);
   expect(screen.getByText("Invitation to East Barn for One")).toBeVisible();
   fireEvent.click(screen.getByTestId("guardian-west-accept-terms"));
   fireEvent.click(screen.getByTestId("guardian-west-accept-privacy"));
@@ -45,4 +48,17 @@ test("two invitations for one rider are approved separately from the guardian da
     { accept_terms: true, accept_privacy: true, terms_version: "2026-09-14", privacy_version: "2026-09-14" }));
   await waitFor(() => expect(screen.queryByText("Invitation to West Barn for One")).toBeNull());
   expect(screen.getByText("Invitation to East Barn for One")).toBeVisible();
+});
+
+test("a qualifying guardian has their agreement beside their normal trainer dashboard", async () => {
+  api.get.mockResolvedValue({ data: { requests: [
+    { consent_id: "trainer-parent", student_id: "one", name: "My Rider" },
+  ] } });
+  render(<MemoryRouter initialEntries={["/dashboard/trainer"]}><Routes>
+    <Route element={<GuardianAgreementLanding />}>
+      <Route path="/dashboard/trainer" element={<h1>Trainer dashboard</h1>} />
+    </Route>
+  </Routes></MemoryRouter>);
+  expect(screen.getByRole("heading", { name: "Trainer dashboard" })).toBeVisible();
+  expect(await screen.findByText("Account agreement for My Rider")).toBeVisible();
 });

@@ -375,10 +375,19 @@ def test_switch_off_the_child_still_needs_a_guardian_legal_agreement_for_an_invi
     db = isolated_app_database
     _seed(db, client)
     _kid(db)
+    db.guardian_links.update_one({"student_profile_id": "stu_kid", "guardian_user_id": "c47_parent"},
+                                 {"$set": {"authority_scopes": ["ACCOUNT_CREATION"]}})
     token = _invite_kid(db)
-    accepted = client.post("/api/invites/accept", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PASSWORD})
-    assert accepted.status_code == 403, accepted.text
+    body = {"token": token, "password": PASSWORD}
+    refused = client.post("/api/invites/accept", json=body)
+    assert refused.status_code == 403, refused.text
     assert db.invites.find_one({"id": "inv_kid"})["status"] == "pending"
+    approved = client.post("/api/student-profiles/stu_kid/invitation-agreements/inv_kid", headers=_h("c47_parent"),
+                           json={**presented_versions(), "accept_terms": True, "accept_privacy": True})
+    assert approved.status_code == 200, approved.text
+    accepted = client.post("/api/invites/accept", json=body)
+    assert accepted.status_code == 200 and accepted.json().get("token"), accepted.text
+    assert db.invites.find_one({"id": "inv_kid"})["status"] == "accepted"
     assert db.audit_log.count_documents({"action": "invite.accept_blocked"}) == 0
 
 

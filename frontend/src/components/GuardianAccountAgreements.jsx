@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { Outlet } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import AccountAgreements, { presentedAgreements, uncheckedAgreements } from "./AccountAgreements";
@@ -31,9 +32,10 @@ function GuardianAgreement({ request, onAccepted }) {
     <form onSubmit={accept} className="space-y-4 rounded-xl border p-4">
       <h2 className="es-subheading">{invitation ? "Invitation to " + request.barn_name + " for " + request.name
         : "Account agreement for " + request.name}</h2>
+      {invitation && request.role && <p>Invited role: {request.role.charAt(0).toUpperCase() + request.role.slice(1).replace(/_/g, " ")}</p>}
       <p>{invitation ? "Review both documents for this invitation. Your rider can then return to their invitation to join the barn."
-        : "Review both documents as this rider’s guardian before the barn issues their login."}</p>
-      <AccountAgreements prefix={"guardian-" + id} values={agreements}
+        : "Review both documents as this rider’s guardian."}</p>
+      <AccountAgreements prefix={"guardian-" + id} forRider={request.name} values={agreements}
         onChange={(key, value) => setAgreements(previous => ({ ...previous, [key]: value }))} />
       {error && <p role="alert">{error}</p>}
       <button className="btn-primary" disabled={busy || !agreements.accept_terms || !agreements.accept_privacy}>
@@ -41,6 +43,10 @@ function GuardianAgreement({ request, onAccepted }) {
       </button>
     </form>
   );
+}
+
+export function GuardianAgreementLanding() {
+  return <><GuardianAccountAgreements /><Outlet /></>;
 }
 
 export default function GuardianAccountAgreements() {

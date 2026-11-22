@@ -11,6 +11,9 @@ import json, os, secrets, subprocess, sys, time, urllib.request, urllib.error
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.signup_requirements import PRIVACY_VERSION, TERMS_VERSION
+
 API = "https://equine-sync-financial-assurance-staging.onrender.com/api"
 FE = "https://equine-sync-v5-git-main-equine-sync.vercel.app"
 VAULT = "EquineSync Development"
@@ -92,8 +95,8 @@ if "email" not in state:
             "phone": "555-0100",
             "country": "US",
             "state": "KY",
-            "terms_version": "2026-09-14",
-            "privacy_version": "2026-09-14",
+            "terms_version": TERMS_VERSION,
+            "privacy_version": PRIVACY_VERSION,
             "accept_terms": True,
             "accept_privacy": True,
             "profile": {

@@ -39,6 +39,7 @@ class InviteCreate(BaseModel):
 
 
 class InviteAccept(signup_requirements.AgreementChoices):
+    agreement_preview: bool = False
     token: str
     password: str
     full_name: Optional[str] = None
@@ -407,7 +408,8 @@ def build_router(
             if exp.tzinfo is None:
                 exp = exp.replace(tzinfo=timezone.utc)
             if exp < _now_utc():
-                await db.invites.update_one({"id": inv["id"]}, {"$set": {"status": "expired"}})
+                if not body.agreement_preview:
+                    await db.invites.update_one({"id": inv["id"]}, {"$set": {"status": "expired"}})
                 raise HTTPException(410, "Invitation expired")
             # Phase 4D: bind the new user to the INVITE's barn. An invite with no
             # barn at all (legacy) binds to the primary barn. An invite that names
@@ -492,6 +494,8 @@ def build_router(
             else:
                 if len(body.password) < 8:
                     raise HTTPException(400, "Password must be at least 8 characters")
+                if body.agreement_preview:
+                    return {"agreement_actor": "self"}
                 full_name = (body.full_name or inv.get("full_name")
                              or inv["email"].split('@')[0]).strip()
                 agreement = own_acceptance()
@@ -513,12 +517,14 @@ def build_router(
                 rider_age = await rider_age_gate(accepted_user)
                 # An adult birthdate supplied here cannot override a child's
                 # linked barn records. Use the application's authoritative age resolution.
-                from core.minor_communication import resolve_minor_recipients
-                protected = [] if rider_age else await resolve_minor_recipients(
-                    db, barn_id=invite_barn, user_ids=[accepted_user["id"]])
-                if protected:
+                from core.minor_communication import protected_account_student_id
+                protected = None if rider_age else await protected_account_student_id(
+                    db, barn_id=invite_barn, user_id=accepted_user["id"])
+                if body.agreement_preview:
+                    return {"agreement_actor": "guardian" if protected is not None else "self"}
+                if protected is not None:
                     from routes.student_guardians import guardian_invitation_receipt
-                    agreement = await guardian_invitation_receipt(db, inv, protected[0]["student_profile_id"], accepted_user["id"])
+                    agreement = await guardian_invitation_receipt(db, inv, protected, accepted_user["id"])
                 else:
                     agreement = own_acceptance()
                 if not accepted_user.get("signup_consent") or accepted_user.get("signup_consent_pending"):

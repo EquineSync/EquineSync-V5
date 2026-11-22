@@ -264,7 +264,8 @@ def test_an_existing_rider_with_no_age_is_asked_only_after_the_password_checks(c
     assert db.users.find_one({"id": uid})["minor_status"] == "adult"
 
 
-def test_an_existing_rider_the_barn_records_keeps_the_barn_record_not_a_claimed_age(client, isolated_app_database, monkeypatch):
+@pytest.mark.parametrize("profile_points_to_account", [True, False])
+def test_an_existing_rider_the_barn_records_keeps_the_barn_record_not_a_claimed_age(client, isolated_app_database, monkeypatch, profile_points_to_account):
     from core import barn_joining
     db = isolated_app_database
     uid = f"u_{uuid.uuid4().hex[:10]}"
@@ -272,11 +273,25 @@ def test_an_existing_rider_the_barn_records_keeps_the_barn_record_not_a_claimed_
     db.users.insert_one({"id": uid, "email": email, "full_name": "Solo", "role": "rider",
                          "password_hash": hash_pwd("securepass1"), "email_verified": True,
                          **barn_joining.signup_workspace_fields({"id": uid})})
-    db.student_profiles.insert_one({"id": f"sp-{uid}", "barn_id": "elsewhere", "linked_user_id": uid, "minor_status": "unknown"})
+    student_id = f"sp-{uid}"
+    guardian_id, guardian = _seed(db, "parent", "elsewhere")
+    if not profile_points_to_account:
+        db.users.update_one({"id": uid}, {"$set": {"student_profile_id": student_id}})
+    db.student_profiles.insert_one({"id": student_id, "barn_id": "elsewhere", **({"linked_user_id": uid} if profile_points_to_account else {}),
+                                    "display_name": "Solo", "minor_status": "unknown"})
+    db.guardian_links.insert_one({"id": "guardian-link", "student_profile_id": student_id, "barn_id": "elsewhere",
+                                 "guardian_user_id": guardian_id, "status": "active", "authority_scopes": ["ACCOUNT_CREATION"]})
     sent, _ = _rider_invite(client, db, monkeypatch, email=email)
-    assert _accept(client, sent, birthdate="1980-01-01").status_code == 403  # The barn records an unknown age; no guardian agreement exists.
+    assert _accept(client, sent, birthdate="1980-01-01").status_code == 403
+    approved = client.post(f"/api/student-profiles/{student_id}/invitation-agreements/{sent.json()['id']}",
+                           headers=guardian, json={**presented_versions(), "accept_terms": True, "accept_privacy": True})
+    assert approved.status_code == 200, approved.text
+    accepted = _accept(client, sent, birthdate="1980-01-01")
+    assert accepted.status_code == 200, accepted.text
     user = db.users.find_one({"id": uid})
     assert "birthdate" not in user and "minor_status" not in user
+    assert db.student_profiles.find_one({"id": student_id})["minor_status"] == "unknown"
+    assert user["signup_consent"]["accepted_by_user_id"] == guardian_id
 
 
 def test_invitation_needs_both_agreements_before_membership(client, isolated_app_database, monkeypatch):

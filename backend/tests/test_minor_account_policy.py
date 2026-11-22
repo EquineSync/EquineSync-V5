@@ -177,6 +177,7 @@ class _FakeDB:
         self.student_profiles = _Collection([])
         self.guardian_links = _Collection([])
         self.guardian_workflow_consents = _Collection([])
+        self.safeguarding_reports = _Collection([])
         self.account_memberships = _Collection([])
         self.invites = _Collection([])
         self.audit_log = _Collection([])

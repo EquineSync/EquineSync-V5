@@ -386,9 +386,10 @@ _ACCOUNT_PROFILE_EXPORT_LIST_FIELDS = (
     "facility_services", "lesson_disciplines_taught", "lesson_disciplines_western",
     "lesson_disciplines_english", "lesson_disciplines_combination",
 )
-_ACCOUNT_CONSENT_EXPORT_FIELDS = (
-    "terms_version", "privacy_version", "terms_accepted_at", "privacy_accepted_at", "source", "ip",
+_ACCOUNT_CONSENT_DOCUMENT_FIELDS = (
+    "terms_version", "privacy_version", "terms_accepted_at", "privacy_accepted_at",
 )
+_ACCOUNT_CONSENT_EXPORT_FIELDS = (*_ACCOUNT_CONSENT_DOCUMENT_FIELDS, "source", "ip")
 
 
 def _export_account_fields(
@@ -425,6 +426,14 @@ def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
         if value is None:
             row[key] = None
         elif isinstance(value, dict):
+            if key == "signup_consent":
+                signer = value.get("accepted_by_user_id")
+                if value.get("source") in ("guardian_invitation", "guardian_account_creation") or (
+                    signer is not None and signer != user.get("id")
+                ):
+                    row[key] = _export_account_fields(value, _ACCOUNT_CONSENT_DOCUMENT_FIELDS)
+                    row[key]["accepted_by"] = "your guardian"
+                    continue
             row[key] = _export_account_fields(value, fields, list_fields)
     return row
 
