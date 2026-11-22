@@ -170,11 +170,18 @@ def _abort(response: Any, fired: threading.Event) -> None:
     """The watchdog: at the deadline the socket is shut down, which wakes a receive that is still waiting, however the
     body is framed or encoded (CodeRabbit on #1668)."""
     fired.set()
-    sock = getattr(getattr(getattr(response, "raw", None), "connection", None), "sock", None)
+    raw = getattr(response, "raw", None)
     try:
+        # urllib3 keeps the socket's shutdown even once http.client has let the connection go (a response that
+        # closes the connection); the connection's own socket is the fallback (review at 4c22f533).
+        shutdown = getattr(raw, "shutdown", None)
+        if shutdown is not None:
+            shutdown()
+            return
+        sock = getattr(getattr(raw, "connection", None), "sock", None)
         if sock is not None:
             sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
         pass
 
 
@@ -241,8 +248,14 @@ def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str
             except ValueError:
                 raise Transient("docusign_read_failed")
         return _read(response, MAX_BYTES, deadline, fired)
+    except (Mismatch, Transient):
+        raise
     except (requests.RequestException, TransportError):
         raise Transient("docusign_read_timeout" if fired.is_set() else "docusign_read_failed")
+    except Exception:
+        if fired.is_set():   # a socket shut down under a read can raise oddly (SSL); it is the deadline either way
+            raise Transient("docusign_read_timeout")
+        raise
     finally:
         watchdog.cancel()
         response.close()

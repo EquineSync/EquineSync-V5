@@ -99,7 +99,7 @@ def on_db(mongo_url, _require_mongo, monkeypatch):
     return run
 
 
-copies.__dict__.setdefault("_session_real", copies._session)
+_SESSION_REAL = copies._session    # before any test replaces it
 
 
 def wire(monkeypatch, docusign=None, store=None):
@@ -981,7 +981,7 @@ def test_a_copy_sent_from_another_account_waits_and_a_check_reads_from_its_own(o
     # Review at e72ca729: the real _session runs (only the token is replaced), so the base read is the account's own.
     from core import docusign_envelopes
     docusign, _ = wire(monkeypatch)
-    monkeypatch.setattr(copies, "_session", copies.__dict__["_session_real"])
+    monkeypatch.setattr(copies, "_session", _SESSION_REAL)
     monkeypatch.setattr(docusign_envelopes, "access_token", lambda env, timeout=15: "token")
     monkeypatch.delenv("DOCUSIGN_BASE_URL", raising=False)          # the demo server, which is trusted
 
@@ -993,9 +993,9 @@ def test_a_copy_sent_from_another_account_waits_and_a_check_reads_from_its_own(o
         assert await copies.fetch_and_verify(db, row, now=NOW) == copies.PENDING
         signed = (await stored(db))["signed_copy"]
         assert signed["last_error"] == "docusign_account_changed" and signed["attempts"] == 0 and docusign.calls == []
-        monkeypatch.setenv("DOCUSIGN_ACCOUNT_ID", "acct-a")                # the same account, another case
+        monkeypatch.setenv("DOCUSIGN_ACCOUNT_ID", "ACCT-A")                # the same account, another case
         assert await copies.fetch_and_verify(db, await stored(db), now=NOW + copies.HOLD) == copies.VERIFIED
-        assert docusign.sessions and all(b.endswith("/v2.1/accounts/acct-a") for b in docusign.sessions)
+        assert docusign.sessions and all(b.endswith("/v2.1/accounts/ACCT-A") for b in docusign.sessions)
     on_db(scenario)
 
 
@@ -1221,3 +1221,45 @@ def test_a_hold_never_takes_away_a_claim_another_deployment_is_using(on_db, monk
         assert await copies.fetch_and_verify(db, await stored(db), now=later) == copies.PENDING
         assert (await stored(db))["signed_copy"]["last_error"] == "docusign_mode_changed"
     on_db(scenario)
+
+
+def test_what_is_read_once_the_watchdog_fired_is_refused(monkeypatch):
+    # Review at 4c22f533: a receive the watchdog wakes may simply end the body early; that is never a whole one.
+    import threading
+    woken = threading.Event()
+
+    class Raw:
+        def shutdown(self):
+            woken.set()
+
+        def read1(self, amt, decode_content=True):
+            woken.wait(5)
+            return b""                                      # woken: the body ends here, short
+
+    r = Response()
+    r.raw = Raw()
+    _get(monkeypatch, r)
+    monkeypatch.setattr(copies, "READ_DEADLINE", 0.5)
+    with pytest.raises(copies.Transient) as caught:
+        copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
+    assert caught.value.args[0] == "docusign_read_timeout" and r.closed
+
+
+def test_the_watchdog_ends_a_read_on_a_connection_that_closes_after_its_answer(monkeypatch):
+    # Review at 4c22f533: with "Connection: close" http.client lets the connection's socket go, so the watchdog
+    # shuts it down through urllib3. A gzip header whose comment never ends: decoding never yields, read1 never
+    # returns, and only the watchdog can end the read.
+    import time as clock
+    _no_proxies(monkeypatch)
+    head = (b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Encoding: gzip\r\n"
+            b"Connection: close\r\n\r\n" + b"\x1f\x8b\x08\x10" + b"\x00\x00\x00\x00\x00\xff")   # FCOMMENT set
+    server, base = _trickle_server(head, _forever(b"c"), lasts=6)
+    monkeypatch.setattr(copies, "READ_DEADLINE", 1)
+    started = clock.monotonic()
+    try:
+        with pytest.raises(copies.Transient) as caught:
+            copies._fetch({"base": base, "auth": "Bearer t"}, "/documents/combined", kind="document")
+    finally:
+        server.close()
+    assert caught.value.args[0] == "docusign_read_timeout"
+    assert clock.monotonic() - started < 3
