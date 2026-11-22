@@ -245,21 +245,58 @@ def test_weeks_run_monday_to_sunday_and_months_by_the_calendar_on_the_barns_cloc
 
 
 def test_a_contract_term_is_one_period_and_nothing_counts_outside_it(ctx, monkeypatch):
-    """A contract term is its own period, so it is never pro-rated, and its days are never walked (a term can run for
-    decades)."""
+    """A contract term is its own period. Its days are never walked one by one (a term can run for decades): the run
+    of days an allowance holds is found from the versions' own change days."""
     from core import lesson_allowance
     c = ctx
     c.agreement(count=2, period="contract_term", start="2026-02-01", through="2026-04-30")
-    walked = []
-    original = lesson_allowance.segment
-    monkeypatch.setattr(lesson_allowance, "segment", lambda *args: walked.append(args) or original(*args))
+    looked_up = []
+    original = lesson_allowance._version_on
+    monkeypatch.setattr(lesson_allowance, "_version_on", lambda *args: looked_up.append(args) or original(*args))
     lessons = [c.lesson(at) for at in ("2026-02-10T10:00:00-06:00", "2026-03-10T10:00:00-05:00",
                                        "2026-04-10T10:00:00-05:00", "2026-05-01T10:00:00-05:00")]
     for lesson in lessons:
         ok(c.complete(lesson))
-    assert walked == []
+    assert len(looked_up) <= 4 * len(lessons), len(looked_up)  # 89 days walked would be 89 lookups a lesson
     assert [state(c, lesson) for lesson in lessons] == ["used", "used", "none_left", None]
     assert {(u["period_start"], u["period_end"]) for u in c.uses()} == {("2026-02-01", "2026-04-30")}
+
+
+def test_a_dated_term_cut_short_by_another_kind_is_pro_rated(ctx):
+    """The lead, 22 Nov (A): "For a dated term: count x (days in force / the term's days), rounded up." Three for a
+    June term, then three a month from 16 June: the term is 3 x 15/30 = 1.5, so 2, and June's month 3 x 15/30, so 2.
+    The shares (2 + 2) come to more than either count alone, and each day counts once: 15 June in the term, 16 June in
+    the month."""
+    c = ctx
+    agreement_id = c.agreement(count=3, period="contract_term", start="2026-06-01", through="2026-06-30")
+    c.amend(agreement_id, "2026-06-16", allowance_period="monthly", allowance_count=3)
+    term = [c.lesson(f"2026-06-{day:02d}T10:00:00-05:00") for day in (2, 3, 15)]
+    assert _counts(c, term) == ["used", "used", "none_left"]
+    month = [c.lesson(f"2026-06-{day:02d}T10:00:00-05:00") for day in (16, 17, 18)]
+    assert _counts(c, month) == ["used", "used", "none_left"]
+    assert {(u["period"], u["period_start"], u["count"]) for u in c.uses()} == {
+        ("contract_term", "2026-06-01", 2), ("monthly", "2026-06-01", 2)}
+
+
+def test_an_open_ended_term_cut_short_keeps_its_whole_count(ctx):
+    """The lead, 22 Nov (A): "An open-ended term has no length to divide by, so it keeps its whole count." Two for a
+    term from 1 June with no end, then three a month from 16 June: the term keeps 2, June's month is 3 x 15/30, so 2."""
+    c = ctx
+    agreement_id = c.agreement(count=2, period="contract_term", start="2026-06-01", through=None)
+    c.amend(agreement_id, "2026-06-16", allowance_period="monthly", allowance_count=3)
+    assert _counts(c, [c.lesson(f"2026-06-{day:02d}T10:00:00-05:00") for day in (2, 3, 15)]) == ["used", "used", "none_left"]
+    assert _counts(c, [c.lesson(f"2026-06-{day:02d}T10:00:00-05:00") for day in (16, 17, 18)]) == ["used", "used", "none_left"]
+
+
+def test_a_new_term_cuts_the_old_term_short(ctx):
+    """Each dated term is its own period, so a later term version ends the old term the day before it, as a version of
+    another kind does: otherwise both terms would keep their whole counts for the same days. Four for January to
+    June, then a new term of two from 1 April: the old term is 4 x 90/181 = 1.99, so 2."""
+    c = ctx
+    agreement_id = c.agreement(count=4, period="contract_term", start="2026-01-01", through="2026-06-30")
+    c.amend(agreement_id, "2026-04-01", allowance_count=2, effective_through="2026-06-30")
+    assert _counts(c, [c.lesson(f"2026-02-{day:02d}T10:00:00-06:00") for day in (2, 3, 4)]) == ["used", "used", "none_left"]
+    assert _counts(c, [c.lesson(f"2026-04-{day:02d}T10:00:00-05:00") for day in (2, 3, 6)]) == ["used", "used", "none_left"]
 
 
 def _counts(c, lessons):
@@ -892,20 +929,29 @@ def test_the_period_count_version_and_a_first_partial_period():
     v2 = {"version": 2, "status": "accepted", "effective_from": "2026-03-04", "effective_through": None,
           "allowance_period": "weekly", "allowance_count": 1}
     monday, thursday, friday, sunday = date(2026, 3, 2), date(2026, 3, 5), date(2026, 3, 6), date(2026, 3, 8)
-    assert allowance.segment([v1, v2], "weekly", monday, sunday, thursday) == (monday, sunday)  # a count change: one run
+    assert allowance.segment([v1, v2], v2, monday, sunday, thursday) == (monday, sunday)  # a count change: one run
     counted, count, first = allowance.period_count([v1, v2], v2, monday, sunday, thursday)
     assert (counted["version"], count, first) == (1, 2, monday)  # the count of the version at the run's start
-    assert allowance.segment([v2], "weekly", monday, sunday, thursday) == (date(2026, 3, 4), sunday)  # began inside it
+    assert allowance.segment([v2], v2, monday, sunday, thursday) == (date(2026, 3, 4), sunday)  # began inside it
     ended = {**v1, "effective_through": "2026-03-03"}
-    assert allowance.segment([ended], "weekly", monday, sunday, monday) == (monday, date(2026, 3, 3))
-    assert allowance.segment([{**v2, "effective_through": "2026-03-06"}], "weekly", monday, sunday, thursday) == (
+    assert allowance.segment([ended], ended, monday, sunday, monday) == (monday, date(2026, 3, 3))
+    assert allowance.segment([short := {**v2, "effective_through": "2026-03-06"}], short, monday, sunday, thursday) == (
         date(2026, 3, 4), friday)
     monthly = {**v2, "allowance_period": "monthly", "allowance_count": 4}  # a change of kind on 4 March
-    assert allowance.segment([v1, monthly], "weekly", monday, sunday, monday) == (monday, date(2026, 3, 3))
+    assert allowance.segment([v1, monthly], v1, monday, sunday, monday) == (monday, date(2026, 3, 3))
     resumed = {**v1, "version": 3, "effective_from": "2026-03-06", "allowance_count": 14}  # weekly again from Friday
-    assert allowance.segment([v1, monthly, resumed], "weekly", monday, sunday, friday) == (friday, sunday)
+    assert allowance.segment([v1, monthly, resumed], resumed, monday, sunday, friday) == (friday, sunday)
     counted, count, first = allowance.period_count([v1, monthly, resumed], resumed, monday, sunday, friday)
     assert (counted["version"], count, first) == (3, 6, friday)  # 14 x 3/7
+    term = {"version": 1, "status": "accepted", "effective_from": "2026-01-01", "effective_through": "2026-06-30",
+            "allowance_period": "contract_term", "allowance_count": 4}
+    new_term = {**term, "version": 2, "effective_from": "2026-04-01"}  # a new term cuts the old one short
+    assert allowance.segment([term, new_term], term, date(2026, 1, 1), date(2026, 6, 30), date(2026, 2, 2)) == (
+        date(2026, 1, 1), date(2026, 3, 31))
+    counted, count, first = allowance.period_count([term, new_term], term, date(2026, 1, 1), date(2026, 6, 30), date(2026, 2, 2))
+    assert (counted["version"], count) == (1, 2)  # 4 x 90/181, rounded up
+    open_term = {**term, "effective_through": None}
+    assert allowance.period_count([open_term], open_term, date(2026, 1, 1), None, date(2026, 2, 2))[1] == 4  # whole
     assert allowance.proration_method(v1) == "by_day"
     assert allowance.prorated_count(8, 21, 30, v1) == 6  # the lead's example: 8 a month from 10 Nov, 5.6 rounds up
     assert allowance.prorated_count(4, 15, 30, v1) == 2 and allowance.prorated_count(1, 1, 30, v1) == 1

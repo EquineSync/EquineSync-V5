@@ -98,17 +98,19 @@ def period_count(accepted: List[Dict[str, Any]], version: Dict[str, Any], start:
     the period; the count is None when that version can't be read.
 
     The lesson is judged by ``version``, the one in force on its own date, and its period by that version's allowance
-    period. Within the period, a day belongs to the allowance kind of the version in force that day, and an allowance is
-    one uninterrupted run of days of one kind: a change of kind ends the old allowance the day before the new version and
-    starts the new one that day, each pro-rated by its own days in force (the lead, 22 Nov 2026), and a kind that
-    resumes later in the period starts a new allowance (CodeRabbit on #1642, per that ruling). A count change within a
-    run keeps the count of the version in force at the run's start (the lead, 21 Nov). An agreement's first and last
-    periods are pro-rated the same way (AQ4, AQ4b). A contract term is the version's own dates: one run, never
-    pro-rated, its days never walked; a term cut short by a version of another kind keeps its whole count (a limit)."""
+    period. Within the period, an allowance is one uninterrupted run of days: a change of kind ends the old allowance the
+    day before the new version and starts the new one that day, each pro-rated by its own days in force (the lead, 22
+    Nov 2026), and a kind that resumes later in the period starts a new allowance (CodeRabbit on #1642, per that ruling).
+    A count change within a week's or a month's run keeps the count of the version in force at the run's start (the
+    lead, 21 Nov). An agreement's first and last periods are pro-rated the same way (AQ4, AQ4b).
+
+    A contract term is its version's own dates, so each term is its own allowance: one cut short by a later version,
+    of another kind (the lead, 22 Nov, ruling A) or a new term, is pro-rated by its own days in force over the term's
+    days. "An open-ended term has no length to divide by, so it keeps its whole count" (ruling A)."""
     kind = version["allowance_period"]
-    if kind == "contract_term":
+    if kind == "contract_term" and end is None:
         return version, _count(version), start
-    first, last = segment(accepted, kind, start, end, day)
+    first, last = segment(accepted, version, start, end, day)
     counted = _version_on(accepted, first)
     count = _count(counted)
     if count is None:
@@ -121,21 +123,37 @@ def _version_on(accepted: List[Dict[str, Any]], day: date) -> Optional[Dict[str,
     return version_at({"versions": accepted}, day.isoformat())
 
 
-def _of_kind(accepted: List[Dict[str, Any]], kind: str, day: date) -> bool:
+def _of_kind(accepted: List[Dict[str, Any]], version: Dict[str, Any], day: date) -> bool:
+    """Whether the day belongs to the lesson's allowance: a week's or a month's of the same kind, or the term itself."""
     found = _version_on(accepted, day)
-    return found is not None and found.get("allowance_period") == kind
+    if found is None:
+        return False
+    if version["allowance_period"] == "contract_term":
+        return found["version"] == version["version"]
+    return found.get("allowance_period") == version["allowance_period"]
 
 
-def segment(accepted: List[Dict[str, Any]], kind: str, start: date, end: date, day: date) -> Tuple[date, date]:
-    """The uninterrupted run of days of this allowance kind, inside the period and both ends included, that holds the
-    lesson's day (which is of that kind: its own version is in force)."""
-    first = day
-    while first > start and _of_kind(accepted, kind, first - timedelta(days=1)):
-        first -= timedelta(days=1)
-    last = day
-    while last < end and _of_kind(accepted, kind, last + timedelta(days=1)):
-        last += timedelta(days=1)
-    return first, last
+def segment(accepted: List[Dict[str, Any]], version: Dict[str, Any], start: date, end: date, day: date) -> Tuple[date, date]:
+    """The uninterrupted run of the lesson's allowance, inside the period and both ends included, that holds the
+    lesson's day. The version in force changes only on a version's first day or the day after its last, so the period
+    is cut there and only those cuts are looked at: no day is walked, however long a term is."""
+    cuts = {start}
+    for item in accepted:
+        changes = [date.fromisoformat(item["effective_from"])]
+        if item.get("effective_through"):
+            changes.append(date.fromisoformat(item["effective_through"]) + timedelta(days=1))
+        cuts.update(change for change in changes if start < change <= end)
+    ordered = sorted(cuts)
+    spans = [(first, (ordered[index + 1] - timedelta(days=1)) if index + 1 < len(ordered) else end)
+             for index, first in enumerate(ordered)]
+    here = next(index for index, (first, last) in enumerate(spans) if first <= day <= last)
+    low = here
+    while low > 0 and _of_kind(accepted, version, spans[low - 1][0]):
+        low -= 1
+    high = here
+    while high < len(spans) - 1 and _of_kind(accepted, version, spans[high + 1][0]):
+        high += 1
+    return spans[low][0], spans[high][1]
 
 
 # AQ4 "if an agreement begins mid way through the month, the partial month is pro-rated" (22 Nov 2026 00:41:09Z), and
