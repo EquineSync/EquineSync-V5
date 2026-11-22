@@ -807,13 +807,17 @@ async def _keep_visit_time(db, row: Dict[str, Any]) -> Dict[str, Any]:
     copies can't leave an older time behind."""
     for _ in range(KEEP_TIME_TRIES):
         timing = await _visit_timing(db, row)
+        row = await _stored(db, row["id"]) or row   # what the request holds now, read after the visit
         if timing is None or timing == row.get("accepted_timing"):
             return row
         await db[COLLECTION].update_one({"id": row["id"], "status": PLANNED, "visit_id": row.get("visit_id"),
                                          "accepted_timing": row.get("accepted_timing")},
                                         {"$set": {"accepted_timing": timing}})
-        row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
-    return row
+    return await _stored(db, row["id"]) or row
+
+
+async def _stored(db, request_id: str) -> Optional[Dict[str, Any]]:
+    return await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
 
 
 async def _tell_planned(db, row: Dict[str, Any]) -> None:

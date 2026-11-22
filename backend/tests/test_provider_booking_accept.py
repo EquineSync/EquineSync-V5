@@ -817,3 +817,61 @@ def test_a_read_that_closed_the_request_before_the_cancel_hook_still_leaves_the_
     row = db.provider_booking_requests.find_one({"id": rid})
     assert row["status"] == "lapsed" and row["lapsed_reason"] == "visit_cancelled"
     assert _told(db, "visit_cancelled") == 1
+
+
+def test_a_planned_replay_never_reports_a_time_the_request_no_longer_holds(client, isolated_app_database, enabled,
+                                                                           monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    vid = accept(client, rid).json()["visit_id"]
+    held = db.provider_visits.find_one({"id": vid})["timing"]
+    stale = {"mode": "day", "day": _day(3)}
+    from core import provider_booking_requests as bk
+    real_timing = bk._visit_timing
+
+    async def stale_write_meanwhile(mdb, row):   # after the replay read the request, a slower copy writes an old time
+        monkeypatch.setattr(bk, "_visit_timing", real_timing)
+        await mdb.provider_booking_requests.update_one({"id": rid}, {"$set": {"accepted_timing": stale}})
+        return await real_timing(mdb, row)
+    monkeypatch.setattr(bk, "_visit_timing", stale_write_meanwhile)
+    r = plan(client, rid)
+    assert r.status_code == 200, r.text
+    stored = db.provider_booking_requests.find_one({"id": rid})["accepted_timing"]
+    assert stored == held and r.json()["accepted_timing"] == held, (stored, r.json()["accepted_timing"])
+
+
+def test_a_copy_that_stops_after_a_newer_time_landed_leaves_the_newer_time(client, isolated_app_database, enabled,
+                                                                          monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    from core import provider_booking_requests as bk
+    from core import provider_visits as pv
+    real_plan, real_stored = pv.plan, bk._stored
+    other, newer = {"mode": "day", "day": _day(5)}, {"mode": "day", "day": _day(11)}
+
+    async def other_plan_first(mdb, user, **kwargs):   # another plan finished first: this one loses the race
+        monkeypatch.setattr(pv, "plan", real_plan)
+        visit, _ = await real_plan(mdb, user, **{**kwargs, "timing": other})
+        await mdb.provider_booking_requests.update_one(
+            {"id": rid}, {"$set": {"status": "planned", "visit_id": visit["id"], "accepted_timing": other}})
+        return await real_plan(mdb, user, **kwargs)
+
+    async def newer_lands_after_the_read(mdb, row_id):   # this copy read the request; a newer copy lands next
+        monkeypatch.setattr(bk, "_stored", real_stored)
+        seen = await real_stored(mdb, row_id)
+        await mdb.provider_visits.update_one({"id": seen["visit_id"]}, {"$set": {"timing": newer}})
+        await mdb.provider_booking_requests.update_one({"id": rid}, {"$set": {"accepted_timing": newer}})
+
+        async def stops(*_):   # then this copy stops, before it checks again
+            raise RuntimeError("the worker stopped")
+        monkeypatch.setattr(bk, "_visit_timing", stops)
+        return seen
+    monkeypatch.setattr(pv, "plan", other_plan_first)
+    monkeypatch.setattr(bk, "_stored", newer_lands_after_the_read)
+    with pytest.raises(RuntimeError):
+        _plan_at(client, rid, _day(8))
+    row = db.provider_booking_requests.find_one({"id": rid})
+    assert row["accepted_timing"] == db.provider_visits.find_one({"id": row["visit_id"]})["timing"] == newer
