@@ -115,6 +115,8 @@ def test_the_rank_matches_the_derived_status_at_the_boundaries_for_any_time_form
         _raw("starts_now", "farrier", "2031-03-03T12:00:00+00:00", "2031-03-03T12:00:00+00:00",
              "2031-03-03T14:00:00+00:00"),                                                         # due: at window_start
         _raw("naive_due", "vet", "2031-03-03T11:30:00", "2031-03-03T11:30:00", "2031-03-03T13:30:00"),
+        # Its window opened at 17:00 +05:30 (11:30 UTC): due, though "17:00" sorts after "12:00" as text.
+        _raw("offset_due", "rehab", "2031-03-03T11:45:00+00:00", "2031-03-03T17:00:00+05:30", "2031-03-03T19:00:00+05:30"),
         _raw("ends_now", "vet", "2031-03-03T07:00:00+00:00", "2031-03-03T10:00:00+00:00",
              "2031-03-03T12:00:00+00:00"),                                                         # due: not past its end
         _raw("overdue_z", "farrier", "2031-03-03T09:00:00Z", "2031-03-03T09:00:00Z", "2031-03-03T11:00:00Z"),
@@ -126,9 +128,10 @@ def test_the_rank_matches_the_derived_status_at_the_boundaries_for_any_time_form
     got = [(t["id"], t["status"]) for t in body["items"]]
     assert got == [
         ("overdue_offset", "overdue"), ("overdue_z", "overdue"),
-        ("ends_now", "due"), ("naive_due", "due"), ("starts_now", "due"), ("in_hand_later", "in_progress"),
+        ("ends_now", "due"), ("naive_due", "due"), ("offset_due", "due"), ("starts_now", "due"),
+        ("in_hand_later", "in_progress"),
         ("no_windows", "scheduled"), ("empty_windows", "scheduled"), ("upcoming", "scheduled")]
-    assert body["matching"] == 9
+    assert body["matching"] == 10
     assert not [k for t in body["items"] for k in t if k.startswith("_urgency")]   # the rank stays inside the server
 
 

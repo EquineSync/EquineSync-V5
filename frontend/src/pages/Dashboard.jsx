@@ -94,7 +94,7 @@ function DashboardWorkspace({ actorId, barnId }) {
     )) && (activeBarn?.get?.() || sessionIdentity?.get()?.barnId || barnId) === barnId;
     setCare((previous) => ({
       ...previous,
-      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], checkedAt: null } : {}),
+      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], matching: null, checkedAt: null } : {}),
       loading: true,
     }));
     try {
@@ -132,7 +132,7 @@ function DashboardWorkspace({ actorId, barnId }) {
       setCare((previous) => ({
         ...previous,
         ...(denied || !authorityCurrent() || previous.sessionVersion !== sessionVersion
-          ? { items: [], checkedAt: null, sessionVersion: null } : {}),
+          ? { items: [], matching: null, checkedAt: null, sessionVersion: null } : {}),
         loading: false,
         failed: true,
       }));
