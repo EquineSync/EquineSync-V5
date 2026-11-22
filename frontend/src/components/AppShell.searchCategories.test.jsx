@@ -14,13 +14,15 @@ import AppShell from "./AppShell";
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 jest.mock("./ProfileMenu", () => () => <button>Profile menu</button>);
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);
+let mockActiveBarn = "barn-a";
+let mockCredentialsCurrent = true;
 jest.mock("../lib/api", () => ({
   api: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
-  activeBarn: { get: () => "barn-a" },
+  activeBarn: { get: () => mockActiveBarn },
   sessionIdentity: {
     get: () => { const user = require("../context/AuthContext").useAuth().user; return user?.id ? { userId: user.id, barnId: user.barn_id || null } : null; },
     version: () => 1,
-    credentialsCurrent: () => true,
+    credentialsCurrent: () => mockCredentialsCurrent,
   },
   tokens: { getAccess: () => "synthetic-access" },
   subscribeAuthorityChanges: () => () => {},
@@ -66,12 +68,14 @@ const MATCHING = {
 
 let answers;
 const Location = () => { const l = useLocation(); return <output data-testid="location">{l.pathname + l.search}</output>; };
-function open(role) {
-  useAuth.mockReturnValue({ loading: false, user: {
-    id: "actor", role, full_name: "Synthetic actor", barn_id: "barn-a", barns: [{ barn_id: "barn-a", name: "Barn A", active: true }],
-    onboarding_completed: true, facility_setup_complete: true,
-  } });
-  return render(<MemoryRouter initialEntries={["/start"]}><AppShell /><Location /></MemoryRouter>);
+const person = (role, extra = {}) => ({
+  id: "actor", role, full_name: "Synthetic actor", barn_id: "barn-a", barns: [{ barn_id: "barn-a", name: "Barn A", active: true }],
+  onboarding_completed: true, facility_setup_complete: true, ...extra,
+});
+const shell = () => <MemoryRouter initialEntries={["/start"]}><AppShell /><Location /></MemoryRouter>;
+function open(role, extra) {
+  useAuth.mockReturnValue({ loading: false, user: person(role, extra) });
+  return render(shell());
 }
 async function search(value) {
   fireEvent.change(screen.getByTestId("global-search"), { target: { value } });
@@ -84,6 +88,8 @@ const results = () => within(screen.getByTestId("global-search-results")).queryA
 beforeEach(() => {
   jest.useFakeTimers("modern");
   jest.clearAllMocks();
+  mockActiveBarn = "barn-a";
+  mockCredentialsCurrent = true;
   answers = { ...EMPTY };
   api.get.mockImplementation((path) => {
     if (!(path in answers)) return Promise.resolve({ data: [] });
@@ -151,8 +157,10 @@ test.each([
   expect(screen.getByTestId("location")).toHaveTextContent(to);
 });
 
-test("3 per category and 8 in all, so one category never hides the rest", async () => {
-  const five = (make) => Array.from({ length: 5 }, (_, n) => make(n));
+const five = (make) => Array.from({ length: 5 }, (_, n) => make(n));
+const labelsShown = () => results().map((row) => row.dataset.testid.replace("global-search-result-", ""));
+
+test("8 in all, filled a category at a time, so no category with a match is hidden by the others", async () => {
   answers = {
     ...EMPTY,
     [HORSES]: five((n) => ({ id: `h${n}`, name: `Valencia ${n}` })),
@@ -162,24 +170,121 @@ test("3 per category and 8 in all, so one category never hides the rest", async 
   };
   open("barn_manager");
   await search("Valencia");
-  const labels = results().map((row) => row.dataset.testid.replace("global-search-result-", ""));
-  expect(labels).toEqual(["horse", "horse", "horse", "owner", "owner", "owner", "work", "work"]);
+  expect(labelsShown()).toEqual(["horse", "horse", "owner", "owner", "work", "work", "document", "document"]);
+});
+
+test("3 per category at most, across that category's sources, when the others leave room", async () => {
+  answers = {
+    ...EMPTY,
+    [OWNERS]: five((n) => ({ id: `o${n}`, full_name: `Valencia Owner ${n}` })),
+    [RIDERS]: five((n) => ({ id: `r${n}`, full_name: `Valencia Rider ${n}` })),
+    [HORSES]: five((n) => ({ id: `h${n}`, name: `Valencia ${n}` })),
+  };
+  open("admin");
+  await search("Valencia");
+  // People are owners and riders together: 3 in all, never 3 of each.
+  expect(labelsShown()).toEqual(["horse", "horse", "horse", "owner", "owner", "owner"]);
+});
+
+test("a lesson's time is the barn's, with its zone, as on My Lessons; a date alone shows no time", async () => {
+  answers = { ...EMPTY, [LESSONS]: { riders: [], allowances: [], barn_timezone: "America/Denver", lessons: [
+    { id: "l1", trainer_name: "Valencia Trainer", start_time: "2026-11-23T17:00:00Z" },
+    { id: "l2", trainer_name: "Valencia Coach", start_time: "2026-11-24" },
+  ] } };
+  open("parent");
+  await search("Valencia");
+  const [timed, dated] = results();
+  expect(timed).toHaveTextContent(/10:00\sAM/);
+  expect(timed).toHaveTextContent(/MT|MST|GMT-7/);
+  expect(dated).toHaveTextContent("Time to be confirmed");
+});
+
+test("an owner who must pay first searches pages only, with no Messages link and nothing that failed", async () => {
+  answers = Object.fromEntries(SEARCH_PATHS.map((path) => [path, Object.assign(new Error("402"), { response: { status: 402 } })]));
+  open("horse_owner", { payment_required: true });
+  await search("Valencia");
+  expect(searched()).toEqual([]);
+  expect(screen.queryByTestId("global-search-unavailable")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("global-search-open-messages")).not.toBeInTheDocument();
+});
+
+test.each([
+  ["a groom's day with groups as a list", "groom", TODAY, { groups: [] }],
+  ["a groom's day with one group not a list", "groom", TODAY, { groups: { due_now: {} } }],
+  ["a family's documents as a bare list", "rider", FAMILY_DOCS, []],
+  ["a horse list holding a row that is not a record", "trainer", HORSES, [null]],
+])("%s cannot establish there are no matches", async (_name, role, path, answer) => {
+  answers = { ...EMPTY, [path]: answer };
+  open(role);
+  await search("Valencia");
+  expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent("Some records could not be searched");
+  expect(screen.queryByTestId("global-search-empty")).not.toBeInTheDocument();
+});
+
+test("a role with no record category, in a session not yet confirmed, is never told something could not be searched", async () => {
+  mockCredentialsCurrent = false;
+  open("veterinarian");
+  await search("Valencia");
+  expect(screen.queryByTestId("global-search-unavailable")).not.toBeInTheDocument();
+});
+
+test("a role change mid-search drops the old role's answers and searches as the new role", async () => {
+  let late;
+  answers = { ...MATCHING };
+  api.get.mockImplementation((path) => (path === HORSES ? new Promise((resolve) => { late = resolve; })
+    : Promise.resolve({ data: path in answers ? answers[path] : [] })));
+  const view = open("groom");
+  await search("Valencia");
+  useAuth.mockReturnValue({ loading: false, user: person("parent") });
+  view.rerender(shell());
+  await act(async () => { jest.advanceTimersByTime(180); });
+  await act(async () => { late({ data: MATCHING[HORSES] }); });
+  expect(screen.queryAllByTestId("global-search-result-horse")).toHaveLength(0);
+  expect(screen.getAllByTestId("global-search-result-lesson")).toHaveLength(1);
+});
+
+test("with barn contexts on and no confirmed active barn, no family document is shown", async () => {
+  mockActiveBarn = null;
+  answers = { ...EMPTY, [FAMILY_DOCS]: { contexts: true, documents: [{ id: "a1", barn_id: "barn-a", display_name: "Valencia lease" }] } };
+  open("parent", { barn_id: null, barns: [] });
+  await search("Valencia");
+  expect(screen.queryAllByTestId("global-search-result-document")).toHaveLength(0);
 });
 
 test.each(["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student", "horse_owner", "parent", "rider"])(
   "%s can open Messages from search, with no query, outside the results", async (role) => {
+    answers = { ...MATCHING };
     open(role);
     await search("Valencia");
     const link = screen.getByTestId("global-search-open-messages");
     expect(link).toHaveTextContent("Open Messages");
     expect(screen.queryByText(/Search messages/)).not.toBeInTheDocument();
-    expect(results()).not.toContain(link);
-    // Enter opens the first result, never Messages.
-    fireEvent.keyDown(screen.getByTestId("global-search"), { key: "Enter" });
-    expect(screen.getByTestId("location")).toHaveTextContent(/^\/start$/);
+    // A real button, reached with the keyboard, and never one of the results.
+    expect(link.tagName).toBe("BUTTON");
+    expect(link).not.toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("listbox")).not.toContainElement(link);
     fireEvent.click(link);
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/messaging$/);
   });
+
+test.each(["groom", "parent"])("for a %s, Enter opens the first result, never Messages", async (role) => {
+  answers = { ...MATCHING };
+  open(role);
+  await search("Valencia");
+  fireEvent.keyDown(screen.getByTestId("global-search"), { key: "Enter" });
+  expect(screen.getByTestId("location")).not.toHaveTextContent("/messaging");
+  expect(screen.getByTestId("location")).not.toHaveTextContent(/^\/start$/);
+});
+
+test("opening Messages keeps the query for the return, as opening a result does", async () => {
+  const searchReturn = require("../lib/searchReturn");
+  const kept = jest.spyOn(searchReturn, "keepSearchForReturn");
+  open("groom");
+  await search("Valencia");
+  fireEvent.click(screen.getByTestId("global-search-open-messages"));
+  expect(kept).toHaveBeenCalledWith(expect.objectContaining({ query: "Valencia" }));
+  kept.mockRestore();
+});
 
 test.each(["veterinarian", "farrier", "service_provider", "unknown"])("%s, who cannot open Messages, gets no Messages link", async (role) => {
   open(role);

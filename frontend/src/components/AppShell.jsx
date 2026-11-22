@@ -12,6 +12,7 @@ import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import { keepSearchForReturn, noteSearchLocation, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
 import { ROLE_GROUPS, STAFF_ROLES } from "../lib/permissions";
+import { barnTime } from "../lib/barnTime";
 import { OPERATIONAL_MESSAGING_ROLES, PARTICIPANT_MESSAGING_ROLES } from "../lib/participantInbox";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
@@ -58,18 +59,16 @@ const activeContextName = (user) => {
 const recordMatches = (record, source, query) =>
   source.values(record).some((value) => normalize(value).includes(query));
 
-// A malformed answer cannot establish that there are no matches: each parser throws on the wrong shape.
+// A malformed answer cannot establish that there are no matches: each parser throws on the wrong shape, a list
+// included whose rows are not all records.
+const isRecord = (row) => Boolean(row) && typeof row === "object" && !Array.isArray(row);
 const listOf = (data) => {
-  if (!Array.isArray(data)) throw new Error("Search collection unavailable");
+  if (!Array.isArray(data) || !data.every(isRecord)) throw new Error("Search collection unavailable");
   return data;
 };
 const listUnder = (data, key) => {
-  if (!data || typeof data !== "object" || !Array.isArray(data[key])) throw new Error("Search collection unavailable");
-  return data[key];
-};
-const when = (value) => {
-  const date = value ? new Date(value) : null;
-  return date && !Number.isNaN(date.getTime()) ? date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+  if (!isRecord(data)) throw new Error("Search collection unavailable");
+  return listOf(data[key]);
 };
 const joined = (...parts) => parts.filter(Boolean).join(" · ");
 
@@ -132,13 +131,13 @@ const searchSources = [
     endpoint: "/tasks/today",
     roles: BARN_STAFF,   // /today (App.js barnOperations); the read is barn staff only
     rows: (data) => {
-      const groups = data?.groups;
-      if (!groups || typeof groups !== "object" || Array.isArray(groups)) throw new Error("Search collection unavailable");
-      return Object.values(groups).flatMap(listOf);
+      if (!isRecord(data) || !isRecord(data.groups)) throw new Error("Search collection unavailable");
+      return Object.values(data.groups).flatMap(listOf);
     },
     values: (t) => [t.title],
     title: (t) => t.title || "Task",
-    subtitle: (t) => joined(t.category, when(t.scheduled_at)) || "Today's work",
+    // No time here: the page it opens shows the barn's own times, and a time from this browser's clock may be wrong.
+    subtitle: (t) => t.category || "Today's work",
     to: () => "/today",
   },
   {
@@ -148,10 +147,11 @@ const searchSources = [
     label: "Lesson",
     endpoint: "/my-lessons",
     roles: FAMILY,   // /my-lessons; the read serves these roles only
-    rows: (data) => listUnder(data, "lessons"),
+    // The barn's time, with its zone, as My Lessons shows it (lib/barnTime); a date alone has no time to show.
+    rows: (data) => listUnder(data, "lessons").map((lesson) => ({ ...lesson, barn_timezone: data.barn_timezone })),
     values: (l) => [l.trainer_name, l.horse_name, l.location_name],
     title: (l) => (l.trainer_name ? `Lesson with ${l.trainer_name}` : "Lesson"),
-    subtitle: (l) => joined(when(l.start_time), l.horse_name) || "Lesson",
+    subtitle: (l) => joined(barnTime(l.start_time, l.barn_timezone), l.horse_name),
     to: () => "/my-lessons",
   },
   {
@@ -164,7 +164,7 @@ const searchSources = [
     rows: listOf,
     values: (v) => [v.title, v.horse_name],
     title: (v) => v.title || "Visit",
-    subtitle: (v) => joined(v.horse_name, when(v.scheduled_at)) || "Upcoming visit",
+    subtitle: (v) => v.horse_name || "Upcoming visit",
     to: () => "/owner-portal",
   },
   {
@@ -223,7 +223,9 @@ const searchSources = [
   },
 ];
 
-const sourcesFor = (role) => searchSources.filter((source) => source.roles.includes(role));
+// An owner who must pay first (PaymentGate) can open none of these pages, so none is searched.
+const sourcesFor = (user) => (user?.payment_required ? [] : searchSources.filter((source) => source.roles.includes(user?.role)));
+const canOpenMessages = (user) => !user?.payment_required && MESSAGING_ROLES.includes(user?.role);
 const categoryNouns = (sources) => {
   const nouns = CATEGORIES.filter((category) => sources.some((source) => source.category === category.key)).map((c) => c.noun);
   return nouns.length > 1 ? `${nouns.slice(0, -1).join(", ")} or ${nouns[nouns.length - 1]}` : nouns[0] || "";
@@ -279,7 +281,8 @@ export default function AppShell() {
     && confirmed[0] === user.id && confirmed[1] === homeBarn
     && Number.isInteger(confirmed[3]) && confirmed[4] === true && confirmed[5] === true;
   const role = user?.role;
-  const roleSources = sourcesFor(role);
+  const paymentRequired = Boolean(user?.payment_required);
+  const roleSources = sourcesFor({ role, payment_required: paymentRequired });
   const hasSources = roleSources.length > 0;
 
   useLayoutEffect(() => {
@@ -318,7 +321,7 @@ export default function AppShell() {
   useEffect(() => {
     const query = normalize(searchValue.trim());
     const generation = ++searchGeneration.current;
-    const sources = sourcesFor(role);
+    const sources = sourcesFor({ role, payment_required: paymentRequired });
     // A role with no record category searches pages only: nothing to fetch, and nothing that could not be searched.
     if (query.length < MIN_SEARCH_LENGTH || !canSearchEntities || sources.length === 0) {
       const refused = query.length >= MIN_SEARCH_LENGTH && sources.length > 0;
@@ -365,10 +368,17 @@ export default function AppShell() {
       if (!current()) return;
 
       const answered = settled.filter((result) => result.status === "fulfilled").flatMap((result) => result.value);
-      // RQ4: 3 per category in the requirement's order, then 8 in all.
-      const availableRecords = CATEGORIES
-        .flatMap((category) => answered.filter((record) => record.category === category.key).slice(0, MAX_PER_CATEGORY))
-        .slice(0, MAX_RECORD_RESULTS);
+      // RQ4: 3 per category and 8 in all, taken one per category per round so no category with a match is hidden by
+      // the others; then shown in the requirement's order.
+      const queues = CATEGORIES.map((category) => answered.filter((record) => record.category === category.key));
+      const taken = queues.map(() => 0);
+      let total = 0;
+      for (let round = 0; round < MAX_PER_CATEGORY && total < MAX_RECORD_RESULTS; round += 1) {
+        queues.forEach((queue, index) => {
+          if (total < MAX_RECORD_RESULTS && taken[index] < queue.length) { taken[index] += 1; total += 1; }
+        });
+      }
+      const availableRecords = queues.flatMap((queue, index) => queue.slice(0, taken[index]));
       const hasFailure = settled.some((result) => result.status === "rejected");
       setSearchState({
         query,
@@ -386,7 +396,7 @@ export default function AppShell() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [searchValue, contextKey, authority, authorityRevision, canSearchEntities, role]);
+  }, [searchValue, contextKey, authority, authorityRevision, canSearchEntities, role, paymentRequired]);
 
   const searchQuery = searchValue.trim();
   const showSearchPanel = searchOpen && searchQuery.length >= MIN_SEARCH_LENGTH;
@@ -428,6 +438,8 @@ export default function AppShell() {
   // query is never put in a URL), and sits outside the results so Enter never chooses it. It reads "Open Messages"
   // because no message search exists; it becomes "Search messages" when one does.
   const openMessages = () => {
+    // As opening a result: the query is kept for the return to this exact history entry (memory only, never the URL).
+    keepSearchForReturn({ entryKey: location.key, query: searchValue, user });
     navigate("/messaging");
     closeSearch();
   };
@@ -558,7 +570,7 @@ export default function AppShell() {
                     ))}
                   </div>
                 )}
-                {MESSAGING_ROLES.includes(role) && (
+                {canOpenMessages(user) && (
                   <div className="border-t border-equine-graphite/50 px-4 py-2 flex items-center justify-between gap-3">
                     <span className="text-[12px] text-equine-inkMuted">Messages are not searched here.</span>
                     <button
@@ -566,7 +578,7 @@ export default function AppShell() {
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={openMessages}
                       data-testid="global-search-open-messages"
-                      className="text-[13px] text-equine-ivory underline min-h-[44px] px-2 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-lavender"
+                      className="text-[13px] text-equine-ivory underline min-h-[44px] px-2 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"
                     >
                       Open Messages
                     </button>
