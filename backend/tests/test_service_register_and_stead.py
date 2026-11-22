@@ -61,9 +61,9 @@ def test_register_carries_the_decided_retention_table_and_slas():
         "Account records are not exported after deletion",
         "| Soft-delete recovery | 30 days",
         "| Legal and audit records", "| 7 years |",
-        "| Irreversible deletion | completed within 90 days of the request, unless a legal hold applies",
+        "Complete within 90 days of the request unless a legal hold applies",
         "## 3. Archival and deletion SLAs",
-        "Irreversible deletion complete | within 90 days of the request (legal hold excepted)",
+        "| Irreversible deletion | 90-day target, subject to legal hold |",
         "Legal hold |",
         "Provider offboarding |",
     ):
@@ -73,6 +73,10 @@ def test_register_carries_the_decided_retention_table_and_slas():
     for interval in ("every 6 hours for 7 days", "daily for 7 days", "weekly for 4 weeks",
                      "monthly for 12 months", "yearly for 1 year"):
         assert interval in backup, interval
+    for qualification in ("Observed 21 Nov 2026", "30 days unless provider defaults require longer",
+                          "existing snapshots expire on their original schedules"):
+        assert qualification in backup, qualification
+    assert "a snapshot can still contain the record after 90 days" in text
     # Founder 31-2 (14 Nov 2026): no export of account records after deletion; only frozen private drafts by code.
     assert "Deleted-user export window" not in text and "within the 30-day export window" not in text
     # Honest about what is built: the retention job exists and is dry run
