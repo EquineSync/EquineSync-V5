@@ -99,6 +99,9 @@ def on_db(mongo_url, _require_mongo, monkeypatch):
     return run
 
 
+copies.__dict__.setdefault("_session_real", copies._session)
+
+
 def wire(monkeypatch, docusign=None, store=None):
     docusign = docusign or FakeDocuSign()
     store = store or FakeStore()
@@ -975,21 +978,24 @@ def test_a_mark_that_fails_is_logged_with_its_type_only(on_mongo, monkeypatch, c
 # ---------- CodeRabbit (account) and the review at 1afb5aea ----------
 
 def test_a_copy_sent_from_another_account_waits_and_a_check_reads_from_its_own(on_db, monkeypatch):
+    # Review at e72ca729: the real _session runs (only the token is replaced), so the base read is the account's own.
+    from core import docusign_envelopes
     docusign, _ = wire(monkeypatch)
-    monkeypatch.setattr(copies, "_session", lambda env: {
-        "base": f"https://demo.docusign.net/restapi/v2.1/accounts/{copies._account(env)}", "auth": "Bearer t"})
+    monkeypatch.setattr(copies, "_session", copies.__dict__["_session_real"])
+    monkeypatch.setattr(docusign_envelopes, "access_token", lambda env, timeout=15: "token")
+    monkeypatch.delenv("DOCUSIGN_BASE_URL", raising=False)          # the demo server, which is trusted
 
     async def scenario(db):
         row = request_row()
-        row["docusign_send"]["sent"]["account_id"] = "acct-A"
+        row["docusign_send"]["sent"]["account_id"] = "Acct-A"
         await db[REQUESTS].insert_one(row)
         monkeypatch.setenv("DOCUSIGN_ACCOUNT_ID", "acct-B")
         assert await copies.fetch_and_verify(db, row, now=NOW) == copies.PENDING
         signed = (await stored(db))["signed_copy"]
         assert signed["last_error"] == "docusign_account_changed" and signed["attempts"] == 0 and docusign.calls == []
-        monkeypatch.setenv("DOCUSIGN_ACCOUNT_ID", "acct-A")
+        monkeypatch.setenv("DOCUSIGN_ACCOUNT_ID", "acct-a")                # the same account, another case
         assert await copies.fetch_and_verify(db, await stored(db), now=NOW + copies.HOLD) == copies.VERIFIED
-        assert docusign.sessions and all(b.endswith("/accounts/acct-A") for b in docusign.sessions)
+        assert docusign.sessions and all(b.endswith("/v2.1/accounts/acct-a") for b in docusign.sessions)
     on_db(scenario)
 
 
@@ -1031,7 +1037,8 @@ class Raw:
 
 
 def test_fetch_reads_one_receive_at_a_time_within_the_deadline(monkeypatch):
-    ticks = iter([0, 10, 20, copies.READ_DEADLINE + 1, copies.READ_DEADLINE + 2])
+    # The clock: the deadline, the watchdog's timer, then one reading after each receive.
+    ticks = iter([0, 0, 10, 20, copies.READ_DEADLINE + 1, copies.READ_DEADLINE + 2])
     monkeypatch.setattr(copies, "_clock", lambda: next(ticks))
     r = Response()
     r.raw = Raw([b"%PDF-" + b"x" * 100] * 10)             # each receive a few bytes: a trickle
@@ -1041,53 +1048,157 @@ def test_fetch_reads_one_receive_at_a_time_within_the_deadline(monkeypatch):
     assert caught.value.args[0] == "docusign_read_timeout" and r.raw.calls == 3 and r.closed
 
 
-def test_fetch_a_connection_dropped_mid_body_is_tried_again(monkeypatch):
+@pytest.mark.parametrize("raw", ["read1", "iter_content"])
+def test_fetch_a_connection_dropped_mid_body_is_tried_again(monkeypatch, raw):
+    # Review at e72ca729: raw.read1 raises urllib3's errors, not requests' (iter_content wrapped them).
     import requests
+    from urllib3.exceptions import ProtocolError
 
     class Dropping(Response):
         def iter_content(self, chunk_size):
             yield b"%PDF-"
             raise requests.ConnectionError("reset")
     r = Dropping()
+    if raw == "read1":
+        class Raw:
+            calls = 0
+
+            def read1(self, amt, decode_content=True):
+                Raw.calls += 1
+                if Raw.calls > 1:
+                    raise ProtocolError("Connection broken: IncompleteRead")
+                return b"%PDF-"
+        r.raw = Raw()
     _get(monkeypatch, r)
     with pytest.raises(copies.Transient) as caught:
         copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
     assert caught.value.args[0] == "docusign_read_failed" and r.closed
 
 
-def test_fetch_gives_up_a_real_trickling_download_at_its_deadline(monkeypatch):
-    # CodeRabbit on #1668: a real, non-chunked transport, not a fake that yields chunks. One byte every 50 ms; a
-    # 64 KiB buffered read would wait close to an hour, so only reading one receive at a time meets the deadline.
+def _trickle_server(head, pieces, every=0.05, lasts=4):
+    """A local server that sends ``head`` and then each of ``pieces`` ``every`` seconds, for ``lasts`` seconds at most,
+    so a regression fails instead of hanging."""
     import socket
     import threading
     import time as clock
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
-        monkeypatch.delenv(key, raising=False)
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen(1)
-    port = server.getsockname()[1]
 
     def serve():
-        conn, _ = server.accept()
+        try:
+            conn, _ = server.accept()
+        except OSError:
+            return
         conn.recv(65536)
-        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 1000000\r\n\r\n%PDF-")
-        ends = clock.monotonic() + 4                  # stops after four seconds, so a regression fails, not hangs
-        while clock.monotonic() < ends:
-            try:
-                conn.sendall(b"x")
-            except OSError:
-                break
-            clock.sleep(0.05)
+        ends = clock.monotonic() + lasts
+        try:
+            conn.sendall(head)
+            for piece in pieces:
+                if clock.monotonic() > ends:
+                    break
+                conn.sendall(piece)
+                clock.sleep(every)
+        except OSError:
+            pass
         conn.close()
     threading.Thread(target=serve, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.getsockname()[1]}"
+
+
+def _no_proxies(monkeypatch):
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def _forever(piece):
+    while True:
+        yield piece
+
+
+def _gzip_pieces():
+    import gzip
+    body = gzip.compress(b"%PDF-" + bytes(range(256)) * 4000)
+    return [body[i:i + 8] for i in range(0, len(body), 8)]
+
+
+@pytest.mark.parametrize("framing", ["plain", "chunked", "gzip"])
+def test_fetch_gives_up_a_real_trickling_download_at_its_deadline(monkeypatch, framing):
+    # CodeRabbit on #1668: real transports, not a fake that yields chunks: plain one byte at a time, chunked framing,
+    # and gzip. Each is given up within its deadline. (A receive that blocks outright is the watchdog's case, below.)
+    import time as clock
+    _no_proxies(monkeypatch)
+    if framing == "plain":
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 1000000\r\n\r\n%PDF-"
+        pieces = _forever(b"x")
+    elif framing == "chunked":
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n%PDF-\r\n"
+        pieces = _forever(b"1\r\nx\r\n")
+    else:
+        body = _gzip_pieces()
+        head = (b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Encoding: gzip\r\n"
+                b"Content-Length: " + str(sum(map(len, body))).encode() + b"\r\n\r\n")
+        pieces = iter(body)
+    server, base = _trickle_server(head, pieces)
     monkeypatch.setattr(copies, "READ_DEADLINE", 1)
     started = clock.monotonic()
     try:
         with pytest.raises(copies.Transient) as caught:
-            copies._fetch({"base": f"http://127.0.0.1:{port}", "auth": "Bearer t"}, "/documents/combined",
-                          kind="document")
+            copies._fetch({"base": base, "auth": "Bearer t"}, "/documents/combined", kind="document")
     finally:
         server.close()
     assert caught.value.args[0] == "docusign_read_timeout"
     assert clock.monotonic() - started < 3
+
+
+def test_a_check_stops_waiting_for_headers_that_trickle_in(monkeypatch):
+    # CodeRabbit on #1668: the deadline covers the response's headers too, at the check's level.
+    import time as clock
+    _no_proxies(monkeypatch)
+    server, base = _trickle_server(b"HTTP/1.1 200 OK\r\n", _forever(b"X"))     # a header that never ends
+    monkeypatch.setattr(copies, "READ_DEADLINE", 1)
+    monkeypatch.setattr(copies, "WAIT_MARGIN", 0.5)
+
+    async def check():
+        started = clock.monotonic()
+        with pytest.raises(copies.Transient) as caught:
+            await copies._fetch_within({"base": base, "auth": "Bearer t"}, "/envelopes/e")
+        return caught.value.args[0], clock.monotonic() - started   # timed here: asyncio.run then waits for the thread
+    try:
+        code, took = asyncio.run(check())
+    finally:
+        server.close()
+    assert code == "docusign_read_timeout" and took < 3
+
+
+def test_the_watchdog_wakes_a_receive_that_blocks_and_what_it_read_is_refused(monkeypatch):
+    # CodeRabbit on #1668: a single receive can wait longer than the deadline (decoding or framing may need several
+    # reads); only shutting the socket down wakes it. Without the watchdog this waits the full five seconds.
+    import threading
+    import time as clock
+    from urllib3.exceptions import ProtocolError
+    woken = threading.Event()
+
+    class Sock:
+        def shutdown(self, how):
+            woken.set()
+
+    class Conn:
+        sock = Sock()
+
+    class Raw:
+        connection = Conn()
+
+        def read1(self, amt, decode_content=True):
+            if woken.wait(5):
+                raise ProtocolError("Connection broken: the socket was shut down")
+            return b"%PDF-" + b"x" * 64
+
+    r = Response()
+    r.raw = Raw()
+    _get(monkeypatch, r)
+    monkeypatch.setattr(copies, "READ_DEADLINE", 0.5)
+    started = clock.monotonic()
+    with pytest.raises(copies.Transient) as caught:
+        copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
+    assert caught.value.args[0] == "docusign_read_timeout" and clock.monotonic() - started < 2 and r.closed

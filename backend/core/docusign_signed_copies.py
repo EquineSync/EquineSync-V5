@@ -19,6 +19,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import socket
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Mapping, Optional
@@ -40,6 +42,7 @@ BACKOFF = (timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2), time
 CLAIM = timedelta(minutes=10)   # one check at a time per copy; a check that died is taken over after this
 RETRY_LIMIT = 50
 READ_DEADLINE = 120             # seconds for one DocuSign read in all, not only each wait on the socket
+WAIT_MARGIN = 5                 # past the deadline, the check stops waiting for a read that is still blocked
 JSON_LIMIT = 2 * 1024 * 1024    # an envelope or a refusal is small
 HOLD = timedelta(hours=24)      # a copy sent in the other mode waits, its tries unchanged
 _clock = time.monotonic
@@ -93,7 +96,7 @@ def _utc(value: Any, code: str) -> str:
 
 def _account(env: Optional[Mapping[str, str]] = None) -> str:
     from core import docusign_envelopes
-    return str(docusign_envelopes._env(env).get("DOCUSIGN_ACCOUNT_ID") or "").strip()
+    return str(docusign_envelopes._env(env).get("DOCUSIGN_ACCOUNT_ID") or "").strip().lower()
 
 
 def _checkable(row: Optional[Dict[str, Any]]) -> bool:
@@ -163,11 +166,24 @@ def _session(env: Optional[Mapping[str, str]]) -> Dict[str, str]:
     return session
 
 
-def _read(response: Any, limit: int, deadline: float) -> bytes:
+def _abort(response: Any, fired: threading.Event) -> None:
+    """The watchdog: at the deadline the socket is shut down, which wakes a receive that is still waiting, however the
+    body is framed or encoded (CodeRabbit on #1668)."""
+    fired.set()
+    sock = getattr(getattr(getattr(response, "raw", None), "connection", None), "sock", None)
+    try:
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+def _read(response: Any, limit: int, deadline: float, fired: Optional[threading.Event] = None) -> bytes:
     """The body, no further than just past ``limit``, within the read's total deadline: each wait on the socket is
     bounded by its own timeout, but a slow trickle is not (CodeRabbit on #1668). One receive at a time
     (urllib3's ``read1``), so the deadline is checked after each, not after each 64 KiB that a trickle may take
-    minutes to fill (review at 1afb5aea)."""
+    minutes to fill (review at 1afb5aea); a receive still waiting at the deadline is woken by the watchdog, and
+    anything read once it has fired is refused, so a body cut short is never taken for a whole one."""
     read1 = getattr(getattr(response, "raw", None), "read1", None)
     if read1 is not None:
         chunks = iter(lambda: read1(64 * 1024, decode_content=True), b"")
@@ -178,8 +194,10 @@ def _read(response: Any, limit: int, deadline: float) -> bytes:
         data.extend(chunk)
         if len(data) > limit:
             break
-        if _clock() > deadline:
+        if _clock() > deadline or (fired is not None and fired.is_set()):
             raise Transient("docusign_read_timeout")
+    if fired is not None and fired.is_set():
+        raise Transient("docusign_read_timeout")
     return bytes(data)
 
 
@@ -198,46 +216,62 @@ def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str
     the envelope is not in this account (Mismatch); any other failure is Transient. The whole read is bounded by
     READ_DEADLINE, and the response is always closed."""
     import requests
+    from urllib3.exceptions import HTTPError as TransportError   # what raw.read1 raises: not a requests error
     deadline = _clock() + READ_DEADLINE
     try:
         response = requests.get(f"{session['base']}{path}", headers={"Authorization": session["auth"]},
                                 params=params, timeout=30, stream=True)
     except requests.RequestException:
         raise Transient("docusign_unreachable")
+    fired = threading.Event()
+    watchdog = threading.Timer(max(0.0, deadline - _clock()), _abort, args=(response, fired))
+    watchdog.daemon = True
+    watchdog.start()
     try:
         missing = response.status_code == 404 or (
             response.status_code == 400
-            and _error_code(_read(response, JSON_LIMIT, deadline)) == "ENVELOPE_DOES_NOT_EXIST")
+            and _error_code(_read(response, JSON_LIMIT, deadline, fired)) == "ENVELOPE_DOES_NOT_EXIST")
         if missing:
             raise Mismatch("envelope_not_found" if kind == "json" else f"{kind}_not_found")
         if response.status_code != 200:
             raise Transient("docusign_read_failed")
         if kind == "json":
             try:
-                return json.loads(_read(response, JSON_LIMIT, deadline))
+                return json.loads(_read(response, JSON_LIMIT, deadline, fired))
             except ValueError:
                 raise Transient("docusign_read_failed")
-        return _read(response, MAX_BYTES, deadline)
-    except requests.RequestException:
-        raise Transient("docusign_read_failed")
+        return _read(response, MAX_BYTES, deadline, fired)
+    except (requests.RequestException, TransportError):
+        raise Transient("docusign_read_timeout" if fired.is_set() else "docusign_read_failed")
     finally:
+        watchdog.cancel()
         response.close()
+
+
+async def _fetch_within(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str]] = None,
+                        kind: str = "json") -> Any:
+    """``_fetch`` in a thread, and the check waits for it no longer than the deadline and a margin, however long the
+    response's headers take (CodeRabbit on #1668): the thread cannot be stopped from here, but the check moves on,
+    and the watchdog frees the thread once its body is being read."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_fetch, session, path, params=params, kind=kind),
+                                      timeout=READ_DEADLINE + WAIT_MARGIN)
+    except asyncio.TimeoutError:
+        raise Transient("docusign_read_timeout")
 
 
 async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, str]]) -> Dict[str, Any]:
     import storage
     envelope_id = row["provider_envelope_id"]
     session = await asyncio.to_thread(_session, env)
-    envelope = await asyncio.to_thread(_fetch, session, f"/envelopes/{envelope_id}",
-                                       params={"include": "recipients,custom_fields"})
+    envelope = await _fetch_within(session, f"/envelopes/{envelope_id}", params={"include": "recipients,custom_fields"})
     if not isinstance(envelope, dict):
         raise Transient("docusign_read_failed")
     checked = check_envelope(row, envelope)
-    document = await asyncio.to_thread(_fetch, session, f"/envelopes/{envelope_id}/documents/combined",
-                                       params={"certificate": "false"}, kind="document")
+    document = await _fetch_within(session, f"/envelopes/{envelope_id}/documents/combined",
+                                   params={"certificate": "false"}, kind="document")
     check_pdf(document, "document")
-    certificate = await asyncio.to_thread(_fetch, session, f"/envelopes/{envelope_id}/documents/certificate",
-                                          kind="certificate")
+    certificate = await _fetch_within(session, f"/envelopes/{envelope_id}/documents/certificate", kind="certificate")
     check_pdf(certificate, "certificate")
     document_sha = await asyncio.to_thread(lambda: hashlib.sha256(document).hexdigest())
     certificate_sha = await asyncio.to_thread(lambda: hashlib.sha256(certificate).hexdigest())
@@ -310,7 +344,7 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         held = None
         if sent.get("mode") and sent["mode"] != mode_now:
             held = "docusign_mode_changed" if mode_now in ("sandbox", "live") else "docusign_not_configured"
-        elif sent.get("account_id") and sent["account_id"] != _account(env):
+        elif sent.get("account_id") and str(sent["account_id"]).strip().lower() != _account(env):
             held = "docusign_account_changed"
         if held:
             # Read only from the account that sent it: another answers "not found", which must never finalize the
