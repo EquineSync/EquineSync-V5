@@ -873,8 +873,11 @@ async def _stored(db, request_id: str) -> Optional[Dict[str, Any]]:
 
 async def _tell_planned(db, row: Dict[str, Any]) -> None:
     """The requester hears the visit is planned (once: a replay sends it only if it never went). Not once the visit
-    is cancelled: they hear that instead."""
-    if row.get("visit_status") == "cancelled":
+    is cancelled: they hear that instead. The visit is read here, just before the notice, since a cancel can land
+    after the caller read the request."""
+    visit = await db[pv.COLLECTION].find_one(
+        {"id": row.get("visit_id"), "provider_user_id": row.get("provider_user_id")}, {"_id": 0, "status": 1})
+    if not visit or visit.get("status") == "cancelled":
         return
     await _notify(db, row["requester_user_id"], row, "provider_booking_request.planned",
                   f"{row.get('provider_name')} planned the visit", f"{_label(row)} is planned.",

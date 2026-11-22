@@ -988,3 +988,25 @@ def test_a_cancel_hook_that_read_the_request_before_the_plan_finished_still_show
     assert _cancel_visit(client, vid, db).status_code == 200
     row = db.provider_booking_requests.find_one({"id": rid})
     assert row["status"] == "planned" and row["visit_status"] == "cancelled" and _told(db, "visit_cancelled") == 1
+
+
+def test_a_cancel_landing_just_before_the_planned_notice_sends_only_the_cancel(client, isolated_app_database, enabled,
+                                                                              monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    from core import provider_booking_requests as bk
+    from core import provider_visits as pv
+    real_tell = bk._tell_planned
+
+    async def cancelled_first(mdb, row):   # the plan followed its visit; the provider cancels before the notice
+        monkeypatch.setattr(bk, "_tell_planned", real_tell)
+        visit = await mdb.provider_visits.find_one({"id": row["visit_id"]}, {"_id": 0})
+        cancelled = await pv.cancel(mdb, {"id": visit["provider_user_id"]}, visit["id"], reason="Called away.",
+                                    expected_revision=visit["revision"])
+        await bk.visit_changed(mdb, cancelled, "cancelled")                       # the cancel's own notice goes
+        return await real_tell(mdb, row)                                          # with the row read before it
+    monkeypatch.setattr(bk, "_tell_planned", cancelled_first)
+    assert plan(client, rid).status_code == 200
+    assert db.provider_booking_requests.find_one({"id": rid})["visit_status"] == "cancelled"
+    assert _told(db, "visit_cancelled") == 1 and _told(db, "planned") == 0
