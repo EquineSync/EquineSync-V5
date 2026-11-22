@@ -98,3 +98,20 @@ test("Pat, whose share ended or never was, sees nothing of the horse and gets a 
   expect(screen.queryByTestId("feature-home-title")).toBeNull();
   expect(screen.queryByTestId("app-back")).toBeNull();   // no guess at a horse page Pat can't open either
 });
+
+test("after a preview, a share that is refused gets no way back to that preview's horse page", async () => {
+  mockUser = { id: "o1", role: "horse_owner" };
+  api.get.mockReset().mockImplementation((url, config) => (config?.params?.grant_id === "g2"
+    ? Promise.reject({ response: { status: 403 } }) : Promise.resolve({ data: VIEW })));
+  render(
+    <MemoryRouter initialEntries={["/horses/h1/ledger-view?grant_id=g1"]}>
+      <NavigationOriginTracker identity="o1:horse_owner" />
+      <Routes><Route path="/horses/:horseId/ledger-view" element={<GrantedLedgerView />} /></Routes>
+      <Link to="/horses/h1/ledger-view?grant_id=g2">Another share</Link>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByTestId("feature-home-title")).toHaveAttribute("href", "/owner/horses/h1");
+  fireEvent.click(screen.getByText("Another share"));
+  expect(await screen.findByTestId("ledger-view-unavailable")).toBeInTheDocument();
+  expect(screen.queryByTestId("app-back")).toBeNull();
+});
