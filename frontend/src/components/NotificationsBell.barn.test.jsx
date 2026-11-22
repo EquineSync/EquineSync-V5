@@ -44,22 +44,30 @@ test("a notice from another barn asks first, naming both barns, before anything 
   await waitFor(() => expect(screen.getByRole("button", { name: "Stay in Home Barn" })).toHaveFocus());
   expect(activateBarnContext).not.toHaveBeenCalled();
   expect(api.post).not.toHaveBeenCalled();
-  expect(screen.getByTestId("target-location")).toHaveTextContent("/");
-  expect(screen.getByTestId("target-location")).not.toHaveTextContent("/today");
+  expect(screen.getByTestId("target-location").textContent).toBe("/");
+  // The notice list has closed behind the question.
+  expect(screen.queryByTestId("notifications-panel")).not.toBeInTheDocument();
 });
 
-test.each([
-  ["Stay", async () => userEvent.click(await screen.findByRole("button", { name: "Stay in Home Barn" }))],
-  ["Escape", async () => { await screen.findByRole("alertdialog"); await userEvent.keyboard("{Escape}"); }],
-])("%s leaves you where you were: nothing is read, switched or opened", async (_name, stay) => {
-  await openBell(notice({ barn_id: "second" }));
-  await userEvent.click(await screen.findByTestId("notification-n1"));
-  await stay();
-  await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-  expect(activateBarnContext).not.toHaveBeenCalled();
-  expect(api.post).not.toHaveBeenCalled();
-  expect(screen.getByTestId("target-location")).not.toHaveTextContent("/today");
-});
+const openers = {
+  row: async () => userEvent.click(await screen.findByTestId("notification-n1")),
+  link: async () => userEvent.click(await screen.findByRole("link", { name: "Open today" })),
+};
+const leaves = {
+  Stay: async () => userEvent.click(await screen.findByRole("button", { name: "Stay in Home Barn" })),
+  Escape: async () => { await screen.findByRole("alertdialog"); await userEvent.keyboard("{Escape}"); },
+};
+test.each([["row", "Stay"], ["row", "Escape"], ["link", "Stay"], ["link", "Escape"]])(
+  "from the %s, %s leaves you where you were: nothing is read, switched or opened, and focus is back on the bell", async (from, how) => {
+    await openBell(notice({ barn_id: "second" }));
+    await openers[from]();
+    await leaves[how]();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(activateBarnContext).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(screen.getByTestId("target-location").textContent).toBe("/");
+    await waitFor(() => expect(screen.getByLabelText("Notifications")).toHaveFocus());
+  });
 
 test("confirming opens the notice's barn at its link", async () => {
   await openBell(notice({ barn_id: "second" }));
@@ -74,6 +82,7 @@ test("the nested link asks the same way, then does the same", async () => {
   await openBell(notice({ barn_id: "second" }));
   await userEvent.click(await screen.findByRole("link", { name: "Open today" }));
   expect(activateBarnContext).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();
   await confirmSwitch();
   await waitFor(() => expect(activateBarnContext).toHaveBeenCalledWith("second", "/today"));
 });
@@ -99,6 +108,35 @@ test("barns with no names on file still ask, in plain words", async () => {
   expect(dialog).toHaveTextContent("You're working in your current barn. This notice is about another barn you belong to, so it opens there.");
   await userEvent.click(screen.getByRole("button", { name: "Switch barns" }));
   await waitFor(() => expect(activateBarnContext).toHaveBeenCalledWith("second", "/today"));
+});
+
+test("working in a third barn, the question names that barn, not the home barn", async () => {
+  activeBarn.set("third");
+  useAuth.mockReturnValue({ user: { ...member, barn_id: "third", barn_name: "Home Barn",
+    barns: [...member.barns, { barn_id: "third", name: "Third Barn", role: "barn_manager", active: true }] } });
+  await openBell(notice({ barn_id: "second" }));
+  await userEvent.click(await screen.findByTestId("notification-n1"));
+  expect(await screen.findByRole("alertdialog", { name: "Switch to Second Barn?" })).toHaveTextContent("You're working in Third Barn.");
+  expect(screen.getByRole("button", { name: "Stay in Third Barn" })).toBeInTheDocument();
+});
+
+test("an active barn with no name is never given the home barn's name", async () => {
+  activeBarn.set("third");
+  useAuth.mockReturnValue({ user: { ...member, barn_id: "third", barn_name: "Home Barn",
+    barns: [...member.barns, { barn_id: "third", role: "barn_manager", active: true }] } });
+  await openBell(notice({ barn_id: "second" }));
+  await userEvent.click(await screen.findByTestId("notification-n1"));
+  const dialog = await screen.findByRole("alertdialog", { name: "Switch to Second Barn?" });
+  expect(dialog).toHaveTextContent("You're working in your current barn.");
+  expect(dialog).not.toHaveTextContent("Home Barn");
+  expect(screen.getByRole("button", { name: "Stay here" })).toBeInTheDocument();
+});
+
+test("in the home barn with no name on the list, the account's barn name is used", async () => {
+  useAuth.mockReturnValue({ user: { ...member, barn_name: "Home Barn", barns: [{ barn_id: "home", role: "rider", home: true }, member.barns[1]] } });
+  await openBell(notice({ barn_id: "second" }));
+  await userEvent.click(await screen.findByTestId("notification-n1"));
+  expect(await screen.findByRole("alertdialog", { name: "Switch to Second Barn?" })).toHaveTextContent("You're working in Home Barn.");
 });
 
 test("a modified click on the link leaves a new tab to the browser", async () => {

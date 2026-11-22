@@ -139,6 +139,7 @@ function NotificationsWorkspace() {
   const scope=useOperationalContext(()=>{setData({items:[],unread:0});setPending([]);setOpen(false);setDeclineFor(null);setDeclineReason("");});
   const {capture,requestConfig}=scope;
   const ref = useRef(null);
+  const bellRef = useRef(null);
 
   const refresh = useCallback(() => {
     const current=capture();
@@ -232,6 +233,7 @@ function NotificationsWorkspace() {
   return (
     <div className="relative" ref={ref}>
       <button
+        ref={bellRef}
         data-testid="notifications-btn"
         onClick={() => open?guardLeave(()=>setOpen(false)):(setReadAnnouncement(""),setOpen(true))}
         aria-label="Notifications"
@@ -471,19 +473,21 @@ function NotificationsWorkspace() {
       )}
       <SwitchBarnAsk ask={switchAsk} targetName={switchAsk ? barnName(switchAsk.notice.barn_id) : null}
         currentName={barnName(activeBarn.get() || user?.barn_id) || (activeBarn.get() ? null : user?.barn_name) || null}
-        onStay={() => setSwitchAsk(null)} onSwitch={confirmSwitch} />
+        onStay={() => setSwitchAsk(null)} onSwitch={confirmSwitch} returnFocusTo={bellRef} />
     </div>
   );
 }
 
-function SwitchBarnAsk({ ask, targetName, currentName, onStay, onSwitch }) {
+function SwitchBarnAsk({ ask, targetName, currentName, onStay, onSwitch, returnFocusTo }) {
   const current = currentName || "your current barn";
   const stayLabel = currentName ? `Stay in ${currentName}` : "Stay here";
   return (
     <AlertDialog.Root open={Boolean(ask)} onOpenChange={(next) => { if (!next) onStay(); }}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="fixed inset-0 z-[110] bg-black/60" />
+        {/* The notice list has closed, so focus goes back to the bell that opened it, not the top of the page. */}
         <AlertDialog.Content data-testid="notification-switch-ask"
+          onCloseAutoFocus={(event) => { event.preventDefault(); returnFocusTo?.current?.focus(); }}
           className="fixed left-1/2 top-1/2 z-[111] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl bg-white p-5 text-equine-ink shadow-xl">
           <AlertDialog.Title className="text-lg font-semibold">
             {targetName ? `Switch to ${targetName}?` : "Switch barns to open this notice?"}
