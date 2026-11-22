@@ -1593,3 +1593,38 @@ def test_a_retry_pass_ends_at_a_store_that_does_not_answer(on_db, monkeypatch):
         assert (await stored(db, "req-1"))["signed_copy"]["last_error"] == "storage_write_timeout"
         assert (await stored(db, "req-2"))["signed_copy"] == second                  # untouched, still due
     on_db(scenario)
+
+
+def test_a_write_queued_behind_busy_shared_workers_is_given_up_and_never_runs_late(on_db, monkeypatch):
+    # CodeRabbit on #1668: the S3 store writes on asyncio.to_thread's shared workers. With them all taken, the check
+    # waits only its write's deadline; the queued write is cancelled, never run once a worker frees, so no late write
+    # overlaps the next check; the copy stays pending, and the next check stores each file once and verifies it.
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    puts = []
+
+    class Client:
+        def put_object(self, **kw):
+            puts.append(kw["Key"])
+    s3 = object.__new__(storage.S3CompatibleStorage)
+    s3._client, s3.bucket, s3.endpoint_url = Client(), "bucket-x", "https://store.example"
+    docusign, _ = wire(monkeypatch)
+    monkeypatch.setattr(storage, "get_provider", lambda: s3)
+    monkeypatch.setattr(copies, "STORE_DEADLINE", 0.3)
+    release = threading.Event()
+
+    async def scenario(db):
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        taken = loop.run_in_executor(None, release.wait, 5)          # the one shared worker is now taken
+        await db[REQUESTS].insert_one(request_row())
+        try:
+            assert await copies.fetch_and_verify(db, request_row(), now=NOW) == copies.PENDING
+        finally:
+            release.set()
+            await taken
+        await asyncio.sleep(0.3)                                      # a queued write would run now
+        assert (await stored(db))["signed_copy"]["last_error"] == "storage_write_timeout" and puts == []
+        assert await copies.fetch_and_verify(db, await stored(db), now=NOW + copies.BACKOFF[0]) == copies.VERIFIED
+        assert [key.split("/")[1] for key in puts] == [copies.DOCUMENT_KIND, copies.CERTIFICATE_KIND]
+    on_db(scenario)
