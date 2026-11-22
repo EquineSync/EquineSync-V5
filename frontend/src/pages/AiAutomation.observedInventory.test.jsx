@@ -40,6 +40,8 @@ test("receipt purchase is retained separately and explicit zero current quantity
   expect(screen.queryByTestId("ai-draft-official-save-confirm-submit-observed")).not.toBeInTheDocument();
   fireEvent.click(screen.getByTestId("ai-current-quantity-ack-observed-0")); await submit();
   expect(api.post.mock.calls[0][1].items[0].quantity).toBe(0);
+  // FF-05-R007: the server saves a current quantity from a receipt or photo only when the reviewer says they counted it.
+  expect(api.post.mock.calls[0][1].items[0].current_quantity_verified).toBe(true);
   expect(current.draft_result.line_items[0].quantity).toBe(1);
 });
 test("restored private quantity remains visible and needs review without rewriting exact pending save", async () => {
@@ -55,6 +57,7 @@ test("restored nonpending private edits require acknowledgment and survive the n
   fireEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-observed")); expect(api.post).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTestId("ai-current-quantity-ack-observed-0")); await submit();
   expect(api.post.mock.calls[0][1].items[0]).toMatchObject({ quantity: 4, storage_location: "Reviewed rack" });
+  expect(api.post.mock.calls[0][1].items[0].current_quantity_verified).toBe(true);
 });
 
 test("Mark reviewed shows local feedback without acknowledging current stock or saving", async () => {
