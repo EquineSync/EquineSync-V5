@@ -119,12 +119,16 @@ function RideDetail({ sessionId, refresh, pending, onPageChanged }) {
   const [error, setError] = useState(null);
   const [showTable, setShowTable] = useState(false);
   const [changed, setChanged] = useState(0); // a correction or a save: read the ride again
-  const [loads, setLoads] = useState(0);     // each read that landed: the draft waits for one after a correction
+  // Reads are numbered as they start, and ``landed`` is the number of the one shown: after a correction the draft waits
+  // for a read started after it, never one already on its way (review at 5eec5ac3 on #1629).
+  const started = useRef(0);
+  const [landed, setLanded] = useState(0);
   useEffect(() => {
     let alive = true;
+    const n = ++started.current;
     setError(null);
     api.get(`/rider-health/sessions/${encodeURIComponent(sessionId)}/readings`)
-      .then((r) => { if (alive) { setData(r.data); setLoads((n) => n + 1); } })
+      .then((r) => { if (alive) { setData(r.data); setLanded(n); } })
       .catch(() => { if (alive) setError("This ride could not be loaded. Try again."); });
     return () => { alive = false; };
   }, [sessionId, refresh, changed]);
@@ -197,7 +201,7 @@ function RideDetail({ sessionId, refresh, pending, onPageChanged }) {
       )}
       <DevicePermissions ride={ride} />
       {ride.state === "closed" && (
-        <RideDraft ride={ride} canChange={Boolean(collecting.workout)} pending={pending} loads={loads}
+        <RideDraft ride={ride} canChange={Boolean(collecting.workout)} pending={pending} landed={landed} reads={started}
           onChanged={async () => {
             // One reload: the page's reload reads this ride again through ``refresh``; only if it fails, read it here.
             if (!(await onPageChanged())) setChanged((n) => n + 1);

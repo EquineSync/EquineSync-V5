@@ -275,7 +275,7 @@ function Saved({ ride, canSave }) {
  * The draft of one closed ride, with Correct the times and Save. ``ride`` is the readings session
  * (GET /rider-health/sessions/{id}/readings); ``canChange`` says ride sessions are on; ``onChanged`` reloads the ride.
  */
-export function RideDraft({ ride, canChange, onChanged, pending, loads = 0 }) {
+export function RideDraft({ ride, canChange, onChanged, pending, landed, reads }) {
   const [draft, setDraft] = useState(null);
   const [draftError, setDraftError] = useState(false);
   const [tick, setTick] = useState(0);
@@ -289,10 +289,12 @@ export function RideDraft({ ride, canChange, onChanged, pending, loads = 0 }) {
   const answer = useRef(null);
   const toAnswer = useRef(false);
   const wasCorrecting = useRef(false);
-  // After a saved correction, the form opens again only once the ride has been read back (``loads`` counts the
-  // ride's reads), so it never pre-fills the times from before that correction (CodeRabbit on #1629).
-  const [savedAtLoad, setSavedAtLoad] = useState(null);
-  const readingBack = savedAtLoad !== null && loads <= savedAtLoad;
+  // After a saved correction, or a refusal because the ride changed, the form opens again only once a read started
+  // after it has landed, so it never pre-fills the times from before (CodeRabbit and the review at 5eec5ac3 on #1629).
+  // ``reads`` numbers the ride's reads as they start, read when this runs, so a read already on its way never counts.
+  const [rereadAfter, setRereadAfter] = useState(null);
+  const readingBack = rereadAfter !== null && landed <= rereadAfter;
+  const waitForReread = () => setRereadAfter(reads.current);
   // When the form closes, focus goes back to the button that opened it, once it is on screen again (else the section's
   // heading). A refusal that closed it takes focus itself, so it is read out and stays put if the draft read fails.
   useEffect(() => {
@@ -380,6 +382,7 @@ export function RideDraft({ ride, canChange, onChanged, pending, loads = 0 }) {
               onUnsure={onChanged}
               onStale={(text) => {
                 toAnswer.current = true;
+                waitForReread();
                 setCorrecting(false);
                 setNotice({ kind: "alert", text });
                 setTick((n) => n + 1);
@@ -387,7 +390,7 @@ export function RideDraft({ ride, canChange, onChanged, pending, loads = 0 }) {
               }}
               onSaved={() => {
                 toAnswer.current = true;   // the opener waits for the read-back, so the saved line takes focus
-                setSavedAtLoad(loads);
+                waitForReread();
                 setCorrecting(false);
                 setNotice({ kind: "status",
                             text: "Correction saved. The times your device recorded are kept as they were; the ride now uses yours." });

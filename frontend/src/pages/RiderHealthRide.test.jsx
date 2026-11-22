@@ -616,4 +616,59 @@ test('a correction\'s reload overtaken by a newer one that fails still reads the
   await act(async()=>{releaseFirst();});
   await waitFor(()=>expect(calls_('/rider-health/sessions/rhs_1/readings')).toBeGreaterThan(before));
 });
+
+test('a read already on its way when a retried correction is saved does not open the form again on the old times',async()=>{
+  // Review at 5eec5ac3: the read started by an unanswered try can land after its retry is saved. Only a read started
+  // after the save has the corrected times.
+  routes();
+  const base=api.get.getMockImplementation();
+  let readings=0, lists=0, releaseOld, releaseList;
+  api.get.mockImplementation((u)=>{
+    if(u==='/rider-health/sessions/rhs_1/readings'&&++readings===2){
+      const old=base(u);                                        // the ride as it was when this read started
+      return new Promise(r=>{releaseOld=()=>r(old);});
+    }
+    if(u==='/rider-health/sessions'&&++lists===3) return new Promise(r=>{releaseList=()=>r(base(u));});   // after the save
+    return base(u);
+  });
+  api.post.mockRejectedValueOnce({request:{}})                 // no answer, and it did not land
+    .mockImplementationOnce((url,body)=>{
+      state.session={...state.session,updated_at:'2026-10-27T08:00:01+00:00',
+        effective:{...BASE.effective,started_at:body.started_at,corrected:true}};
+      return Promise.resolve({data:{session:state.session}});
+    });
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T13:59:00Z')}});
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started early'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await waitFor(()=>expect(readings).toBe(2));                  // the unanswered try reads the ride again: held
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});   // saved
+  await act(async()=>{releaseOld(); await Promise.resolve();}); // the older read lands after the save
+  expect(within(ride).getByRole('button',{name:'Correct the times'})).toBeDisabled();
+  await act(async()=>{releaseList(); await Promise.resolve();});
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
+  fireEvent.click(within(ride).getByRole('button',{name:'Correct the times'}));
+  const start=within(within(ride).getByTestId('rider-health-correct')).getByLabelText('Start');
+  expect(new Date(start.value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
+});
+
+test('after a refusal because the ride changed, the form opens again only once the ride is read back',async()=>{
+  // Review at 5eec5ac3: reopened before the reload, the form would pre-fill the times the server just called stale.
+  routes();
+  api.post.mockRejectedValue(refused(409,'rider_health_session_changed'));
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  const base=api.get.getMockImplementation();
+  let release;
+  api.get.mockImplementation((u)=>u==='/rider-health/sessions'
+    ?new Promise(r=>{release=()=>{api.get.mockImplementation(base);r(base(u));};}):base(u));
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  expect(within(ride).getByRole('button',{name:'Correct the times'})).toBeDisabled();   // not read back yet
+  await act(async()=>{release(); await Promise.resolve();});
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
+});
 function calls_(path){return api.get.mock.calls.filter(([u])=>u===path).length;}
