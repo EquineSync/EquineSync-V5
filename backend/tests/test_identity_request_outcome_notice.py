@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from pymongo.errors import DuplicateKeyError
 
 from core import horse_history, horse_identity_requests as requests
@@ -312,6 +313,9 @@ def _fake_db(reads, saves=False):
     reads = iter(reads)
 
     class Coll:
+        def with_options(self, **kwargs):   # a replay read outside the transaction asks for majority concern
+            return self
+
         async def find_one(self, *args, **kwargs):
             return next(reads)
 
@@ -797,8 +801,8 @@ def _serial(db):
 
 def test_a_profile_with_a_change_request_waiting_is_not_merged_away_until_it_is_closed(client, isolated_app_database):
     """A request waiting on the profile a merge would take away could never be decided or withdrawn there, so the merge
-    waits for it (founder C81: an open process on the duplicate holds the merge). The merge's own transaction refuses,
-    after meeting any request saving at the same time on the profile's serial: its bump is rolled back with it."""
+    waits for it (founder C81: an open process on the duplicate holds the merge). It is refused before its transaction
+    starts; a request saving after that check is found by the transaction itself (tested below)."""
     db = isolated_app_database
     _seed(db)
     _twin(db)
@@ -809,7 +813,7 @@ def test_a_profile_with_a_change_request_waiting_is_not_merged_away_until_it_is_
     assert held.status_code == 409, held.text
     assert held.json()["detail"]["code"] == "horse_merge_identity_request_open"
     assert db.horses.find_one({"id": "h_comet"}).get("lifecycle_state") != "merged"
-    assert _serial(db) == before   # bumped inside the merge's transaction, so undone with it
+    assert _serial(db) == before   # refused before the transaction: nothing bumped
     assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200
     before = _serial(db)
     merged = client.post("/api/horses/h_twin/merge", json={"source_horse_id": "h_comet", "reason": "Entered twice"},
@@ -940,3 +944,185 @@ def test_a_passport_upload_whose_retry_meets_a_database_error_still_answers_that
     assert uploaded.status_code == 200, uploaded.text
     assert db.horse_passports.find_one({"horse_id": "h_comet"})["passport_number"] == "P-7"
     assert uploaded.json()["identity_request"] == {"state": "not_asked", "reason": "not_saved"}
+
+
+def test_a_request_sent_again_is_read_back_only_as_a_majority_has_it_outside_its_transaction():
+    """A replay read outside the save's transaction (before it, or after two sends met on the operation id) reads with
+    majority concern, so a request a failover could still roll back is never answered as saved. Inside the transaction
+    it reads at the transaction's own snapshot."""
+    seen = []
+
+    class Requests:
+        def __init__(self, level=None):
+            self.level = level
+
+        def with_options(self, read_concern=None, **kwargs):
+            return Requests(read_concern.level if read_concern is not None else self.level)
+
+        async def find_one(self, flt, projection=None, session=None):
+            seen.append((self.level, session))
+            return None
+
+    class Db(dict):
+        def __getitem__(self, name):
+            return Requests()
+
+    horse = {"id": "h_comet", "barn_id": BARN}
+    assert asyncio.run(requests._replayed(Db(), {"id": TRAINER}, horse, "op-1", "sha")) is None
+    assert asyncio.run(requests._replayed(Db(), {"id": TRAINER}, horse, "op-1", "sha", session="in-transaction")) is None
+    assert seen == [("majority", None), (None, "in-transaction")]
+
+
+def test_a_request_whose_serial_cannot_be_set_up_asks_to_be_sent_again(client, isolated_app_database, monkeypatch):
+    """Setting up the horse's serial fails before the save starts (a primary stepping down): nothing was saved, and the
+    person is asked to send it again, never a 500."""
+    from pymongo.errors import PyMongoError
+    db = isolated_app_database
+    _seed(db)
+
+    async def stepped_down(*args, **kwargs):
+        raise PyMongoError("primary stepped down")
+    monkeypatch.setattr(requests, "ensure_serial", stepped_down)
+    sent = _ask(client, _trainer(), {"breed": "Arabian"})
+    assert sent.status_code == 409 and sent.json()["detail"]["code"] == "identity_request_retry", sent.text
+    assert db[requests.COLLECTION].count_documents({}) == 0
+
+
+def _upload(client, chip, number="P-1"):
+    uploaded = client.post("/api/horses/h_comet/passport", json={"passport_number": number, "microchip_number": chip},
+                           headers=_admin())
+    assert uploaded.status_code == 200, uploaded.text
+    return uploaded.json()
+
+
+def _owner_asked(db):
+    return db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"})
+
+
+def test_a_passport_saved_again_tells_the_owner_about_its_request_if_its_first_send_never_did(client, isolated_app_database,
+                                                                                         monkeypatch):
+    """The first upload saved its request, and its notice never kept whether the owner was told (a lost answer, a
+    restart). Saving the passport again finds that request and, once the first send has had time, tells the owner, as a
+    resend does. Within that time the first send may still be telling, so it doesn't; once told, nothing is sent twice."""
+    db = isolated_app_database
+    _seed(db)
+    real = requests.notify_decider
+
+    async def never_kept(db_, row, horse, *, now):
+        return {}
+    monkeypatch.setattr(requests, "notify_decider", never_kept)
+    _upload(client, "222")
+    monkeypatch.setattr(requests, "notify_decider", real)
+    row = db[requests.COLLECTION].find_one({"source": "passport"}, {"_id": 0})
+    assert row["updates"] == {"microchip_number": "222"} and not row.get("notification")
+    assert "identity_request" not in _upload(client, "222", "P-2")   # within the grace: the first send may be telling
+    assert _owner_asked(db) == 0 and not _row(db, row["id"]).get("notification")
+    from datetime import datetime, timedelta
+    earlier = (datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")) - timedelta(minutes=1)).isoformat()
+    db[requests.COLLECTION].update_one({"id": row["id"]}, {"$set": {"created_at": earlier}})   # a minute has passed
+    assert "identity_request" not in _upload(client, "222", "P-3")
+    assert _row(db, row["id"])["notification"]["state"] == "notified" and _owner_asked(db) == 1
+    _upload(client, "222", "P-4")
+    assert _owner_asked(db) == 1 and db[requests.COLLECTION].count_documents({}) == 1
+
+
+def test_a_passport_with_another_number_than_the_uploaders_waiting_request_says_it_was_not_sent(client,
+                                                                                               isolated_app_database):
+    """The uploader asked the owner about microchip number 333 (the horse has 111), and that request is still waiting.
+    A passport with 222 is recorded, but the owner is never asked about 222 while the first request stands, and the
+    uploader is told so."""
+    db = isolated_app_database
+    _seed(db)
+    assert "identity_request" not in _upload(client, "333")
+    saved = _upload(client, "222", "P-2")
+    assert saved["identity_request"] == {"state": "not_asked", "reason": "request_open"}
+    assert db.horse_passports.find_one({"horse_id": "h_comet"})["microchip_number"] == "222"
+    assert [r["updates"] for r in db[requests.COLLECTION].find({}, {"_id": 0})] == [{"microchip_number": "333"}]
+    assert _owner_asked(db) == 1
+
+
+def _merge(client):
+    return client.post("/api/horses/h_twin/merge", json={"source_horse_id": "h_comet", "reason": "Entered twice"},
+                       headers=_admin())
+
+
+def test_a_merge_whose_serial_cannot_be_set_up_is_a_merge_not_saved(client, isolated_app_database, monkeypatch):
+    from pymongo.errors import PyMongoError
+    db = isolated_app_database
+    _seed(db)
+    _twin(db)
+
+    async def stepped_down(*args, **kwargs):
+        raise PyMongoError("primary stepped down")
+    monkeypatch.setattr(requests, "ensure_serial", stepped_down)
+    held = _merge(client)
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "horse_merge_retry", held.text
+    assert db.horses.find_one({"id": "h_comet"}).get("lifecycle_state") != "merged"
+
+
+def test_through_the_screens_editor_a_waiting_request_refuses_the_merge_before_a_receipt_is_held(client,
+                                                                                                isolated_app_database):
+    """As the form sends it: the refusal comes before the receipt is held (founder C91), so the form is left free, and
+    once the request is withdrawn the same form merges and its receipt completes."""
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
+    from core.recovery_care_editors import SOURCE_VERSION
+    db = isolated_app_database
+    _seed(db)
+    _twin(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+
+    def editor_merge(request_id):
+        source = client.get("/api/editor-sources/care_editor_reconcile", headers=_admin(),
+                            params={"subject_id": "h_twin"}).json()
+        return client.post("/api/editor-commands/care_editor_reconcile/merge", headers=_admin(), json={
+            "request_id": request_id, "context": {"subject_id": "h_twin", "record_id": None, "source_version": SOURCE_VERSION},
+            "base_version": source["source_version"], "data": {"source_horse_id": "h_comet", "reason": "Entered twice"}})
+    refused = editor_merge("merge-held-1")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected", refused.text
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0
+    assert db.horses.find_one({"id": "h_comet"}).get("lifecycle_state") != "merged"
+    assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200
+    done = editor_merge("merge-held-2")
+    assert done.status_code == 200, done.text
+    assert [r["state"] for r in db[COMMAND_RECEIPTS].find({})] == ["completed"]
+    assert db.horses.find_one({"id": "h_comet"})["lifecycle_state"] == "merged"
+
+
+def test_with_identity_authority_off_a_request_left_waiting_still_holds_the_merge(client, isolated_app_database,
+                                                                                 monkeypatch):
+    """Saved while the switch was on, a request waiting on the profile still holds the merge once it's off: switching
+    it off never lets a merge leave a request where nobody could decide or withdraw it."""
+    from core import hlc_features
+    db = isolated_app_database
+    _seed(db)
+    _twin(db)
+    _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    monkeypatch.setenv(hlc_features.ENV_VAR, "")
+    held = _merge(client)
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "horse_merge_identity_request_open", held.text
+    assert db.horses.find_one({"id": "h_comet"}).get("lifecycle_state") != "merged"
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_a_request_saved_after_the_merges_first_check_is_found_by_its_transaction(client, isolated_app_database,
+                                                                                 monkeypatch, switch):
+    """A request commits after the merge's first check and before its transaction: the transaction finds it and refuses,
+    with the identity switch on or off, and its bump of the profile's serial is undone with it."""
+    from core import hlc_features
+    db = isolated_app_database
+    _seed(db)
+    _twin(db)
+    if switch == "off":
+        monkeypatch.setenv(hlc_features.ENV_VAR, "")
+    real = requests.ensure_serial
+
+    async def a_request_saves_meanwhile(db_, horse_id):
+        db[requests.COLLECTION].insert_one({"id": "hir_meanwhile", "barn_id": BARN, "horse_id": "h_comet",
+                                            "status": requests.PENDING, "fields": ["breed"], "requester_user_id": TRAINER})
+        return await real(db_, horse_id)
+    monkeypatch.setattr(requests, "ensure_serial", a_request_saves_meanwhile)
+    before = _serial(db)
+    held = _merge(client)
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "horse_merge_identity_request_open", held.text
+    assert db.horses.find_one({"id": "h_comet"}).get("lifecycle_state") != "merged"
+    assert _serial(db) == before

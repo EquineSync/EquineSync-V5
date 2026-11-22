@@ -77,9 +77,13 @@ async def _replayed(db, user: Dict[str, Any], horse: Dict[str, Any], operation_i
                     asked: str, session=None) -> Optional[Dict[str, Any]]:
     """FF-06-R007: a request sent again with its operation id (a retry after a lost answer) is the saved request, as it
     stands now. The same id with a different body, or for the horse at another barn than the one it was asked at, is
-    refused, never read as the first: the whole saved request is shown only where it was asked (as ``mine`` does)."""
-    prior = await db[COLLECTION].find_one({"requester_user_id": user.get("id"), "operation_id": operation_id}, {"_id": 0},
-                                          session=session)
+    refused, never read as the first: the whole saved request is shown only where it was asked (as ``mine`` does).
+    Outside a transaction it reads with majority concern, so a save a failover could still roll back is never answered
+    as saved; inside one, at the transaction's own snapshot."""
+    from pymongo.read_concern import ReadConcern
+    saved = db[COLLECTION] if session is not None else db[COLLECTION].with_options(read_concern=ReadConcern("majority"))
+    prior = await saved.find_one({"requester_user_id": user.get("id"), "operation_id": operation_id}, {"_id": 0},
+                                 session=session)
     if not prior:
         return None
     if prior.get("asked_sha256") != asked or prior.get("horse_id") != horse.get("id") \
@@ -192,7 +196,6 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
     expected = base_version if base_version is not None else current_version if current_version is not None \
         else profile_version(horse)
     rid = f"hir_{uuid.uuid4().hex[:24]}"   # before the transaction: a commit whose answer is lost can be read back by it
-    await ensure_serial(db, horse["id"])
 
     async def save(session):
         # Sent twice at once, the other send may have saved this very request since the check above: it is that
@@ -231,6 +234,7 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
         return row
 
     try:
+        await ensure_serial(db, horse["id"])   # outside the transaction; failing, nothing was saved
         async with await db.client.start_session() as session:
             return await session.with_transaction(save, read_concern=ReadConcern("snapshot"),
                                                   write_concern=WriteConcern("majority"), max_commit_time_ms=10000)

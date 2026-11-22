@@ -83,6 +83,7 @@ const IdentityCard = ({ horse, fields }) => (
 );
 
 const PASSPORT_NOT_ASKED = "Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the owner.";
+const PASSPORT_REQUEST_OPEN = "Passport recorded. Its microchip number wasn't sent to the owner, because your earlier request to change the microchip number is still waiting for a decision. To send this one, withdraw that request, then enter the number as the Microchip number in the form above and choose Send to the owner.";
 
 function PassportCard({ horseId, passport, onSaved, disabled }) {
   const [editing, setEditing] = useState(false);
@@ -97,7 +98,8 @@ function PassportCard({ horseId, passport, onSaved, disabled }) {
       const result = await editor.execute("save", form);
       if (!result) return;
       // FF-06-R007: the passport stands either way. A microchip number it couldn't ask of the owner is said, with how to send it.
-      if (result.data?.identity_request?.state === "not_asked") toast.warning(PASSPORT_NOT_ASKED);
+      const notAsked = result.data?.identity_request;
+      if (notAsked?.state === "not_asked") toast.warning(notAsked.reason === "request_open" ? PASSPORT_REQUEST_OPEN : PASSPORT_NOT_ASKED);
       else toast.success("Passport recorded");
       setEditing(false); onSaved();
     }

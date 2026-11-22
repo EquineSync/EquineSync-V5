@@ -370,3 +370,16 @@ test("FF-06-R007: a passport whose microchip number couldn't be asked of the own
   await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the owner."));
   expect(toast.success).not.toHaveBeenCalledWith("Passport recorded");
 });
+
+test("FF-06-R007: a passport whose microchip number differs from the uploader's waiting request says to withdraw that one first", async () => {
+  const { toast } = require("sonner");
+  toast.success.mockClear(); toast.warning.mockClear();
+  mockLoads(identity());
+  mockCareExecute.mockResolvedValue({ data: { id: "p1", identity_request: { state: "not_asked", reason: "request_open" } } });
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-passport-edit"));
+  await userEvent.type(screen.getByTestId("horse-passport-input-microchip_number"), "2");
+  await userEvent.click(screen.getByTestId("horse-passport-save"));
+  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner, because your earlier request to change the microchip number is still waiting for a decision. To send this one, withdraw that request, then enter the number as the Microchip number in the form above and choose Send to the owner."));
+  expect(toast.success).not.toHaveBeenCalledWith("Passport recorded");
+});
