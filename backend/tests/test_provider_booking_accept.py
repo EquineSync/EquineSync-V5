@@ -968,3 +968,23 @@ def test_a_finishing_plan_checks_the_stored_request_when_two_other_plans_moved_t
     row = db.provider_booking_requests.find_one({"id": rid})
     assert row["accepted_timing"] == db.provider_visits.find_one({"id": row["visit_id"]})["timing"] == {"mode": "day",
                                                                                                     "day": _day(8)}
+
+
+def test_a_cancel_hook_that_read_the_request_before_the_plan_finished_still_shows_the_cancel(client,
+                                                                                            isolated_app_database,
+                                                                                            enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    vid = accept(client, rid).json()["visit_id"]                                  # planned
+    from core import provider_booking_requests as bk
+
+    async def read_before_the_plan_finished(mdb, visit, event):   # the hook's read: still accepted, one version back
+        stored = await mdb.provider_booking_requests.find_one({"id": rid}, {"_id": 0})
+        await bk._settle(mdb, {**stored, "status": "accepted", "version": stored["version"] - 1})
+        return 1
+    monkeypatch.setattr(bk, "visit_changed", read_before_the_plan_finished)
+    assert _cancel_visit(client, vid, db).status_code == 200
+    row = db.provider_booking_requests.find_one({"id": rid})
+    assert row["status"] == "planned" and row["visit_status"] == "cancelled" and _told(db, "visit_cancelled") == 1
