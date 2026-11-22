@@ -208,10 +208,10 @@ test("T04 care-only retry performs one GET, disables while pending, then restore
   expect(button).toBeDisabled();
   fireEvent.click(button);
   expect(care().getByRole("status")).toHaveTextContent("Checking upcoming visits");
-  // FF-01-R003 (AC003): the read reaches back a week, so a visit overdue by its own rule is still shown.
+  // FF-01-R003 (AC003): open care visits, however old, filtered by the server before its limit.
   expect(api.get.mock.calls).toEqual([["/tasks", {
     _expectedUser: mockActor.id, _expectedBarn: mockBarn,
-    params: { start: "2026-10-14T12:00:00.000Z", end: "2026-10-28T12:00:00.000Z", limit: 200 },
+    params: { categories: "vet,farrier,rehab", open_only: true, end: "2026-10-28T12:00:00.000Z", limit: 200 },
   }]]);
   jest.setSystemTime(new Date(LATER));
   await act(async () => retry.resolve(response([visit("recovered")])));

@@ -57,23 +57,38 @@ test("AC003: a visit overdue by its own rule shows as needing action, before an 
   const t1 = card.getByTestId("care-visit-t1");
   const t2 = card.getByTestId("care-visit-t2");
   expect(t1).toHaveTextContent("Overdue · needs action");
+  expect(t1.querySelector("[data-tone]")).toHaveAttribute("data-tone", "warning");
   expect(t2).toHaveTextContent("Upcoming");
   expect(t2).not.toHaveTextContent("Overdue");
   // Action needed first.
   expect(t1.compareDocumentPosition(t2) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-test("AC003: the care read reaches back a week, so this morning's missed visit is not dropped for starting before now", async () => {
+test("AC003: the care read asks the server for open vet, farrier and rehab visits up to a week ahead, with no lower date bound", async () => {
   await show();
   const [, config] = api.get.mock.calls.find(([path]) => path === "/tasks");
-  expect(config.params.start).toBe("2026-10-14T12:00:00.000Z");
-  expect(config.params.end).toBe("2026-10-28T12:00:00.000Z");
+  expect(config.params).toEqual({ categories: "vet,farrier,rehab", open_only: true, end: "2026-10-28T12:00:00.000Z", limit: 200 });
 });
 
-test("a visit whose window is open now shows as due now", async () => {
-  items = [task("t3", "due", "2026-10-21T11:00:00.000Z")];
+test("an overdue visit comes first even when it was booked after one that is due now, and both before upcoming", async () => {
+  items = [
+    task("up", "scheduled", "2026-10-21T13:00:00.000Z"),
+    task("late", "overdue", "2026-10-21T11:30:00.000Z"),
+    task("now", "due", "2026-10-21T11:00:00.000Z"),
+  ];
   const card = await show();
-  expect(card.getByTestId("care-visit-t3")).toHaveTextContent("Due now");
+  const order = [...card.getAllByTestId(/care-visit-/)].map((row) => row.dataset.testid);
+  expect(order).toEqual(["care-visit-late", "care-visit-now", "care-visit-up"]);
+  expect(card.getByTestId("care-visit-now")).toHaveTextContent("Due now");
+});
+
+test("a visit started and not finished is work in hand, never upcoming", async () => {
+  items = [task("up", "scheduled", "2026-10-21T13:00:00.000Z"), task("hand", "in_progress", "2026-10-21T14:00:00.000Z")];
+  const card = await show();
+  expect(card.getByTestId("care-visit-hand")).toHaveTextContent("In progress");
+  expect(card.getByTestId("care-visit-hand")).not.toHaveTextContent("Upcoming");
+  const order = [...card.getAllByTestId(/care-visit-/)].map((row) => row.dataset.testid);
+  expect(order).toEqual(["care-visit-hand", "care-visit-up"]);
 });
 
 test("done, skipped and cancelled visits stay out, overdue or not", async () => {
@@ -81,18 +96,35 @@ test("done, skipped and cancelled visits stay out, overdue or not", async () => 
     task("c", "cancelled", "2026-10-22T09:00:00.000Z")];
   const card = await show();
   expect(card.queryByTestId(/care-visit-/)).not.toBeInTheDocument();
-  expect(card.getByText(/No overdue or upcoming vet, farrier or rehab visits this week/)).toBeInTheDocument();
+  expect(card.getByText(/No overdue vet, farrier or rehab visits, and none in the next 7 days/)).toBeInTheDocument();
 });
 
-test("Today first: the day's work comes before setup and readiness", async () => {
+test("Today first: the day's work comes before the setup card, the proof panel and readiness; the owner to-do sits with Attention", async () => {
+  api.get.mockImplementation((path) => {
+    if (path === "/tasks") return Promise.resolve({ data: { items } });
+    if (path === "/dashboard/summary") return Promise.resolve({ data: { total_horses: 2 } });
+    if (path === "/onboarding/steps") return Promise.resolve({ data: { steps: [{ id: "horses", title: "Horses" }] } });
+    if (path === "/onboarding/progress") return Promise.resolve({ data: { completed: false, percent: 40, steps: {},
+      owner_needed: [{ horse_id: "h1", name: "Synthetic horse" }] } });
+    if (path === "/subscriptions/me") return Promise.resolve({ data: {} });
+    throw new Error(`Unexpected GET ${path}`);
+  });
   await show();
+  const after = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
   const today = screen.getByText("Right Now · Immediate Tasks");
-  const readiness = screen.getByTestId("facility-readiness-panel");
-  expect(today.compareDocumentPosition(readiness) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(screen.getByTestId("upcoming-care-card").compareDocumentPosition(readiness) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const care = screen.getByTestId("upcoming-care-card");
+  const attention = screen.getByText("Attention · Alerts");
+  for (const later of [screen.getByTestId("setup-checklist-card"), screen.getByTestId("facility-proof-snapshot"),
+    screen.getByTestId("facility-readiness-panel")]) {
+    expect(after(today, later)).toBe(true);
+    expect(after(care, later)).toBe(true);
+  }
+  const ownerNeeded = screen.getByTestId("dashboard-owner-needed");
+  expect(after(attention, ownerNeeded)).toBe(true);
+  expect(after(ownerNeeded, screen.getByTestId("setup-checklist-card"))).toBe(true);
 });
 
-test("finished setup steps are not called readiness, and carry no green ready claim", () => {
+test("the readiness panel's header makes no green ready claim from finished setup steps (the tiles are R003-2)", () => {
   render(<FacilityReadinessPanel progress={{ completed: true, percent: 100, steps: {} }} steps={[]} />);
   const panel = screen.getByTestId("facility-readiness-panel");
   expect(panel).not.toHaveTextContent(/setup complete/i);

@@ -98,14 +98,13 @@ function DashboardWorkspace({ actorId, barnId }) {
       loading: true,
     }));
     try {
-      // FF-01-R003 (AC003): a visit missed this week is still open work. Its own rule decides it is overdue (the
-      // task engine's derived status), so the read reaches back a week as well as ahead one.
-      const now = Date.now();
-      const weekAgo = new Date(now - 7 * 24 * 3600 * 1000);
-      const in7 = new Date(now + 7 * 24 * 3600 * 1000);
+      // FF-01-R003 (AC003): every open care visit up to a week ahead, however old. A missed visit is still open work,
+      // overdue by its own rule (the task engine's derived status). The server filters the categories and open work
+      // before its limit, so a barn's routine tasks can't crowd the visits out.
+      const in7 = new Date(Date.now() + 7 * 24 * 3600 * 1000);
       const response = await api.get("/tasks", {
         ...requestConfig,
-        params: { start: weekAgo.toISOString(), end: in7.toISOString(), limit: 200 },
+        params: { categories: "vet,farrier,rehab", open_only: true, end: in7.toISOString(), limit: 200 },
       });
       if (!current()) return;
       if (!authorityCurrent()) throw new Error("Care request authority changed");
@@ -114,8 +113,8 @@ function DashboardWorkspace({ actorId, barnId }) {
         (task) => !task || typeof task.category !== "string" || !task.category
           || typeof task.status !== "string" || !task.status,
       )) throw new Error("Care collection unavailable");
-      // Action needed first (overdue, then due now), then upcoming, each in time order.
-      const rank = (task) => (task.status === "overdue" ? 0 : task.status === "due" ? 1 : 2);
+      // Action needed first (overdue, then due now or in hand), then upcoming, each in time order.
+      const rank = (task) => (task.status === "overdue" ? 0 : task.status === "scheduled" ? 2 : 1);
       const items = response.data.items.filter(
         (task) => ["vet", "farrier", "rehab"].includes(task.category)
           && !["completed", "skipped", "cancelled"].includes(task.status),
