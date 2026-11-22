@@ -1,0 +1,181 @@
+"""FF-06-R007 (acceptance FF-06-AC007): "Apply a correction with a failed notification sink. Correction has one preserved
+outcome; notice shows failed/retryable separately; requester can reopen the status without another correction.
+Persisted record identity, actor, context, source version and operation ID are inspectable."
+
+Founder 14b (2026-11-09T01:54:27Z): saving, notifying and deciding are separate. Here the same holds for the decision's
+own notice to the person who asked: it is kept on the request as told or not told, and whoever decided may try telling
+them again, which reuses the decision. A request carries the operation id it was sent with and the profile version it
+was asked against. Behind HLC_FEATURES=identity_authority. Real app and Mongo.
+"""
+from __future__ import annotations
+
+import asyncio
+
+from core import horse_history, horse_identity_requests as requests
+from test_ff06_r002_identity_requests import (ADMIN, BARN, OWNER, TRAINER, URL, _admin, _ask, _owner, _rid, _seed,
+                                              _trainer, switched_on)  # noqa: F401 (switched_on is a fixture)
+
+
+def _row(db, rid):
+    return db[requests.COLLECTION].find_one({"id": rid}, {"_id": 0})
+
+
+def _requester_notices(db, outcome):
+    return db.notifications.count_documents({"user_id": TRAINER, "event_type": f"horse_identity.{outcome}"})
+
+
+def _break_the_requesters_notice(monkeypatch):
+    """The decision's notice to the requester fails; every other notice is written as usual."""
+    real = requests._tell
+
+    async def tell(db, **kwargs):
+        if kwargs.get("user_ids") == [TRAINER]:
+            raise RuntimeError("notice store unavailable")
+        return await real(db, **kwargs)
+    monkeypatch.setattr(requests, "_tell", tell)
+
+
+def test_a_failed_outcome_notice_leaves_one_preserved_outcome_and_says_it_was_not_told(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    _break_the_requesters_notice(monkeypatch)
+    accepted = client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner())
+    assert accepted.status_code == 200, accepted.text
+    row = _row(db, rid)
+    assert row["status"] == "accepted"
+    assert row["outcome_notice"]["state"] == "not_notified" and row["outcome_notice"]["reason"] == "delivery_failed"
+    assert db.horses.find_one({"id": "h_comet"})["breed"] == "Arabian"
+    assert db.horse_corrections.count_documents({"horse_id": "h_comet"}) == 1
+    assert _requester_notices(db, "accepted") == 0
+    # The person who asked reopens its status in My Requests; nothing new is asked or applied.
+    mine = client.get("/api/me/identity-requests", headers=_trainer())
+    assert mine.status_code == 200, mine.text
+    assert [(i["id"], i["status"]) for i in mine.json()["items"]] == [(rid, "accepted")]
+    assert db[requests.COLLECTION].count_documents({}) == 1
+    # The decider sees, apart from the decision, that the person who asked wasn't told.
+    closed = client.get(f"{URL}/authority", headers=_owner()).json()["closed_requests"]
+    assert closed[0]["outcome_notice"]["state"] == "not_notified" and closed[0]["can_retry_outcome_notice"] is True
+
+
+def test_a_delivered_outcome_notice_is_kept_as_told(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert client.post(f"{URL}/requests/{rid}/decline", json={"note": "Papers say Morgan"}, headers=_owner()).status_code == 200
+    assert _row(db, rid)["outcome_notice"]["state"] == "notified"
+    assert _requester_notices(db, "declined") == 1
+    closed = client.get(f"{URL}/authority", headers=_owner()).json()["closed_requests"]
+    assert closed[0]["can_retry_outcome_notice"] is False
+
+
+def test_whoever_decided_tries_again_and_it_reuses_the_decision_and_tells_them_once(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    working = requests._tell
+    _break_the_requesters_notice(monkeypatch)
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner()).status_code == 200
+    monkeypatch.setattr(requests, "_tell", working)   # the notice store is back
+    again = client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_owner())
+    assert again.status_code == 200, again.text
+    assert again.json()["outcome_notice"]["state"] == "notified"
+    assert _requester_notices(db, "accepted") == 1
+    once_more = client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_owner())
+    assert once_more.status_code == 200 and once_more.json()["outcome_notice"]["state"] == "notified"
+    assert _requester_notices(db, "accepted") == 1   # already told: nothing sent twice
+    row = _row(db, rid)
+    assert row["status"] == "accepted" and row["outcome_notice_attempts"] == 2
+    assert db.horse_corrections.count_documents({"horse_id": "h_comet"}) == 1   # the decision is not made again
+
+
+def test_only_someone_who_decides_tries_the_outcome_notice_again_and_only_once_decided(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_owner()).status_code == 409   # still waiting
+    _break_the_requesters_notice(monkeypatch)
+    assert client.post(f"{URL}/requests/{rid}/decline", json={}, headers=_owner()).status_code == 200
+    assert client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_trainer()).status_code == 403   # the one who asked
+    assert client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_admin()).status_code == 403   # not the decider here
+
+
+def test_a_request_sent_again_with_its_operation_id_is_the_saved_request(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    body = {"updates": {"breed": "Arabian"}, "reason": "The registry paper says so", "request_id": "op-7f3a"}
+    first = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert first.status_code == 200, first.text
+    again = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] == first.json()["id"] and again.json()["request_id"] == "op-7f3a"
+    assert db[requests.COLLECTION].count_documents({}) == 1
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
+    # The same operation id for a different change is refused, never read as the first one.
+    other = client.post(f"{URL}/requests", json={**body, "updates": {"age": 12}}, headers=_trainer())
+    assert other.status_code == 409 and other.json()["detail"]["code"] == "request_id_reused"
+
+
+def test_a_request_keeps_the_profile_version_it_was_asked_against(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)   # the horse is at profile version 3
+    made = _ask(client, _trainer(), {"breed": "Arabian"})
+    rid = _rid(made)
+    assert made.json()["base_profile_version"] == 3
+    assert _row(db, rid)["base_profile_version"] == 3 and _row(db, rid)["requester_user_id"] == TRAINER
+    assert _row(db, rid)["barn_id"] == BARN
+
+
+def test_an_operation_id_that_is_not_a_plain_token_is_refused(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    bad = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "r", "request_id": "a b$c"},
+                      headers=_trainer())
+    assert bad.status_code == 422
+    assert db[requests.COLLECTION].count_documents({}) == 0
+
+
+def test_a_failed_first_read_still_answers_that_the_saved_request_was_not_told():
+    """The request is saved before anyone is told; a failure reading it back must not turn into an error answer."""
+    class Broken:
+        async def find_one(self, *args, **kwargs):
+            raise RuntimeError("primary stepped down")
+
+        async def update_one(self, *args, **kwargs):
+            raise RuntimeError("primary stepped down")
+
+    class Db(dict):
+        def __getitem__(self, name):
+            return Broken()
+
+    state = asyncio.run(requests.notify_decider(Db(), {"id": "hir_x", "barn_id": BARN}, {"id": "h_comet"}, now="2026-11-22T06:00:00+00:00"))
+    assert state == {"state": "not_notified", "reason": "delivery_failed", "at": "2026-11-22T06:00:00+00:00"}
+
+
+def test_a_withdrawal_is_kept_in_the_horses_history(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200
+    assert _row(db, rid)["status"] == "withdrawn"
+    events = list(db.horse_lifecycle_events.find({"horse_id": "h_comet", "event_type": "horse.identity_request_withdrawn"}, {"_id": 0}))
+    assert len(events) == 1 and events[0]["payload"]["request_id"] == rid and events[0]["payload"]["fields"] == ["breed"]
+    assert ADMIN not in str(events[0]["payload"])
+    item = horse_history._lifecycle_item(events[0], "h_comet", staff=False, passport_reader=False)
+    assert item["payload_snapshot"] == {"title": "A requested change was withdrawn: breed"}
+
+
+def test_a_withdrawal_and_its_history_land_together_or_not_at_all(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    db.horse_lifecycle_events.insert_one({"id": "clash", "horse_id": "h_comet", "event_type": "horse.identity_request_withdrawn"})
+    db.horse_lifecycle_events.create_index([("horse_id", 1), ("event_type", 1)], unique=True, name="r007_withdraw_clash")
+    try:
+        refused = client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer())
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "identity_withdrawal_retry"
+        assert _row(db, rid)["status"] == "pending"
+        assert not db.notifications.find_one({"user_id": OWNER, "event_type": "horse_identity.withdrawn"})
+    finally:
+        db.horse_lifecycle_events.drop_index("r007_withdraw_clash")
+    assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200

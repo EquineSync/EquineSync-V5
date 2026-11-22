@@ -114,6 +114,8 @@ class HorseIdentityEditIn(BaseModel):
 class HorseIdentityRequestIn(BaseModel):
     updates: Dict[str, Any] = Field(default_factory=dict)
     reason: Optional[str] = None
+    # FF-06-R007: the sender's operation id. Sent again (a retry after a lost answer), it returns the saved request.
+    request_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class HorseIdentityDecisionIn(BaseModel):
@@ -686,6 +688,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         view["decides_for_owner"] = not acting and (decides or any(r["can_decide"] for r in pending))
         # Founder 14b: Identity/Passport > Change requests keeps the decided ones too, for the same readers.
         view["closed_requests"] = await requests.history_for(db, horse, user_id=None if sees_all or decides else user.get("id"))
+        for row in view["closed_requests"]:
+            # FF-06-R007: apart from the decision, whether the person who asked was told it, for whoever may try again.
+            row["can_retry_outcome_notice"] = ((row.get("outcome_notice") or {}).get("state") == requests.NOT_NOTIFIED
+                                               and await requests.may_retry_outcome_notice(db, user, horse, row, acting))
         return view
 
     @router.get("/me/identity-requests")
@@ -770,7 +776,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, {"code": "identity_edit_directly", "message": "You can change this directly."})
         now = _iso(_now_utc())
         row = await requests.create(db, user=user, horse=horse, updates=body.updates, reason=body.reason, now=now,
-                                    today=_now_utc().date())
+                                    today=_now_utc().date(), request_id=body.request_id, base_version=_profile_version(horse))
+        if row.get("replayed"):   # sent again with its operation id: the saved request, told once already
+            return requests.public(row)
         # Founder 14b: saving, notifying and deciding are separate. The request is saved; this says whether the owner was told.
         row["notification"] = await requests.notify_decider(db, row, horse, now=now)
         return requests.public(row)
@@ -857,27 +865,57 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         row = await _pending_request(horse, request_id)
         note = authority.clean_note(body.note) or None
 
-        async def decline(session):
-            # FF-06-R007: the close and its history entry land together, or neither does.
-            await _close_request(request_id, requests.DECLINED, user, note=note, session=session)
-            await _record_lifecycle_event(user, {"horse_id": horse_id, "event_type": "horse.identity_request_declined",
-                                                 "payload": {"source": "identity_request", "request_id": request_id,
-                                                             "fields": row.get("fields"), "reason": note}}, session=session)
+        await _close_with_history(row, requests.DECLINED, user, note=note, event_type="horse.identity_request_declined",
+                                  noun="decline")
+        await _tell_quietly(requests.tell_the_requester(db, row, horse, outcome="declined", now=_iso(_now_utc())))
+        return {"id": request_id, "status": requests.DECLINED}
 
+    async def _close_with_history(row: Dict[str, Any], status: str, user, *, note: Optional[str], event_type: str,
+                                  noun: str) -> None:
+        """FF-06-R007: a request's close and its entry in the horse's history land together, or neither does."""
         from pymongo.errors import PyMongoError
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
+
+        async def close(session):
+            await _close_request(row["id"], status, user, note=note, session=session)
+            payload = {"source": "identity_request", "request_id": row["id"], "fields": row.get("fields")}
+            if status == "declined":
+                payload["reason"] = note
+            await _record_lifecycle_event(user, {"horse_id": row["horse_id"], "event_type": event_type, "payload": payload},
+                                          session=session)
         try:
             async with await db.client.start_session() as session:
-                await session.with_transaction(decline, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+                await session.with_transaction(close, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
                                                max_commit_time_ms=10000)
         except PyMongoError as exc:
             if exc.has_error_label("UnknownTransactionCommitResult"):
-                raise HTTPException(409, {"code": "identity_decline_unknown", "message": "The decline may or may not have been "
+                raise HTTPException(409, {"code": f"identity_{noun}_unknown", "message": f"The {noun} may or may not have been "
                                           "saved. Check the request before trying again."}) from None
-            raise HTTPException(409, {"code": "identity_decline_retry", "message": "The decline was not saved. Try again."}) from None
-        await _tell_quietly(requests.tell_the_requester(db, row, horse, outcome="declined", now=_iso(_now_utc())))
-        return {"id": request_id, "status": requests.DECLINED}
+            raise HTTPException(409, {"code": f"identity_{noun}_retry", "message": f"The {noun} was not saved. Try again."}) from None
+
+    @router.post("/horses/{horse_id}/identity/requests/{request_id}/outcome-notice")
+    async def retry_identity_outcome_notice(horse_id: str, request_id: str, user=Depends(get_current_user),
+                                            _active=Depends(enforce_active_facility)):
+        """FF-06-R007: try telling the person who asked how their request ended again, reusing the decision. Whoever
+        decided it or decides for the horse now; never the person who asked; only once it is decided."""
+        from core import horse_identity_requests as requests
+        await limited_trial.require_write_allowed(db, user)
+        horse, acting = await _identity_reader(user, horse_id)
+        row = await db[requests.COLLECTION].find_one({"id": request_id, "horse_id": horse["id"], "barn_id": horse.get("barn_id")},
+                                                     {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Request not found")
+        if row.get("status") not in requests.DECIDED:
+            raise HTTPException(409, {"code": "identity_request_not_decided",
+                                      "message": "There is no decision to tell them about yet."})
+        if not await requests.may_retry_outcome_notice(db, user, horse, row, acting):
+            raise HTTPException(403, {"code": "identity_outcome_notice_not_allowed",
+                                      "message": "Only whoever decided this, or decides for this horse, can try this again."})
+        if (row.get("outcome_notice") or {}).get("state") == requests.NOTIFIED:
+            return {"id": request_id, "outcome_notice": row["outcome_notice"]}
+        state = await requests.tell_the_requester(db, row, horse, outcome=row["status"], now=_iso(_now_utc()))
+        return {"id": request_id, "outcome_notice": state}
 
     @router.post("/horses/{horse_id}/identity/requests/{request_id}/notify")
     async def notify_identity_request(horse_id: str, request_id: str, user=Depends(get_current_user),
@@ -932,7 +970,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         row = await _pending_request(horse, request_id)
         if row.get("requester_user_id") != user.get("id"):
             raise HTTPException(403, "Only the person who asked can withdraw this.")
-        await _close_request(request_id, requests.WITHDRAWN, user)
+        await _close_with_history(row, requests.WITHDRAWN, user, note=None, event_type="horse.identity_request_withdrawn",
+                                  noun="withdrawal")
         await _tell_quietly(requests.tell_the_decider_it_was_withdrawn(db, row, horse, now=_iso(_now_utc())))
         return {"id": request_id, "status": requests.WITHDRAWN}
 
