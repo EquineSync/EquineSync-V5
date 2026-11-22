@@ -379,6 +379,48 @@ async def guardian_invitation_receipt(db, invite, student_id, account_id):
     raise HTTPException(403, _GUARDIAN_INVITATION_REQUIRED)
 
 
+async def commit_guardian_invitation(db, invite, student_id, authenticated, persist):
+    """Commit the rider's admission under the same authority fence as guardian changes."""
+    from core.session_epochs import user_epoch
+    from core.student_contact_authority import fence, mutate, unique
+
+    # The request must survive a refusal so a qualifying guardian can see it.
+    # It is never used as the authority for the membership commit below.
+    await guardian_invitation_receipt(db, invite, student_id, authenticated["id"])
+    profile = await db.student_profiles.find_one({"id": student_id}, {"barn_id": 1})
+    if not profile:
+        raise HTTPException(403, _GUARDIAN_INVITATION_REQUIRED)
+
+    async def apply(store, student):
+        current_invite = await store.invites.find_one({"id": invite["id"], "token_hash": invite["token_hash"]})
+        if not current_invite or not _pending_invite(current_invite):
+            raise HTTPException(410, "This invitation is no longer pending.")
+        if any(current_invite.get(field) != invite.get(field) for field in ("barn_id", "role", "email")):
+            raise HTTPException(409, "The invitation changed. Open it again.")
+        account = await unique(store, "users", {"id": authenticated["id"]})
+        if (account.get("password_hash") != authenticated.get("password_hash")
+                or user_epoch(account) != user_epoch(authenticated) or account.get("email") != current_invite["email"]):
+            raise HTTPException(409, "Your account changed. Sign in again.")
+        if under_13_guardian_profiles_enabled():
+            from core.guardian_managed_login import GUARDIAN_MANAGED_MESSAGE, guardian_managed
+            if await guardian_managed(store, account, in_transaction=True):
+                raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
+        subject = {"student_id": student_id, "user_id": account["id"]}
+        guardians = await _invite_guardians(store, student, current_invite["id"], account["id"])
+        agreement = _signed_invitation(current_invite, subject, guardians)
+        if not agreement:
+            raise HTTPException(403, _GUARDIAN_INVITATION_REQUIRED)
+        signer = agreement["accepted_by_user_id"]
+        await fence(store, "users", await unique(store, "users", {"id": signer}))
+        link = await unique(store, "guardian_links", {"student_profile_id": student_id,
+                            "barn_id": student["barn_id"], "guardian_user_id": signer, "status": GUARDIAN_LINK_ACTIVE})
+        await fence(store, "guardian_links", link)
+        return await persist(store, account, current_invite, agreement)
+
+    return await mutate(db, actor=authenticated, actor_scope="own_account", barn_id=profile["barn_id"],
+                        student_id=student_id, apply=apply, project_result=lambda _: {"ok": True})
+
+
 async def _guardian_target_memberships(db, user_id: str, barn_id: str):
     """Current new-link target eligibility, not existing guardian STOP rights.
 

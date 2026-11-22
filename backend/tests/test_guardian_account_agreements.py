@@ -227,3 +227,94 @@ def test_closed_withholding_report_remains_in_force_until_the_guardian_is_restor
     assert client.get(path, headers=guardian).json()["requests"] == []
     db.safeguarding_reports.update_one(report, {"$set": {"guardian_restored_at": "2026-11-21T17:00:00Z"}})
     assert len(client.get(path, headers=guardian).json()["requests"]) == 1
+
+
+def approved_rider_invitation(client, db, monkeypatch):
+    gid, guardian, profile = setup_student(db, with_account=True)
+    db.barns.insert_one({"id": "primary", "name": "Test Barn", "status": "active"})
+    _, admin = _seed_admin(db, "primary")
+    child_id = profile["linked_user_id"]
+    invite = _invite(client, admin, db.users.find_one({"id": child_id})["email"], "rider", monkeypatch)
+    assert _accept(client, invite).status_code == 403
+    target = "/api/student-profiles/student/invitation-agreements/" + invite.json()["id"]
+    assert client.post(target, headers=guardian, json=accepted_documents()).status_code == 200
+    return invite, child_id, gid, admin
+
+
+@pytest.mark.parametrize("first_command", ["revoke", "accept"])
+def test_guarded_membership_and_authorized_revocation_follow_commit_order(client, isolated_app_database, monkeypatch, first_command):
+    db = isolated_app_database
+    invite, child_id, signer_id, admin = approved_rider_invitation(client, db, monkeypatch)
+    # A teen remains eligible when the separate under-13 login lock is enabled.
+    monkeypatch.setenv("IDENTITY_FEATURES", "under_13_guardian_profiles")
+    serial = "student_contact_authority_revision"
+    signer_before = db.users.find_one({"id": signer_id}).get(serial, 0)
+    link_before = db.guardian_links.find_one({"id": "link"}).get(serial, 0)
+
+    def revoke():
+        response = client.post("/api/student-profiles/student/guardian-links/link/revoke", headers=admin, json={})
+        assert response.status_code == 200, response.text
+
+    if first_command == "revoke":
+        revoke()
+        refused = _accept(client, invite)
+        assert refused.status_code == 403 and refused.json()["detail"] == NEUTRAL
+        assert db.invites.find_one({"id": invite.json()["id"]})["status"] == "pending"
+        assert db.account_memberships.count_documents({"user_id": child_id, "source": "invite"}) == 0
+    else:
+        accepted = _accept(client, invite)
+        assert accepted.status_code == 200, accepted.text
+        # The commit claimed both the actual approving person and their exact relationship.
+        assert db.users.find_one({"id": signer_id}).get(serial, 0) > signer_before
+        assert db.guardian_links.find_one({"id": "link"}).get(serial, 0) > link_before
+        revoke()
+        assert db.invites.find_one({"id": invite.json()["id"]})["status"] == "accepted"
+        assert _accept(client, invite).status_code == 410
+        assert db.account_memberships.count_documents({"user_id": child_id, "source": "invite"}) == 1
+
+
+def test_guarded_membership_failure_rolls_back_account_and_membership_then_retries(client, isolated_app_database, monkeypatch):
+    from fastapi import HTTPException
+    from routes import invites
+    db = isolated_app_database
+    invite, child_id, _, _ = approved_rider_invitation(client, db, monkeypatch)
+    original = invites.upsert_invite_membership
+    entered = []
+
+    async def interrupt_after_write(store, *args, **kwargs):
+        await original(store, *args, **kwargs)
+        entered.append(getattr(type(store), "_student_contact_transaction", False))
+        raise HTTPException(503, "Synthetic interrupted membership write")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(invites, "upsert_invite_membership", interrupt_after_write)
+        rejected = _accept(client, invite)
+    assert rejected.status_code == 503
+    assert db.account_memberships.count_documents({"user_id": child_id, "source": "invite"}) == 0
+    assert "signup_consent" not in db.users.find_one({"id": child_id})
+    assert db.invites.find_one({"id": invite.json()["id"]})["status"] == "pending"
+    assert db.onboarding_progress.count_documents({"user_id": child_id}) == 0
+    assert entered == [True]
+    assert _accept(client, invite).status_code == 200
+    assert db.account_memberships.count_documents({"user_id": child_id, "source": "invite"}) == 1
+
+
+def test_guarded_membership_requires_the_qualifying_signer_inside_the_transaction(client, isolated_app_database, monkeypatch):
+    from routes import student_guardians
+    db = isolated_app_database
+    invite, child_id, _, _ = approved_rider_invitation(client, db, monkeypatch)
+    actual = student_guardians._invite_guardians
+    sources = []
+
+    async def current_guardians(store, *args):
+        transactional = getattr(type(store), "_student_contact_transaction", False)
+        sources.append(transactional)
+        # A preflight answer cannot authorize a different current answer.
+        return set() if transactional else await actual(store, *args)
+
+    monkeypatch.setattr(student_guardians, "_invite_guardians", current_guardians)
+    refused = _accept(client, invite)
+    assert sources == [False, True]
+    assert refused.status_code == 403 and refused.json()["detail"] == NEUTRAL
+    assert db.invites.find_one({"id": invite.json()["id"]})["status"] == "pending"
+    assert db.account_memberships.count_documents({"user_id": child_id, "source": "invite"}) == 0

@@ -676,6 +676,7 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
         )
         await _add_viewer(db, row["horse_id"], user["id"])
         await audit.record(
+            _db=db,
             action="ledger_grant.activated", actor_role="system", barn_id=row.get("barn_id"),
             resource_type="horse_access_grant", resource_id=row["id"],
             metadata={"horse_id": row.get("horse_id"), "category": row.get("category"),

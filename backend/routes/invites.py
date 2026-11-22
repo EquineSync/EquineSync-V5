@@ -424,7 +424,6 @@ def build_router(
                     raise HTTPException(409, "This invitation's barn no longer exists. Ask the barn to send a new invitation.")
 
             existing_user = await db.users.find_one({"email": inv["email"]}, {"_id": 0})
-            attached_from_private = False
             # FF-04-R008: the same age gate as rider sign-up, for an account
             # that would become a rider with no age recorded. An account
             # already in another barn keeps its role (below), so only a new
@@ -513,6 +512,7 @@ def build_router(
                 }
                 await db.users.insert_one(accepted_user)
                 accepted_existing_user = False
+            protected = None
             if accepted_existing_user:
                 rider_age = await rider_age_gate(accepted_user)
                 # An adult birthdate supplied here cannot override a child's
@@ -522,82 +522,91 @@ def build_router(
                     db, barn_id=invite_barn, user_id=accepted_user["id"])
                 if body.agreement_preview:
                     return {"agreement_actor": "guardian" if protected is not None else "self"}
-                if protected is not None:
-                    from routes.student_guardians import guardian_invitation_receipt
-                    agreement = await guardian_invitation_receipt(db, inv, protected, accepted_user["id"])
-                else:
+                if protected is None:
                     agreement = own_acceptance()
-                if not accepted_user.get("signup_consent") or accepted_user.get("signup_consent_pending"):
-                    await db.users.update_one({"id": accepted_user["id"], "signup_consent": accepted_user.get("signup_consent"),
-                                               "signup_consent_pending": accepted_user.get("signup_consent_pending")},
-                                              {"$set": {"signup_consent": agreement, "signup_consent_pending": False}})
-                if rider_age:  # only where no age is recorded yet; never overwrites one
-                    written = await db.users.update_one(
-                        {"id": accepted_user["id"], "minor_status": {"$in": [None, "", "unknown"]}, "birthdate": {"$in": [None, ""]}},
-                        {"$set": rider_age})
-                    if written.matched_count != 1:
-                        raise HTTPException(409, "Your age was recorded meanwhile. Accept the invitation again.")
-                    accepted_user = {**accepted_user, **rider_age}
 
-            # FD-2026-10-05-47: an account added by a barn belongs to that barn.
-            # An existing account already in a barn is never overwritten (the
-            # BN4 rule above stands). One that signed up on its own and is
-            # still in its private workspace has no barn to protect: it is
-            # attached to the inviting barn with the invited role, so it is
-            # never offered "create a barn or join one".
-            if accepted_existing_user and barn_joining.in_private_workspace(accepted_user):
-                attach = barn_joining.attach_fields_for_invite(accepted_user, inv, invite_barn, _iso(_now_utc()))
-                await db.users.update_one({"id": accepted_user["id"]}, {"$set": attach})
-                accepted_user = {**accepted_user, **attach}
-                attached_from_private = True
+            async def persist_membership(store, accepted_user, inv, agreement):
+                attached_from_private = False
+                if accepted_existing_user:
+                    if not accepted_user.get("signup_consent") or accepted_user.get("signup_consent_pending"):
+                        await store.users.update_one({"id": accepted_user["id"], "signup_consent": accepted_user.get("signup_consent"),
+                                                   "signup_consent_pending": accepted_user.get("signup_consent_pending")},
+                                                  {"$set": {"signup_consent": agreement, "signup_consent_pending": False}})
+                    if rider_age:  # only where no age is recorded yet; never overwrites one
+                        written = await store.users.update_one(
+                            {"id": accepted_user["id"], "minor_status": {"$in": [None, "", "unknown"]}, "birthdate": {"$in": [None, ""]}},
+                            {"$set": rider_age})
+                        if written.matched_count != 1:
+                            raise HTTPException(409, "Your age was recorded meanwhile. Accept the invitation again.")
+                        accepted_user = {**accepted_user, **rider_age}
 
-            membership = await upsert_invite_membership(
-                db,
-                accepted_user,
-                invite=inv,
-                barn_id=invite_barn,
-                is_primary=(not accepted_existing_user) or attached_from_private,
-            )
-            # 21n (lead, 15 Nov 2026): the barn's invitation answers the person's own request to join that barn, so the
-            # request does not linger (as core.barn_joining.decide withdraws the others when one is approved).
-            await db.barn_join_requests.update_many(
-                {"user_id": accepted_user["id"], "barn_id": invite_barn, "status": "pending"},
-                {"$set": {"status": "withdrawn", "decided_at": _iso(_now_utc())}},
-            )
-            # FD-08: leasee grants issued to this email on horses in the
-            # invite's barn become active once the account is in that barn.
-            # The invite reached this email, so accepting it proves the inbox, verified flag or not.
-            await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
-            await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
-            await provider_client_requests.attach_pending_requests(db, accepted_user, via_invite=True)  # FD-2026-09-28-38 item 3, Phase B
-            await db.invites.update_one(
-                {"id": inv["id"]},
-                {"$set": {"status": "accepted",
-                          "signup_consent": agreement,
-                          "accepted_at": _iso(_now_utc()),
-                          "accepted_user_id": accepted_user["id"],
-                          "accepted_existing_user": accepted_existing_user,
-                          "accepted_membership_id": membership["id"]}},
-            )
+                # FD-2026-10-05-47: an account added by a barn belongs to that barn.
+                # An existing account already in a barn is never overwritten (the
+                # BN4 rule above stands). One that signed up on its own and is
+                # still in its private workspace has no barn to protect: it is
+                # attached to the inviting barn with the invited role, so it is
+                # never offered "create a barn or join one".
+                if accepted_existing_user and barn_joining.in_private_workspace(accepted_user):
+                    attach = barn_joining.attach_fields_for_invite(accepted_user, inv, invite_barn, _iso(_now_utc()))
+                    await store.users.update_one({"id": accepted_user["id"]}, {"$set": attach})
+                    accepted_user = {**accepted_user, **attach}
+                    attached_from_private = True
 
-            has_setup_role = inv["role"] in ("admin", "barn_manager")
-            # FF-05-R001: progress is per person and barn; joining this barn starts this barn's.
-            # Made only when missing, in one step, so a second accept or a setup read alongside never collides.
-            try:
-                await db.onboarding_progress.update_one(
-                    {"user_id": accepted_user["id"], "barn_id": invite_barn},
-                    {"$setOnInsert": {
-                        "steps": {s["id"]: "pending" for s in onboarding_steps},
-                        "current_step": onboarding_steps[0]["id"],
-                        "data": {},
-                        "completed": not has_setup_role,
-                        "auto_launch": has_setup_role,
-                        "created_at": _iso(_now_utc()),
-                        "updated_at": _iso(_now_utc()),
-                    }},
-                    upsert=True)
-            except DuplicateKeyError:
-                pass
+                membership = await upsert_invite_membership(
+                    store,
+                    accepted_user,
+                    invite=inv,
+                    barn_id=invite_barn,
+                    is_primary=(not accepted_existing_user) or attached_from_private,
+                )
+                # 21n (lead, 15 Nov 2026): the barn's invitation answers the person's own request to join that barn, so the
+                # request does not linger (as core.barn_joining.decide withdraws the others when one is approved).
+                await store.barn_join_requests.update_many(
+                    {"user_id": accepted_user["id"], "barn_id": invite_barn, "status": "pending"},
+                    {"$set": {"status": "withdrawn", "decided_at": _iso(_now_utc())}},
+                )
+                # FD-08: leasee grants issued to this email on horses in the
+                # invite's barn become active once the account is in that barn.
+                # The invite reached this email, so accepting it proves the inbox, verified flag or not.
+                await leasee_grants.activate_pending_grants(store, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+                await horse_ledger_grants.activate_pending_grants(store, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+                await provider_client_requests.attach_pending_requests(store, accepted_user, via_invite=True)  # FD-2026-09-28-38 item 3, Phase B
+                await store.invites.update_one(
+                    {"id": inv["id"]},
+                    {"$set": {"status": "accepted",
+                              "signup_consent": agreement,
+                              "accepted_at": _iso(_now_utc()),
+                              "accepted_user_id": accepted_user["id"],
+                              "accepted_existing_user": accepted_existing_user,
+                              "accepted_membership_id": membership["id"]}},
+                )
+
+                has_setup_role = inv["role"] in ("admin", "barn_manager")
+                # FF-05-R001: progress is per person and barn; joining this barn starts this barn's.
+                # Made only when missing, in one step, so a second accept or a setup read alongside never collides.
+                try:
+                    await store.onboarding_progress.update_one(
+                        {"user_id": accepted_user["id"], "barn_id": invite_barn},
+                        {"$setOnInsert": {
+                            "steps": {s["id"]: "pending" for s in onboarding_steps},
+                            "current_step": onboarding_steps[0]["id"],
+                            "data": {},
+                            "completed": not has_setup_role,
+                            "auto_launch": has_setup_role,
+                            "created_at": _iso(_now_utc()),
+                            "updated_at": _iso(_now_utc()),
+                        }},
+                        upsert=True)
+                except DuplicateKeyError:
+                    pass
+                return accepted_user, membership, has_setup_role
+
+            if protected is not None:
+                from routes.student_guardians import commit_guardian_invitation
+                accepted_user, membership, has_setup_role = await commit_guardian_invitation(
+                    db, inv, protected, accepted_user, persist_membership)
+            else:
+                accepted_user, membership, has_setup_role = await persist_membership(db, accepted_user, inv, agreement)
 
             from core.session_epochs import user_epoch
             source_epoch = user_epoch(accepted_user)
