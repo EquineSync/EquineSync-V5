@@ -82,8 +82,9 @@ function ShareReview({ review, muted, text }) {
 }
 
 // FF-07-R009 with the lead's L1 (22 Nov): the reviewed share is "Share Passport", and its last button names the person
-// it is for (founder 13a). ``startShare`` opens it for someone who can share (a Share Passport link); ``onCanShare``
-// tells the page whether this person can. ``showFailure``: a first read that failed for another reason says so.
+// it is for (founder 13a). ``startShare`` opens it for someone who can share (a Share Passport link): it is a value
+// that changes each time the link is followed (the navigation's key), so following it again reopens a closed form.
+// ``onCanShare`` tells the page whether this person can. ``showFailure``: a first read that failed for another reason says so.
 const recipientName = (recipient) => (!recipient?.has_account ? recipient?.email
   : recipient.full_name || recipient.email || recipient.user_id) || "them";
 
@@ -162,7 +163,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   }, [data, mayExtend, horseId, read]);
   // Who may share is who gets the Share Passport button below (an owner-side reader who sees people); a refused read
   // can't. The page's own Share Passport link opens it only for them.
-  const canShare = Boolean(data?.viewer_role) && data?.people_shown !== false;
+  const canShare = !forbidden && Boolean(data?.viewer_role) && data?.people_shown !== false;   // a later refusal ends it
   useEffect(() => { if (data || forbidden) onCanShare?.(canShare); }, [canShare, data, forbidden, onCanShare]);
   useEffect(() => { if (startShare && canShare) setShowForm(true); }, [startShare, canShare]);
 

@@ -411,7 +411,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden"
       >
         <HorseLedgerAccessPanel key={accessRead} horseId={horseId} showUnavailable={askedFor("ledger-access", "share-passport")}
-          showFailure startShare={askedFor("share-passport")} onCanShare={setCanShare} />
+          showFailure startShare={askedFor("share-passport") ? location.key : null} onCanShare={setCanShare} />
       </section>
 
       {/* G1 A9 (D-V11): the horse's certificates, the owner's documents */}

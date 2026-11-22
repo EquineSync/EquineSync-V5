@@ -2,7 +2,7 @@
 // "Share with [recipient]" (founder 13a, 2026-11-09T01:54:27Z), after the person has seen what that person receives.
 // A page may open it straight away (a Share Passport link), and is told whether this person can share at all.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -59,7 +59,7 @@ test("someone with no account yet is named by the email it goes to", async () =>
 
 test("a Share Passport link opens the share straight away, for someone who can share, and the page is told so", async () => {
   const canShare = jest.fn();
-  render(<HorseLedgerAccessPanel horseId="h1" startShare onCanShare={canShare} />);
+  render(<HorseLedgerAccessPanel horseId="h1" startShare="nav-1" onCanShare={canShare} />);
   expect(await screen.findByTestId("ledger-grant-form")).toHaveAttribute("id", "share-passport");
   await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(true));
 });
@@ -67,7 +67,7 @@ test("a Share Passport link opens the share straight away, for someone who can s
 test("someone who can't share gets no share form from the link, and the page is told they can't", async () => {
   api.get.mockResolvedValue({ data: { ...OWNER_READ, viewer_role: null, owner_controls: false } });
   const canShare = jest.fn();
-  render(<HorseLedgerAccessPanel horseId="h1" startShare onCanShare={canShare} />);
+  render(<HorseLedgerAccessPanel horseId="h1" startShare="nav-1" onCanShare={canShare} />);
   await screen.findByTestId("horse-ledger-access-panel");
   expect(screen.queryByTestId("ledger-grant-form")).toBeNull();
   expect(screen.queryByTestId("ledger-grant-open")).toBeNull();
@@ -87,4 +87,23 @@ test("where the page asks to be told of failures, a failed first read says it co
   render(<HorseLedgerAccessPanel horseId="h1" showFailure />);
   expect(await screen.findByTestId("horse-ledger-access-failed")).toBeInTheDocument();
   expect(toast.error).not.toHaveBeenCalled();
+});
+
+test("following the Share Passport link again reopens a share that was closed", async () => {
+  const { rerender } = render(<HorseLedgerAccessPanel horseId="h1" startShare="nav-1" />);
+  await screen.findByTestId("ledger-grant-form");
+  await userEvent.click(screen.getByTestId("ledger-grant-open"));   // Close
+  expect(screen.queryByTestId("ledger-grant-form")).toBeNull();
+  rerender(<HorseLedgerAccessPanel horseId="h1" startShare="nav-2" />);
+  expect(await screen.findByTestId("ledger-grant-form")).toBeInTheDocument();
+});
+
+test("a later refusal (the access was ended) tells the page this person can no longer share", async () => {
+  const canShare = jest.fn();
+  const { rerender } = render(<HorseLedgerAccessPanel horseId="h1" onCanShare={canShare} />);
+  await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(true));
+  api.get.mockRejectedValue({ response: { status: 403 } });
+  rerender(<HorseLedgerAccessPanel horseId="h1" onCanShare={canShare} showFailure />);   // a new read of the panel
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await waitFor(() => expect(canShare).toHaveBeenLastCalledWith(false));
 });

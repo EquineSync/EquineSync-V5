@@ -73,7 +73,7 @@ test("someone who manages the horse is offered Share Passport, which opens the r
   expect(link).toHaveAttribute("href", "/horses/h-1?tab=ledger#share-passport");
   fireEvent.click(link);
   expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
-  expect(mockLedgerProps.at(-1)).toEqual(expect.objectContaining({ startShare: true, showUnavailable: true }));
+  expect(mockLedgerProps.at(-1)).toEqual(expect.objectContaining({ startShare: expect.any(String), showUnavailable: true }));
   await waitFor(() => expect(scrolledTo).toContain("share-passport"));
   expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/horses?q=bel");
 });
@@ -83,13 +83,14 @@ test("the Ledger access tab opened by itself doesn't open the share", async () =
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/horses/h-1" ? HORSE : [] }));
   app("/horses/h-1?tab=ledger", "mgr-1:barn_manager");
   expect(await screen.findByTestId("stub-ledger")).toBeInTheDocument();
-  expect(mockLedgerProps.at(-1).startShare).toBe(false);
+  expect(mockLedgerProps.at(-1).startShare).toBeNull();
 });
 
-test("staff who don't manage the horse are offered no Share Passport", async () => {
-  mockUser = { id: "g1", role: "groom", barn_id: "barn-a" };
+test.each(["groom", "trainer"])("a %s is offered no Share Passport on the staff page", async (role) => {
+  // A trainer may share only a horse assigned to them, which the Ledger access tab's own button knows.
+  mockUser = { id: "s1", role, barn_id: "barn-a" };
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/horses/h-1" ? HORSE : [] }));
-  app("/horses/h-1", "g1:groom");
+  app("/horses/h-1", `s1:${role}`);
   await screen.findByTestId("horse-tab-strip");
   expect(screen.queryByTestId("horse-share-passport-link")).toBeNull();
 });

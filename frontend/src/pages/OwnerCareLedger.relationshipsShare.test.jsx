@@ -2,7 +2,7 @@
 // says so where a link asked for it, and a failure says so everywhere; "Pending" transfers keep the horse; and Share
 // Passport (the lead's L1) is offered only to someone who can share, opening the existing reviewed share.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 let mockActor = { id: "alex", role: "horse_owner", barn_id: "barn-a", workspace: "barn" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
@@ -72,7 +72,9 @@ test("without a link to them, refused relationships show nothing, as before", as
   app("/owner/horses/Juniper");
   await screen.findByTestId("owner-care-ledger");
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(expect.stringMatching(/\/relationships$/)));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });   // the refusal is handled
   expect(screen.queryByTestId("horse-relationships-unavailable")).toBeNull();
+  expect(screen.getByTestId("owner-relationships-section")).toBeEmptyDOMElement();
 });
 
 test("relationships that fail to load say so, with or without a link to them", async () => {
@@ -84,7 +86,7 @@ test("relationships that fail to load say so, with or without a link to them", a
 test("the ledger access section is told of failures always, and of a refusal only where a link asked for it", async () => {
   const { unmount } = app("/owner/horses/Juniper");
   await waitFor(() => expect(mockLedgerProps.length).toBeGreaterThan(0));
-  expect(mockLedgerProps.at(-1)).toEqual(expect.objectContaining({ showFailure: true, showUnavailable: false, startShare: false }));
+  expect(mockLedgerProps.at(-1)).toEqual(expect.objectContaining({ showFailure: true, showUnavailable: false, startShare: null }));
   unmount();
   mockLedgerProps = [];
   app("/owner/horses/Juniper#ledger-access");
@@ -103,9 +105,14 @@ test("Share Passport is offered to someone who can share, and opens the reviewed
   expect(link).toHaveTextContent("Share Passport");
   expect(link).toHaveAttribute("href", "/owner/horses/Juniper#share-passport");
   fireEvent.click(link);
-  await waitFor(() => expect(mockLedgerProps.at(-1)).toEqual(expect.objectContaining({ startShare: true, showUnavailable: true })));
+  await waitFor(() => expect(mockLedgerProps.at(-1)).toEqual(expect.objectContaining({ startShare: expect.any(String), showUnavailable: true })));
   expect(await screen.findByTestId("stub-share-form")).toBeInTheDocument();
   await waitFor(() => expect(scrolledTo).toContain("share-passport"));
+  // Followed again (after the form was closed, say), it is a new request to open the share, not the same one.
+  const first = mockLedgerProps.at(-1).startShare;
+  fireEvent.click(screen.getByTestId("owner-share-passport-link"));
+  await waitFor(() => expect(mockLedgerProps.at(-1).startShare).not.toBe(first));
+  expect(mockLedgerProps.at(-1).startShare).toEqual(expect.any(String));
 });
 
 test("someone who can't share is offered no Share Passport link", async () => {

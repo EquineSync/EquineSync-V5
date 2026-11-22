@@ -2,7 +2,7 @@
 // marks current, pending and past, says what each allows, and hides itself
 // when the read is refused.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
@@ -105,6 +105,7 @@ test("asked only about failures, a failed read says it couldn't be loaded and a 
   api.get.mockRejectedValueOnce({ response: { status: 403 } });
   const { container } = render(<HorseRelationshipsPanel horseId="h1" showFailure />);
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(container).toBeEmptyDOMElement());
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });   // the refusal is handled
+  expect(container).toBeEmptyDOMElement();
   expect(screen.queryByTestId("horse-relationships-unavailable")).toBeNull();
 });

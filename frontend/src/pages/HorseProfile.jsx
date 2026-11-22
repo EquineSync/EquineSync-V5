@@ -84,8 +84,9 @@ function HorseProfileBody({id,user}) {
   // FF-06-R009: the tab is part of the address, replaced in place so Back still returns to where the page was opened from.
   // The address chooses the tab (the effect below), so a navigation the draft guard holds back changes nothing.
   // FF-07-R009 (lead L1): Share Passport opens the reviewed share in Ledger access, and the page lands on it there.
-  const { hash } = useLocation();
-  const sharing = hash === "#share-passport";
+  // Each following of the link is a new navigation, so the share opens again even after it was closed.
+  const { hash, key: navigation } = useLocation();
+  const sharing = hash === "#share-passport" ? navigation : null;
   useHashLanding(tab === "Ledger access", ["share-passport"]);
   const chooseTab = (t) => {
     const next = new URLSearchParams(query);
@@ -206,7 +207,9 @@ function HorseProfileBody({id,user}) {
 
       {horse.id === id && <div className="mb-6"><LifeEventsPanel horseId={id} /></div>}
 
-      {canManage && <div className="mb-3">
+      {/* Admin and barn managers may always share a horse at their barn; a trainer only the horses assigned to them,
+          which the Ledger access tab's own Share Passport button knows (core/horse_ledger_grants.grantor_role). */}
+      {["admin", "barn_manager"].includes(user?.role) && <div className="mb-3">
         <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-lilac"
           data-testid="horse-share-passport-link">Share Passport</Link>
       </div>}

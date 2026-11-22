@@ -1,6 +1,7 @@
-// FF-07-R009 (acceptance FF-07-AC009): a ledger share's page has a home, the horse's page this person opens, so its
-// title returns there and a share opened by a deep link still has a way Back. Someone with no horse page of their own
-// (a provider) gets no guessed link. Pat, whose share ended or never was, sees nothing of it and gets a way home.
+// FF-07-R009 (acceptance FF-07-AC009): a grantor's preview of a ledger share has a home, the horse's page they open, so
+// its title returns there and a preview opened by a deep link still has a way Back. A recipient may have no page for
+// the horse at all, so they get no guessed link, only Back to where they came from. Pat, whose share ended or never
+// was, sees nothing of it and gets a way home.
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -12,7 +13,7 @@ import { api } from "../lib/api";
 import GrantedLedgerView from "./GrantedLedgerView";
 import { NavigationOriginTracker, resetNavigationOrigins } from "../lib/navigationOrigin";
 
-const VIEW = { horse_id: "h1", preview: false, identity: { name: "Bella" }, generated_at: "2026-11-07",
+const VIEW = { horse_id: "h1", preview: true, share_state: "now", identity: { name: "Bella" }, generated_at: "2026-11-07",
   material_records_notice: "Information material to a buyer cannot be hidden.", redactions_applied: [], care_profile: {},
   health: { medications: [], vet_records: [], allergies: [] }, sections: {} };
 
@@ -39,7 +40,7 @@ test.each([
   ["parent", "/owner/horses/h1"],
   ["barn_manager", "/horses/h1"],
   ["trainer", "/horses/h1"],
-])("for a %s the title returns to the horse's page, and a share opened by a deep link has Back to it", async (role, home) => {
+])("for a %s previewing a share, the title returns to the horse's page, and a deep link has Back to it", async (role, home) => {
   mockUser = { id: "u1", role };
   app("/horses/h1/ledger-view?grant_id=g1");
   const title = await screen.findByTestId("feature-home-title");
@@ -54,12 +55,32 @@ test("opened from the horse's page, Back returns to that page", async () => {
   app("/horses/h1");
   fireEvent.click(screen.getByText("Open the share"));
   expect(await screen.findByTestId("feature-home-title")).toBeInTheDocument();
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/horses/h1");
   expect(screen.getByTestId("app-back")).toHaveAttribute("data-origin", "page");
   fireEvent.click(screen.getByTestId("app-back"));
   expect(screen.getByTestId("where")).toHaveTextContent("/horses/h1");
 });
 
-test("a provider, who has no horse page of their own, gets the name as text and no guessed way back", async () => {
+test("a recipient, who may have no page for this horse, gets the name as text and no guessed way back", async () => {
+  mockUser = { id: "b1", role: "horse_owner" };   // a prospective buyer, an owner of other horses
+  api.get.mockReset().mockResolvedValue({ data: { ...VIEW, preview: false } });
+  app("/horses/h1/ledger-view?grant_id=g1");
+  expect(await screen.findByRole("heading", { name: "Bella" })).toBeInTheDocument();
+  expect(screen.queryByTestId("feature-home-title")).toBeNull();
+  expect(screen.queryByTestId("app-back")).toBeNull();
+});
+
+test("a recipient who opened the share from a page in the app gets Back to that page", async () => {
+  mockUser = { id: "t9", role: "trainer" };
+  api.get.mockReset().mockResolvedValue({ data: { ...VIEW, preview: false } });
+  app("/horses/h1");
+  fireEvent.click(screen.getByText("Open the share"));
+  expect(await screen.findByRole("heading", { name: "Bella" })).toBeInTheDocument();
+  expect(screen.queryByTestId("feature-home-title")).toBeNull();
+  expect(screen.getByTestId("app-back")).toHaveAttribute("data-origin", "page");
+});
+
+test("a provider, who has no horse page of their own, gets no guessed link even on a preview", async () => {
   mockUser = { id: "v1", role: "veterinarian" };
   app("/horses/h1/ledger-view?grant_id=g1");
   expect(await screen.findByRole("heading", { name: "Bella" })).toBeInTheDocument();

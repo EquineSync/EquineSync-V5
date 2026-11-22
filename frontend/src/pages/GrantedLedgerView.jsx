@@ -9,9 +9,10 @@ import BackLink from "../components/BackLink";
 import UnavailableState from "../components/UnavailableState";
 import { visitBy } from "../lib/visitAttribution";
 
-// FF-07-R009: a share's home is the horse's page this person opens, so its title returns there and a share opened by a
-// deep link has a way Back. The roles are App.js's: the owner page's, and the horse directory's staff. Someone with
-// neither (a provider) gets no guessed link.
+// FF-07-R009: a preview's home is the horse's page its grantor opens, so its title returns there and a preview opened by
+// a deep link has a way Back. Only the owner side previews (a grantor, from the horse's Ledger access); the roles are
+// App.js's: the owner page's, and the horse directory's staff. A recipient (a buyer, a provider, a trainer elsewhere)
+// may have no page for this horse at all, so they get no guessed link: Back is where they came from.
 const OWNER_SIDE = ["horse_owner", "parent", "rider"];
 const STAFF = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"];
 const horsePageFor = (role, horseId) => (OWNER_SIDE.includes(role) ? `/owner/horses/${encodeURIComponent(horseId)}`
@@ -110,10 +111,10 @@ const NONE = <p className="text-[13px] text-equine-inkMuted">None recorded.</p>;
 export default function GrantedLedgerView() {
   const { horseId } = useParams();
   const { user } = useAuth() || {};
-  const home = horsePageFor(user?.role, horseId);
   const [params] = useSearchParams();
   const grantId = params.get("grant_id");
   const [view, setView] = useState(null);
+  const home = view?.preview ? horsePageFor(user?.role, horseId) : null;
   const [state, setState] = useState("loading");   // loading | ready | unavailable | failed
   const [attempt, setAttempt] = useState(0);
 
