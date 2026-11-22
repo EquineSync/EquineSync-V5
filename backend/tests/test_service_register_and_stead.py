@@ -94,6 +94,10 @@ def test_rf14_reads_the_register_and_the_decision_docs_point_to_it():
     assert "Accepted by FD-2026-09-09-20" in rf14
     cutover = _read(ROOT / "docs" / "V5_PRODUCTION_CUTOVER_PLAN.md")
     assert "docs/SERVICE_PROVIDER_REGISTER.md" in cutover
+    retention_job = next(line for line in cutover.splitlines() if line.startswith("| Retention and deletion job"))
+    assert "meets the deletion SLA" not in retention_job
+    assert "eligible live records and objects" in retention_job
+    assert "Atlas snapshots expire independently" in retention_job
     decisions = _read(DECISIONS)
     fd20 = next(line for line in decisions.splitlines() if line.startswith("| FD-2026-09-09-20 |"))
     assert "docs/SERVICE_PROVIDER_REGISTER.md" in fd20 and "Recorded" in fd20
