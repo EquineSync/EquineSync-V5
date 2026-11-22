@@ -60,7 +60,6 @@ def test_register_carries_the_decided_retention_table_and_slas():
         "| Deleted-user private-draft export | 30 days after closure",
         "Account records are not exported after deletion",
         "| Soft-delete recovery | 30 days",
-        "| Routine backups | 30 days, unless the provider's default is longer",
         "| Legal and audit records", "| 7 years |",
         "| Irreversible deletion | completed within 90 days of the request, unless a legal hold applies",
         "## 3. Archival and deletion SLAs",
@@ -69,6 +68,11 @@ def test_register_carries_the_decided_retention_table_and_slas():
         "Provider offboarding |",
     ):
         assert needle in text, needle
+    # L26: production Atlas snapshots have different retention periods by frequency.
+    backup = next(line for line in text.splitlines() if line.startswith("| Routine backups |"))
+    for interval in ("every 6 hours for 7 days", "daily for 7 days", "weekly for 4 weeks",
+                     "monthly for 12 months", "yearly for 1 year"):
+        assert interval in backup, interval
     # Founder 31-2 (14 Nov 2026): no export of account records after deletion; only frozen private drafts by code.
     assert "Deleted-user export window" not in text and "within the 30-day export window" not in text
     # Honest about what is built: the retention job exists and is dry run
