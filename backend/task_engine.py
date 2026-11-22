@@ -1342,8 +1342,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             # string formats can't skew the order; an unreadable one counts as missing. Ties: scheduled_at, then id.
             def window(field):
                 return {"$dateFromString": {"dateString": f"${field}", "onError": None, "onNull": None}}
-            pipeline = [
-                {"$match": q},
+            page = [
                 {"$addFields": {"_urgency_we": window("window_end"), "_urgency_ws": window("window_start")}},
                 {"$addFields": {"_urgency": {"$switch": {"branches": [
                     {"case": {"$eq": ["$status", "in_progress"]}, "then": 1},
@@ -1354,10 +1353,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 {"$limit": size},
                 {"$project": {"_id": 0, "_urgency": 0, "_urgency_we": 0, "_urgency_ws": 0}},
             ]
-            items = await db.tasks.aggregate(pipeline).to_list(size)
-            # The lead: the count comes from the same query as the list, fence included. `status` filters after the
-            # limit, so with it a count of the query would not be a count of the list: none is given then.
-            matching = None if status_ else await db.tasks.count_documents(q)
+            # The lead: the count comes from the same query as the list, fence included. One read: the page and the
+            # count are branches over the very same matched rows, so a visit closing mid-read can't make them disagree.
+            faceted = await db.tasks.aggregate([{"$match": q}, {"$facet": {"page": page, "count": [{"$count": "n"}]}}]).to_list(1)
+            items = faceted[0]["page"] if faceted else []
+            counted = faceted[0]["count"] if faceted else []
+            # `status` filters after the limit, so with it a count of the query would not be a count of the list.
+            matching = None if status_ else (counted[0]["n"] if counted else 0)
         else:
             items = await db.tasks.find(q, {"_id": 0}).sort("scheduled_at", 1).to_list(min(limit, 1000))
         # lazy status derivation
