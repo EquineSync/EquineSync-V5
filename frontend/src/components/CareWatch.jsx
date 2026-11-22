@@ -5,7 +5,7 @@ import useCareRead from "../hooks/useCareRead";
 import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "./CareEditorStatus";
 import { requestRecoveryLeave } from "../lib/recoveryLifecycle";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertOctagon, BedDouble } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate, fmtTime } from "../lib/api";
@@ -30,21 +30,40 @@ export default function CareWatch({ recoveryMissId }) {
   const [ackFor, setAckFor] = useState(recoveryMissId || null);
   useEffect(()=>setAckFor(recoveryMissId || null),[recoveryMissId]);
 
-  const read=useCareRead(()=>{setMisses([]);setOrders([]);setAckFor(null);});
-  const load = useCallback(() => Promise.all([
-    read("/care/missed").then((r) => r.data?.misses || []).catch(() => []),
-    read("/care/stall-rest").then((r) => r.data?.orders || []).catch(() => []),
-  ]).then(([m, o]) => { setMisses(m); setOrders(o); }), [read]);
+  // FF-01-R006 (lead, 22 Nov 2026): a read that fails is said, never shown as an empty list. Only the server's refusal
+  // (403/404: not staff here) leaves the card out. A failed refresh keeps the last rows shown, marked as possibly out
+  // of date: hiding horses on stall rest is the unsafe direction. Answers from before a context lock are ignored.
+  const [failed, setFailed] = useState({ missed: false, rest: false });
+  const epoch = useRef(0);
+  const read=useCareRead(()=>{epoch.current+=1;setMisses([]);setOrders([]);setFailed({ missed: false, rest: false });setAckFor(null);});
+  const load = useCallback(() => {
+    const attempt = epoch.current;
+    const one = (path, pick, set, key) => read(path)
+      .then((r) => { if (attempt !== epoch.current) return; set(pick(r.data)); setFailed((f) => ({ ...f, [key]: false })); })
+      .catch((err) => {
+        if (attempt !== epoch.current) return;
+        const refused = [403, 404].includes(err?.response?.status);
+        if (refused) set([]);
+        setFailed((f) => ({ ...f, [key]: !refused }));
+      });
+    return Promise.all([
+      one("/care/missed", (d) => d?.misses || [], setMisses, "missed"),
+      one("/care/stall-rest", (d) => d?.orders || [], setOrders, "rest"),
+    ]);
+  }, [read]);
   useEffect(() => { load(); }, [load,read]);
 
 
-  if (misses.length === 0 && orders.length === 0) return null;
+  if (misses.length === 0 && orders.length === 0 && !failed.missed && !failed.rest) return null;
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6" data-testid="care-watch">
-      {misses.length > 0 && (
+      {(misses.length > 0 || failed.missed) && (
         <Card hover={false} data-testid="care-missed-card">
           <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertOctagon className="w-3.5 h-3.5 text-equine-clay" /> Missed care</div>
           <div className="text-[12.5px] text-equine-inkMuted mb-2">Tasks whose window closed without being done. Barn management or a trainer records why and what was done about it.</div>
+          {failed.missed && <ReadFailure testid={misses.length ? "care-missed-stale" : "care-missed-failed"} onRetry={load}>
+            {misses.length ? "Missed care could not be refreshed, so this list may be out of date."
+              : "Missed care could not be loaded. Check your connection before assuming nothing was missed."}</ReadFailure>}
           {misses.map((m) => (
             <div key={m.id} className="py-2 hairline" data-testid={`care-miss-${m.id}`}>
               <div className="flex items-start justify-between gap-3">
@@ -61,9 +80,12 @@ export default function CareWatch({ recoveryMissId }) {
           ))}
         </Card>
       )}
-      {orders.length > 0 && (
+      {(orders.length > 0 || failed.rest) && (
         <Card hover={false} data-testid="care-stall-rest-card">
           <div className="label-eyebrow mb-1 flex items-center gap-2"><BedDouble className="w-3.5 h-3.5 text-equine-lilac" /> On stall rest</div>
+          {failed.rest && <ReadFailure testid={orders.length ? "care-stall-rest-stale" : "care-stall-rest-failed"} onRetry={load}>
+            {orders.length ? "Stall rest could not be refreshed, so this list may be out of date. Check each horse's page before turnout."
+              : "Stall rest could not be loaded. Check each horse's page before turnout; don't assume none is on rest."}</ReadFailure>}
           {orders.map((o) => (
             <div key={o.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`care-stall-rest-${o.horse_id}`}>
               <div className="min-w-0">
@@ -76,6 +98,16 @@ export default function CareWatch({ recoveryMissId }) {
           ))}
         </Card>
       )}
+    </div>
+  );
+}
+
+// The care screens' shape for a read that didn't answer (FF-10-R009): said in words, as an alert, with Try again.
+function ReadFailure({ testid, onRetry, children }) {
+  return (
+    <div role="alert" className="text-equine-clay text-[13px] py-2 flex items-center gap-3 flex-wrap" data-testid={testid}>
+      <span>{children}</span>
+      <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry}>Try again</button>
     </div>
   );
 }
