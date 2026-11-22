@@ -107,6 +107,20 @@ DEPARTURE_ITEMS = (
     ("follow_up_reviewed", "after_departure", "Open follow-up reviewed", MANAGEMENT, _ALL,
      (PHYSICAL, TEMPORARY, SERVICE_ENDING)),
 )
+# A service ending is not the horse leaving (FF-46-R007, lead 22 Nov 2026): its words say what happens.
+TYPE_TITLES = {SERVICE_ENDING: {"departure_confirmed": "Service end confirmed with the owner"}}
+OPENED_TITLES = {PHYSICAL: "Departure planned for {horse}", TEMPORARY: "Temporary absence planned for {horse}",
+                 SERVICE_ENDING: "Service ending planned for {horse}"}
+DEPARTED_TITLES = {PHYSICAL: "{horse} has left", TEMPORARY: "{horse} has left",
+                   SERVICE_ENDING: "{horse}'s service has ended; {horse} stays at the barn"}
+NOT_APPLICABLE_REASONS = {TEMPORARY: "Not part of a temporary absence.",
+                          SERVICE_ENDING: "Not part of a service ending: the horse stays."}
+STILL_OPEN = "Finish or cancel the open departure first, then plan the new one."
+# FF-46-R007 S2, behind HLC_FEATURES=service_ending_links: a service ending may name the engagement that ends, and
+# the professional whose engagement it is may open it (lead, 22 Nov 2026). Only {kind, id} is kept.
+LINKS_FEATURE = "service_ending_links"
+ENGAGEMENTS = {"training_enrollment": ("training_enrollments", "horse_id", "trainer_user_id"),
+               "provider_service_plan": ("provider_service_plans", "subject_id", "offeror_id")}
 # Each space step waits for the one before it: a space is never reused dirty.
 SPACE_ORDER = {"space_cleaned": "space_released", "space_ready": "space_cleaned"}
 OBLIGATION_KINDS = {
@@ -194,8 +208,52 @@ def _new_item(key, stage, title, responsible, visible) -> Dict[str, Any]:
 
 
 def _departure_items(departure_type: str) -> List[Dict[str, Any]]:
-    return [_new_item(key, stage, title, responsible, visible)
+    titles = TYPE_TITLES.get(departure_type, {})
+    return [_new_item(key, stage, titles.get(key, title), responsible, visible)
             for key, stage, title, responsible, visible, types in DEPARTURE_ITEMS if departure_type in types]
+
+
+def _not_applicable(case: Dict[str, Any], stage: str, roles: Set[str]) -> List[Dict[str, Any]]:
+    """The departure items this kind of ending leaves out, in this stage, that this person would otherwise see. It is
+    a list to read, not items: nothing in it can be ticked or completed (FF-46-AC007)."""
+    kind = case.get("departure_type")
+    if case["kind"] != DEPARTURE or kind not in NOT_APPLICABLE_REASONS:
+        return []
+    return [{"key": key, "title": title, "reason": NOT_APPLICABLE_REASONS[kind]}
+            for key, item_stage, title, _responsible, visible, types in DEPARTURE_ITEMS
+            if item_stage == stage and kind not in types and roles & visible]
+
+
+def links_enabled(env=None) -> bool:
+    from core import hlc_features
+    return hlc_features.enabled(LINKS_FEATURE, env)
+
+
+async def _engagement(db, raw: Any, horse: Dict[str, Any], barn_id: str):
+    """The engagement a service ending ends, as ``({kind, id}, record)``, checked here against the record itself: it
+    exists, names this horse and belongs to this barn. Nothing of the record is copied onto the case."""
+    if raw is None:
+        return None, None
+    if not links_enabled():
+        raise HTTPException(422, "Linking a service ending to what ends is not switched on here.")
+    if not isinstance(raw, dict) or set(raw) != {"kind", "id"} or raw.get("kind") not in ENGAGEMENTS \
+            or not isinstance(raw.get("id"), str) or not 1 <= len(raw["id"]) <= 120:
+        raise HTTPException(422, "engagement is {kind, id}, kind training_enrollment or provider_service_plan.")
+    collection, horse_key, party_key = ENGAGEMENTS[raw["kind"]]
+    record = await db[collection].find_one({"id": raw["id"]}, {"_id": 0, "id": 1, horse_key: 1, "barn_id": 1,
+                                                               party_key: 1})
+    if not record or record.get(horse_key) != horse.get("id") or record.get("barn_id") != barn_id:
+        raise HTTPException(422, "That engagement is not this horse's at this barn.")
+    return {"kind": raw["kind"], "id": record["id"]}, record
+
+
+def _ending_professional(user, roles: Set[str], engagement: Optional[Dict[str, Any]],
+                         record: Optional[Dict[str, Any]]) -> bool:
+    """The professional whose own engagement is ending (lead, 22 Nov 2026): the horse's assigned trainer, for their
+    own training enrollment. Never a different professional. A provider's own plan comes with their read (S3)."""
+    if not engagement or not record or engagement["kind"] != "training_enrollment":
+        return False
+    return TRAINER in _acts(roles) and bool(user.get("id")) and record.get("trainer_user_id") == user.get("id")
 
 
 def _obligation(kind: str, description: str, responsible_role: str, *, source_item: Optional[str] = None,
@@ -368,7 +426,8 @@ def project(case: Dict[str, Any], horse: Dict[str, Any], roles: Set[str], today:
                                     "expected_date", "planned_departure_date", "closed_at")},
         "horse_name": horse.get("name"),
         "my_roles": sorted(roles - {READS_ONLY}),
-        "stages": [{"stage": s, "items": [_item_view(i, case, roles, today) for i in visible if i["stage"] == s]}
+        "stages": [{"stage": s, "items": [_item_view(i, case, roles, today) for i in visible if i["stage"] == s],
+                    "not_applicable": _not_applicable(case, s, roles)}
                    for s in stages],
         "role_views": {r: {s: [i["key"] for i in case["items"] if i["stage"] == s and r in i["visible_to"]]
                            for s in stages} for r in sorted(roles - {READS_ONLY})},
@@ -389,6 +448,11 @@ def _obligation_view(ob: Dict[str, Any], case: Dict[str, Any], roles: Set[str]) 
                                                    if s != ob["status"]] if may else []}
 
 
+def _sees_engagement(case: Dict[str, Any], roles: Set[str]) -> bool:
+    link = case.get("engagement") or {}
+    return bool(roles & _OWNER_AND_MANAGEMENT) or (TRAINER in roles and link.get("kind") == "training_enrollment")
+
+
 def _departure_projection(case: Dict[str, Any], roles: Set[str]) -> Dict[str, Any]:
     departure = case.get("departure")
     public = None
@@ -399,9 +463,10 @@ def _departure_projection(case: Dict[str, Any], roles: Set[str]) -> Dict[str, An
                                                          "open_at_departure", "recorded_by_name")})
     obligations = [o for o in case.get("obligations") or [] if roles & set(o["visible_to"])]
     return {
-        "plan": {k: case.get(k) for k in ("departure_type", "planned_date", "destination",
-                                          *(("notice_reference", "transfer_id", "move_id")
-                                            if roles & _OWNER_AND_MANAGEMENT else ()))},
+        "plan": {**{k: case.get(k) for k in ("departure_type", "planned_date", "destination",
+                                             *(("notice_reference", "transfer_id", "move_id")
+                                               if roles & _OWNER_AND_MANAGEMENT else ()))},
+                 **({"engagement": case.get("engagement")} if _sees_engagement(case, roles) else {})},
         "departure": public,
         "care_continues": None if departure else
         "Current care, feeding and turnout continue at this barn until the departure is recorded.",
@@ -728,10 +793,12 @@ def _plan_fields(departure_type, planned_date, destination, notice_reference) ->
 
 async def _create_departure(db, user, *, horse_id: str, request_id: str, departure_type: Optional[str] = None,
                             planned_date: Optional[str] = None, destination: Optional[str] = None,
-                            notice_reference: Optional[str] = None, transfer_id: Optional[str] = None
-                            ) -> Dict[str, Any]:
+                            notice_reference: Optional[str] = None, transfer_id: Optional[str] = None,
+                            engagement: Any = None) -> Dict[str, Any]:
     """Barn management, or the owner, plans a departure from the barn the horse
-    is at. Planning changes nothing about the horse or its care."""
+    is at. Planning changes nothing about the horse or its care. With
+    ``service_ending_links`` on, a service ending may name the engagement that
+    ends, and the trainer whose own enrollment it is may open it too."""
     from core import horse_moves
     prior = await db[COLLECTION].find_one({"create_request_id": request_id, "created_by_user_id": user.get("id")},
                                           {"_id": 0, "id": 1, "horse_id": 1, "kind": 1})
@@ -745,9 +812,12 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
     roles = await acting_roles(db, user, horse, barn_id) if barn_id else set()
     if not roles:
         raise HTTPException(404, "Horse not found")
-    if not _acts(roles) & {MANAGEMENT, OWNER}:
-        raise HTTPException(403, "Only barn management or the owner can plan a departure.")
     plan = _plan_fields(departure_type, planned_date, destination, notice_reference)
+    if engagement is not None and plan["departure_type"] != SERVICE_ENDING:
+        raise HTTPException(422, "Only a service ending names the engagement that ends.")
+    link, record = await _engagement(db, engagement, horse, barn_id)
+    if not _acts(roles) & {MANAGEMENT, OWNER} and not _ending_professional(user, roles, link, record):
+        raise HTTPException(403, "Only barn management or the owner can plan a departure.")
     if transfer_id and not await db.horse_transfer_requests.find_one({"id": transfer_id, "horse_id": horse_id},
                                                                     {"_id": 0, "id": 1}):
         raise HTTPException(422, "That transfer is not for this horse.")
@@ -759,6 +829,7 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         "id": f"hst_{uuid.uuid4().hex[:24]}", "kind": DEPARTURE, "horse_id": horse_id, "barn_id": barn_id,
         "status": OPEN, "version": 1, "created_at": now, "created_by_user_id": user.get("id"),
         "create_request_id": request_id, **plan, "transfer_id": transfer_id, "move_id": (leaving or {}).get("id"),
+        **({"engagement": link} if link else {}),
         "items": _departure_items(plan["departure_type"]), "departure": None, "obligations": [],
         "request_log": [{"request_id": request_id, "op": "create", "by_user_id": user.get("id"), "at": now}],
     }
@@ -766,8 +837,9 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
     try:
         await db[COLLECTION].insert_one(dict(case))
     except DuplicateKeyError:
-        raise HTTPException(409, "This horse already has an open departure from this barn.") from None
-    await notify(db, case, horse, event_key="opened", title=f"Departure planned for {horse.get('name') or 'a horse'}",
+        raise HTTPException(409, f"This horse already has an open departure from this barn. {STILL_OPEN}") from None
+    await notify(db, case, horse, event_key="opened",
+                 title=OPENED_TITLES[plan["departure_type"]].format(horse=horse.get("name") or "a horse"),
                  roles_wanted={OWNER, MANAGEMENT}, actor=user)
     return await _view(db, user, case["id"])
 
@@ -792,8 +864,10 @@ async def change_plan(db, user, stay_id: str, *, request_id: str, version: int, 
     update: Dict[str, Any] = dict(plan)
     if plan["departure_type"] != case["departure_type"]:
         if any(i["rev"] for i in case["items"]):
-            raise HTTPException(409, "Work has started on this checklist; plan a new departure instead.")
+            raise HTTPException(409, f"Work has started on this checklist, so its kind can't change. {STILL_OPEN}")
         update["items"] = _departure_items(plan["departure_type"])
+        if plan["departure_type"] != SERVICE_ENDING:
+            update["engagement"] = None   # what ends belongs to a service ending only
     result = await db[COLLECTION].update_one(
         {"id": stay_id, "version": version, "status": OPEN, "departure": None,
          "request_log.request_id": {"$ne": request_id}},
@@ -843,8 +917,9 @@ async def record_departure(db, user, stay_id: str, *, request_id: str, actual_at
     if result.matched_count != 1:
         return await _refused(db, user, stay_id, request_id, "departure", _changed(
             "stay_changed", "The checklist changed while you were recording. Review it and record again."))
-    await notify(db, case, horse, event_key="departure", title=f"{horse.get('name') or 'A horse'} has left",
-                 roles_wanted=set(ROLES), actor=user)
+    await notify(db, case, horse, event_key="departure",
+                 title=DEPARTED_TITLES.get(case.get("departure_type"), DEPARTED_TITLES[PHYSICAL]).format(
+                     horse=horse.get("name") or "The horse"), roles_wanted=set(ROLES), actor=user)
     return await _view(db, user, stay_id)
 
 
@@ -955,6 +1030,12 @@ def owner_ids(horse: Dict[str, Any]) -> List[str]:
     return out
 
 
+def _checklist_name(case: Dict[str, Any]) -> str:
+    if case["kind"] == ARRIVAL:
+        return "Arrival"
+    return "Service-ending" if case.get("departure_type") == SERVICE_ENDING else "Departure"
+
+
 def _notice_id(case_id: str, event_key: str, uid: str) -> str:
     return "hstn_" + hashlib.sha256(f"{case_id}|{event_key}|{uid}".encode()).hexdigest()[:24]
 
@@ -988,7 +1069,7 @@ async def notify(db, case: Dict[str, Any], horse: Dict[str, Any], *, event_key: 
                 "id": notice_id, "user_id": uid, "barn_id": case["barn_id"], "event_id": case["id"],
                 "event_type": f"horse_stay.{event_key.split(':')[0]}",
                 "category": "horse_stay", "title": title[:200],
-                "summary": f"{'Arrival' if case['kind'] == ARRIVAL else 'Departure'} checklist for {horse.get('name') or 'a horse'}",
+                "summary": f"{_checklist_name(case)} checklist for {horse.get('name') or 'a horse'}",
                 "link": f"/horse-stays/{case['id']}", "link_label": "Open checklist",
                 "subject_horse_ids": [case["horse_id"]], "occurred_at": now, "read_at": None, "created_at": now}},
                 upsert=True)

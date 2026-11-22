@@ -1,0 +1,245 @@
+"""FF-46-R007 arrival/departure continuity on HLC's horse stays (core/horse_stays.py): a service ending is told
+truthfully and shows what does not apply to it (S1, live under ``arrivals``), and it can be linked to the engagement
+that ends, opened by the professional whose service it is (S2, behind ``HLC_FEATURES=service_ending_links``).
+
+Acceptance FF-46-AC007: training ends while the horse keeps boarding; a departure-style service wrap-up without a
+physical departure closes or reviews only the training obligations, the boarding and care location stays active, the
+checklist identifies the physical departure tasks that do not apply, and nothing moves the horse or completes twice.
+
+Lead rulings, 22 Nov 2026: S1 rides as a fix; the professional whose service is ending may open a service ending for
+their own engagement only, plus barn management, never a different professional; owners keep planning it as today.
+Uses test_horse_stays.py's isolated loopback replica-set harness."""
+from __future__ import annotations
+
+import pytest
+
+from core import hlc_features
+from core import horse_stays as hs
+from tests.test_horse_stays import _items, _plan, _run
+
+def _links_on(monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "arrivals,service_ending_links")
+
+
+async def _seed_engagements(db):
+    await db.training_enrollments.insert_many([
+        {"id": "ten-tb", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb", "state": "accepted"},
+        {"id": "ten-tb2", "barn_id": "barn-b", "horse_id": "h-1", "trainer_user_id": "tb2", "state": "accepted"},
+        {"id": "ten-other-horse", "barn_id": "barn-a", "horse_id": "h-2", "trainer_user_id": "tb", "state": "accepted"},
+        {"id": "ten-old-barn", "barn_id": "barn-a", "horse_id": "h-1", "trainer_user_id": "tb", "state": "ended"}])
+    await db.provider_service_plans.insert_one({"id": "psp-1", "subject_id": "h-1", "barn_id": "barn-b",
+                                                "offeror_id": "vet-1", "horse_name": "Bella"})
+
+
+def _ending(**extra):
+    return {"departure_type": "service_ending", "planned_date": "2026-11-20", "destination": None, **extra}
+
+
+def _stage(view, name):
+    return next(s for s in view["stages"] if s["stage"] == name)
+
+
+# ---- S1: told truthfully, and what does not apply is shown (live) ------------------------------------------------
+
+def test_a_service_ending_is_never_announced_as_the_horse_leaving(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user, **_ending())).json()
+        opened = await db.notifications.find({"event_id": stay["id"]}, {"_id": 0}).to_list(None)
+        assert opened and all(n["title"].endswith("Service ending planned for Bella") for n in opened)
+        assert all(n["summary"].endswith("Service-ending checklist for Bella") for n in opened)   # a second barn's
+        # people see the barn named first (core/in_app_notices)
+        await as_user("groom").post(f"/api/horse-stays/{stay['id']}/departure",
+                                    json={"request_id": "dep-000001", "actual_at": "2026-11-20T15:00:00Z"})
+        ended = await db.notifications.find({"event_id": stay["id"], "event_type": "horse_stay.departure"},
+                                            {"_id": 0}).to_list(None)
+        assert ended and all(n["title"].endswith("Bella's service has ended; Bella stays at the barn") for n in ended)
+        assert not any("has left" in n["title"] for n in await db.notifications.find({}).to_list(None))
+        horse = await db.horses.find_one({"id": "h-1"}, {"_id": 0})
+        assert horse["barn_id"] == "barn-b"                                         # nothing moved the horse
+        view = (await as_user("mgr").get(f"/api/horse-stays/{stay['id']}")).json()
+        assert [n["title"] for n in view["notices"]] == ["Service ending planned for Bella",
+                                                         "Bella's service has ended; Bella stays at the barn"]
+    _run(check, monkeypatch)
+
+
+def test_a_physical_departure_and_a_temporary_absence_keep_their_words(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user)).json()
+        await as_user("groom").post(f"/api/horse-stays/{stay['id']}/departure",
+                                    json={"request_id": "dep-000002", "actual_at": "2026-11-15T15:00:00Z"})
+        titles = {n["title"].split(": ", 1)[-1] for n in await db.notifications.find({"event_id": stay["id"]}).to_list(None)}
+        assert titles == {"Departure planned for Bella", "Bella has left"}
+        away = (await _plan(as_user, horse_id="h-3", uid="mgr-a", rid="plan-00022",
+                            departure_type="temporary_absence")).json()
+        away_titles = {n["title"].split(": ", 1)[-1]
+                       for n in await db.notifications.find({"event_id": away["id"]}).to_list(None)}
+        assert away_titles <= {"Temporary absence planned for Dot"}
+        stored = await db[hs.COLLECTION].find_one({"id": away["id"]}, {"_id": 0})
+        assert [n["title"] for n in stored["notices"]] == ["Temporary absence planned for Dot"]
+    _run(check, monkeypatch)
+
+
+def test_the_checklist_lists_what_a_service_ending_leaves_out_and_keeps_items_as_they_are(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user, **_ending())).json()
+        keys = [i["key"] for i in _items(stay)]
+        assert "space_released" not in keys and "belongings_gathered" not in keys   # items are unchanged
+        assert {i["key"] for i in _items(stay)} == {k for k, *_rest, types in hs.DEPARTURE_ITEMS
+                                                    if "service_ending" in types}
+        day = _stage(stay, "departure_day")["not_applicable"]
+        assert [n["key"] for n in day] == ["space_released", "space_cleaned", "space_ready"]
+        assert all(n["reason"] == "Not part of a service ending: the horse stays." for n in day)
+        week = {n["key"] for n in _stage(stay, "last_week")["not_applicable"]}
+        assert week == {"belongings_gathered", "care_handoff"}
+        assert _stage(stay, "after_departure")["not_applicable"] == []
+        confirmed = next(i for i in _items(stay) if i["key"] == "departure_confirmed")
+        assert confirmed["title"] == "Service end confirmed with the owner"
+        # Each role is shown only the left-out items it would have seen.
+        trainer = (await as_user("tb").get(f"/api/horse-stays/{stay['id']}")).json()
+        assert _stage(trainer, "departure_day")["not_applicable"] == []                 # space items are not theirs
+        assert [n["key"] for n in _stage(trainer, "last_week")["not_applicable"]] == ["care_handoff"]
+        # Nothing in the list can be ticked: it is not an item.
+        refused = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/items/space_released",
+                                            json={"request_id": "item-00031", "rev": 0, "status": "done"})
+        assert refused.status_code == 404
+    _run(check, monkeypatch)
+
+
+def test_a_physical_departure_leaves_nothing_out_and_an_arrival_has_no_such_list(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user)).json()
+        assert all(s["not_applicable"] == [] for s in stay["stages"])
+        arrival = (await as_user("mgr").post("/api/horse-stays", json={
+            "horse_id": "h-1", "request_id": "open-0091"})).json()
+        assert all(s["not_applicable"] == [] for s in arrival["stages"])
+    _run(check, monkeypatch)
+
+
+def test_the_refusals_say_how_to_go_on(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user, **_ending())).json()
+        ticked = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/items/access_review", json={
+            "request_id": "item-00041", "rev": 0, "status": "done"})
+        retyped = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/plan", json={
+            "request_id": "plan-00042", "version": ticked.json()["version"], "departure_type": "physical_departure"})
+        assert retyped.status_code == 409 and "Finish or cancel" in retyped.json()["detail"]
+        second = await _plan(as_user, rid="plan-00043")
+        assert second.status_code == 409 and "Finish or cancel" in second.json()["detail"]
+    _run(check, monkeypatch)
+
+
+# ---- S2: the engagement link and who opens (dormant) ----------------------------------------------------------
+
+@pytest.mark.parametrize("links", [True, False], ids=["links-on", "links-off"])
+def test_owners_and_management_still_plan_a_service_ending(monkeypatch, links):
+    async def check(as_user, db):
+        if links:
+            _links_on(monkeypatch)
+        assert (await _plan(as_user, uid="olive", **_ending())).status_code == 200
+        await db[hs.COLLECTION].delete_many({})
+        assert (await _plan(as_user, uid="mgr", rid="plan-00051", **_ending())).status_code == 200
+    _run(check, monkeypatch)
+
+
+def test_an_engagement_link_is_refused_while_the_switch_is_off(monkeypatch):
+    async def check(as_user, db):
+        await _seed_engagements(db)
+        made = await _plan(as_user, **_ending(engagement={"kind": "training_enrollment", "id": "ten-tb"}))
+        assert made.status_code == 422
+        assert await db[hs.COLLECTION].count_documents({}) == 0
+    _run(check, monkeypatch)
+
+
+def test_a_service_ending_links_the_engagement_that_ends(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await _seed_engagements(db)
+        stay = (await _plan(as_user, **_ending(engagement={"kind": "training_enrollment", "id": "ten-tb"}))).json()
+        assert stay["plan"]["engagement"] == {"kind": "training_enrollment", "id": "ten-tb"}
+        stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
+        assert stored["engagement"] == {"kind": "training_enrollment", "id": "ten-tb"}   # kind and id, nothing copied
+        groom = (await as_user("groom").get(f"/api/horse-stays/{stay['id']}")).json()
+        assert "engagement" not in groom["plan"]
+        enrollment = await db.training_enrollments.find_one({"id": "ten-tb"}, {"_id": 0})
+        assert enrollment["state"] == "accepted"                                       # the record itself is untouched
+        await db[hs.COLLECTION].delete_many({})
+        plan = (await _plan(as_user, rid="plan-00061",
+                            **_ending(engagement={"kind": "provider_service_plan", "id": "psp-1"}))).json()
+        assert plan["plan"]["engagement"] == {"kind": "provider_service_plan", "id": "psp-1"}
+    _run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("engagement", [
+    {"kind": "training_enrollment", "id": "ten-other-horse"},       # another horse's
+    {"kind": "training_enrollment", "id": "ten-old-barn"},          # this horse at another barn
+    {"kind": "training_enrollment", "id": "ten-missing"},
+    {"kind": "lesson", "id": "ten-tb"},
+    {"kind": "training_enrollment"},
+    {"kind": "training_enrollment", "id": "ten-tb", "extra": 1},
+    "ten-tb"], ids=["other-horse", "other-barn", "missing", "bad-kind", "no-id", "extra-key", "not-an-object"])
+def test_the_engagement_is_checked_against_the_record_itself(monkeypatch, engagement):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await _seed_engagements(db)
+        assert (await _plan(as_user, **_ending(engagement=engagement))).status_code == 422
+        assert await db[hs.COLLECTION].count_documents({}) == 0
+    _run(check, monkeypatch)
+
+
+def test_only_a_service_ending_takes_an_engagement(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await _seed_engagements(db)
+        made = await _plan(as_user, engagement={"kind": "training_enrollment", "id": "ten-tb"})   # physical
+        assert made.status_code == 422
+    _run(check, monkeypatch)
+
+
+def test_the_trainer_whose_training_ends_opens_it_and_no_other_professional_does(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await _seed_engagements(db)
+        own = {"kind": "training_enrollment", "id": "ten-tb"}
+        assert (await _plan(as_user, uid="tb", rid="plan-00071", **_ending())).status_code == 403          # no link
+        # tb2 is a trainer at this barn but not this horse's: no role on it at all, so the horse is not found.
+        assert (await _plan(as_user, uid="tb2", rid="plan-00072", **_ending(engagement=own))).status_code == 404
+        other = {"kind": "training_enrollment", "id": "ten-tb2"}         # tb2's enrollment, but tb2 is not assigned
+        assert (await _plan(as_user, uid="tb2", rid="plan-00073", **_ending(engagement=other))).status_code == 404
+        assert (await _plan(as_user, uid="tb", rid="plan-00074", **_ending(engagement=other))).status_code == 403
+        assert (await _plan(as_user, uid="tb", rid="plan-00075",
+                            engagement=own)).status_code == 422                    # a physical departure is not theirs
+        assert (await _plan(as_user, uid="groom", rid="plan-00076", **_ending(engagement=own))).status_code == 403
+        # Named on an enrollment but not the horse's trainer: holding the record is not the trainer's role.
+        await db.training_enrollments.insert_one({"id": "ten-groom", "barn_id": "barn-b", "horse_id": "h-1",
+                                                  "trainer_user_id": "groom", "state": "accepted"})
+        named = {"kind": "training_enrollment", "id": "ten-groom"}
+        assert (await _plan(as_user, uid="groom", rid="plan-00078", **_ending(engagement=named))).status_code == 403
+        made = await _plan(as_user, uid="tb", rid="plan-00077", **_ending(engagement=own))
+        assert made.status_code == 200, made.text
+        view = made.json()
+        assert "trainer" in view["my_roles"] and view["plan"]["departure_type"] == "service_ending"
+        assert view["can_change_plan"] is False                                    # re-planning stays as it was
+        handoff = next(i for i in _items(view) if i["key"] == "training_handoff")
+        assert handoff["can_update"] is True
+    _run(check, monkeypatch)
+
+
+def test_the_trainer_cannot_open_one_while_the_switch_is_off(monkeypatch):
+    async def check(as_user, db):
+        await _seed_engagements(db)
+        made = await _plan(as_user, uid="tb", **_ending())
+        assert made.status_code == 403
+    _run(check, monkeypatch)
+
+
+def test_changing_away_from_a_service_ending_drops_its_engagement(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await _seed_engagements(db)
+        stay = (await _plan(as_user, **_ending(engagement={"kind": "training_enrollment", "id": "ten-tb"}))).json()
+        moved = await as_user("mgr").post(f"/api/horse-stays/{stay['id']}/plan", json={
+            "request_id": "plan-00081", "version": stay["version"], "departure_type": "physical_departure"})
+        assert moved.status_code == 200 and moved.json()["plan"].get("engagement") is None
+        stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
+        assert stored.get("engagement") is None
+    _run(check, monkeypatch)
