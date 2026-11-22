@@ -131,7 +131,7 @@ RUNNING_MONEY: Dict[str, str] = {"recurring_charges": "horse_id", "provider_recu
 OPEN_TRANSFER_STATES: Tuple[str, ...] = ("pending", "approved")
 STAYS: Tuple[str, ...] = (
     "audit_log", "horse_ledger_audit", "horse_ledger_alert_events", "horse_lifecycle_events", "horse_corrections", "horse_life_facts",
-    "care_plan_changes", "horse_passports", "horse_identity_requests", "horse_merges", "horse_merge_runs", "horse_merge_move_items", "sync_conflicts", "horse_transfer_archives", "custodian_removal_requests",
+    "care_plan_changes", "horse_passports", "horse_identity_requests", "horse_identity_serials", "horse_merges", "horse_merge_runs", "horse_merge_move_items", "sync_conflicts", "horse_transfer_archives", "custodian_removal_requests",
     "lease_agreement_copies", "document_requests", "document_templates", "digital_forms", "invoices", "invoice_issued_documents",
     "invoice_quick_items", "provider_invoices", "trainer_invoice_drafts", "dispute_cases", "board_moves", "billing_responsibilities",
     *RUNNING_MONEY, "provider_payer_designations", "provider_visits", "horse_provider_visit_entries",

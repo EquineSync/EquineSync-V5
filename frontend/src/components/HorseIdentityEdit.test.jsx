@@ -309,3 +309,36 @@ test("FF-06-R007: a decision whose notice didn't finish sending says they may no
   render(<HorseIdentityEdit horseId='h'/>);
   expect(await screen.findByTestId('identity-outcome-not-told-r1')).toHaveTextContent("Tess may not have been told how this ended. Sending the notice didn't finish.");
 });
+
+test('FF-06-R007: after a refusal the server confirmed, the next send is a new request against the horse as read again',async()=>{
+  api.get.mockResolvedValue(asking());
+  api.post.mockRejectedValueOnce({response:{status:409,data:{detail:{code:'horse_changed',message:'This horse changed while you were asking. Reload it and ask again.'}}}})
+    .mockResolvedValue({data:{notification:{state:'notified'}}});
+  const {rerender}=render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
+  fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Registered name'}});
+  fireEvent.click(screen.getByTestId('identity-save'));
+  expect(await screen.findByTestId('identity-error')).toHaveTextContent('This horse changed while you were asking.');
+  api.get.mockResolvedValue(asking({version:4,closed_requests:[{...decided,id:'r2'}]}));
+  rerender(<HorseIdentityEdit horseId='h' refresh={1}/>);
+  await screen.findByTestId('identity-receipt-r2');   // the horse as read again is on the page
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  const [first,second]=api.post.mock.calls.map(([,body])=>body);
+  expect(second.operation_id).not.toBe(first.operation_id);
+  expect(second).toMatchObject({updates:{name:'Star'},reason:'Registered name',base_version:4});
+});
+
+test("FF-06-R007: an answer that says the request may or may not have been saved keeps the same request for the resend",async()=>{
+  api.get.mockResolvedValue(asking());
+  api.post.mockRejectedValueOnce({response:{status:409,data:{detail:{code:'identity_request_unknown',message:"The request may or may not have been saved. Send it again: it won't be asked twice."}}}})
+    .mockResolvedValue({data:{notification:{state:'notified'}}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
+  fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Registered name'}});
+  fireEvent.click(screen.getByTestId('identity-save'));
+  expect(await screen.findByTestId('identity-error')).toHaveTextContent('may or may not have been saved');
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
+});

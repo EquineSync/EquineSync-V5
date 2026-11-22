@@ -576,15 +576,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         stamp = _iso(_now_utc())
         staled: List[Dict[str, Any]] = []   # founder 14b: pending requests this change made stale, told after commit
         changed_horse: Dict[str, Any] = {}
-        before_horse: Dict[str, Any] = {}
-        changed_fields: List[str] = []
 
         # FF-06-R002: the correction record, the horse's new values and the lifecycle event commit together or not
         # at all. The prior values come from the horse as the transaction reads it (and as the editor reviewed it),
         # and the correction carries the profile version it produced, shared with guarded edits (FF-06-R010).
         async def apply(session):
-            nonlocal updates, staled, changed_horse, before_horse, changed_fields
-            staled, changed_horse, before_horse, changed_fields = [], {}, {}, []
+            nonlocal updates, staled, changed_horse
+            staled, changed_horse = [], {}
             current = await db.horses.find_one(scope, {"_id": 0}, session=session)
             if not current:
                 raise HTTPException(404, "Horse not found")
@@ -624,9 +622,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if updates and authority.enabled():
                 # After on_commit, so a request being accepted here is already closed and never goes stale itself.
                 changed_horse = {**current, **updates, **also}
-                before_horse, changed_fields = current, [*updates, *also]
-                staled = await requests.stale_on_change(db, current, changed_fields, by_user_id=user.get("id"),
+                staled = await requests.stale_on_change(db, current, [*updates, *also], by_user_id=user.get("id"),
                                                         now=stamp, after=changed_horse, session=session)
+                # FF-06-R007: a request being saved at the same moment bumps this too, so one of the two is read again:
+                # this change then sees that request (and stales it above), or the request sees this version and is refused.
+                await requests.bump_serial(db, horse_id, session)
             await db.horse_lifecycle_events.insert_one({
                 "id": new_id(), "barn_id": correction["barn_id"], "horse_id": horse_id,
                 "event_type": "horse.correction_applied" if updates else "horse.correction_recorded",
@@ -636,6 +636,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         from pymongo.errors import PyMongoError
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
+        if authority.enabled():
+            await requests.ensure_serial(db, horse_id)   # outside the transaction, so the transaction only updates it
         try:
             async with await db.client.start_session() as session:
                 correction = await session.with_transaction(
@@ -648,15 +650,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                      "horse's history before trying again."}) from None
             raise HTTPException(409, {"code": "horse_correction_retry",
                                       "message": "The correction was not saved. Check the horse, then try again."}) from None
-        if changed_horse:
-            # FF-06-R007: a request saved while this transaction was open was read before it existed. Now the change
-            # has landed, it goes stale too. The change stands whatever happens here.
-            try:
-                staled += await requests.stale_on_change(db, before_horse, changed_fields, by_user_id=user.get("id"),
-                                                         now=stamp, after=changed_horse)
-            except Exception:  # noqa: BLE001
-                import logging
-                logging.getLogger(__name__).exception("horse identity: requests saved during the change not checked")
         for row in staled:   # the change stands whether or not a notice can be sent
             await _tell_quietly(requests.tell_the_requester(db, row, changed_horse, outcome=requests.STALE, now=stamp))
         return correction

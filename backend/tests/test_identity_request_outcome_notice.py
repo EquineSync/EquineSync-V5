@@ -263,27 +263,8 @@ def test_the_same_request_sent_twice_at_once_is_one_request():
     and answers with it."""
     saved = {"id": "hir_first", "requester_user_id": "t", "operation_id": "op-race", "horse_id": "h", "barn_id": "b",
              "asked_sha256": requests._asked("h", {"breed": "Arabian"}, "Papers"), "status": "pending"}
-    reads = iter([None, None, saved])   # the first replay check, the already-asked check, the replay after the clash
-
-    class Coll:
-        async def find_one(self, *args, **kwargs):
-            return next(reads)
-
-        async def insert_one(self, *args, **kwargs):
-            raise DuplicateKeyError("E11000 duplicate key")
-
-        async def create_index(self, *args, **kwargs):
-            return "uniq_identity_request_operation"
-
-    class Db(dict):
-        def __getitem__(self, name):
-            return Coll()
-
-    from datetime import date
-    horse = {"id": "h", "barn_id": "b", "breed": "Morgan", "owner_id": "o"}
-    row = asyncio.run(requests.create(Db(), user={"id": "t", "full_name": "T", "role": "trainer", "barn_id": "b"}, horse=horse,
-                                      updates={"breed": "Arabian"}, reason="Papers", now="2026-11-22T06:00:00+00:00",
-                                      today=date(2026, 11, 22), operation_id="op-race", base_version=3))
+    # the replay check, the horse in the save's transaction, the already-asked check, the replay after the clash
+    row = _create(_fake_db([None, {"profile_version": 3}, None, saved]))
     assert row["id"] == "hir_first" and row["replayed"] is True
 
 
@@ -314,7 +295,8 @@ def test_the_person_who_asked_never_retries_it_even_after_they_come_to_decide_fo
 
 
 def _fake_db(reads):
-    """A requests collection whose reads answer in turn and whose save meets an earlier one in the unique index."""
+    """Collections whose reads answer in turn and whose save meets an earlier one in the unique index, with a client
+    whose transaction just runs the save once."""
     reads = iter(reads)
 
     class Coll:
@@ -324,11 +306,33 @@ def _fake_db(reads):
         async def insert_one(self, *args, **kwargs):
             raise DuplicateKeyError("E11000 duplicate key")
 
+        async def update_one(self, *args, **kwargs):
+            return None
+
         async def create_index(self, *args, **kwargs):
             return "uniq_identity_request_operation"
 
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def with_transaction(self, callback, **kwargs):
+            return await callback(self)
+
+    class Client:
+        async def start_session(self):
+            return Session()
+
     class Db(dict):
+        client = Client()
+
         def __getitem__(self, name):
+            return Coll()
+
+        def __getattr__(self, name):
             return Coll()
     return Db()
 
@@ -346,59 +350,105 @@ def test_a_send_that_finds_its_own_request_already_asked_is_that_request():
     the same request, not "You already asked"; a different request about the same detail still is."""
     saved = {"id": "hir_first", "requester_user_id": "t", "operation_id": "op-race", "horse_id": "h", "barn_id": "b",
              "asked_sha256": requests._asked("h", {"breed": "Arabian"}, "Papers"), "status": "pending"}
-    row = _create(_fake_db([None, {"id": "hir_first"}, saved]))   # replay check, already asked, replay again
+    # replay check, the horse in the transaction, already asked, replay again in the transaction
+    row = _create(_fake_db([None, {"profile_version": 3}, {"id": "hir_first"}, saved]))
     assert row["id"] == "hir_first" and row["replayed"] is True
     import pytest
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as refused:
-        _create(_fake_db([None, {"id": "hir_other"}, None]))   # another request of theirs about the same detail
+        _create(_fake_db([None, {"profile_version": 3}, {"id": "hir_other"}, None]))   # another request of theirs
     assert refused.value.status_code == 409 and refused.value.detail["code"] == "identity_request_open"
 
 
+def _an_edit_lands(db):
+    """What an identity change commits, as routes/horses._commit_identity does: the new version and the horse's serial."""
+    db.horses.update_one({"id": "h_comet"}, {"$inc": {"profile_version": 1}, "$set": {"breed": "Thoroughbred"}})
+    db[requests.SERIALS].update_one({"_id": "h_comet"}, {"$inc": {"n": 1}}, upsert=True)
+
+
 def test_a_request_is_not_saved_when_the_horse_changes_while_it_is_being_saved(client, isolated_app_database, monkeypatch):
-    """An edit lands after the route read the horse and before the request is saved: the request would keep values
-    and a version the horse no longer has, so it is refused and nothing is kept, with or without the version sent."""
+    """An edit commits after the save's transaction read the horse and before it commits: the save meets the edit on
+    the horse's serial, is read again, and is refused, with or without the version sent. Nothing is kept, so the same
+    operation sent again is refused too, never answered with a request that isn't there."""
     db = isolated_app_database
     _seed(db)   # profile version 3
     real = requests.authority.changed
 
     def changed_meanwhile(horse, wanted, birth):
-        db.horses.update_one({"id": "h_comet"}, {"$inc": {"profile_version": 1}, "$set": {"breed": "Thoroughbred"}})
+        _an_edit_lands(db)
         return real(horse, wanted, birth)
     monkeypatch.setattr(requests.authority, "changed", changed_meanwhile)
-    sent = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 3,
-                                                "operation_id": "op-mid"}, headers=_trainer())
+    body = {"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 3, "operation_id": "op-mid"}
+    sent = client.post(f"{URL}/requests", json=body, headers=_trainer())
     assert sent.status_code == 409 and sent.json()["detail"]["code"] == "horse_changed", sent.text
+    monkeypatch.setattr(requests.authority, "changed", real)
+    again = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "horse_changed", again.text
+    monkeypatch.setattr(requests.authority, "changed", changed_meanwhile)
     legacy = _ask(client, _trainer(), {"breed": "Arabian"})   # an older client that sends no version
     assert legacy.status_code == 409 and legacy.json()["detail"]["code"] == "horse_changed", legacy.text
     assert db[requests.COLLECTION].count_documents({}) == 0
     assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 0
 
 
+def test_a_save_that_stops_before_it_commits_leaves_no_request(client, isolated_app_database, monkeypatch):
+    """The process fails after the request was written and before it committed: nothing is kept for a replay to find,
+    and the person is told it wasn't saved. Sent again, it saves once."""
+    db = isolated_app_database
+    _seed(db)
+    real = requests.bump_serial
+
+    from pymongo.errors import PyMongoError
+
+    async def stops_mid_save(db_, horse_id, session):
+        raise PyMongoError("connection reset")
+    monkeypatch.setattr(requests, "bump_serial", stops_mid_save)
+    body = {"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 3, "operation_id": "op-stop"}
+    sent = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert sent.status_code == 409 and sent.json()["detail"]["code"] == "identity_request_retry", sent.text
+    assert db[requests.COLLECTION].count_documents({}) == 0
+    monkeypatch.setattr(requests, "bump_serial", real)
+    again = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert again.status_code == 200, again.text
+    assert db[requests.COLLECTION].count_documents({}) == 1 and "replayed" not in again.json()
+
+
 def test_a_request_saved_while_an_edit_is_committing_goes_stale_when_the_edit_lands(client, isolated_app_database, monkeypatch):
-    """The edit's transaction read the requests before this one was saved, so it can't see it; once the edit lands, the
-    request about the detail it changed goes stale and its requester is told."""
+    """A request is saved, for real, while the owner's edit is inside its transaction. The edit had read the requests
+    before it existed; meeting it on the horse's serial, the edit is read again, sees it, and stales it."""
+    from datetime import date
     db = isolated_app_database
     _seed(db)
     real = requests.stale_on_change
-    rid = "hir_saved_meanwhile"
+    saved = []
 
     async def saved_meanwhile(db_, horse, changed, **kwargs):
-        if kwargs.get("session") is not None and not db[requests.COLLECTION].find_one({"id": rid}):
-            db[requests.COLLECTION].insert_one({
-                "id": rid, "barn_id": BARN, "horse_id": "h_comet", "status": "pending", "fields": ["breed"],
-                "updates": {"breed": "Arabian"}, "also": {}, "previous": {"breed": "Morgan"}, "reason": "Papers",
-                "source": "request", "requester_user_id": TRAINER, "requester_name": TRAINER, "requester_role": "trainer",
-                "horse_name": "Comet", "created_at": "2026-11-22T06:00:00+00:00", "base_profile_version": 3})
+        if kwargs.get("session") is not None and not saved:
+            asked = await requests.create(db_, user={"id": TRAINER, "full_name": TRAINER, "role": "trainer", "barn_id": BARN},
+                                          horse=db.horses.find_one({"id": "h_comet"}, {"_id": 0}), updates={"breed": "Arabian"},
+                                          reason="Papers", now="2026-11-22T06:00:00+00:00", today=date(2026, 11, 22),
+                                          base_version=3, current_version=3)
+            saved.append(asked["id"])
         return await real(db_, horse, changed, **kwargs)
     monkeypatch.setattr(requests, "stale_on_change", saved_meanwhile)
     view = client.get(f"{URL}/authority", headers=_owner()).json()
     edited = client.post(f"{URL}/edit", json={"version": view["version"], "updates": {"breed": "Thoroughbred"},
                                               "note": "Checked the registry papers"}, headers=_owner())
     assert edited.status_code == 200, edited.text
-    row = _row(db, rid)
+    row = _row(db, saved[0])
     assert row["status"] == "stale" and row["stale_fields"] == ["breed"]
-    assert db.notifications.count_documents({"user_id": TRAINER, "event_id": f"identity_request:{rid}:stale"}) == 1
+    assert db.notifications.count_documents({"user_id": TRAINER, "event_id": f"identity_request:{saved[0]}:stale"}) == 1
+
+
+def test_an_identity_change_bumps_the_horses_serial_and_a_request_save_does_too(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    view = client.get(f"{URL}/authority", headers=_owner()).json()
+    assert client.post(f"{URL}/edit", json={"version": view["version"], "updates": {"color": "Bay"},
+                                            "note": "Checked"}, headers=_owner()).status_code == 200
+    assert db[requests.SERIALS].find_one({"_id": "h_comet"})["n"] == 1
+    _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert db[requests.SERIALS].find_one({"_id": "h_comet"})["n"] == 2
 
 
 def test_a_decision_whose_notice_state_was_never_kept_is_offered_again_once_its_send_has_had_time(client, isolated_app_database, monkeypatch):

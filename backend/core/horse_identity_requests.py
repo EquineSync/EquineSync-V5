@@ -27,7 +27,7 @@ with ``delivery_failed`` or ``requester_unreachable``). A failure never undoes t
 for the horse now, may try again, which reuses it (``tell_the_requester``, ``may_retry_outcome_notice``,
 ``outcome_notice_retryable``). A request keeps the operation id it was sent with
 (``operation_id``: sent again, it is the saved request) and the profile version it was asked against
-(``base_profile_version``).
+(``base_profile_version``), checked in the transaction that saves it (``create``, ``bump_serial``).
 
 Behind ``HLC_FEATURES=identity_authority``.
 """
@@ -73,11 +73,12 @@ def _asked(horse_id: str, updates: Dict[str, Any], reason: Any) -> str:
 
 
 async def _replayed(db, user: Dict[str, Any], horse: Dict[str, Any], operation_id: str,
-                    asked: str) -> Optional[Dict[str, Any]]:
+                    asked: str, session=None) -> Optional[Dict[str, Any]]:
     """FF-06-R007: a request sent again with its operation id (a retry after a lost answer) is the saved request, as it
     stands now. The same id with a different body, or for the horse at another barn than the one it was asked at, is
     refused, never read as the first: the whole saved request is shown only where it was asked (as ``mine`` does)."""
-    prior = await db[COLLECTION].find_one({"requester_user_id": user.get("id"), "operation_id": operation_id}, {"_id": 0})
+    prior = await db[COLLECTION].find_one({"requester_user_id": user.get("id"), "operation_id": operation_id}, {"_id": 0},
+                                          session=session)
     if not prior:
         return None
     if prior.get("asked_sha256") != asked or prior.get("horse_id") != horse.get("id") \
@@ -142,62 +143,100 @@ async def _ensure_operation_index(db) -> None:
                                       name="uniq_identity_request_operation")
 
 
+SERIALS = "horse_identity_serials"   # one per horse: an identity change and a request save each bump it, in their transactions
+
+
+async def ensure_serial(db, horse_id: str) -> None:
+    """Outside any transaction: the horse's serial exists, so the transactions below only update it."""
+    try:
+        await db[SERIALS].update_one({"_id": horse_id}, {"$setOnInsert": {"n": 0}}, upsert=True)
+    except DuplicateKeyError:   # two first writes at once: the other made it
+        pass
+
+
+async def bump_serial(db, horse_id: str, session) -> None:
+    """Inside the transaction that saves a request or changes the horse's identity. Two such transactions on one horse
+    both write this document, so they can't commit past each other: the later one is retried and reads what the other
+    did (an edit sees the request and stales it; a request sees the edit's version and is refused)."""
+    await db[SERIALS].update_one({"_id": horse_id}, {"$inc": {"n": 1}}, session=session)
+
+
 async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Dict[str, Any], reason: Any,
                  now: str, today: date, source: str = "request", operation_id: Optional[str] = None,
                  base_version: Optional[int] = None, current_version: Optional[int] = None) -> Dict[str, Any]:
     """Saves the request. ``operation_id`` is the sender's operation id; ``base_version`` the horse's profile version it
-    was asked against. A row marked ``replayed`` is one saved earlier, sent again: nothing new is saved or told."""
+    was asked against. A row marked ``replayed`` is one saved earlier, sent again: nothing new is saved or told.
+
+    The version check and the save are one transaction, with the horse's serial bumped in it (``bump_serial``): only a
+    request checked against the horse as it was saved is ever visible, to a replay or anyone else, and an identity
+    change committing at the same time either sees it or makes it be read again and refused."""
+    from pymongo.errors import PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    from core.horse_profile_writes import VERSION_FIELD
     asked = _asked(horse["id"], updates, reason) if operation_id else None
     if operation_id:
         prior = await _replayed(db, user, horse, operation_id, asked)
         if prior:
             return prior
+        await _ensure_operation_index(db)
     if base_version is not None and current_version is not None and base_version != current_version:
         # Asked against details that have changed since: the request would record values the person never saw.
         raise _horse_changed()
     note = authority.clean_note(reason)
     if not note:
         raise HTTPException(422, {"code": "identity_reason_required", "message": "Say why the owner should make this change."})
-    wanted, birth = authority.clean_updates(updates, today=today)
-    changes, also = authority.changed(horse, wanted, birth)
-    if not changes:
-        raise HTTPException(422, "Nothing has changed.")
-    fields = sorted(changes)
-    mine = await db[COLLECTION].find_one({"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": PENDING,
-                                          "requester_user_id": user.get("id"), "fields": {"$in": fields}}, {"_id": 0, "id": 1})
-    if mine:
-        # Two sends at once: the other may have saved this very request since the replay check above.
-        prior = await _replayed(db, user, horse, operation_id, asked) if operation_id else None
-        if prior:
-            return prior
-        raise HTTPException(409, {"code": "identity_request_open", "message": "You already asked about this. Withdraw that "
-                                                                              "request to change it."})
-    row = {"id": f"hir_{uuid.uuid4().hex[:24]}", "barn_id": horse.get("barn_id"), "horse_id": horse["id"], "status": PENDING,
-           "fields": fields, "updates": changes, "also": also, "previous": {f: _value_of(horse, f) for f in fields},
-           "reason": note, "source": source, "requester_user_id": user.get("id"), "requester_name": user.get("full_name"),
-           "requester_role": barn_scope.role_of(user), "horse_name": horse.get("name"), "created_at": now,
-           "base_profile_version": base_version if base_version is not None else current_version}
-    if operation_id:
-        row.update(operation_id=operation_id, asked_sha256=asked)
-        await _ensure_operation_index(db)
+    expected = base_version if base_version is not None else current_version
+    await ensure_serial(db, horse["id"])
+
+    async def save(session):
+        # The horse as this transaction reads it: a change since the route read it refuses the request.
+        if expected is not None:
+            now_at = await db.horses.find_one({"id": horse["id"]}, {"_id": 0, VERSION_FIELD: 1}, session=session)
+            if profile_version(now_at) != expected:
+                raise _horse_changed()
+        wanted, birth = authority.clean_updates(updates, today=today)
+        changes, also = authority.changed(horse, wanted, birth)
+        if not changes:
+            raise HTTPException(422, "Nothing has changed.")
+        fields = sorted(changes)
+        mine = await db[COLLECTION].find_one({"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": PENDING,
+                                              "requester_user_id": user.get("id"), "fields": {"$in": fields}},
+                                             {"_id": 0, "id": 1}, session=session)
+        if mine:
+            # Two sends at once: the other may have saved this very request since the replay check above.
+            prior = await _replayed(db, user, horse, operation_id, asked, session=session) if operation_id else None
+            if prior:
+                return prior
+            raise HTTPException(409, {"code": "identity_request_open", "message": "You already asked about this. Withdraw "
+                                                                                  "that request to change it."})
+        row = {"id": f"hir_{uuid.uuid4().hex[:24]}", "barn_id": horse.get("barn_id"), "horse_id": horse["id"],
+               "status": PENDING, "fields": fields, "updates": changes, "also": also,
+               "previous": {f: _value_of(horse, f) for f in fields}, "reason": note, "source": source,
+               "requester_user_id": user.get("id"), "requester_name": user.get("full_name"),
+               "requester_role": barn_scope.role_of(user), "horse_name": horse.get("name"), "created_at": now,
+               "base_profile_version": expected}
+        if operation_id:
+            row.update(operation_id=operation_id, asked_sha256=asked)
+        await db[COLLECTION].insert_one(dict(row), session=session)
+        await bump_serial(db, horse["id"], session)
+        return row
+
     try:
-        await db[COLLECTION].insert_one(dict(row))
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(save, read_concern=ReadConcern("snapshot"),
+                                                  write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
     except DuplicateKeyError:
         prior = await _replayed(db, user, horse, operation_id, asked) if operation_id else None   # the same request, sent twice at once
         if prior:
             return prior
         raise
-    # An edit that landed after the horse was read and before this save: the request would keep values and a version
-    # the horse no longer has. It goes again, before anyone is told of it. (An edit still committing when this was
-    # saved read the requests before it existed; it stales this one once it lands: routes/horses._commit_identity.)
-    expected = base_version if base_version is not None else current_version
-    if expected is not None:
-        from core.horse_profile_writes import VERSION_FIELD
-        now_at = await db.horses.find_one({"id": horse["id"]}, {"_id": 0, VERSION_FIELD: 1})
-        if profile_version(now_at) != expected:
-            await db[COLLECTION].delete_one({"id": row["id"], "status": PENDING})
-            raise _horse_changed()
-    return row
+    except PyMongoError as exc:
+        if exc.has_error_label("UnknownTransactionCommitResult"):
+            raise HTTPException(409, {"code": "identity_request_unknown", "message": "The request may or may not have been "
+                                      "saved. Send it again: it won't be asked twice."}) from None
+        raise HTTPException(409, {"code": "identity_request_retry",
+                                  "message": "The request was not saved. Try again."}) from None
 
 
 # Stored names that are the date of birth a request asks about (horse_identity_authority.clean_updates).

@@ -85,6 +85,10 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
       editing.current = false; toast.success(canEdit ? "Saved" : told ? "Sent to the owner" : NOT_NOTIFIED); await load(); onChanged?.();
     } catch (err) {
       // A request whose answer never arrived may have been saved: sending it again is the same request, never a second.
+      // A refusal the server confirmed (a 4xx that isn't "may or may not have been saved") saved nothing, so the next
+      // send is a new request, against the horse as read again (a version that changed meanwhile, say).
+      const status = err?.response?.status;
+      if (!canEdit && status && status < 500 && err.response.data?.detail?.code !== "identity_request_unknown") operation.current = null;
       setError(!canEdit && !err?.response ? "The answer didn't arrive, so the request may or may not have been saved. Send it again: it won't be asked twice." : message(err));
     }
     finally { setBusy(false); }
