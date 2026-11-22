@@ -85,7 +85,12 @@ def build_router(*, db) -> APIRouter:
             return ledger.STATUS_FAILED, f"trainer_payee_adapter_required {invoice_id}", invoice_id
         if not financial_commands.webhook_matches(existing, obj):
             return ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
-        if existing.get("financial_command") and (obj.get("amount_total") != existing.get("amount_charged_cents")
+        # FF-33-R005 (#1614): every invoice, with a saved command or without one (the legacy shape), is
+        # paid only by the amount it was charged, as an integer number of cents, in its currency, on a
+        # Session that says it is paid. A legacy invoice with no stored amount cannot be checked and is
+        # refused for an operator.
+        charged = obj.get("amount_total")
+        if (type(charged) is not int or charged != existing.get("amount_charged_cents")
                 or str(obj.get("currency", "")).lower() != "usd" or obj.get("payment_status") != "paid"):
             return ledger.STATUS_FAILED, f"invoice_payment_evidence_mismatch {invoice_id}", invoice_id
         if existing.get("status") in {"paid", "refunded", "partially_refunded"}:
