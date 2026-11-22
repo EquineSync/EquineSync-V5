@@ -124,12 +124,11 @@ async def expire(db, invite_id: str, claim_id: Optional[str] = None) -> Optional
     by a claim (this request's, or a lapsed one) that wrote no access; ``accepted`` (``accepted_incomplete``) when
     the claim's acceptance wrote some. Never a revoked or accepted one, and never a claim another live request holds."""
     now = _now()
+    if (await db.invites.update_one({"id": invite_id, "status": PENDING}, {"$set": {"status": "expired"}})).matched_count:
+        return "expired"
     row = await db.invites.find_one({"id": invite_id}, {"_id": 0, "status": 1, CLAIM_FIELD: 1})
     if not row:
         return None
-    if row.get("status") == PENDING:
-        await db.invites.update_one({"id": invite_id, "status": PENDING}, {"$set": {"status": "expired"}})
-        return "expired"
     held_id = (row.get(CLAIM_FIELD) or {}).get("id")
     if row.get("status") != ACCEPTING or not (held_id == claim_id or claim_lapsed(row, now)):
         return row.get("status")

@@ -471,6 +471,64 @@ def test_the_barns_list_settles_an_expired_partly_granted_acceptance(client, iso
     assert (listed["status"], listed.get("accepted_incomplete")) == ("accepted", True)
 
 
+def test_the_page_does_not_open_an_expired_partly_granted_acceptance(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _partly_granted(client, db, monkeypatch)
+    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+
+    shown = client.get(f"/api/invites/verify?token={token}")
+
+    assert shown.status_code == 410 and shown.json()["detail"] == "This invitation is accepted", shown.text
+    stored = db.invites.find_one({"id": invite_id})
+    assert (stored["status"], stored.get("accepted_incomplete")) == ("accepted", True)
+
+
+def test_an_existing_accounts_partly_granted_acceptance_is_settled_accepted_at_expiry(client, isolated_app_database,
+                                                                                     monkeypatch):
+    """An account from another barn wrote only its membership here before failing: that membership is what was
+    granted, so at expiry the invitation is accepted, incomplete, not expired."""
+    db = isolated_app_database
+    _world(db)
+    db.users.insert_one({"id": "known_r001", "email": EMAIL, "full_name": "Known", "role": "horse_owner",
+                         "barn_id": "elsewhere", "workspace": "barn", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult", "password_hash": hash_pwd(PASSWORD)})
+    invite_id, token = _partly_granted(client, db, monkeypatch)
+    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+
+    assert _accept(client, token).status_code == 410
+    assert db.invites.find_one({"id": invite_id})["status"] == "accepted"
+
+
+def test_an_account_written_before_a_failure_counts_as_access_at_expiry(client, isolated_app_database, monkeypatch):
+    """Only the new account landed (its write's acknowledgement was lost, so no membership followed). The account is
+    in the invitation's barn, which is access: at expiry the invitation is accepted, incomplete."""
+    import core.db
+
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    real = core.db.db.users
+
+    class AcknowledgementLost:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        async def insert_one(self, document, *args, **kwargs):
+            await real.insert_one(document, *args, **kwargs)
+            raise RuntimeError("acknowledgement lost")
+
+    monkeypatch.setitem(core.db.db.__dict__, "users", AcknowledgementLost())
+    with pytest.raises(RuntimeError):
+        _accept(client, token)
+    monkeypatch.delitem(core.db.db.__dict__, "users")
+    assert db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN}) == 0
+    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+
+    assert _accept(client, token).status_code == 410
+    assert db.invites.find_one({"id": invite_id})["status"] == "accepted"
+
+
 def test_an_expired_claim_that_recorded_granting_but_wrote_nothing_is_expired(client, isolated_app_database):
     """The granting record is written before the first grant, so it can say more than happened (the first write
     then failed). At expiry, what exists decides: no account, no membership from this invitation, so it is expired."""
