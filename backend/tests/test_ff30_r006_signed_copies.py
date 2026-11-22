@@ -1053,3 +1053,41 @@ def test_fetch_a_connection_dropped_mid_body_is_tried_again(monkeypatch):
     with pytest.raises(copies.Transient) as caught:
         copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
     assert caught.value.args[0] == "docusign_read_failed" and r.closed
+
+
+def test_fetch_gives_up_a_real_trickling_download_at_its_deadline(monkeypatch):
+    # CodeRabbit on #1668: a real, non-chunked transport, not a fake that yields chunks. One byte every 50 ms; a
+    # 64 KiB buffered read would wait close to an hour, so only reading one receive at a time meets the deadline.
+    import socket
+    import threading
+    import time as clock
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+
+    def serve():
+        conn, _ = server.accept()
+        conn.recv(65536)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 1000000\r\n\r\n%PDF-")
+        ends = clock.monotonic() + 4                  # stops after four seconds, so a regression fails, not hangs
+        while clock.monotonic() < ends:
+            try:
+                conn.sendall(b"x")
+            except OSError:
+                break
+            clock.sleep(0.05)
+        conn.close()
+    threading.Thread(target=serve, daemon=True).start()
+    monkeypatch.setattr(copies, "READ_DEADLINE", 1)
+    started = clock.monotonic()
+    try:
+        with pytest.raises(copies.Transient) as caught:
+            copies._fetch({"base": f"http://127.0.0.1:{port}", "auth": "Bearer t"}, "/documents/combined",
+                          kind="document")
+    finally:
+        server.close()
+    assert caught.value.args[0] == "docusign_read_timeout"
+    assert clock.monotonic() - started < 3
