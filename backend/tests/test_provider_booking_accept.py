@@ -235,3 +235,122 @@ def test_an_accepted_request_lapses_when_the_requester_loses_standing(client, is
     assert plan(client, rid).status_code == 409
     row = db.provider_booking_requests.find_one({"id": rid})
     assert row["status"] == "lapsed" and row["lapsed_reason"] == "requester_no_longer_stands" and visits(db) == []
+
+
+# ---- review round 1: the gaps an independent review found -----------------------------------------------------
+
+def test_planning_at_a_passed_time_asks_for_a_new_one(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid).json()["id"]
+    accept(client, rid)
+    share(client, rid)
+    past = {"mode": "day", "day": "2020-01-02"}
+    db.provider_booking_requests.update_one({"id": rid}, {"$set": {"accepted_timing": past}})
+    stale = plan(client, rid)
+    assert stale.status_code == 409 and "new time" in stale.json()["detail"] and visits(db) == []
+    assert client.post(f"/api/service-provider/booking-requests/{rid}/plan", headers=h(VET),
+                       json={"timing": past}).status_code == 422
+    day = (datetime.now(timezone.utc) + timedelta(days=4)).date().isoformat()
+    fresh = client.post(f"/api/service-provider/booking-requests/{rid}/plan", headers=h(VET),
+                        json={"timing": {"mode": "day", "day": day}})
+    assert fresh.status_code == 200, fresh.text
+    assert visits(db)[0]["timing"] == {"mode": "day", "day": day} and fresh.json()["accepted_timing"]["day"] == day
+
+
+def test_an_accept_whose_planning_failed_still_tells_everyone_and_a_retry_plans(client, isolated_app_database, enabled,
+                                                                              monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    from core import provider_visits as pv
+    real = pv.plan
+
+    async def broken(*args, **kwargs):
+        raise pv.HTTPException(503, "Visits are unavailable for a moment.")
+    monkeypatch.setattr(pv, "plan", broken)
+    assert accept(client, rid).status_code == 503
+    assert db.provider_booking_requests.find_one({"id": rid})["status"] == "accepted"
+    assert db.notifications.count_documents({"event_type": "provider_booking_request.accepted"}) == 1
+    monkeypatch.setattr(pv, "plan", real)
+    healed = accept(client, rid)
+    assert healed.status_code == 200 and healed.json()["status"] == "planned" and len(visits(db)) == 1
+    assert db.notifications.count_documents({"event_type": "provider_booking_request.accepted"}) == 1   # not repeated
+
+
+def test_a_withdrawn_or_lapsed_accepted_request_takes_a_stray_visit_with_it(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    for case in ("withdraw", "lapse"):
+        horse = "bk-h1" if case == "withdraw" else "bk-h2"
+        rid = send(client, lid, horse_ids=[horse]).json()["id"]
+        accept(client, rid)
+        share(client, rid)
+        # A plan that wrote its visit and stopped before the request said "planned".
+        db.provider_visits.insert_one({"id": f"pvisit-stray-{case}", "provider_user_id": VET, "status": "planned",
+                                       "operation_id": f"booking-{rid}", "horse_ids": [horse], "results": [],
+                                       "revision": 0, "barn_id": "bk-barn"})
+        if case == "withdraw":
+            assert client.post(f"/api/me/booking-requests/{rid}/withdraw", headers=h(OWNER)).status_code == 200
+        else:
+            db.users.update_one({"id": OWNER}, {"$set": {"account_status": "suspended"}})
+            provider_list(client)
+            db.users.update_one({"id": OWNER}, {"$set": {"account_status": "active"}})
+        assert db.provider_visits.find_one({"id": f"pvisit-stray-{case}"})["status"] == "cancelled", case
+
+
+def test_planning_is_the_requests_own_provider_s_and_needs_the_capability(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid).json()["id"]
+    accept(client, rid)
+    share(client, rid)
+    premium(db, VET3)
+    assert plan(client, rid, VET3).status_code == 404
+    db.subscriptions.delete_many({"owner_user_id": VET})
+    assert plan(client, rid).status_code == 403
+    assert visits(db) == []
+
+
+def test_a_fully_shared_accepted_request_does_not_lapse_at_its_share_deadline(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid).json()["id"]
+    accept(client, rid)
+    share(client, rid)
+    db.provider_booking_requests.update_one({"id": rid}, {"$set": {"share_by": later(minutes=-1)}})
+    assert provider_list(client).json()["items"][0]["status"] == "accepted"
+    assert plan(client, rid).status_code == 200
+
+
+def test_a_share_whose_grant_was_revoked_no_longer_counts(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid).json()["id"]
+    accept(client, rid)
+    share(client, rid)
+    db.horse_access_grants.update_many({"grantee_user_id": VET}, {"$set": {"status": "revoked"}})
+    assert plan(client, rid).status_code == 409
+    db.provider_booking_requests.update_one({"id": rid}, {"$set": {"share_by": later(minutes=-1)}})
+    provider_list(client)
+    assert db.provider_booking_requests.find_one({"id": rid})["lapsed_reason"] == "not_shared_in_time"
+
+
+def test_the_provider_hears_when_the_last_horse_is_shared(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, MANAGER, horse_ids=["bk-h1", "bk-h4"]).json()["id"]
+    accept(client, rid)
+    share(client, rid, OWNER)
+    assert db.notifications.count_documents({"user_id": VET, "event_type": "provider_booking_request.ready_to_plan"}) == 0
+    share(client, rid, OWNER2)
+    told = db.notifications.find_one({"user_id": VET, "event_type": "provider_booking_request.ready_to_plan"})
+    assert told and "bk-h" not in str(told.get("summary"))                       # names, never ids
+    assert db.audit_log.count_documents({"action": "provider_booking_request.planned", "resource_id": rid}) == 0

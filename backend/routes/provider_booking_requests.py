@@ -9,7 +9,7 @@ The provider:
   GET  /service-provider/booking-requests
   POST /service-provider/booking-requests/{request_id}/decline      {reason}
   POST /service-provider/booking-requests/{request_id}/accept       optional {timing}; plans the visit if it can
-  POST /service-provider/booking-requests/{request_id}/plan         once every horse is shared
+  POST /service-provider/booking-requests/{request_id}/plan         once every horse is shared; optional {timing}
 
 The horse's owner side, the barn's management, or the horse's trainer (founder B-Q1):
   GET  /directory/providers/{listing_id}/booking                    the form: listing, menu, credentials, warning
@@ -159,12 +159,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return row
 
     @router.post("/service-provider/booking-requests/{request_id}/plan", dependencies=gated)
-    async def plan(request_id: str, request: Request, user=Depends(get_current_user)):
+    async def plan(request_id: str, request: Request, body: Optional[AcceptIn] = None, user=Depends(get_current_user)):
         await require_provider_capability(db, user, pv.CAPABILITY, request=request,
                                           resource_type="provider_booking_request", resource_id=request_id)
-        before = await db[bk.COLLECTION].find_one({"id": request_id}, {"_id": 0, "status": 1})
-        row = await bk.plan(db, user, request_id)
-        if (before or {}).get("status") != bk.PLANNED:
+        row, newly = await bk.plan(db, user, request_id, timing=(body.timing if body else None))
+        if newly:
             await _planned_audit(user, request, row)
         return row
 

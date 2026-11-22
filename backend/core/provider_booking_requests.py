@@ -534,6 +534,8 @@ async def _settle(db, row: Dict[str, Any]) -> Dict[str, Any]:
         {"$set": {"status": LAPSED, "lapsed_reason": reason, "lapsed_at": ts, "updated_at": ts},
          "$inc": {"version": 1}})
     fresh = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+    if done.modified_count == 1 and row.get("status") == ACCEPTED:
+        await _cancel_unfinished(db, row)   # a visit an interrupted plan left behind goes with the request
     if done.modified_count == 1:
         # A lapse is a time-driven state change, not a person's decision; its evidence (status, lapsed_reason,
         # lapsed_at) is on the row from the fenced update above, so the audit row stays fail-open and never undoes
@@ -615,7 +617,13 @@ async def share(db, user, request_id: str) -> Dict[str, Any]:
     if not provider:
         raise HTTPException(409, "This request is no longer waiting for an answer.")
     await _share(db, user, row, deciding, provider)
-    return _owner_side_view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}), theirs)
+    fresh = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    if fresh.get("status") == ACCEPTED and await _all_reachable(db, fresh):   # the provider can plan now
+        await _notify(db, fresh["provider_user_id"], fresh, "provider_booking_request.ready_to_plan",
+                      "Care records shared: you can plan the visit", f"{_label(fresh)} for "
+                      f"{', '.join(n for n in fresh.get('horse_names') or [] if n)}.", "/service-provider/booking-requests",
+                      [])
+    return _owner_side_view(fresh, theirs)
 
 
 async def decline(db, user, request_id: str, *, reason: Any) -> Dict[str, Any]:
@@ -648,17 +656,20 @@ async def withdraw(db, user, request_id: str) -> Dict[str, Any]:
         {"$set": {"status": WITHDRAWN, "withdrawn_at": ts, "updated_at": ts}, "$inc": {"version": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "Only your own waiting request can be withdrawn.")
+    if row and row.get("status") == ACCEPTED:
+        await _cancel_unfinished(db, row)   # a visit an interrupted plan left behind goes with the request
     return requester_view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
 
 
 # ---- the hand-off: accept, share, plan (B2) ----------------------------------------------------------------------
 
 async def _all_reachable(db, row: Dict[str, Any]) -> bool:
-    """Every horse on the request is reachable by its provider: shared through it, or a grant they already hold."""
+    """Every horse on the request is reachable by its provider now: an active grant they hold, whether the owner side
+    shared it through this request or gave it before. A share whose grant has since been revoked no longer counts."""
     provider = await _current_provider(db, row.get("provider_user_id"))
     if not provider:
         return False
-    reach = set(row.get("shared_horse_ids") or []) | {g.get("horse_id") for g in await provider_grants(db, provider)}
+    reach = {g.get("horse_id") for g in await provider_grants(db, provider)}
     return all(i in reach for i in row.get("horse_ids") or [])
 
 
@@ -669,6 +680,8 @@ def _label(row: Dict[str, Any]) -> str:
 async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str, summary: str, link: str,
                   horse_ids: List[str]) -> None:
     from core import in_app_notices   # C47: the one in-app notice writer (call time)
+    if await db.notifications.find_one({"user_id": user_id, "event_id": row["id"], "event_type": event}, {"_id": 1}):
+        return   # once per person, request and event: a retry never repeats it
     now = _now().isoformat()
     await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": event,
@@ -712,10 +725,21 @@ async def _cancel_unfinished(db, row: Dict[str, Any]) -> bool:
     return True
 
 
-async def _plan(db, provider, row: Dict[str, Any]) -> Dict[str, Any]:
+async def _timing_ahead(db, row: Dict[str, Any], timing: Any) -> Dict[str, Any]:
+    """The time to plan with: one the provider gives now, or the one they confirmed; never one already past."""
+    chosen = pv.normalize_timing(timing) if timing is not None else (row.get("accepted_timing") or row["preferred_timing"])
+    ends = await pv.timing_ends(db, chosen, row.get("barn_id"))
+    if ends is not None and ends <= _now():
+        raise HTTPException(422 if timing is not None else 409,
+                            "The timing is in the past." if timing is not None else
+                            "The confirmed time has passed; give a new time to plan the visit.")
+    return chosen
+
+
+async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Plan the visit once, through Providers' own visit workflow, with the timing the provider confirmed."""
     visit, _ = await pv.plan(db, provider, horse_ids=row["horse_ids"], category=row["category"], service=_label(row),
-                             timing=row.get("accepted_timing") or row["preferred_timing"],
+                             timing=timing or row.get("accepted_timing") or row["preferred_timing"],
                              operation_id=f"booking-{row['id']}")
     ts = _now().isoformat()
     moved = await db[COLLECTION].update_one(
@@ -746,7 +770,14 @@ async def accept(db, user, request_id: str, *, timing: Any = None):
     """The provider accepts: availability is confirmed, and the visit is planned now if every horse is reachable.
     Returns (view, newly accepted); a retry returns what was done."""
     row = await _own_request(db, user, request_id)
-    if row.get("status") in (ACCEPTED, PLANNED):
+    if row.get("status") == PLANNED:
+        return provider_view(row), False
+    if row.get("status") == ACCEPTED:   # a retry heals an accept that stopped before planning or telling anyone
+        row = await _settle(db, row)
+        if status_of(row) == ACCEPTED:
+            await _tell_accepted(db, row)
+            if await _all_reachable(db, row):
+                row = await _plan(db, user, row, await _timing_ahead(db, row, None))
         return provider_view(row), False
     row = await _settle(db, row)
     if status_of(row) != REQUESTED:
@@ -776,20 +807,30 @@ async def accept(db, user, request_id: str, *, timing: Any = None):
         raise HTTPException(409, "This request changed meanwhile; reload it.")
     fresh = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
     if await _all_reachable(db, fresh):
-        fresh = await _plan(db, user, fresh)
+        try:
+            fresh = await _plan(db, user, fresh)
+        except HTTPException:
+            await _tell_accepted(db, fresh)   # accepted stands: the requester and the owner side still hear
+            raise
     else:
-        await _notify(db, fresh["requester_user_id"], fresh, "provider_booking_request.accepted",
-                      f"{fresh.get('provider_name')} can come", f"{_label(fresh)}: the visit is planned once the "
-                      "care records are shared.", f"/me/booking-requests/{request_id}", list(fresh.get("horse_ids") or []))
-        await _ask_to_share_on_accept(db, fresh)
+        await _tell_accepted(db, fresh)
     return provider_view(fresh), True
 
 
-async def plan(db, user, request_id: str) -> Dict[str, Any]:
-    """The provider plans an accepted request's visit once every horse has been shared."""
+async def _tell_accepted(db, row: Dict[str, Any]) -> None:
+    """The requester hears the request was accepted, and the owner side of each unshared horse is asked to share."""
+    await _notify(db, row["requester_user_id"], row, "provider_booking_request.accepted",
+                  f"{row.get('provider_name')} can come", f"{_label(row)}: the visit is planned once every horse's care "
+                  "records are shared.", f"/me/booking-requests/{row['id']}", list(row.get("horse_ids") or []))
+    await _ask_to_share_on_accept(db, row)
+
+
+async def plan(db, user, request_id: str, *, timing: Any = None):
+    """The provider plans an accepted request's visit once every horse has been shared, at the time they confirmed
+    or a new one if that has passed. Returns (view, newly planned)."""
     row = await _own_request(db, user, request_id)
     if row.get("status") == PLANNED:
-        return provider_view(row)
+        return provider_view(row), False
     row = await _settle(db, row)
     if status_of(row) != ACCEPTED:
         raise HTTPException(409, "Only an accepted request is planned.")
@@ -797,4 +838,8 @@ async def plan(db, user, request_id: str) -> Dict[str, Any]:
         raise HTTPException(409, "Provider visits are not switched on.")
     if not await _all_reachable(db, row):
         raise HTTPException(409, "Not every horse's care records are shared yet.")
-    return provider_view(await _plan(db, user, row))
+    chosen = await _timing_ahead(db, row, timing)
+    if timing is not None:   # the new time is the one the visit is planned at, kept on the request
+        await db[COLLECTION].update_one({"id": row["id"], "status": ACCEPTED}, {"$set": {"accepted_timing": chosen}})
+        row = {**row, "accepted_timing": chosen}
+    return provider_view(await _plan(db, user, row, chosen)), True
