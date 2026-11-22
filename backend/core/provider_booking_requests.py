@@ -88,6 +88,9 @@ REQUESTER_KEYS = ("id", "listing_id", "provider_name", "requester_name", "barn_i
 # A provider account's state is not the requester's to read: search simply stops showing the listing.
 _REQUESTER_LAPSE = {"provider_not_current": "provider_unavailable"}
 _SERVICE_HIDDEN = ("provider_user_id", "seller_id")   # account ids; the listing names the provider
+# The visit categories (core/provider_visits.CATEGORIES) a request may name for each directory category: a vet's own
+# work and rehab, a farrier's, and the other specialties for "other" (as provider_service_plans.PLAN_CATEGORIES_FOR).
+CATEGORIES_FOR_LISTING = {"vet": ("vet", "rehab"), "farrier": ("farrier",), "other": ("body_worker", "rehab", "other")}
 
 
 def enabled(env=None) -> bool:
@@ -230,6 +233,15 @@ def _respond_by(value: Any, now: datetime) -> str:
     return when.astimezone(timezone.utc).isoformat()
 
 
+def _canonical_time(value: Any) -> Optional[str]:
+    """A time as stored (UTC isoformat), or None; no bounds, so an unchanged retry compares equal later on."""
+    try:
+        when = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return when.astimezone(timezone.utc).isoformat() if when and when.tzinfo else None
+
+
 def _same(row: Dict[str, Any], listing_id: str, ids: List[str], fields: Dict[str, Any]) -> bool:
     return (row.get("listing_id") == listing_id and row.get("horse_ids") == ids
             and all(row.get(k) == v for k, v in fields.items()))
@@ -263,19 +275,20 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
     now = _now()
 
     asked = {"service_id": service_id, "custom_title": None if service_id else custom_title,
-             "details": details, "note": note, "preferred_timing": timing}
+             "details": details, "note": note, "preferred_timing": timing,
+             "respond_by": _canonical_time(body.get("respond_by"))}
     if category is not None:   # left out, the listing's category was used; given, it must match
         asked["category"] = category
 
-    def replay(earlier: Dict[str, Any]) -> Dict[str, Any]:
+    async def replay(earlier: Dict[str, Any]) -> Dict[str, Any]:
         if not _same(earlier, listing_id, ids, asked):
             raise HTTPException(409, "That operation_id names another booking request.")
-        return {**requester_view(earlier), "replayed": True}
+        return {**requester_view(await _settle(db, earlier)), "replayed": True}
 
     if operation_id:   # a retry returns what was made, without re-checking a deadline that has since moved on
         earlier = await db[COLLECTION].find_one({"requester_user_id": uid, "operation_id": operation_id}, {"_id": 0})
         if earlier:
-            return replay(earlier)
+            return await replay(earlier)
 
     listing = await pd.shown_listing(db, listing_id)
     if not listing:
@@ -285,6 +298,8 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
         raise HTTPException(404, "Listing not found")
     if not _taking(listing):
         raise HTTPException(409, NOT_TAKING)
+    if category is not None and category not in CATEGORIES_FOR_LISTING.get(listing.get("category"), ()):
+        raise HTTPException(422, "category is not one this provider's listing offers.")
     credentials = await pc.summary_for(db, provider["id"])
     if credentials.get("adverse"):
         raise HTTPException(409, ADVERSE_CREDENTIAL)
@@ -340,7 +355,7 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
             if operation_id else None
         if not earlier:
             raise
-        return replay(earlier)
+        return await replay(earlier)
     return {**requester_view(row), "replayed": False}
 
 

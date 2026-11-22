@@ -386,9 +386,32 @@ def test_a_retry_under_the_same_operation_id_makes_one_request(client, isolated_
     assert db.audit_log.count_documents({"action": "provider_booking_request.created"}) == 1
     other = send(client, lid, operation_id="op-booking-0001", details="Something else entirely")
     assert other.status_code == 409
-    assert send(client, lid, operation_id="op-booking-0001", category="farrier",
+    assert send(client, lid, operation_id="op-booking-0001", category="rehab",
                 preferred_timing=first.json()["preferred_timing"]).status_code == 409
+    moved = send(client, lid, operation_id="op-booking-0001", preferred_timing=first.json()["preferred_timing"],
+                 respond_by=later(days=9))                                 # only the deadline differs
+    assert moved.status_code == 409
     assert db.provider_booking_requests.count_documents({}) == 1
+
+
+def test_a_replay_shows_the_request_as_it_stands_now(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    first = send(client, lid, operation_id="op-booking-0002").json()
+    db.users.update_one({"id": VET}, {"$set": {"account_status": "deleted"}})
+    again = send(client, lid, operation_id="op-booking-0002", preferred_timing=first["preferred_timing"],
+                 respond_by=first["respond_by"])
+    assert again.status_code == 201 and again.json()["id"] == first["id"] and again.json()["replayed"] is True
+    assert again.json()["status"] == "lapsed" and again.json()["lapsed_reason"] == "provider_unavailable"
+    assert db.provider_booking_requests.count_documents({}) == 1
+
+
+@pytest.mark.parametrize("category,code", [("vet", 201), ("rehab", 201), ("farrier", 422), ("body_worker", 422),
+                                           ("other", 422), ("dentistry", 422)])
+def test_a_named_category_is_one_the_listing_offers(client, isolated_app_database, enabled, category, code):
+    seed(isolated_app_database)
+    lid = ready(client)                                                     # a vet's listing
+    assert send(client, lid, category=category).status_code == code
 
 
 def test_one_requester_holds_a_few_open_requests_with_one_provider(client, isolated_app_database, enabled):
