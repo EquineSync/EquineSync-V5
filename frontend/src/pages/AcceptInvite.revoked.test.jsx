@@ -2,8 +2,8 @@
 // sign in if they already joined, or ask the person who invited them for a new invitation. The page never offers a
 // way to reopen the old link itself.
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import AcceptInvite from "./AcceptInvite";
 import { api } from "../lib/api";
 import { toast } from "sonner";
@@ -53,4 +53,23 @@ test("a link being accepted right now says to try again shortly, not to ask for 
   show();
   expect(await screen.findByText("This invitation is being accepted right now. Try again in a few minutes.")).toBeTruthy();
   expect(screen.queryByTestId("invite-ask-again")).toBeNull();
+});
+
+test("opening a new link on the same page clears the old link's refusal", async () => {
+  // The refusal belongs to the link that earned it: a replacement link, opened without leaving the page, shows its
+  // own invitation, and a late answer for the old link can't bring the refusal back.
+  let resolveOld;
+  api.get.mockImplementation((url) => (url.includes("token=old")
+    ? new Promise((_, reject) => { resolveOld = () => reject({ response: { status: 410, data: { detail: "This invitation is revoked" } } }); })
+    : Promise.resolve({ data: { email: "new@example.com", role: "horse_owner", full_name: "New",
+        invited_by_name: "Admin", expires_at: "2026-12-01", barn: { name: "Barn" } } })));
+  function Open() { const go = useNavigate(); return <button onClick={() => go("/accept-invite?token=new")}>open new</button>; }
+  render(<MemoryRouter initialEntries={["/accept-invite?token=old"]}><Routes>
+    <Route path="/accept-invite" element={<><Open /><AcceptInvite /></>} />
+  </Routes></MemoryRouter>);
+  fireEvent.click(screen.getByText("open new"));
+  expect(await screen.findByTestId("accept-form")).toBeTruthy();
+  await act(async () => { resolveOld(); });
+  expect(screen.queryByTestId("invite-error")).toBeNull();
+  expect(screen.getByTestId("accept-form")).toBeTruthy();
 });

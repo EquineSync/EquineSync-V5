@@ -124,7 +124,7 @@ def build_router(
             else:
                 require_setup_role(user)
                 scope = barn_filter(user)
-            await invite_acceptance.release_lapsed(db, scope)   # FF-04-R001: a stopped claim that granted nothing
+            await invite_acceptance.release_lapsed(db, scope)   # FF-04-R001: settle claims left by a stopped process
             rows = [invite_holds.public_invite(r) for r in
                     await db.invites.find(scope, RESPONSE_PROJECTION).sort("created_at", -1).to_list(500)]
             # R1: when the barn can next mail each pending row's address (None: now); the screen shows it on Resend.
@@ -262,12 +262,12 @@ def build_router(
         @router.post("/{invite_id}/resend")
         async def resend_invite(invite_id: str, request: Request, user=Depends(get_current_user)):
             scope = _invite_scope(user, invite_id)
-            await invite_acceptance.release_lapsed(db, scope)   # FF-04-R001: a stopped claim that granted nothing
+            await invite_acceptance.release_lapsed(db, scope)   # FF-04-R001: settle claims left by a stopped process
             inv = await db.invites.find_one(scope)
             if not inv:
                 raise HTTPException(404, "Invite not found")
             if inv.get("status") == invite_acceptance.ACCEPTING:   # FF-04-R001: an acceptance holds it
-                await invite_acceptance.refuse_change(db, scope, HTTPException(404, "Invite not found"))
+                await invite_acceptance.refuse_change(db, scope, HTTPException(409, "The invitation changed. Refresh and try again."))
             if inv.get("status") != "pending":
                 raise HTTPException(400, f"Invite is {inv.get('status')}")
             raw_token, token_hash = new_token_pair()
@@ -286,7 +286,7 @@ def build_router(
             except BaseException as failure:
                 await outbound_invites.release(db, claim)
                 if isinstance(failure, HTTPException) and failure.status_code == 409:   # FF-04-R001: lost to a claim?
-                    await invite_acceptance.refuse_change(db, scope, failure)
+                    await invite_acceptance.refuse_change(db, scope, failure)   # or the change it lost to, as before
                 raise
             async def send_reminder_mail(send_id: Optional[str] = None) -> Dict[str, Any]:
                 mail = await mailer_send(
@@ -381,22 +381,22 @@ def build_router(
     if include_public:
         @router.get("/verify")
         async def verify_invite(token: str):
-            inv = await db.invites.find_one({"token_hash": hash_token(token)}, RESPONSE_PROJECTION)
-            if not inv:
+            # FF-04-R001: one read of the row, claim included; what the response must not show is dropped after.
+            row = await db.invites.find_one({"token_hash": hash_token(token)}, {"_id": 0})
+            if not row:
                 raise HTTPException(404, "Invalid invitation link")
-            # FF-04-R001: a lapsed claim still opens, so the invitee's retry can finish an acceptance that stopped.
-            claimed = {} if inv.get("status") == "pending" else await db.invites.find_one(
-                {"id": inv["id"]}, {"_id": 0, "status": 1, invite_acceptance.CLAIM_FIELD: 1}) or {}
-            if inv.get("status") != "pending" and not invite_acceptance.claim_lapsed(claimed):
+            row = await invite_acceptance.settle_lapsed(db, row)   # a claim left by a stopped process is settled first
+            inv = {k: v for k, v in row.items() if RESPONSE_PROJECTION.get(k, 1) != 0}
+            if inv.get("status") != "pending":
                 raise invite_acceptance.closed_answer(inv.get("status"))
             try:
                 exp = datetime.fromisoformat(inv["expires_at"])
                 if exp.tzinfo is None:
                     exp = exp.replace(tzinfo=timezone.utc)
-                if exp < _now_utc():   # FF-04-R001: settled on what exists, never over a revoke
-                    if await invite_acceptance.expire(db, inv["id"]) == "accepted":
-                        raise HTTPException(410, "This invitation is accepted")
-                    raise HTTPException(410, "This invitation has expired")
+                if exp < _now_utc():   # FF-04-R001: never over a revoke or a resend
+                    status = await invite_acceptance.expire(db, inv["id"], inv["expires_at"])
+                    raise HTTPException(410, "This invitation has expired" if status in (None, "expired", "pending")
+                                        else f"This invitation is {status}")
             except KeyError:
                 pass
             barn = await find_barn_doc(
@@ -413,7 +413,7 @@ def build_router(
 
         @router.post("/accept")
         async def accept_invite(body: InviteAccept, request: Request):
-            # FF-04-R001: the claim taken below is given back, lapsed for a retry or kept, on every way out.
+            # FF-04-R001: the claim taken below is settled on every way out (given back, or accepted incomplete).
             async with invite_acceptance.Acceptance(db) as acceptance:
                 return await _accept_invite(body, request, acceptance)
 
@@ -421,16 +421,16 @@ def build_router(
             inv = await db.invites.find_one({"token_hash": hash_token(body.token)})
             if not inv:
                 raise HTTPException(404, "Invalid invitation")
-            if not invite_acceptance.open_for_acceptance(inv):   # one answer for every link that can't be accepted
+            inv = await invite_acceptance.settle_lapsed(db, inv)   # FF-04-R001: a stopped process's claim, first
+            if inv.get("status") != "pending":   # one answer for every link that can't be accepted
                 raise HTTPException(410, invite_acceptance.NO_LONGER_VALID)
             # FF-04-R001: before the account, the membership or any grant is written; every check below reads the claim.
             inv = await acceptance.claim(inv)
             exp = datetime.fromisoformat(inv["expires_at"])
             if exp.tzinfo is None:
                 exp = exp.replace(tzinfo=timezone.utc)
-            if exp < _now_utc():   # settled on what exists, never over a revoke
-                if await invite_acceptance.expire(db, inv["id"], acceptance.claim_id) == "accepted":
-                    raise HTTPException(410, invite_acceptance.NO_LONGER_VALID)
+            if exp < _now_utc():   # under this request's claim: nothing is granted, and no revoke can land meanwhile
+                await invite_acceptance.expire(db, inv["id"], inv["expires_at"], acceptance.claim_id)
                 raise HTTPException(410, "Invitation expired")
             # Phase 4D: bind the new user to the INVITE's barn. An invite with no
             # barn at all (legacy) binds to the primary barn. An invite that names
@@ -490,8 +490,6 @@ def build_router(
             rider_age = None if existing_user else await rider_age_gate(None)
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
-                    if existing_user.get("via_invite_id") == inv["id"]:   # FF-04-R001: a retry; this invitation made it
-                        raise HTTPException(401, invite_acceptance.FINISH_WITH_FIRST_PASSWORD)
                     raise HTTPException(401, "Invalid email or password")
                 # Founder answer 13: a child's login a guardian now manages is refused here, after the password and
                 # before any membership, grant or invite change, with the words the sign-in page shows.
@@ -518,11 +516,9 @@ def build_router(
                     "via_invite_id": inv["id"],
                     **(rider_age or {}),
                 }
-                await acceptance.granting()   # a new account in the invitation's barn is access
+                await acceptance.granting(accepted_user["id"])   # FF-04-R001: a new account in the barn is access
                 await db.users.insert_one(accepted_user)
                 accepted_existing_user = False
-            if existing_user and existing_user.get("via_invite_id") == inv["id"]:
-                accepted_existing_user = False   # FF-04-R001: a retry finishing the account this invitation made
             if accepted_existing_user:
                 rider_age = await rider_age_gate(accepted_user)
                 if rider_age:  # only where no age is recorded yet; never overwrites one
@@ -533,7 +529,7 @@ def build_router(
                         raise HTTPException(409, "Your age was recorded meanwhile. Accept the invitation again.")
                     accepted_user = {**accepted_user, **rider_age}
 
-            await acceptance.granting()   # FF-04-R001: from here a failure leaves the claim for the invitee's retry
+            await acceptance.granting(accepted_user["id"])   # FF-04-R001: from here a failure is settled as accepted
             # FD-2026-10-05-47: an account added by a barn belongs to that barn.
             # An existing account already in a barn is never overwritten (the
             # BN4 rule above stands). One that signed up on its own and is
@@ -673,7 +669,9 @@ def build_router(
                     await outbound_invites.check(db, actor=user, barn_id=resolve_barn_id(user), address=parsed.email.lower(), kind="invite")
                 else:
                     target = await db.invites.find_one({**_invite_scope(user, parsed.target_id), "status": "pending"}, {"_id": 0, "email": 1, "barn_id": 1})
-                    if not target: raise HTTPException(404, "No current pending invitation found.")
+                    if not target:   # FF-04-R001: an invitation an acceptance holds is answered as the direct routes do
+                        await invite_acceptance.refuse_change(db, _invite_scope(user, parsed.target_id),
+                                                              HTTPException(404, "No current pending invitation found."))
                     if action == "resend":   # R1: an ordinary refusal comes back as the receipt's fixed words
                         await outbound_invites.check(db, actor=user, barn_id=target.get("barn_id"), address=target.get("email") or "", kind="invite_resend")
             async def execute(parsed, request, user, context, base, request_id):

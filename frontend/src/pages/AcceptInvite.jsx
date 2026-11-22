@@ -25,13 +25,18 @@ export default function AcceptInvite() {
   const { setSession } = useAuth();
 
   useEffect(() => {
-    if (!token) { setError("Missing invitation token"); return; }
+    // FF-04-R001: each link starts clean, and a late answer for a link no longer open here is ignored.
+    let current = true;
+    setInvite(null); setError(""); setAskAgain(false);
+    if (!token) { setError("Missing invitation token"); return undefined; }
     api.get(`/invites/verify?token=${encodeURIComponent(token)}`)
-      .then((r) => { setInvite(r.data); setFullName(r.data.full_name || ""); })
+      .then((r) => { if (current) { setInvite(r.data); setFullName(r.data.full_name || ""); } })
       .catch((e) => {
+        if (!current) return;
         setAskAgain(e?.response?.status === 410);
         setError(e?.response?.data?.detail || "This invitation link is no longer valid.");
       });
+    return () => { current = false; };
   }, [token]);
 
   const isRider = invite?.role === "rider";

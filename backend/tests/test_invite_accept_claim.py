@@ -145,10 +145,33 @@ def test_a_revoked_invitation_and_a_failed_claim_give_the_same_answer(client, is
 
 # ---------------------------------------------------------------- once claimed, revoke and resend refuse
 
+def test_a_revoke_right_after_the_claim_is_refused_and_the_acceptance_is_whole(client, isolated_app_database, app,
+                                                                               monkeypatch):
+    """The lead's case at its first instant: the revoke lands just after the claim, before the account is written."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    original, revoked = invite_acceptance.Acceptance.claim, []
+
+    async def claim_then_revoke(self, invite):
+        row = await original(self, invite)
+        if not revoked:
+            revoked.append(await _send(app, "POST", f"/api/invites/{invite_id}/revoke", headers=MANAGER))
+        return row
+
+    monkeypatch.setattr(invite_acceptance.Acceptance, "claim", claim_then_revoke)
+    answer = _accept(client, token)
+
+    assert answer.status_code == 200, answer.text
+    assert revoked[0].status_code == 409 and revoked[0].json()["detail"] == invite_acceptance.BEING_ACCEPTED
+    _granted_once(db, invite_id)
+
+
 def test_a_revoke_between_the_claim_and_the_grants_is_refused_and_the_acceptance_is_whole(
         client, isolated_app_database, app, monkeypatch):
-    """The lead's case: revoke between the claim and the grants. It is refused, and the invitation ends fully
-    accepted: one account, one membership, the lease active. On main the revoke succeeded and was then overwritten."""
+    """The lead's case, mid-way: the revoke lands after the account is written and before the membership and grants.
+    It is refused, and the invitation ends fully accepted: one account, one membership, the lease active. On main the
+    revoke succeeded and was then overwritten."""
     db = isolated_app_database
     _world(db)
     invite_id, token = _invite(client)
@@ -217,6 +240,7 @@ def test_a_resend_that_read_pending_loses_to_a_claim_before_its_write(client, is
     from core import outbound_invites
 
     monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "2")
+    monkeypatch.setattr(outbound_invites, "enabled", lambda: True)   # tests run with limits off; this one counts
     db = isolated_app_database
     _world(db)
     invite_id, _ = _invite(client)
@@ -260,58 +284,52 @@ def test_two_accepts_that_both_read_pending_grant_once(client, isolated_app_data
 def test_an_attempt_that_read_pending_cannot_take_a_claim_another_attempt_holds(
         client, isolated_app_database, app, monkeypatch):
     """Two attempts on one link, interleaved: A reads the invitation as pending; B then claims it and is mid-way
-    through its grants; only then does A try to claim. A's claim fails (B's is live), and B finishes alone. Without the
-    live-claim condition A would take the claim over and B's last write would find it gone."""
+    through its grants; only then does A try to claim. A's claim fails (B's is live), and B finishes alone. B is held
+    in its grants until A's claim attempt has completed, whatever its outcome, so the order never depends on timing."""
     db = isolated_app_database
     _world(db)
     invite_id, token = _invite(client)
-    b_answer, b_in_grants, release = [], asyncio.Event(), asyncio.Event()
-    original_upsert = invites_route.upsert_invite_membership
-    held_b = []
+    b_answer, b_errors, b_in_grants, a_tried = [], [], asyncio.Event(), asyncio.Event()
+    original_upsert, original_claim = invites_route.upsert_invite_membership, invite_acceptance.Acceptance.claim
+    held_b, claims = [], []
 
     async def b_pauses_in_its_grants(*args, **kwargs):
-        if not held_b:   # B's first grant step: wait here, holding its claim, until A has tried
+        if not held_b:   # B's first grant step: wait here, holding its claim, until A has tried to claim
             held_b.append(1)
             b_in_grants.set()
-            await asyncio.wait_for(release.wait(), timeout=10)
+            await asyncio.wait_for(a_tried.wait(), timeout=10)
         return await original_upsert(*args, **kwargs)
 
-    async def start_b_and_wait_until_it_holds_the_claim():
-        async def b():
+    async def b():
+        try:
             b_answer.append(await _send(app, "POST", "/api/invites/accept", json={"token": token, "password": PASSWORD}))
-        asyncio.get_running_loop().create_task(b())
+        except BaseException as error:   # reported below rather than lost on the app's loop
+            b_errors.append(error)
+
+    async def claim(self, invite):
+        claims.append(1)
+        if len(claims) > 1:   # B's own claim
+            return await original_claim(self, invite)
+        asyncio.get_running_loop().create_task(b())   # A has read the invitation as pending; B goes first
         await asyncio.wait_for(b_in_grants.wait(), timeout=10)
-        asyncio.get_running_loop().call_later(0.3, release.set)   # B goes on once A has made its attempt
+        try:
+            return await original_claim(self, invite)
+        finally:
+            a_tried.set()   # B goes on once A's claim attempt has completed
 
     monkeypatch.setattr(invites_route, "upsert_invite_membership", b_pauses_in_its_grants)
-    _before_the_claim(monkeypatch, start_b_and_wait_until_it_holds_the_claim)
+    monkeypatch.setattr(invite_acceptance.Acceptance, "claim", claim)
 
     a_answer = _accept(client, token)
 
     assert a_answer.status_code == 410 and a_answer.json()["detail"] == NO_LONGER_VALID, a_answer.text
     for _ in range(100):   # B finishes on the app's own loop
-        if b_answer:
+        if b_answer or b_errors:
             break
         time.sleep(0.1)
+    assert not b_errors, b_errors
     assert b_answer and b_answer[0].status_code == 200, b_answer and b_answer[0].text
     _granted_once(db, invite_id)
-
-
-def test_the_grants_follow_the_invitation_as_claimed_not_as_first_read(client, isolated_app_database, monkeypatch):
-    """Something changes the pending invitation without replacing its link, after accept read it and before the claim
-    (here its role). Accept grants what the invitation says when it is claimed."""
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _invite(client)
-
-    async def role_changed():
-        db.invites.update_one({"id": invite_id, "status": "pending"}, {"$set": {"role": "parent"}})
-
-    _before_the_claim(monkeypatch, role_changed)
-    assert _accept(client, token).status_code == 200
-    user = db.users.find_one({"email": EMAIL})
-    assert user["role"] == "parent"
-    assert db[MEMBERSHIP_COLLECTION].find_one({"barn_id": BARN, "user_id": user["id"]})["role"] == "parent"
 
 
 def test_a_link_replaced_by_a_resend_before_the_claim_cannot_be_accepted(client, isolated_app_database, app, monkeypatch):
@@ -350,359 +368,217 @@ def test_a_refusal_before_anything_is_granted_gives_the_claim_back_so_the_barn_c
     assert db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN}) == 0
 
 
-def test_a_failure_after_granting_began_is_finished_by_a_retry_and_never_revoked_half_done(
-        client, isolated_app_database, monkeypatch):
-    """The account and membership are written, then a grant step fails. Giving the claim back would let the barn
-    revoke an invitation that already granted access, so the claim stays, lapsed: revoke refuses, the page still opens
-    for the invitee, and their retry finishes it with one account and one membership."""
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _invite(client)
-    original = provider_client_requests.attach_pending_requests
-    calls = []
+def _fails_once(monkeypatch, module, name, what):
+    original, calls = getattr(module, name), []
 
     async def fails_once(*args, **kwargs):
         calls.append(1)
         if len(calls) == 1:
-            raise RuntimeError("provider requests unavailable")
+            raise RuntimeError(what)
         return await original(*args, **kwargs)
 
-    monkeypatch.setattr(provider_client_requests, "attach_pending_requests", fails_once)
-    with pytest.raises(RuntimeError):
-        _accept(client, token)
+    monkeypatch.setattr(module, name, fails_once)
 
+
+def _settled_accepted(db, invite_id, user_id):
     stored = db.invites.find_one({"id": invite_id})
-    assert stored["status"] == invite_acceptance.ACCEPTING
-    assert db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN}) == 1
-    refused = client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER)
-    assert refused.status_code == 409 and refused.json()["detail"] == invite_acceptance.PARTLY_ACCEPTED
-    not_resent = client.post(f"/api/invites/{invite_id}/resend", headers=MANAGER)
-    assert not_resent.status_code == 409 and not_resent.json()["detail"] == invite_acceptance.PARTLY_ACCEPTED
-    assert client.get(f"/api/invites/verify?token={token}").status_code == 200
-
-    assert _accept(client, token).status_code == 200
-    _granted_once(db, invite_id)
-
-
-def test_a_retry_refused_after_a_partial_grant_never_gives_the_claim_back(client, isolated_app_database, monkeypatch):
-    """The reviewer's case. The first attempt made the account and its membership, then failed. A retry with the wrong
-    password is refused before it grants anything itself, but the claim records that this acceptance already granted,
-    so it is never given back: revoke still refuses. The right password then finishes it, as the account this
-    invitation made (not as an account that already existed), and its membership stays the account's primary one."""
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _invite(client)
-    original = provider_client_requests.attach_pending_requests
-    calls = []
-
-    async def fails_once(*args, **kwargs):
-        calls.append(1)
-        if len(calls) == 1:
-            raise RuntimeError("provider requests unavailable")
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(provider_client_requests, "attach_pending_requests", fails_once)
-    with pytest.raises(RuntimeError):
-        _accept(client, token)
-    assert db.invites.find_one({"id": invite_id})["accept_claim"]["granted"] is True
-
-    wrong = _accept(client, token, password="a-different-password")
-    assert wrong.status_code == 401 and wrong.json()["detail"] == invite_acceptance.FINISH_WITH_FIRST_PASSWORD
-    stored = db.invites.find_one({"id": invite_id})
-    assert stored["status"] == invite_acceptance.ACCEPTING and stored["accept_claim"]["granted"] is True
-    refused = client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER)
-    assert refused.status_code == 409 and refused.json()["detail"] == invite_acceptance.PARTLY_ACCEPTED
-
-    assert _accept(client, token).status_code == 200
-    _granted_once(db, invite_id)
-    user = db.users.find_one({"email": EMAIL})
-    assert db.invites.find_one({"id": invite_id})["accepted_existing_user"] is False
-    assert db[MEMBERSHIP_COLLECTION].find_one({"barn_id": BARN, "user_id": user["id"]})["is_primary"] is True
-
-
-def _partly_granted(client, db, monkeypatch):
-    """An acceptance that wrote the account and membership, then failed: the claim is kept, lapsed, granted."""
-    invite_id, token = _invite(client)
-    original = provider_client_requests.attach_pending_requests
-    calls = []
-
-    async def fails_once(*args, **kwargs):
-        calls.append(1)
-        if len(calls) == 1:
-            raise RuntimeError("provider requests unavailable")
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(provider_client_requests, "attach_pending_requests", fails_once)
-    with pytest.raises(RuntimeError):
-        _accept(client, token)
-    assert db.invites.find_one({"id": invite_id})["accept_claim"]["granted"] is True
-    return invite_id, token
-
-
-def test_a_partly_granted_acceptance_is_not_finished_after_the_invitation_expires(client, isolated_app_database,
-                                                                                 monkeypatch):
-    """The link is never a lasting credential: once the invitation expires, a partly granted acceptance can't be
-    finished from it (a retry would re-run the grant steps and could bring back a membership the barn has ended).
-    It is settled instead: what it wrote exists, so it is marked accepted, incomplete, and the link answers as an
-    accepted invitation does."""
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _partly_granted(client, db, monkeypatch)
-    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
-
-    answer = _accept(client, token)
-
-    assert answer.status_code == 410 and answer.json()["detail"] == NO_LONGER_VALID, answer.text
-    stored = db.invites.find_one({"id": invite_id})
-    assert (stored["status"], stored.get("accepted_incomplete")) == ("accepted", True)
+    assert (stored["status"], stored.get("accepted_incomplete"), stored.get("accepted_user_id")) == \
+        ("accepted", True, user_id), stored
     assert invite_acceptance.CLAIM_FIELD not in stored
-    assert client.get(f"/api/invites/verify?token={token}").status_code == 410
+    return stored
 
 
-def test_the_barns_list_settles_an_expired_partly_granted_acceptance(client, isolated_app_database, monkeypatch):
-    """The barn needn't wait for the invitee: its list settles an expired partly granted acceptance, as accepted
-    and incomplete, so the row leaves 'accepting' and the address can be invited again."""
+def test_a_failure_after_granting_began_is_settled_as_accepted_never_revoked_half_done(client, isolated_app_database,
+                                                                                      monkeypatch):
+    """The account and membership are written, then a grant step fails. Giving the claim back would let the barn
+    revoke an invitation that already granted access, so the acceptance is settled as what it is: accepted, marked
+    incomplete, for that account, and audited. The link opens nothing more, so it can never bring back access later."""
     db = isolated_app_database
     _world(db)
-    invite_id, _ = _partly_granted(client, db, monkeypatch)
-    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+    invite_id, token = _invite(client)
+    _fails_once(monkeypatch, provider_client_requests, "attach_pending_requests", "provider requests unavailable")
+    with pytest.raises(RuntimeError):
+        _accept(client, token)
 
-    listed = next(r for r in client.get("/api/invites", headers=MANAGER).json() if r["id"] == invite_id)
-    assert (listed["status"], listed.get("accepted_incomplete")) == ("accepted", True)
+    user = db.users.find_one({"email": EMAIL})
+    _settled_accepted(db, invite_id, user["id"])
+    assert db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN, "user_id": user["id"]}) == 1
+    audited = db.audit_log.find_one({"action": "invite.accepted", "resource_id": invite_id}, {"_id": 0})
+    assert audited["barn_id"] == BARN and audited["metadata"] == {"role": "horse_owner", "incomplete": True}
+    assert client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER).status_code == 404
+    assert client.post(f"/api/invites/{invite_id}/resend", headers=MANAGER).status_code == 400
+    again = _accept(client, token)
+    assert again.status_code == 410 and again.json()["detail"] == NO_LONGER_VALID
+    page = client.get(f"/api/invites/verify?token={token}")
+    assert page.status_code == 410 and page.json()["detail"] == "This invitation is accepted"
+    assert db.users.count_documents({"email": EMAIL}) == 1
 
 
-def test_the_page_does_not_open_an_expired_partly_granted_acceptance(client, isolated_app_database, monkeypatch):
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _partly_granted(client, db, monkeypatch)
-    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
-
-    shown = client.get(f"/api/invites/verify?token={token}")
-
-    assert shown.status_code == 410 and shown.json()["detail"] == "This invitation is accepted", shown.text
-    stored = db.invites.find_one({"id": invite_id})
-    assert (stored["status"], stored.get("accepted_incomplete")) == ("accepted", True)
-
-
-def test_an_existing_accounts_partly_granted_acceptance_is_settled_accepted_at_expiry(client, isolated_app_database,
-                                                                                     monkeypatch):
-    """An account from another barn wrote only its membership here before failing: that membership is what was
-    granted, so at expiry the invitation is accepted, incomplete, not expired."""
+def test_an_existing_accounts_failure_after_its_membership_is_settled_as_accepted(client, isolated_app_database,
+                                                                                 monkeypatch):
+    """An account from another barn wrote only its membership here: that membership is the access, so the
+    invitation is accepted, incomplete, for that account."""
     db = isolated_app_database
     _world(db)
     db.users.insert_one({"id": "known_r001", "email": EMAIL, "full_name": "Known", "role": "horse_owner",
                          "barn_id": "elsewhere", "workspace": "barn", "email_verified": True, "account_status": "active",
                          "role_status": "active", "minor_status": "adult", "password_hash": hash_pwd(PASSWORD)})
-    invite_id, token = _partly_granted(client, db, monkeypatch)
-    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+    invite_id, token = _invite(client)
+    _fails_once(monkeypatch, provider_client_requests, "attach_pending_requests", "provider requests unavailable")
+    with pytest.raises(RuntimeError):
+        _accept(client, token)
 
-    assert _accept(client, token).status_code == 410
-    assert db.invites.find_one({"id": invite_id})["status"] == "accepted"
+    _settled_accepted(db, invite_id, "known_r001")
+    assert db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN, "user_id": "known_r001"}) == 1
 
 
-def test_an_account_written_before_a_failure_counts_as_access_at_expiry(client, isolated_app_database, monkeypatch):
-    """Only the new account landed (its write's acknowledgement was lost, so no membership followed). The account is
-    in the invitation's barn, which is access: at expiry the invitation is accepted, incomplete."""
+def test_a_private_account_moved_in_before_a_failure_is_settled_as_accepted(client, isolated_app_database, monkeypatch):
+    """An account still in its private workspace is moved into the barn, then the membership write fails. Being
+    moved in is access, so the invitation is accepted, incomplete, for that account."""
+    db = isolated_app_database
+    _world(db)
+    db.users.insert_one({"id": "private_r001", "email": EMAIL, "full_name": "Private", "role": "horse_owner",
+                         "barn_id": "ws_private_r001", "workspace": "private", "email_verified": True,
+                         "account_status": "active", "role_status": "active", "minor_status": "adult",
+                         "password_hash": hash_pwd(PASSWORD)})
+    invite_id, token = _invite(client)
+    _fails_once(monkeypatch, invites_route, "upsert_invite_membership", "membership write unavailable")
+    with pytest.raises(RuntimeError):
+        _accept(client, token)
+
+    assert db.users.find_one({"id": "private_r001"})["joined_via_invite_id"] == invite_id
+    assert db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN}) == 0
+    _settled_accepted(db, invite_id, "private_r001")
+
+
+class _Users:
+    """The users collection, with an insert that fails: after landing (an acknowledgement lost), or before."""
+
+    def __init__(self, real, lands):
+        self.real, self.lands = real, lands
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+    async def insert_one(self, document, *args, **kwargs):
+        if self.lands:
+            await self.real.insert_one(document, *args, **kwargs)
+        raise RuntimeError("acknowledgement lost" if self.lands else "insert refused")
+
+
+def test_a_new_account_that_landed_before_a_failure_is_settled_as_accepted(client, isolated_app_database, monkeypatch):
+    """The new account's write landed but its acknowledgement was lost, so no membership followed. The account is in
+    the invitation's barn, which is access: accepted, incomplete, for that account."""
     import core.db
 
     db = isolated_app_database
     _world(db)
     invite_id, token = _invite(client)
-    real = core.db.db.users
-
-    class AcknowledgementLost:
-        def __getattr__(self, name):
-            return getattr(real, name)
-
-        async def insert_one(self, document, *args, **kwargs):
-            await real.insert_one(document, *args, **kwargs)
-            raise RuntimeError("acknowledgement lost")
-
-    monkeypatch.setitem(core.db.db.__dict__, "users", AcknowledgementLost())
+    monkeypatch.setitem(core.db.db.__dict__, "users", _Users(core.db.db.users, lands=True))
     with pytest.raises(RuntimeError):
         _accept(client, token)
     monkeypatch.delitem(core.db.db.__dict__, "users")
-    assert db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN}) == 0
-    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
 
-    assert _accept(client, token).status_code == 410
-    assert db.invites.find_one({"id": invite_id})["status"] == "accepted"
-
-
-def test_an_expired_claim_that_recorded_granting_but_wrote_nothing_is_expired(client, isolated_app_database):
-    """The granting record is written before the first grant, so it can say more than happened (the first write
-    then failed). At expiry, what exists decides: no account, no membership from this invitation, so it is expired."""
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _invite(client)
-    db.invites.update_one({"id": invite_id}, {"$set": {
-        "status": "accepting", "expires_at": "2026-01-01T00:00:00+00:00", "accept_claim": {
-            "id": "stopped", "at": datetime.now(timezone.utc), "granted": True,
-            "until": datetime.now(timezone.utc) - timedelta(seconds=1)}}})
-
-    answer = _accept(client, token)
-
-    assert answer.status_code == 410 and answer.json()["detail"] == "Invitation expired", answer.text
-    stored = db.invites.find_one({"id": invite_id})
-    assert stored["status"] == "expired" and invite_acceptance.CLAIM_FIELD not in stored
-    _granted_nothing(db, invite_id)
+    user = db.users.find_one({"email": EMAIL})
+    assert user and db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN}) == 0
+    _settled_accepted(db, invite_id, user["id"])
 
 
-def test_expiry_is_judged_on_the_invitation_as_claimed(client, isolated_app_database, monkeypatch):
-    """The checks run on the claimed invitation, not the first read: one whose expiry passed between accept's read
-    and its claim is refused as expired, with nothing written."""
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _invite(client)
-    original, calls = invite_acceptance.open_for_acceptance, []
-
-    def expired_meanwhile(row, *args, **kwargs):
-        if not calls:   # between accept's read and its claim
-            db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
-        calls.append(1)
-        return original(row, *args, **kwargs)
-
-    monkeypatch.setattr(invite_acceptance, "open_for_acceptance", expired_meanwhile)
-    answer = _accept(client, token)
-
-    assert answer.status_code == 410 and answer.json()["detail"] == "Invitation expired", answer.text
-    assert db.invites.find_one({"id": invite_id})["status"] == "expired"
-    _granted_nothing(db, invite_id)
-
-
-def test_a_cancelled_acceptance_still_gives_its_claim_back(client, isolated_app_database):
-    """Cancellation (a client gone, a shutdown) must not skip settling the claim: the settle is shielded, so an
-    acceptance cancelled after claiming and before granting leaves the invitation pending, not held."""
-    import anyio
+def test_a_failure_before_anything_landed_gives_the_claim_back(client, isolated_app_database, monkeypatch):
+    """Granting was recorded on the claim, but the new account's write failed without landing: nothing grants access,
+    so the record isn't taken at its word. The invitation is pending again and the barn can revoke it."""
     import core.db
 
     db = isolated_app_database
     _world(db)
-    invite_id, _ = _invite(client)
-    row = db.invites.find_one({"id": invite_id}, {"_id": 0})
+    invite_id, token = _invite(client)
+    monkeypatch.setitem(core.db.db.__dict__, "users", _Users(core.db.db.users, lands=False))
+    with pytest.raises(RuntimeError):
+        _accept(client, token)
+    monkeypatch.delitem(core.db.db.__dict__, "users")
 
-    async def cancelled_after_its_claim():
-        with anyio.CancelScope() as scope:
-            async with invite_acceptance.Acceptance(core.db.db) as acceptance:
-                await acceptance.claim(row)
-                scope.cancel()
-                await anyio.sleep(5)   # cancelled here, before anything is granted
-
-    client.portal.call(cancelled_after_its_claim)
     stored = db.invites.find_one({"id": invite_id})
     assert stored["status"] == "pending" and invite_acceptance.CLAIM_FIELD not in stored
-
-
-def _lapsed_ungranted_past_expiry(db, invite_id):
-    db.invites.update_one({"id": invite_id}, {"$set": {
-        "status": "accepting", "expires_at": "2026-01-01T00:00:00+00:00", "accept_claim": {
-            "id": "stopped", "at": datetime.now(timezone.utc),
-            "until": datetime.now(timezone.utc) - timedelta(seconds=1)}}})
-
-
-def test_accept_expires_a_lapsed_claim_that_granted_nothing(client, isolated_app_database):
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _invite(client)
-    _lapsed_ungranted_past_expiry(db, invite_id)
-    answer = _accept(client, token)
-    assert answer.status_code == 410 and answer.json()["detail"] == "Invitation expired"
-    stored = db.invites.find_one({"id": invite_id})
-    assert stored["status"] == "expired" and invite_acceptance.CLAIM_FIELD not in stored
+    assert client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER).status_code == 200
     _granted_nothing(db, invite_id)
 
 
-def test_the_page_expires_a_lapsed_claim_that_granted_nothing(client, isolated_app_database):
+def _stopped(db, invite_id, *, lapsed, granted=False, user_id=None, expired=False):
+    """What a process that stopped mid-acceptance leaves: the claim, and (if it had begun) its granting record."""
+    now = datetime.now(timezone.utc)
+    claim = {"id": "stopped", "at": now, "until": now + timedelta(seconds=-1 if lapsed else invite_acceptance.CLAIM_SECONDS)}
+    if granted:
+        claim.update(granted=True, user_id=user_id)
+    fields = {"status": "accepting", "accept_claim": claim}
+    if expired:
+        fields["expires_at"] = "2026-01-01T00:00:00+00:00"
+    db.invites.update_one({"id": invite_id}, {"$set": fields})
+
+
+def _stopped_after_its_account(db, invite_id):
+    db.users.insert_one({"id": "made_r001", "email": EMAIL, "full_name": "Made", "role": "horse_owner", "barn_id": BARN,
+                         "via_invite_id": invite_id, "password_hash": hash_pwd(PASSWORD)})
+    _stopped(db, invite_id, lapsed=True, granted=True, user_id="made_r001")
+
+
+def test_a_claim_left_by_a_stopped_process_holds_until_it_lapses_then_the_invitee_goes_on(client, isolated_app_database):
     db = isolated_app_database
     _world(db)
     invite_id, token = _invite(client)
-    _lapsed_ungranted_past_expiry(db, invite_id)
-    answer = client.get(f"/api/invites/verify?token={token}")
-    assert answer.status_code == 410 and answer.json()["detail"] == "This invitation has expired"
-    assert db.invites.find_one({"id": invite_id})["status"] == "expired"
+    _stopped(db, invite_id, lapsed=False)
 
-
-def test_an_existing_accounts_failure_after_its_membership_is_kept_for_its_retry(client, isolated_app_database, monkeypatch):
-    """The same for an account that already exists: its membership in this barn is written, then a grant step fails.
-    The claim stays (lapsed), revoke refuses, and the retry finishes with one membership."""
-    db = isolated_app_database
-    _world(db)
-    db.users.insert_one({"id": "known_r001", "email": EMAIL, "full_name": "Known", "role": "horse_owner",
-                         "barn_id": "elsewhere", "workspace": "barn", "email_verified": True, "account_status": "active",
-                         "role_status": "active", "minor_status": "adult", "password_hash": hash_pwd(PASSWORD)})
-    invite_id, token = _invite(client)
-    original = provider_client_requests.attach_pending_requests
-    calls = []
-
-    async def fails_once(*args, **kwargs):
-        calls.append(1)
-        if len(calls) == 1:
-            raise RuntimeError("provider requests unavailable")
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(provider_client_requests, "attach_pending_requests", fails_once)
-    with pytest.raises(RuntimeError):
-        _accept(client, token)
-
-    assert db.invites.find_one({"id": invite_id})["status"] == invite_acceptance.ACCEPTING
-    assert db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN, "user_id": "known_r001"}) == 1
-    assert client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER).status_code == 409
-    assert _accept(client, token).status_code == 200
-    _granted_once(db, invite_id)
-
-
-def test_a_new_account_write_whose_outcome_is_unknown_is_kept_for_the_retry(client, isolated_app_database, monkeypatch):
-    """The new account is in the invitation's barn, so it is access: if writing it raised after the write landed (an
-    acknowledgement lost), giving the claim back would let the barn revoke an invitation whose account exists. The
-    claim stays, lapsed, and the retry signs in to that account and finishes."""
-    import core.db
-
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _invite(client)
-    real = core.db.db.users
-
-    class AcknowledgementLost:
-        def __getattr__(self, name):
-            return getattr(real, name)
-
-        async def insert_one(self, document, *args, **kwargs):
-            await real.insert_one(document, *args, **kwargs)
-            raise RuntimeError("acknowledgement lost")
-
-    monkeypatch.setitem(core.db.db.__dict__, "users", AcknowledgementLost())
-    with pytest.raises(RuntimeError):
-        _accept(client, token)
-    monkeypatch.delitem(core.db.db.__dict__, "users")
-
-    assert db.users.count_documents({"email": EMAIL}) == 1
-    assert db.invites.find_one({"id": invite_id})["status"] == invite_acceptance.ACCEPTING
-    assert client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER).status_code == 409
-    assert _accept(client, token).status_code == 200
-    _granted_once(db, invite_id)
-
-
-def test_a_claim_left_by_a_process_that_stopped_lapses_and_the_invitees_retry_takes_it_over(
-        client, isolated_app_database):
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _invite(client)
-    live = datetime.now(timezone.utc) + timedelta(seconds=invite_acceptance.CLAIM_SECONDS)
-    db.invites.update_one({"id": invite_id}, {"$set": {"status": "accepting", "accept_claim": {
-        "id": "stopped", "at": datetime.now(timezone.utc), "until": live}}})
-
-    # Still held: the page says so, and an accept fails its claim.
+    # Still held: the page says so, an accept fails its claim, and the barn is told it is being accepted.
     held = client.get(f"/api/invites/verify?token={token}")
     assert held.status_code == 409 and held.json()["detail"] == invite_acceptance.BEING_ACCEPTED_HERE
     still_held = _accept(client, token)
     assert still_held.status_code == 410 and still_held.json()["detail"] == NO_LONGER_VALID
     refused = client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER)
-    assert refused.status_code == 409
+    assert refused.status_code == 409 and refused.json()["detail"] == invite_acceptance.BEING_ACCEPTED
 
+    # Lapsed, having granted nothing: settled back to pending by the page, and the invitee accepts.
     db.invites.update_one({"id": invite_id}, {"$set": {"accept_claim.until": datetime.now(timezone.utc) - timedelta(seconds=1)}})
     assert client.get(f"/api/invites/verify?token={token}").status_code == 200
     assert _accept(client, token).status_code == 200
     _granted_once(db, invite_id)
+
+
+def test_a_stopped_acceptance_that_wrote_an_account_is_settled_as_accepted_by_the_barns_list(client,
+                                                                                            isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    invite_id, _ = _invite(client)
+    _stopped_after_its_account(db, invite_id)
+
+    listed = next(r for r in client.get("/api/invites", headers=MANAGER).json() if r["id"] == invite_id)
+    assert (listed["status"], listed.get("accepted_incomplete")) == ("accepted", True)
+    _settled_accepted(db, invite_id, "made_r001")
+
+
+def test_a_stopped_acceptance_that_wrote_an_account_is_settled_as_accepted_by_the_invitee(client, isolated_app_database):
+    """Past expiry too: it is accepted, not expired, and the link answers as an accepted invitation does."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    _stopped_after_its_account(db, invite_id)
+    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+
+    answer = _accept(client, token)
+
+    assert answer.status_code == 410 and answer.json()["detail"] == NO_LONGER_VALID
+    _settled_accepted(db, invite_id, "made_r001")
+
+
+def test_a_stopped_claim_that_recorded_granting_but_wrote_nothing_is_the_barns_again(client, isolated_app_database):
+    """The record says granting began; nothing exists from it. The barn's revoke settles it back to pending first,
+    then revokes it, with zero grants."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, _ = _invite(client)
+    _stopped(db, invite_id, lapsed=True, granted=True, user_id="never-made")
+
+    assert client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER).status_code == 200
+    assert db.invites.find_one({"id": invite_id})["status"] == "revoked"
+    _granted_nothing(db, invite_id)
 
 
 def test_a_lapsed_claim_that_granted_nothing_is_the_barns_to_withdraw_again(client, isolated_app_database):
@@ -711,9 +587,7 @@ def test_a_lapsed_claim_that_granted_nothing_is_the_barns_to_withdraw_again(clie
     db = isolated_app_database
     _world(db)
     invite_id, token = _invite(client)
-    db.invites.update_one({"id": invite_id}, {"$set": {"status": "accepting", "accept_claim": {
-        "id": "stopped", "at": datetime.now(timezone.utc),
-        "until": datetime.now(timezone.utc) - timedelta(seconds=1)}}})
+    _stopped(db, invite_id, lapsed=True)
 
     assert client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER).status_code == 200
     assert db.invites.find_one({"id": invite_id})["status"] == "revoked"
@@ -727,9 +601,7 @@ def test_the_barns_list_shows_a_lapsed_claim_that_granted_nothing_as_pending(cli
     db = isolated_app_database
     _world(db)
     invite_id, _ = _invite(client)
-    db.invites.update_one({"id": invite_id}, {"$set": {"status": "accepting", "accept_claim": {
-        "id": "stopped", "at": datetime.now(timezone.utc),
-        "until": datetime.now(timezone.utc) - timedelta(seconds=1)}}})
+    _stopped(db, invite_id, lapsed=True)
 
     listed = next(r for r in client.get("/api/invites", headers=MANAGER).json() if r["id"] == invite_id)
     assert listed["status"] == "pending"
@@ -738,13 +610,91 @@ def test_the_barns_list_shows_a_lapsed_claim_that_granted_nothing_as_pending(cli
 def test_a_lapsed_claim_that_granted_nothing_can_be_resent(client, isolated_app_database):
     db = isolated_app_database
     _world(db)
-    invite_id, token = _invite(client)
-    db.invites.update_one({"id": invite_id}, {"$set": {"status": "accepting", "accept_claim": {
-        "id": "stopped", "at": datetime.now(timezone.utc),
-        "until": datetime.now(timezone.utc) - timedelta(seconds=1)}}})
+    invite_id, _ = _invite(client)
+    _stopped(db, invite_id, lapsed=True)
 
     resent = client.post(f"/api/invites/{invite_id}/resend", headers=MANAGER)
     assert resent.status_code == 200, resent.text
+    stored = db.invites.find_one({"id": invite_id})
+    assert stored["status"] == "pending" and invite_acceptance.CLAIM_FIELD not in stored
+
+
+def test_accept_expires_a_lapsed_claim_that_granted_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    _stopped(db, invite_id, lapsed=True, expired=True)
+    answer = _accept(client, token)
+    assert answer.status_code == 410 and answer.json()["detail"] == "Invitation expired"
+    stored = db.invites.find_one({"id": invite_id})
+    assert stored["status"] == "expired" and invite_acceptance.CLAIM_FIELD not in stored
+    _granted_nothing(db, invite_id)
+
+
+def test_the_page_expires_a_lapsed_claim_that_granted_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    _stopped(db, invite_id, lapsed=True, expired=True)
+    answer = client.get(f"/api/invites/verify?token={token}")
+    assert answer.status_code == 410 and answer.json()["detail"] == "This invitation has expired"
+    assert db.invites.find_one({"id": invite_id})["status"] == "expired"
+
+
+def test_expiry_is_judged_on_the_invitation_as_claimed(client, isolated_app_database, monkeypatch):
+    """The checks run on the claimed invitation, not the first read: one whose expiry passed between accept's read
+    and its claim is refused as expired, with nothing written."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+
+    async def expired_meanwhile():
+        db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+
+    _before_the_claim(monkeypatch, expired_meanwhile)
+    answer = _accept(client, token)
+
+    assert answer.status_code == 410 and answer.json()["detail"] == "Invitation expired", answer.text
+    assert db.invites.find_one({"id": invite_id})["status"] == "expired"
+    _granted_nothing(db, invite_id)
+
+
+def test_a_cancelled_acceptance_still_gives_its_claim_back(client, isolated_app_database):
+    """Cancellation (a client gone, a shutdown) must not skip settling the claim: the settle is shielded. The settling
+    write here yields before it records anything, so an unshielded settle would be cancelled at that point."""
+    import anyio
+    import core.db
+
+    db = isolated_app_database
+    _world(db)
+    invite_id, _ = _invite(client)
+    row = db.invites.find_one({"id": invite_id}, {"_id": 0})
+    settled = []
+
+    class Invites:
+        def __getattr__(self, name):
+            return getattr(core.db.db.invites, name)
+
+        async def update_one(self, *args, **kwargs):
+            await anyio.sleep(0)   # a cancelled, unshielded caller stops here
+            settled.append(1)
+            return await core.db.db.invites.update_one(*args, **kwargs)
+
+    class Db:
+        invites = Invites()
+
+        def __getattr__(self, name):
+            return getattr(core.db.db, name)
+
+    async def cancelled_after_its_claim():
+        with anyio.CancelScope() as scope:
+            async with invite_acceptance.Acceptance(Db()) as acceptance:
+                await acceptance.claim(row)
+                scope.cancel()
+                await anyio.sleep(5)   # cancelled here, before anything is granted
+
+    client.portal.call(cancelled_after_its_claim)
+    assert settled == [1]
     stored = db.invites.find_one({"id": invite_id})
     assert stored["status"] == "pending" and invite_acceptance.CLAIM_FIELD not in stored
 
@@ -835,17 +785,6 @@ def test_the_claim_is_never_shown_to_the_sender(client, isolated_app_database):
     assert listed["status"] == "accepting" and "accept_claim" not in listed
 
 
-def test_the_claim_is_never_shown_to_the_invitee(client, isolated_app_database):
-    db = isolated_app_database
-    _world(db)
-    invite_id, token = _invite(client)
-    db.invites.update_one({"id": invite_id}, {"$set": {"status": "accepting", "accept_claim": {
-        "id": "lapsed", "at": datetime.now(timezone.utc), "until": datetime.now(timezone.utc) - timedelta(seconds=1),
-        "granted": True}}})
-    shown = client.get(f"/api/invites/verify?token={token}")
-    assert shown.status_code == 200 and "accept_claim" not in shown.json()
-
-
 def test_an_expiry_never_overwrites_a_revoke(client, isolated_app_database, app, monkeypatch):
     """Accept judges expiry only once it holds the claim, so a revoke that lands just before the claim of an expired
     invitation stays revoked: the claim fails, and nothing marks it expired. On main the expiry write matched the id
@@ -865,6 +804,28 @@ def test_an_expiry_never_overwrites_a_revoke(client, isolated_app_database, app,
     _granted_nothing(db, invite_id)
 
 
+def test_the_invitation_page_never_expires_a_link_resent_meanwhile(client, isolated_app_database, monkeypatch):
+    """The page reads an expired invitation; before it marks it expired, the barn resends it (a new link and a new
+    deadline). The expiry write matches only the deadline the page saw, so the resent invitation stays pending."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+    fresh = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+    original, calls = invites_route._now_utc, []
+
+    def resent_meanwhile():
+        if not calls:   # the page's first clock read is its expiry comparison
+            db.invites.update_one({"id": invite_id}, {"$set": {"token_hash": "resent-link", "expires_at": fresh}})
+        calls.append(1)
+        return original()
+
+    monkeypatch.setattr(invites_route, "_now_utc", resent_meanwhile)
+    assert client.get(f"/api/invites/verify?token={token}").status_code == 410
+    stored = db.invites.find_one({"id": invite_id})
+    assert (stored["status"], stored["expires_at"]) == ("pending", fresh)
+
+
 def test_the_invitation_page_never_marks_a_revoked_invitation_expired(client, isolated_app_database, monkeypatch):
     """As on accept: the page marks a lapsed invitation expired only while it is still pending."""
     db = isolated_app_database
@@ -881,5 +842,31 @@ def test_the_invitation_page_never_marks_a_revoked_invitation_expired(client, is
 
     monkeypatch.setattr(invites_route, "_now_utc", revoked_meanwhile)
     answer = client.get(f"/api/invites/verify?token={token}")
-    assert answer.status_code == 410 and answer.json()["detail"] == "This invitation has expired"   # reached the write
+    assert answer.status_code == 410 and answer.json()["detail"] == "This invitation is revoked"   # reached the write
     assert db.invites.find_one({"id": invite_id})["status"] == "revoked"
+
+
+@pytest.mark.requires_mongo
+def test_the_editors_revoke_says_an_acceptance_holds_the_invitation(_require_mongo):
+    """The invitations editor (the barn's revoke and resend from the people screen) refuses an invitation an
+    acceptance holds with the same words as the direct route, saving nothing, rather than "not found"."""
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    from test_workspace_editor_commands import command, source
+
+    async def check(db):
+        user = actor()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, user)), base_url="http://test") as c:
+            made = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": "held-r001@example.com", "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-r001a"))
+            assert made.status_code == 200, made.text
+            target = made.json()["result"]["id"]
+            now = datetime.now(timezone.utc)
+            await db.invites.update_one({"id": target}, {"$set": {"status": "accepting", "accept_claim": {
+                "id": "held", "at": now, "until": now + timedelta(seconds=invite_acceptance.CLAIM_SECONDS)}}})
+            refused = await c.post("/editor-commands/workspace_invite_action/revoke", json=command(
+                "workspace_invite_action", user["barn_id"], {"target_id": target},
+                await source(c, "workspace_invite_action", user["barn_id"]), request="workspace-request-r001b"))
+            assert invite_acceptance.BEING_ACCEPTED in refused.text, refused.text
+            assert (await db.invites.find_one({"id": target}))["status"] == "accepting"
+    run_db(check)
