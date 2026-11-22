@@ -34,6 +34,14 @@ with the request, so a bind keeps the invoice's stored guard fields; the guard
 runs again on the next payment action. Every other
 answer is reported and the invoice stays held. A complete negative answer does
 not release the hold: that waits for a ruling (plan #1670, Q4).
+Its record. Before it binds, a lookup writes its billing-actions row as
+`binding`, with the operator, reason, window and sessions seen; it closes the
+row with the outcome. A partial unique index lets one row per invoice be
+`binding` at a time, so a second lookup of the same invoice is refused while it
+runs. A lookup that stops after writing the row leaves it `binding`; the next
+lookup of the invoice, from MIN_AGE later, finishes it (whether or not the
+session was bound, and even after a webhook has released the invoice) without
+asking Stripe, and records itself only as the one that finished it.
 Behind FINANCE_FEATURES=checkout_lookup.
 """
 from __future__ import annotations
@@ -41,6 +49,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from uuid import uuid4
+
+from pymongo.errors import DuplicateKeyError
 
 from core import invoice_financial_commands as commands
 from core import platform_service_fee as psf
@@ -61,6 +71,10 @@ QUOTE_CHANGED = "quote_changed"
 
 EVENTS = "barn_invoice_billing_events"
 LEDGER_ACTION = "invoice.checkout_lookup"
+BINDING = "binding"
+COMPLETE = "complete"
+STOPPED_BEFORE_BIND = "stopped_before_bind"
+CHANGED_DURING_READ = "changed_during_read"
 AUDIT_ACTION = "admin.billing.invoice.checkout_lookup"
 COMPLETION_AUDIT_ACTION = "admin.billing.invoice.checkout_lookup_completion"
 
@@ -216,6 +230,54 @@ async def recorded_elsewhere(db, invoice_id: str) -> List[str]:
     return [r["session_id"] for r in rows if r.get("session_id")]
 
 
+class BindingInProgress(Exception):
+    """Another lookup of this invoice holds its binding row."""
+
+
+async def ensure_indexes(db) -> None:
+    """One billing-actions row per lookup, and one lookup binding an invoice at a time. Partial, so
+    no other billing-actions row is touched. Idempotent."""
+    await db.billing_actions.create_index(
+        [("lookup_id", 1), ("action", 1)], unique=True, name="checkout_lookup_once",
+        partialFilterExpression={"lookup_id": {"$type": "string"}})
+    await db.billing_actions.create_index(
+        [("invoice_id", 1), ("action", 1)], unique=True, name="checkout_lookup_one_binding",
+        partialFilterExpression={"action": LEDGER_ACTION, "status": BINDING})
+
+
+def ledger_entry(*, lookup_id: str, invoice: Dict[str, Any], command_id: str, verdict: str, session_id: Optional[str],
+                 sessions_seen: List[str], window: Dict[str, int], reason: str, user: Dict[str, Any], status: str,
+                 now: str) -> Dict[str, Any]:
+    """The lookup's billing-actions row, written by the operator who ran it. A row that is still
+    `binding` names the session it is about to bind; it is closed once the bind's outcome is known."""
+    return {
+        "id": f"billing_action_{uuid4().hex[:12]}", "action": LEDGER_ACTION, "tier": "platform",
+        "lookup_id": lookup_id, "status": status, "invoice_id": invoice["id"], "barn_id": invoice.get("barn_id"),
+        "command_id": command_id, "verdict": verdict, "session_id": session_id, "sessions_seen": sessions_seen,
+        "window": window, "receipt_updated": None, "reason": reason,
+        "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
+    }
+
+
+async def insert_row(db, entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Insert the lookup's row. A second `binding` row for the same invoice raises BindingInProgress."""
+    try:
+        await db.billing_actions.insert_one(dict(entry))
+    except DuplicateKeyError as exc:
+        raise BindingInProgress(entry["invoice_id"]) from exc
+    return entry
+
+
+async def close_row(db, lookup_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Close a `binding` row with its outcome. Returns the closed row, or None when it was not
+    `binding` any more (another request closed it)."""
+    key = {"lookup_id": lookup_id, "action": LEDGER_ACTION}
+    closed = await db.billing_actions.update_one({**key, "status": BINDING}, {"$set": {**updates, "status": COMPLETE}})
+    if closed.matched_count != 1:
+        return None
+    return await db.billing_actions.find_one(key, {"_id": 0})
+
+
 async def bind(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str, Any], action_id: str,
                now_iso: str) -> Tuple[bool, bool]:
     """Record the session as the checkout would have, only while the invoice is
@@ -227,8 +289,7 @@ async def bind(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str
              "financial_command.session_id": {"$exists": False},
              "financial_revision": invoice.get("financial_revision"),
              "stripe_checkout_session_id": None}
-    pending = {**command, "state": "provider_pending", "session_id": session_id, "updated_at": now_iso,
-               "bound_by_lookup": action_id}
+    pending = {**command, "state": "provider_pending", "session_id": session_id, "updated_at": now_iso}
     changed = await db.invoices.update_one(scope, {"$set": {**record, "financial_command": pending}})
     if changed.matched_count != 1:
         return False, False
@@ -239,16 +300,33 @@ async def bind(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str
     return True, receipt.matched_count == 1
 
 
-async def unfinished_bind(db, invoice: Dict[str, Any]) -> Optional[str]:
-    """The id of a lookup that bound this invoice's session but whose billing-actions row was never
-    written (a write after the bind failed), or None."""
+async def unfinished_row(db, invoice_id: str) -> Optional[Dict[str, Any]]:
+    """A lookup of this invoice whose row is still `binding`: it is running, or it stopped after it
+    wrote the row (and perhaps after it bound the session) without closing it."""
+    return await db.billing_actions.find_one({"action": LEDGER_ACTION, "invoice_id": invoice_id, "status": BINDING},
+                                             {"_id": 0})
+
+
+def still_running(row: Dict[str, Any], now: datetime) -> Optional[str]:
+    """Why an unfinished row may still belong to a running lookup, or None. After its row is written
+    a lookup makes only local writes, so MIN_AGE after that it has ended."""
+    ready = _started(row["created_at"]) + MIN_AGE
+    if now < ready:
+        return ("Another lookup of this invoice is still recording its result; nothing was looked up. "
+                f"Try again after {ready.strftime('%H:%M:%S')} UTC.")
+    return None
+
+
+def bind_happened(invoice: Dict[str, Any], receipt: Optional[Dict[str, Any]], row: Dict[str, Any]) -> bool:
+    """Whether the session an unfinished row names is recorded on the invoice's attempt. The bind
+    writes it on the invoice and its claim in one write; a later webhook may clear the claim or the
+    invoice's session, but then records it as the expired session or on the claim's receipt."""
+    sid = row.get("session_id")
+    if not sid:
+        return False
     command = invoice.get("financial_command") or {}
-    lookup_id = command.get("bound_by_lookup")
-    if program_bound(invoice) or command.get("kind") != "checkout" or not lookup_id or not command.get("session_id"):
-        return None
-    if await db.billing_actions.find_one({"lookup_id": lookup_id, "action": LEDGER_ACTION}, {"_id": 1}):
-        return None
-    return lookup_id
+    return sid in (command.get("session_id"), invoice.get("stripe_checkout_session_id"),
+                   invoice.get("last_expired_checkout_session_id"), (receipt or {}).get("session_id"))
 
 
 async def finish_receipt(db, command_id: str, *, session_id: str, lookup_id: str, now_iso: str) -> bool:
@@ -263,43 +341,32 @@ async def finish_receipt(db, command_id: str, *, session_id: str, lookup_id: str
     return bool(row and row.get("session_id") == session_id)
 
 
-def ledger_entry(*, lookup_id: str, invoice: Dict[str, Any], command_id: str, verdict: str, session_id: Optional[str],
-                 sessions_seen: List[str], window: Optional[Dict[str, int]], receipt_updated: Optional[bool],
-                 reason: str, user: Dict[str, Any], now: str, completed_by: Optional[str] = None) -> Dict[str, Any]:
-    entry = {
-        "id": f"billing_action_{uuid4().hex[:12]}", "action": LEDGER_ACTION, "tier": "platform",
-        "lookup_id": lookup_id, "invoice_id": invoice["id"], "barn_id": invoice.get("barn_id"),
-        "command_id": command_id, "verdict": verdict, "session_id": session_id, "sessions_seen": sessions_seen,
-        "window": window, "receipt_updated": receipt_updated, "reason": reason,
-        "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
-    }
-    if completed_by:
-        entry["completed_by"] = completed_by
-    return entry
-
-
-async def write_ledger(db, entry: Dict[str, Any]) -> Dict[str, Any]:
-    """One billing-actions row per lookup: a lookup and a later request finishing its record never
-    write two. Returns the stored row."""
-    key = {"lookup_id": entry["lookup_id"], "action": LEDGER_ACTION}
-    await db.billing_actions.update_one(key, {"$setOnInsert": entry}, upsert=True)
-    return await db.billing_actions.find_one(key, {"_id": 0})
-
-
-def finished_next_step(lookup_id: str, session_id: str, resend: List[Dict[str, Any]]) -> str:
-    text = (f"This finishes the record of lookup {lookup_id}, which recorded session {session_id} on the invoice; "
-            "its own webhooks finish the attempt.")
+def finished_next_step(row: Dict[str, Any], *, happened: bool, resend: List[Dict[str, Any]],
+                       receipt_updated: Optional[bool]) -> str:
+    if not happened:
+        return (f"Lookup {row['lookup_id']} stopped before it recorded session {row.get('session_id')} on the invoice. "
+                "Its record is now closed; nothing was bound. Look the invoice up again.")
+    text = (f"This finishes the record of lookup {row['lookup_id']}, which recorded session {row['session_id']} on the "
+            "invoice; its own webhooks finish the attempt.")
     if resend:
         text += (" These deliveries of its events reached us before it was recorded and were not applied; resend "
                  "them from Stripe: " + ", ".join(r["id"] for r in resend) + ".")
+    if receipt_updated is False:
+        text += " The claim's receipt had moved on and was not updated."
     return text
 
 
-async def events_to_resend(db, session_id: str) -> List[Dict[str, Any]]:
-    """Deliveries for this session that we answered before it was bound."""
-    rows = await db[EVENTS].find({"object_id": session_id, "processing_status": {"$in": ["failed", "processing"]}},
+async def events_to_resend(db, session_id: str, *, before: str) -> List[Dict[str, Any]]:
+    """Deliveries for this session that failed and reached us before it was bound (`before`)."""
+    rows = await db[EVENTS].find({"object_id": session_id, "processing_status": "failed", "received_at": {"$lt": before}},
                                  {"_id": 0, "id": 1, "type": 1, "processing_status": 1}).to_list(50)
     return [{"id": r.get("id"), "type": r.get("type"), "processing_status": r.get("processing_status")} for r in rows]
+
+
+def unfinished_detail(row: Dict[str, Any]) -> str:
+    ready = (_started(row["created_at"]) + MIN_AGE).strftime("%H:%M:%S")
+    return ("The lookup stopped after it may have recorded the session on the invoice, and its record is incomplete. "
+            f"Run the lookup again after {ready} UTC to finish it; Stripe is not asked again.")
 
 
 def bound_next_step(session: Dict[str, Any], resend: List[Dict[str, Any]], *, receipt_updated: bool,
