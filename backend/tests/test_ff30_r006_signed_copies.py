@@ -460,6 +460,29 @@ def test_the_gated_webhook_marks_the_copy_pending_before_the_check_runs(on_mongo
     on_mongo(scenario, rows=[_sent(gate_row())])
 
 
+def test_a_mark_that_fails_still_lets_settling_and_lease_start_run_before_the_webhook_fails(on_mongo, monkeypatch):
+    # Review at a541dc25: marked first (so a lease start that keeps failing never leaves the copy unmarked), and a
+    # mark that fails holds up neither guardian settlement nor lease start.
+    monkeypatch.setenv("COMMS_FEATURES", "signature_webhook_gate,docusign_signed_copies")
+    docusign, _ = wire(monkeypatch)
+    steps = []
+
+    async def failing_mark(db, doc, *, now=None):
+        steps.append("mark")
+        raise RuntimeError("database down")
+
+    async def settle(db, doc):
+        steps.append("settle")
+    monkeypatch.setattr(copies, "mark_pending", failing_mark)
+    monkeypatch.setattr("routes.document_signatures.guardian_envelopes.settle_after_status", settle)
+
+    async def scenario(db, send, audits):
+        with pytest.raises(RuntimeError, match="database down"):
+            await send(gate_event("completed", "2026-10-27T12:00:00Z"))
+        assert steps == ["mark", "settle"] and docusign.calls == []     # no check started from a failed mark
+    on_mongo(scenario, rows=[_sent(gate_row())])
+
+
 def test_with_signed_copies_off_the_gated_webhook_asks_docusign_nothing(on_mongo, monkeypatch):
     docusign, store = wire(monkeypatch)            # COMMS_FEATURES is signature_webhook_gate alone here
 
@@ -712,7 +735,7 @@ def test_marking_a_copy_pending_raises_when_it_cannot_be_written():
     old = os.environ.get("COMMS_FEATURES")
     os.environ["COMMS_FEATURES"] = ON
     try:
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="database down"):
             asyncio.run(copies.mark_pending(Broken(), request_row(), now=NOW))
     finally:
         if old is None:
