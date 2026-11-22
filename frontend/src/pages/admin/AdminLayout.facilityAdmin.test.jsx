@@ -30,6 +30,9 @@ test("AC008: a facility admin's platform deep link shows the forbidden page and 
   try {
     render(<MemoryRouter initialEntries={["/admin/portal/users"]}><AdminLayout /></MemoryRouter>);
     expect(screen.getByTestId("admin-forbidden")).toBeInTheDocument();
+    // The refusal is said in words, with a way back to her own workspace.
+    expect(screen.getByRole("heading", { name: "Platform admin access required." })).toBeVisible();
+    expect(screen.getByTestId("admin-forbidden-back")).toHaveTextContent("Back to EquineSync");
     expect(screen.queryByTestId("admin-layout-shell")).not.toBeInTheDocument();
     expect(screen.queryByTestId("platform-sidebar")).not.toBeInTheDocument();
     expect(screen.queryByTestId("platform-topbar")).not.toBeInTheDocument();
