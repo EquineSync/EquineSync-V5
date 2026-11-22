@@ -384,10 +384,10 @@ def test_a_retry_under_the_same_operation_id_makes_one_request(client, isolated_
     assert again.status_code == 201 and again.json()["replayed"] is True and again.json()["id"] == first.json()["id"]
     assert db.provider_booking_requests.count_documents({}) == 1
     assert db.audit_log.count_documents({"action": "provider_booking_request.created"}) == 1
-    other = send(client, lid, operation_id="op-booking-0001", details="Something else entirely")
-    assert other.status_code == 409
-    assert send(client, lid, operation_id="op-booking-0001", category="rehab",
-                preferred_timing=first.json()["preferred_timing"]).status_code == 409
+    same = {"preferred_timing": first.json()["preferred_timing"], "respond_by": first.json()["respond_by"]}
+    other = send(client, lid, operation_id="op-booking-0001", details="Something else entirely", **same)
+    assert other.status_code == 409                                         # only the details differ
+    assert send(client, lid, operation_id="op-booking-0001", category="rehab", **same).status_code == 409
     moved = send(client, lid, operation_id="op-booking-0001", preferred_timing=first.json()["preferred_timing"],
                  respond_by=later(days=9))                                 # only the deadline differs
     assert moved.status_code == 409
