@@ -19,7 +19,7 @@ const payload = (over = {}) => ({
   areas: {
     billing: area("configured", "Payouts are set up", "stripe_connect", "2026-11-20T09:15:00+00:00"),
     documents: area("unavailable", "Test mode: signatures are not binding", "docusign"),
-    permissions: area("unavailable", "Not tracked yet", "equinesync"),
+    permissions: area("unavailable", "Not tracked yet", "platform"),
     ...over,
   },
   counts: { horses: { count: 3, as_of: AS_OF }, owners: { count: 1, as_of: AS_OF }, staff: { count: 1, as_of: AS_OF },
@@ -124,7 +124,21 @@ test("a refused read says readiness isn't available, with no states and no Try a
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(screen.queryByText(/could not be checked/i)).toBeNull();
   expect(document.querySelector("[data-tone='success']")).toBeNull();
-  for (const id of ["billing", "horses"]) expect(pillOf(tile(id))).toBeNull();
+  // No tiles at all: an empty tile would read as an area with nothing to say.
+  for (const id of ["billing", "horses"]) expect(screen.queryByTestId(`readiness-${id}`)).toBeNull();
+});
+
+test("a failure that arrives after the person or barn changed is dropped", async () => {
+  let fail;
+  api.get.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; })).mockReturnValue(new Promise(() => {}));
+  const { rerender } = render(<FacilityReadinessPanel progress={{}} steps={[]} />);
+  await settle();
+  mockUser = { id: "manager-elsewhere", role: "barn_manager", barn_id: "another-barn" };
+  rerender(<FacilityReadinessPanel progress={{}} steps={[]} />);
+  await settle();
+  await act(async () => { fail({ response: { status: 500 } }); });
+  expect(screen.queryByText(/could not be checked/i)).toBeNull();
+  expect(tile("billing")).toHaveTextContent("Checking…");
 });
 
 test("an answer that arrives after the person or barn changed is dropped", async () => {

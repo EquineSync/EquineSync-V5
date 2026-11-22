@@ -43,7 +43,7 @@ beforeEach(() => {
     if (path === "/dashboard/readiness") return Promise.resolve({ data: { as_of: START, areas: {
       billing: { state: "unavailable", words: "Payout setup not finished", source: "stripe_connect", as_of: START },
       documents: { state: "unavailable", words: "Not set up", source: "docusign", as_of: START },
-      permissions: { state: "unavailable", words: "Not tracked yet", source: "equinesync", as_of: START } }, counts: {} } });
+      permissions: { state: "unavailable", words: "Not tracked yet", source: "platform", as_of: START } }, counts: {} } });
     throw new Error(`Unexpected GET ${path}`);
   });
 });
@@ -165,7 +165,7 @@ test("Today first: the day's work comes before the setup card, the proof panel a
     if (path === "/dashboard/readiness") return Promise.resolve({ data: { as_of: START, areas: {
       billing: { state: "unavailable", words: "Payout setup not finished", source: "stripe_connect", as_of: START },
       documents: { state: "unavailable", words: "Not set up", source: "docusign", as_of: START },
-      permissions: { state: "unavailable", words: "Not tracked yet", source: "equinesync", as_of: START } }, counts: {} } });
+      permissions: { state: "unavailable", words: "Not tracked yet", source: "platform", as_of: START } }, counts: {} } });
     throw new Error(`Unexpected GET ${path}`);
   });
   await show();

@@ -85,8 +85,11 @@ def test_eligible_in_test_mode_or_with_live_invoices_off_is_not_configured(clien
     _barn(isolated_app_database, {"stripe_status": "eligible"})
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_" + "x" * 24)
     monkeypatch.setenv("STRIPE_LIVE_BARN_INVOICES_ENABLED", "true")
-    billing = _read(client, headers)["areas"]["billing"]
-    assert (billing["state"], billing["words"]) == ("unavailable", "Test mode: no real payments")
+    body = _read(client, headers)
+    billing = body["areas"]["billing"]
+    # The key is this deployment's setting, so it is EquineSync's, as of the read, not Stripe's last sync.
+    assert (billing["state"], billing["words"], billing["source"], billing["as_of"]) == (
+        "unavailable", "Test mode: no real payments", "platform", body["as_of"])
     monkeypatch.setenv("STRIPE_API_KEY", "sk_live_" + "x" * 24)
     monkeypatch.delenv("STRIPE_LIVE_BARN_INVOICES_ENABLED", raising=False)
     billing = _read(client, headers)["areas"]["billing"]
@@ -117,8 +120,21 @@ def test_eligible_but_refused_by_checkout_is_never_configured(client, isolated_a
     the legacy status active. Where it would refuse, the panel never says payouts are set up."""
     headers = _person(isolated_app_database)
     _barn(isolated_app_database, {"stripe_status": "eligible"}, **override)
-    billing = _read(client, headers)["areas"]["billing"]
+    body = _read(client, headers)
+    billing = body["areas"]["billing"]
     assert (billing["state"], billing["words"]) == ("unavailable", words)
+    # A missing name is EquineSync's own record; an unfinished Connect account is what Stripe last said.
+    expected = ("platform", body["as_of"]) if "name" in override else ("stripe_connect", SYNCED)
+    assert (billing["source"], billing["as_of"]) == expected
+
+
+def test_eligible_with_no_stripe_sync_on_record_is_never_green(client, isolated_app_database, live_stripe):
+    """Green needs its source's time: an eligible record with no Stripe sync (only a seeded or migrated row could
+    carry one) is not known to be current."""
+    headers = _person(isolated_app_database)
+    _barn(isolated_app_database, {"stripe_status": "eligible"}, synced=None)
+    billing = _read(client, headers)["areas"]["billing"]
+    assert (billing["state"], billing["words"]) == ("unknown", "Payout status could not be read")
 
 
 @pytest.mark.parametrize("eligibility,words", [
@@ -139,7 +155,7 @@ def test_a_hold_is_equinesyncs_with_the_time_it_was_placed(client, isolated_app_
     _barn(isolated_app_database, {"stripe_status": "eligible", "admin_hold": {"active": True, "placed_at": placed}})
     billing = _read(client, headers)["areas"]["billing"]
     assert (billing["state"], billing["words"], billing["source"], billing["as_of"]) == (
-        "unavailable", "On hold by EquineSync", "equinesync", placed)
+        "unavailable", "On hold by EquineSync", "platform", placed)
 
 
 def test_with_no_stripe_sync_on_record_the_state_is_equinesyncs_own_as_of_now(client, isolated_app_database, live_stripe):
@@ -149,7 +165,7 @@ def test_with_no_stripe_sync_on_record_the_state_is_equinesyncs_own_as_of_now(cl
     _barn(isolated_app_database, {"stripe_status": "onboarding"}, synced=None)
     body = _read(client, headers)
     billing = body["areas"]["billing"]
-    assert (billing["words"], billing["source"], billing["as_of"]) == ("Payout setup not finished", "equinesync", body["as_of"])
+    assert (billing["words"], billing["source"], billing["as_of"]) == ("Payout setup not finished", "platform", body["as_of"])
 
 
 def test_a_barn_kept_only_in_the_old_barn_collection_has_not_set_up_payouts(client, isolated_app_database):
@@ -158,10 +174,12 @@ def test_a_barn_kept_only_in_the_old_barn_collection_has_not_set_up_payouts(clie
     headers = _person(isolated_app_database)
     isolated_app_database.barn.insert_one({"id": BARN, "name": "Ff Old Barn"})
     billing = _read(client, headers)["areas"]["billing"]
-    assert (billing["state"], billing["words"], billing["source"]) == ("unavailable", "Payout setup not finished", "equinesync")
+    assert (billing["state"], billing["words"], billing["source"]) == ("unavailable", "Payout setup not finished", "platform")
+    assert billing["as_of"]
 
 
-@pytest.mark.parametrize("eligibility", ["broken", ["not", "a", "record"], {"stripe_status": "eligible", "admin_hold": "yes"}])
+@pytest.mark.parametrize("eligibility", ["broken", ["not", "a", "record"], "", [],
+                                         {"stripe_status": "eligible", "admin_hold": "yes"}])
 def test_a_malformed_payout_record_is_unknown_and_every_other_area_still_reads(client, isolated_app_database, live_stripe,
                                                                                eligibility):
     headers = _person(isolated_app_database)
@@ -181,13 +199,27 @@ def test_a_payout_state_the_panel_does_not_know_is_unknown(client, isolated_app_
     assert (billing["state"], billing["words"]) == ("unknown", "Payout status could not be read")
 
 
-def test_a_minor_account_is_never_shown_the_barns_payout_status(client, isolated_app_database, live_stripe):
-    """FD-2026-10-02-41: a minor sees no billing, whatever the role (routes/billing refuses Connect reads the same)."""
+def test_a_minor_account_is_never_shown_the_barns_payout_status(client, isolated_app_database, live_stripe, monkeypatch):
+    """FD-2026-10-02-41: a minor sees no billing, whatever the role (routes/billing refuses Connect reads the same).
+    The barn's row is not even read: a barns read that would fail changes nothing."""
+    from core import facility_readiness
     db = isolated_app_database
     _barn(db, {"stripe_status": "restricted"})
+    real_billing = facility_readiness.billing
+
+    class Unreadable:
+        async def find_one(self, *_a, **_k):
+            raise AssertionError("a minor's readiness read the barn's payout row")
+
+    async def billing_that_must_not_read(db, barn_id, now, env=None, **kw):
+        class Db:
+            barns = Unreadable()
+        return await real_billing(Db(), barn_id, now, env, **kw)
+
+    monkeypatch.setattr(facility_readiness, "billing", billing_that_must_not_read)
     billing = _read(client, _person(db, minor_status="minor"))["areas"]["billing"]
     assert (billing["state"], billing["words"], billing["source"]) == (
-        "unavailable", "Billing is not available on this account", "equinesync")
+        "unavailable", "Billing is not available on this account", "platform")
 
 
 def test_ac003_a_stripe_connect_read_that_fails_or_finds_nothing_is_unknown_with_its_as_of_and_never_green(
@@ -256,7 +288,7 @@ def test_documents_with_nothing_set_up_say_so(client, isolated_app_database, mon
 def test_permissions_are_not_tracked_yet(client, isolated_app_database):
     headers = _person(isolated_app_database)
     body = _read(client, headers)
-    assert body["areas"]["permissions"] == {"state": "unavailable", "words": "Not tracked yet", "source": "equinesync",
+    assert body["areas"]["permissions"] == {"state": "unavailable", "words": "Not tracked yet", "source": "platform",
                                             "as_of": body["as_of"]}
 
 
@@ -307,6 +339,19 @@ def test_a_person_whose_place_in_the_barn_ended_is_refused(client, isolated_app_
     db.account_memberships.insert_one({"id": "m-left", "user_id": "ff01r003r_left", "account_type": "facility",
                                        "account_id": BARN, "barn_id": BARN, "role": "barn_manager",
                                        "role_status": "active", **status})
+    assert client.get("/api/dashboard/readiness", headers=headers).status_code == 403
+
+
+def test_a_place_ended_here_is_refused_even_while_active_in_another_barn(client, isolated_app_database):
+    """The context is resolved for this barn (requested_account_id), never the person's first active place elsewhere."""
+    db = isolated_app_database
+    headers = _person(db, uid="ff01r003r_moved")
+    row = {"user_id": "ff01r003r_moved", "account_type": "facility", "role": "barn_manager", "role_status": "active"}
+    db.barns.insert_one({"id": "ff01r003r_elsewhere", "name": "Elsewhere", "status": "active"})
+    db.account_memberships.insert_many([
+        {"id": "m-here", **row, "account_id": BARN, "barn_id": BARN, "membership_status": "ended"},
+        {"id": "m-there", **row, "account_id": "ff01r003r_elsewhere", "barn_id": "ff01r003r_elsewhere",
+         "membership_status": "active"}])
     assert client.get("/api/dashboard/readiness", headers=headers).status_code == 403
 
 

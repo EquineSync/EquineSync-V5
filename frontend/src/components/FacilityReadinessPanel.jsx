@@ -18,7 +18,7 @@ const STATE = {
   unavailable: { label: "Unavailable", tone: "neutral" },
   unknown: { label: "Unknown", tone: "warning" },
 };
-const SOURCE_LABEL = { stripe_connect: "Stripe Connect", docusign: "DocuSign", equinesync: "EquineSync" };
+const SOURCE_LABEL = { stripe_connect: "Stripe Connect", docusign: "DocuSign", platform: "EquineSync" };
 const ICON = { billing: PlugZap, documents: PlugZap, permissions: LockKeyhole };
 // A count is a fact: "3 horses on record", never a readiness state.
 const NOUN = {
@@ -101,7 +101,7 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
           Readiness isn't available to you.
         </p>
       )}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+      {read.status !== "refused" && <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         {FACILITY_READINESS_AREAS.map((area) => {
           const setup = readinessStatusFor(area, progress, steps);
           const isSource = SOURCE_AREAS.includes(area.id);
@@ -143,7 +143,7 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
             </div>
           );
         })}
-      </div>
+      </div>}
     </Card>
   );
 }

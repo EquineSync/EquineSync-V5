@@ -6,7 +6,7 @@ export const PROOF_SIGNALS = {
     ["Last updated", "The dashboard shows when this information was last refreshed."],
     ["Needs a decision", "Owner requests, incidents and billing exceptions stay in front of the detailed figures."],
     ["Record trail", "Changes to admin and billing settings stay linked to their record and support history."],
-    ["Depends on your setup", "Provider access is not available yet. Card payments need your barn's payment provider connected, and document signing needs to be switched on; Facility Readiness shows where each stands."],
+    ["Depends on your setup", "Provider access is not available yet. Card payments depend on your barn connecting its payment provider, and document signing on EquineSync's signing service; Facility Readiness shows where each stands."],
   ],
   handoff: [
     ["Shift status", "Draft, submitted and reviewed handovers each show where the shift stands."],

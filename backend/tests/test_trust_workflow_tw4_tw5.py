@@ -111,7 +111,7 @@ def test_operational_proof_source_declares_boundaries_and_readiness_statuses():
         "No Unsafe Impersonation",
         # R003-2b: the facility readiness panel below this sentence now says where payments and signing stand, so the
         # sentence no longer says either is off (it would contradict the panel once signing is live).
-        "Provider access is not available yet. Card payments need your barn's payment provider connected, and document signing needs to be switched on; Facility Readiness shows where each stands.",
+        "Provider access is not available yet. Card payments depend on your barn connecting its payment provider, and document signing on EquineSync's signing service; Facility Readiness shows where each stands.",
         "provider_required",
         "gated",
         "planned",

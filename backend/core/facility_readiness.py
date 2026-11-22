@@ -48,7 +48,7 @@ async def billing(db, barn_id: str, now: datetime, env: Optional[Mapping[str, st
                   minor: bool = False) -> Dict[str, Any]:
     read_at = _iso(now)
     if minor:   # FD-2026-10-02-41: a minor sees no billing, whatever the role; the barn's row is not read
-        return _area(UNAVAILABLE, "Billing is not available on this account", "equinesync", read_at)
+        return _area(UNAVAILABLE, "Billing is not available on this account", "platform", read_at)
     try:
         barn = await db.barns.find_one({"id": barn_id}, {
             "_id": 0, "id": 1, "name": 1, "payout_eligibility": 1, "stripe_connect_updated_at": 1,
@@ -58,7 +58,7 @@ async def billing(db, barn_id: str, now: datetime, env: Optional[Mapping[str, st
             # the barns collection is still found here; only a barn found nowhere is a missing read.
             from core.tenancy import find_barn_doc
             if await find_barn_doc(db, barn_id, {"id": 1}):
-                return _area(UNAVAILABLE, "Payout setup not finished", "equinesync", read_at)
+                return _area(UNAVAILABLE, "Payout setup not finished", "platform", read_at)
             return _area(UNKNOWN, _UNREAD, "stripe_connect", read_at)
         return _billing_from(barn, now, read_at, os.environ if env is None else env)
     except Exception:  # noqa: BLE001 - a failed read, or a record we cannot read, is unknown, never ready
@@ -74,28 +74,30 @@ def _billing_from(barn: Dict[str, Any], now: datetime, read_at: str, env: Mappin
         raise TypeError("payout_eligibility is not a record")
     status = kyc.effective_status(elig, now)
     if status == kyc.ADMIN_HOLD:   # an active block placed by EquineSync, not a review that clears by itself
-        hold = (elig or {}).get("admin_hold")
-        if not isinstance(hold, dict):
-            raise TypeError("admin_hold is not a record")
-        return _area(UNAVAILABLE, "On hold by EquineSync", "equinesync", _iso(hold.get("placed_at")) or read_at)
+        # effective_status says ADMIN_HOLD only for a hold record it could read as active (kyc._hold_active).
+        hold = elig["admin_hold"]
+        return _area(UNAVAILABLE, "On hold by EquineSync", "platform", _iso(hold.get("placed_at")) or read_at)
     # Only a Stripe sync writes stripe_connect_updated_at. Without one, the state is EquineSync's own record (the
     # onboarding link writes a placeholder eligibility, provider_kyc.initial_eligibility), as of this read.
     synced = _iso(barn.get("stripe_connect_updated_at"))
-    source, as_of = ("stripe_connect", synced) if synced else ("equinesync", read_at)
+    source, as_of = ("stripe_connect", synced) if synced else ("platform", read_at)
     if status == kyc.ELIGIBLE:
         mode = stripe_key_mode(env.get("STRIPE_API_KEY"))
+        # The key and the live switch are this deployment's settings: EquineSync's, as of this read.
         if mode in _TEST_KEY_MODES:
-            return _area(UNAVAILABLE, "Test mode: no real payments", source, as_of)
+            return _area(UNAVAILABLE, "Test mode: no real payments", "platform", read_at)
         if mode not in _LIVE_KEY_MODES:   # missing, publishable or unrecognised: no payments at all
-            return _area(UNAVAILABLE, "Payments are not set up", "equinesync", read_at)
+            return _area(UNAVAILABLE, "Payments are not set up", "platform", read_at)
         if not stripe_live_session_enabled("barn_invoices", env=env):
-            return _area(UNAVAILABLE, "Live barn invoices are off", "equinesync", read_at)
+            return _area(UNAVAILABLE, "Live barn invoices are off", "platform", read_at)
         # Checkout's own gate (routes/billing._barn_collection_policy): never green where checkout would refuse.
         name = barn.get("name")
         if not isinstance(name, str) or not name.strip():
-            return _area(UNAVAILABLE, "Payment details need review", "equinesync", read_at)
+            return _area(UNAVAILABLE, "Payment details need review", "platform", read_at)
         if not barn.get("stripe_connect_account_id") or barn.get("stripe_connect_status") != CONNECT_STATUS_ACTIVE:
             return _area(UNAVAILABLE, "Payout setup not finished", source, as_of)
+        if not synced:   # green needs its source's time; no Stripe sync on record means it is not known to be current
+            return _area(UNKNOWN, _UNREAD, "platform", read_at)
         return _area(CONFIGURED, "Payouts are set up", source, as_of)
     if status == kyc.PENDING_VERIFICATION:
         return _area(AWAITING_REVIEW, "Stripe is reviewing the payout details", source, as_of)
@@ -127,7 +129,7 @@ def documents(now: datetime, env: Optional[Mapping[str, str]] = None) -> Dict[st
 
 
 def permissions(now: datetime) -> Dict[str, Any]:
-    return _area(UNAVAILABLE, "Not tracked yet", "equinesync", _iso(now))
+    return _area(UNAVAILABLE, "Not tracked yet", "platform", _iso(now))
 
 
 # Counted areas: facts, never readiness. Horses, owners and staff are counted as setup readiness counts them
