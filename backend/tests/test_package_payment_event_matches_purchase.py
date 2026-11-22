@@ -213,34 +213,67 @@ def test_a_late_success_never_revives_a_purchase_whose_bank_transfer_was_returne
     assert row["status"] == "failed" and row["returned_payment_fee_due_cents"] == 2500
     ledger_row = _post(db, _event(row, "checkout.session.async_payment_succeeded"))
     assert ledger_row["processing_status"] == "failed"
-    assert ledger_row["summary"] == f"activation_after_failure {row['id']}"
+    assert ledger_row["summary"] == f"activation_after_failed {row['id']}"
     assert row["status"] == "failed" and row["lesson_credits_remaining"] == 0 and "activated_at" not in row
     assert _notices(db, "trainer_package.purchased") == []
 
 
-def test_an_activation_that_loses_to_another_delivery_issues_nothing_twice(world, monkeypatch):
-    """Two deliveries read the purchase as pending; the other one's write lands first. The loser's write
-    must match nothing: no second notice, and it is recorded as failed so it can be replayed."""
-    db, _ = world
-    row = _bought(db)
+def _deliver_first(db, monkeypatch, competing_event, when):
+    """A real second delivery that lands between this delivery's read of the purchase and its write:
+    the competing event is posted to the webhook just before the first write that `when` picks."""
     original = db.trainer_package_purchases.update_one
-    state = {"raced": False}
+    state = {"delivered": False}
 
-    async def other_delivery_first(query, update, **kw):
-        if (update or {}).get("$set", {}).get("status") == "active" and not state["raced"]:
-            state["raced"] = True
-            won = await original(dict(query), update, **kw)  # the other delivery's identical write
-            assert won.matched_count == 1
-            row["lesson_credits_remaining"] = 9  # and a lesson is taken before this delivery writes
+    async def racing(query, update, **kw):
+        if not state["delivered"] and when((update or {}).get("$set", {})):
+            state["delivered"] = True
+            state["ledger_row"] = _post(db, competing_event)
+            state["row"] = dict(_rows(db)[-1])
         return await original(query, update, **kw)
 
-    monkeypatch.setattr(db.trainer_package_purchases, "update_one", other_delivery_first)
-    ledger_row = _post(db, _event(row))
-    assert state["raced"]
-    assert ledger_row["processing_status"] == "failed"
-    assert ledger_row["summary"] == f"purchase_changed_during_activation {row['id']}"
-    assert row["lesson_credits_remaining"] == 9
-    assert _notices(db, "trainer_package.purchased") == []
+    monkeypatch.setattr(db.trainer_package_purchases, "update_one", racing)
+    return state
+
+
+def test_an_activation_that_loses_to_another_delivery_issues_nothing_twice(world, monkeypatch):
+    """Two deliveries read the purchase as pending; the other one's write lands first. The loser's write
+    matches nothing: the trainer is told once, and the loser is recorded as failed, so it can be replayed."""
+    db, _ = world
+    row = _bought(db)
+    race = _deliver_first(db, monkeypatch, _event(row, "checkout.session.async_payment_succeeded", payment_intent="pi_winner"),
+                          when=lambda sets: sets.get("status") == "active")
+    loser = _post(db, _event(row, payment_intent="pi_loser"))
+    assert race["delivered"] and race["ledger_row"]["summary"] == f"purchase_activated {row['id']}"
+    assert loser["processing_status"] == "failed"
+    assert loser["summary"] == f"purchase_changed_during_activation {row['id']}"
+    assert row["activated_at"] == race["row"]["activated_at"] and row["stripe_payment_intent_id"] == "pi_winner"
+    assert len(_notices(db, "trainer_package.purchased")) == 1
+
+
+def test_an_authorisation_that_loses_to_the_settlement_does_not_set_it_back(world, monkeypatch):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    race = _deliver_first(db, monkeypatch, _event(row, "checkout.session.async_payment_succeeded"),
+                          when=lambda sets: sets.get("settlement_status") == "processing")
+    loser = _post(db, _event(row, payment_status="unpaid", payment_intent="pi_older"))
+    assert race["delivered"] and row["status"] == "active"
+    assert row["settlement_status"] == "settled" and "authorized_at" not in row
+    assert row["stripe_payment_intent_id"] == "pi_own"
+    assert loser["processing_status"] == "ignored" and loser["summary"] == f"authorisation_after_outcome {row['id']}"
+
+
+def test_a_failure_that_loses_to_another_delivery_of_it_tells_the_buyer_once(world, monkeypatch):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    _post(db, _event(row, payment_status="unpaid"))
+    race = _deliver_first(db, monkeypatch, _event(row, "checkout.session.async_payment_failed", payment_status="unpaid"),
+                          when=lambda sets: sets.get("status") == "failed")
+    loser = _post(db, _event(row, "checkout.session.async_payment_failed", payment_status="unpaid"))
+    assert race["delivered"] and race["ledger_row"]["summary"] == f"purchase_failed {row['id']}"
+    assert loser["processing_status"] == "failed"
+    assert loser["summary"] == f"purchase_changed_during_failure {row['id']}"
+    assert row["failed_at"] == race["row"]["failed_at"]
+    assert len(_notices(db, "trainer_package.payment_returned")) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +302,18 @@ def test_an_authorisation_that_is_not_the_purchases_own_changes_nothing(world, m
     ledger_row = _post(db, _event(row, payment_status="unpaid", **over))
     assert _untouched(row) and row["settlement_status"] == "awaiting_authorization" and "authorized_at" not in row
     assert ledger_row["processing_status"] == "failed" and ledger_row["summary"] == f"{reason} {row['id']}"
+
+
+def test_an_authorisation_reported_twice_keeps_the_first_authorisations_time(world, monkeypatch):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    _post(db, _event(row, payment_status="unpaid", payment_intent="pi_first"))
+    first_time = row["authorized_at"]
+    assert first_time
+    again = _post(db, _event(row, payment_status="unpaid", payment_intent="pi_again"))
+    assert again["processing_status"] == "ok" and again["summary"] == f"purchase_awaiting_settlement {row['id']}"
+    assert row["authorized_at"] == first_time and row["stripe_payment_intent_id"] == "pi_first"
+    assert row["settlement_status"] == "processing" and row["status"] == "pending"
 
 
 def test_an_older_authorisation_arriving_after_settlement_does_not_set_it_back(world, monkeypatch):

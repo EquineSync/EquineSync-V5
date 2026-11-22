@@ -163,6 +163,28 @@ def stripe_error_is_transient(exc: Exception) -> bool:
     return isinstance(exc, (stripe.APIConnectionError, stripe.RateLimitError))
 
 
+# FF-33-R005 (#1614): a signed event names its purchase in metadata, which says which purchase the payer
+# meant, not which payment was made. An event changes a purchase only when its Checkout Session is the one
+# saved on the purchase and its amount and currency are the purchase's. Every Session is made in this
+# currency from the stored amount (_checkout_params), one line, no tax and no discount, so Stripe's
+# amount_total for the purchase's own Session is exactly amount_cents.
+PURCHASE_CURRENCY = "usd"
+
+
+def checkout_evidence_mismatch(purchase: Dict[str, Any], obj: Dict[str, Any]) -> Optional[str]:
+    """Why a Checkout Session object is not this purchase's own payment, or None when it is."""
+    saved = purchase.get("stripe_checkout_session_id")
+    if not saved or obj.get("id") != saved:
+        return "session_mismatch"
+    amount = obj.get("amount_total")
+    # An integer number of cents, as Stripe sends it: never text, a float, or True (which equals 1).
+    if type(amount) is not int or amount != purchase.get("amount_cents"):
+        return "amount_mismatch"
+    if str(obj.get("currency") or "").lower() != PURCHASE_CURRENCY:
+        return "currency_mismatch"
+    return None
+
+
 def attempt_is_open(row: Optional[Dict[str, Any]], now: datetime) -> bool:
     """Still reusable: pending, never authorised or paid, and inside its reuse window.
     (The webhook also closes the attempt on completion; this is the second line.)"""
@@ -1167,7 +1189,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "payment_method_types": STRIPE_PAYMENT_METHOD_TYPES[rail],
             "line_items": [{
                 "price_data": {
-                    "currency": "usd",
+                    "currency": PURCHASE_CURRENCY,
                     "product_data": {"name": purchase.get("checkout_product_name") or purchase.get("package_name") or "Package"},
                     "unit_amount": purchase["amount_cents"],
                 },
@@ -1298,10 +1320,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     async def _activate_purchase(purchase_id: str, obj: Dict[str, Any], *, settled: bool = False):
         """Credits issued: on card at checkout.session.completed (paid), on bank
-        transfer at checkout.session.async_payment_succeeded (clause 3.5)."""
+        transfer at checkout.session.async_payment_succeeded (clause 3.5).
+
+        FF-33-R005: only for the purchase's own payment (checkout_evidence_mismatch),
+        and only while the purchase is still pending. A repeat of that payment after it
+        was applied changes nothing and is ok; a success after the purchase failed or
+        was voided changes nothing and is failed, for an operator. The write repeats
+        those conditions, so of two deliveries only one issues the credits and tells
+        the trainer."""
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         if not purchase:
             return ledger.STATUS_FAILED, f"purchase_missing {purchase_id}", purchase_id
+        reason = checkout_evidence_mismatch(purchase, obj)
+        if reason:
+            return ledger.STATUS_FAILED, f"{reason} {purchase_id}", purchase_id
+        if purchase.get("status") != "pending":
+            if purchase.get("activated_at"):
+                return ledger.STATUS_OK, f"purchase_already_activated {purchase_id}", purchase_id
+            return ledger.STATUS_FAILED, f"activation_after_{purchase.get('status')} {purchase_id}", purchase_id
         credits_total = purchase.get("lesson_credits_total") or 0
         ts = _iso(_now())
         update = {
@@ -1325,7 +1361,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if purchase.get("payment_rail") == RAIL_BANK_TRANSFER or settled:
             update["settlement_status"] = "settled"
             update["settled_at"] = ts
-        await db.trainer_package_purchases.update_one({"id": purchase_id}, {"$set": update})
+        issued = await db.trainer_package_purchases.update_one(
+            {"id": purchase_id, "status": "pending", "stripe_checkout_session_id": obj["id"],
+             "amount_cents": obj["amount_total"]},
+            {"$set": update})
+        if not getattr(issued, "matched_count", 0):
+            # Changed since it was read (another delivery, or an operator): nothing is issued twice.
+            return ledger.STATUS_FAILED, f"purchase_changed_during_activation {purchase_id}", purchase_id
         # Founder finding 27 Sep 2026: the trainer learns of the purchase at
         # once, with a link that opens the schedule sheet for that rider.
         if purchase.get("trainer_user_id"):
@@ -1351,20 +1393,56 @@ def build_router(*, db, get_current_user) -> APIRouter:
             })
         return ledger.STATUS_OK, f"purchase_activated {purchase_id}", purchase_id
 
-    async def _fail_purchase(purchase_id: str, obj: Dict[str, Any]):
-        """Terms clause 3.4 and 3.6: a returned bank transfer cancels the
-        purchase, issues no credits, and records the returned-payment fee as
-        due (collection is a later directive). The buyer is told."""
+    async def _authorise_purchase(purchase_id: str, obj: Dict[str, Any]):
+        """Terms clause 3.5: on bank transfer checkout.session.completed arrives
+        unpaid, at authorisation, while the transfer is still processing. Credits
+        wait for checkout.session.async_payment_succeeded. FF-33-R005: only the
+        purchase's own Session authorises it, only while it is pending, and the
+        first authorisation's time is kept."""
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         if not purchase:
             return ledger.STATUS_FAILED, f"purchase_missing {purchase_id}", purchase_id
-        if purchase.get("status") == "active":
-            # Credits already issued on a settled payment; a late failure is a
-            # dispute-shaped event for an operator, not an automatic void.
+        reason = checkout_evidence_mismatch(purchase, obj)
+        if reason:
+            return ledger.STATUS_FAILED, f"{reason} {purchase_id}", purchase_id
+        if purchase.get("status") != "pending":
+            # An older event after the transfer settled or was returned: never set back.
+            return ledger.STATUS_IGNORED, f"authorisation_after_outcome {purchase_id}", purchase_id
+        if purchase.get("settlement_status") != "processing":
+            waiting = await db.trainer_package_purchases.update_one(
+                {"id": purchase_id, "status": "pending", "stripe_checkout_session_id": obj["id"]},
+                {"$set": {
+                    "settlement_status": "processing",
+                    "authorized_at": _iso(_now()),
+                    "stripe_payment_intent_id": obj.get("payment_intent"),
+                }},
+            )
+            if not getattr(waiting, "matched_count", 0):
+                # Settled or returned between the read and this write: its outcome stands.
+                return ledger.STATUS_IGNORED, f"authorisation_after_outcome {purchase_id}", purchase_id
+        return ledger.STATUS_OK, f"purchase_awaiting_settlement {purchase_id}", purchase_id
+
+    async def _fail_purchase(purchase_id: str, obj: Dict[str, Any]):
+        """Terms clause 3.4 and 3.6: a returned bank transfer cancels the
+        purchase, issues no credits, and records the returned-payment fee as
+        due (collection is a later directive). The buyer is told. FF-33-R005:
+        only for the purchase's own Session and only while it is pending, so
+        the fee is recorded and the buyer told once."""
+        purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+        if not purchase:
+            return ledger.STATUS_FAILED, f"purchase_missing {purchase_id}", purchase_id
+        reason = checkout_evidence_mismatch(purchase, obj)
+        if reason:
+            return ledger.STATUS_FAILED, f"{reason} {purchase_id}", purchase_id
+        if purchase.get("status") == "failed":
+            return ledger.STATUS_OK, f"purchase_already_failed {purchase_id}", purchase_id
+        if purchase.get("status") != "pending":
+            # Credits already issued on a settled payment (active, used up, or since voided); a late
+            # failure is a dispute-shaped event for an operator, not an automatic void.
             return ledger.STATUS_FAILED, f"failure_after_activation {purchase_id}", purchase_id
         ts = _iso(_now())
-        await db.trainer_package_purchases.update_one(
-            {"id": purchase_id},
+        cancelled = await db.trainer_package_purchases.update_one(
+            {"id": purchase_id, "status": "pending", "stripe_checkout_session_id": obj["id"]},
             {"$set": {
                 "status": "failed",
                 "settlement_status": "returned",
@@ -1375,6 +1453,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "stripe_payment_intent_id": obj.get("payment_intent") or purchase.get("stripe_payment_intent_id"),
             }},
         )
+        if not getattr(cancelled, "matched_count", 0):
+            return ledger.STATUS_FAILED, f"purchase_changed_during_failure {purchase_id}", purchase_id
         if purchase.get("purchased_by_user_id"):
             from core import in_app_notices  # C47: the one in-app notice writer (call time)
             await in_app_notices.insert_one(db, {
@@ -1434,15 +1514,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             intent_status = intent_obj.get("status")
 
         synthetic = {"id": session_obj.get("id"), "object": "checkout.session", "payment_intent": intent_id,
-                     "payment_status": payment_status, "metadata": session_obj.get("metadata") or {}}
+                     "payment_status": payment_status, "metadata": session_obj.get("metadata") or {},
+                     # FF-33-R005: the same evidence a webhook carries, read from Stripe just now.
+                     "amount_total": session_obj.get("amount_total"), "currency": session_obj.get("currency")}
         if payment_status == "paid" or intent_status == "succeeded":
             if purchase.get("status") == "failed":
                 raise HTTPException(409, "Stripe reports this payment succeeded but the purchase is recorded failed; review before changing it.")
             outcome, summary, resource_id = await _activate_purchase(purchase_id, synthetic, settled=purchase.get("payment_rail") == RAIL_BANK_TRANSFER)
-            applied = "activated"
+            applied = "activated" if outcome == ledger.STATUS_OK else "refused"
         elif intent_status in ("canceled", "requires_payment_method") and purchase.get("status") == "pending" and purchase.get("settlement_status") in ("processing", "awaiting_authorization"):
             outcome, summary, resource_id = await _fail_purchase(purchase_id, synthetic)
-            applied = "failed"
+            applied = "failed" if outcome == ledger.STATUS_OK else "refused"
         else:
             outcome, summary, resource_id, applied = ledger.STATUS_IGNORED, f"resync_unchanged {purchase_id}", purchase_id, "unchanged"
 
@@ -1462,6 +1544,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         return {"applied": applied, "session_payment_status": payment_status, "intent_status": intent_status,
+                # Refused: Stripe's Session is not this purchase's own payment; nothing was changed.
+                **({"reason": summary} if applied == "refused" else {}),
                 "purchase": package_terms.shown_purchase(_safe_row(row or {}))}
 
     @router.post("/webhook/stripe-trainer-packages")
@@ -1515,23 +1599,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if not purchase_id:
                     summary = "checkout_without_purchase_metadata"
                 elif obj.get("payment_status") == "unpaid":
-                    # Terms clause 3.5: on bank transfer this event fires at
-                    # authorisation while the transfer is still processing.
-                    # Credits wait for checkout.session.async_payment_succeeded.
-                    matched = await db.trainer_package_purchases.update_one(
-                        {"id": purchase_id},
-                        {"$set": {
-                            "settlement_status": "processing",
-                            "authorized_at": _iso(_now()),
-                            "stripe_payment_intent_id": obj.get("payment_intent"),
-                        }},
-                    )
-                    found = getattr(matched, "matched_count", 1)
-                    outcome, summary, resource_id = (
-                        (ledger.STATUS_OK, f"purchase_awaiting_settlement {purchase_id}", purchase_id) if found
-                        else (ledger.STATUS_FAILED, f"purchase_missing {purchase_id}", purchase_id))
-                else:
+                    outcome, summary, resource_id = await _authorise_purchase(purchase_id, obj)
+                elif obj.get("payment_status") == "paid":
                     outcome, summary, resource_id = await _activate_purchase(purchase_id, obj)
+                else:
+                    # Stripe sends paid or unpaid here (a package is never free); anything else issues nothing.
+                    outcome, summary, resource_id = (
+                        ledger.STATUS_FAILED, f"payment_status_unreadable {purchase_id}", purchase_id)
 
             elif event_type == "checkout.session.async_payment_succeeded":
                 purchase_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
@@ -1565,10 +1639,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # FF-01-R010: a paid, authorised, failed or expired checkout is never reused. Only
                 # after the event above was applied: if that raised, the attempt stays open and
                 # the next click still refuses, rather than starting fresh beside a payment.
+                # FF-33-R005: only by the purchase's own Session, and not by an event that was refused:
+                # closed, the attempt would let a second purchase start beside a payment nobody has
+                # reconciled (the next click then asks Stripe and refuses while that Session is complete).
                 closing_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
-                if closing_id:
+                if closing_id and obj.get("id") and outcome != ledger.STATUS_FAILED:
                     await db.trainer_package_purchases.update_one(
-                        {"id": closing_id}, {"$set": {"open_attempt_key": None}})
+                        {"id": closing_id, "stripe_checkout_session_id": obj["id"]},
+                        {"$set": {"open_attempt_key": None}})
         except Exception as ex:
             logger.exception("stripe-trainer-packages webhook handler failed event=%s type=%s", event.get("id"), event_type)
             await ledger.finalize(db, "trainer_package_billing_events", event, ledger.STATUS_FAILED,
