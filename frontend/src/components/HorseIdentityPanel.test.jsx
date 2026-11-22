@@ -11,7 +11,7 @@ beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValu
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
 import HorseIdentityPanel, { urgentChangeSentence } from "./HorseIdentityPanel";
@@ -356,4 +356,17 @@ test("with a preview the form is field, field, the preview across, then Merge", 
   expect(cells[2]).toBe(preview);
   expect(preview).toHaveClass("md:col-span-3");
   expect(cells[3]).toContainElement(screen.getByTestId("horse-reconcile-submit"));
+});
+
+test("FF-06-R007: a passport whose microchip number couldn't be asked of the owner says so, and how to send it", async () => {
+  const { toast } = require("sonner");
+  toast.success.mockClear(); toast.warning.mockClear();
+  mockLoads(identity());
+  mockCareExecute.mockResolvedValue({ data: { id: "p1", identity_request: { state: "not_asked", reason: "horse_changed" } } });
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-passport-edit"));
+  await userEvent.type(screen.getByTestId("horse-passport-input-microchip_number"), "1");
+  await userEvent.click(screen.getByTestId("horse-passport-save"));
+  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner, because the horse changed while it was saved. Save the passport again to send it."));
+  expect(toast.success).not.toHaveBeenCalledWith("Passport recorded");
 });

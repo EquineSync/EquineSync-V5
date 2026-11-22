@@ -581,6 +581,7 @@ def test_a_passport_upload_during_an_identity_change_still_asks_about_its_value(
     assert uploaded.status_code == 200, uploaded.text
     rows = list(db[requests.COLLECTION].find({"source": "passport"}, {"_id": 0}))
     assert len(rows) == 1 and rows[0]["updates"] == {"microchip_number": "222"} and rows[0]["base_profile_version"] == 4
+    assert "identity_request" not in uploaded.json()   # asked: nothing more to say
 
 
 def test_a_passport_upload_that_keeps_meeting_changes_keeps_the_document_and_says_why(client, isolated_app_database,
@@ -599,3 +600,15 @@ def test_a_passport_upload_that_keeps_meeting_changes_keeps_the_document_and_say
     assert db.horse_passports.find_one({"horse_id": "h_comet"})["microchip_number"] == "222"
     assert db[requests.COLLECTION].count_documents({}) == 0
     assert any("passport" in r.getMessage() and "h_comet" in r.getMessage() for r in caplog.records)
+    # The person uploading is told, so they can save it again to send it.
+    assert uploaded.json()["identity_request"] == {"state": "not_asked", "reason": "horse_changed"}
+
+
+def test_the_passport_editor_says_when_its_value_could_not_be_asked_and_otherwise_says_nothing_new():
+    from core.editor_commands import validate_projection
+    from routes.horses import passport_acknowledgement
+    not_asked = {"state": "not_asked", "reason": "horse_changed"}
+    ack = passport_acknowledgement({"id": "p1", "horse_id": "h", "microchip_number": "222", "identity_request": not_asked})
+    assert ack == {"id": "p1", "identity_request": not_asked}
+    validate_projection(ack)   # an acknowledgement carries no private input
+    assert passport_acknowledgement({"id": "p1", "microchip_number": "222"}) == {"id": "p1"}

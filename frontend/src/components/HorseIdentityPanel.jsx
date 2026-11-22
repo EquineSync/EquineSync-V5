@@ -82,6 +82,8 @@ const IdentityCard = ({ horse, fields }) => (
   </Card>
 );
 
+const PASSPORT_NOT_ASKED = "Passport recorded. Its microchip number wasn't sent to the owner, because the horse changed while it was saved. Save the passport again to send it.";
+
 function PassportCard({ horseId, passport, onSaved, disabled }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({});
@@ -91,7 +93,14 @@ function PassportCard({ horseId, passport, onSaved, disabled }) {
   const begin = () => { setForm({ passport_number: passport?.passport_number || "", registry_name: passport?.registry_name || "", microchip_number: passport?.microchip_number || "", issued_by: passport?.issued_by || "", document_url: passport?.document_url || "", notes: passport?.notes || "" }); setEditing(true); };
   const save = async (e) => {
     e.preventDefault(); if (editor.disabled) return; setBusy(true);
-    try { if (!await editor.execute("save", form)) return; toast.success("Passport recorded"); setEditing(false); onSaved(); }
+    try {
+      const result = await editor.execute("save", form);
+      if (!result) return;
+      // FF-06-R007: the passport stands either way. A microchip number it couldn't ask of the owner is said, with how to send it.
+      if (result.data?.identity_request?.state === "not_asked") toast.warning(PASSPORT_NOT_ASKED);
+      else toast.success("Passport recorded");
+      setEditing(false); onSaved();
+    }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not record the passport"); }
     finally { setBusy(false); }
   };

@@ -149,6 +149,17 @@ _HORSE_EDIT_FIELDS = frozenset({
 _HORSE_MANAGER_FIELDS = frozenset({"trainer_id", "rider_id", "status", "wellness_score"})
 
 
+def passport_acknowledgement(result: Dict[str, Any]) -> Dict[str, Any]:
+    """The passport editor's acknowledgement: the usual fields, and, FF-06-R007, when the passport's identity value
+    couldn't be asked of the owner (``identity_request``: a state and a reason, never the value), so the page says so."""
+    from core.editor_commands import default_projection
+    result = result or {}
+    ack = default_projection(result)
+    if result.get("identity_request"):
+        ack["identity_request"] = result["identity_request"]
+    return ack
+
+
 def build_router(*, db, get_current_user, list_collection, clean, new_id, require_active_facility=None) -> APIRouter:
     from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
     router = APIRouter(tags=["horses"], route_class=QuickAddRoute)
@@ -473,9 +484,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await care_ledger_turnout.horse_record_written(db, horse_id, {**existing, **(base or {})}, updates)
         return await db.horses.find_one(scope, {"_id": 0})
 
-    async def _passport_values_to_owner(user, horse_id: str, passport: Dict[str, Any], now: str) -> None:
+    async def _passport_values_to_owner(user, horse_id: str, passport: Dict[str, Any], now: str) -> Optional[Dict[str, Any]]:
         """Lead's ruling, 4 Nov: management's passport upload records the document as ever, and an identity value on it
-        that differs from the horse becomes a change request to the owner."""
+        that differs from the horse becomes a change request to the owner. Returns what the uploader is told when that
+        value couldn't be asked (the horse kept changing), else None."""
         from core import horse_identity_authority as authority, horse_identity_requests as requests
         chip = (passport.get("microchip_number") or "").strip()
         if not authority.enabled() or not chip:
@@ -500,7 +512,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             import logging
             logging.getLogger(__name__).warning("passport upload for horse %s: its microchip number was not asked of the "
                                                 "owner, because the horse kept changing", horse_id)
-            return   # the document stands
+            return {"state": "not_asked", "reason": "horse_changed"}   # the document stands; saving it again asks again
         await requests.notify_decider(db, row, horse, now=now)   # founder 14b: whether they were told stays on the request
 
     async def _tell_quietly(notice) -> None:
@@ -541,8 +553,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "event_type": "horse.passport_recorded",
             "payload": passport,
         })
-        await _passport_values_to_owner(user, horse_id, passport, now)
-        return await db.horse_passports.find_one(barn_filter(user, {"horse_id": horse_id}), {"_id": 0})
+        not_asked = await _passport_values_to_owner(user, horse_id, passport, now)
+        saved = await db.horse_passports.find_one(barn_filter(user, {"horse_id": horse_id}), {"_id": 0})
+        return {**saved, "identity_request": not_asked} if not_asked and saved else saved
 
     @router.post(
         "/horses/{horse_id}/corrections",
@@ -1464,7 +1477,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     from core import care_editor_commands as editors
     for name in ("passport", "correction", "reconcile"):
         editors.register_source(router, db, get_current_user, name)
-    editors.bind(router, db, get_current_user, "passport", "save", upsert_horse_passport, model=HorsePassportIn, arguments={"horse_id": "subject_id"}, dependencies=[Depends(enforce_active_facility)])
+    editors.bind(router, db, get_current_user, "passport", "save", upsert_horse_passport, model=HorsePassportIn, arguments={"horse_id": "subject_id"},
+                 project_result=passport_acknowledgement, dependencies=[Depends(enforce_active_facility)])
     editors.bind(router, db, get_current_user, "correction", "save", create_horse_correction, model=HorseCorrectionIn, arguments={"horse_id": "subject_id"}, dependencies=[Depends(enforce_active_facility)])
     async def merge_preflight(parsed, user, context):
         """Founder C91, before a receipt is held: the panel's refusal must leave the form free."""
