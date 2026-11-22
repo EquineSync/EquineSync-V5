@@ -111,6 +111,7 @@ def test_a_request_sent_again_with_its_operation_id_is_the_saved_request(client,
     assert again.json()["id"] == first.json()["id"] and again.json()["request_id"] == "op-7f3a"
     assert db[requests.COLLECTION].count_documents({}) == 1
     assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
+    assert _row(db, first.json()["id"])["notify_attempts"] == 1   # nobody was told a second time
     # The same operation id for a different change is refused, never read as the first one.
     other = client.post(f"{URL}/requests", json={**body, "updates": {"age": 12}}, headers=_trainer())
     assert other.status_code == 409 and other.json()["detail"]["code"] == "request_id_reused"
@@ -179,3 +180,17 @@ def test_a_withdrawal_and_its_history_land_together_or_not_at_all(client, isolat
     finally:
         db.horse_lifecycle_events.drop_index("r007_withdraw_clash")
     assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200
+
+
+def test_a_decision_whose_notice_reaches_nobody_says_the_person_could_not_be_reached(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    real = requests._tell
+
+    async def nobody(db, **kwargs):
+        return [] if kwargs.get("user_ids") == [TRAINER] else await real(db, **kwargs)
+    monkeypatch.setattr(requests, "_tell", nobody)
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner()).status_code == 200
+    notice = _row(db, rid)["outcome_notice"]
+    assert notice["state"] == "not_notified" and notice["reason"] == "requester_unreachable" and notice["outcome"] == "accepted"
