@@ -138,6 +138,7 @@ class _Collection:
                 return type("UpdateResult", (), {"matched_count": 1})()
         if upsert:
             doc = dict(query or {})
+            doc.update((update or {}).get("$setOnInsert", {}))  # as MongoDB does when the upsert inserts
             doc.update((update or {}).get("$set", {}))
             self.rows.append(doc)
         return type("UpdateResult", (), {"matched_count": 0})()

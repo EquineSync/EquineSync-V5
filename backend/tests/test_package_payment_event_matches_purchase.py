@@ -269,15 +269,16 @@ def _deliver_first(db, monkeypatch, competing_event, when):
 
 def test_an_activation_that_loses_to_another_delivery_issues_nothing_twice(world, monkeypatch):
     """Two deliveries read the purchase as pending; the other one's write lands first. The loser's write
-    matches nothing: the trainer is told once, and the loser is recorded as failed, so it can be replayed."""
+    matches nothing; it reads the purchase again and answers that the payment was already applied. The
+    credits are issued once and the trainer is told once."""
     db, _ = world
     row = _bought(db)
     race = _deliver_first(db, monkeypatch, _event(row, "checkout.session.async_payment_succeeded", payment_intent="pi_winner"),
                           when=lambda sets: sets.get("status") == "active")
     loser = _post(db, _event(row, payment_intent="pi_loser"))
     assert race["delivered"] and race["ledger_row"]["summary"] == f"purchase_activated {row['id']}"
-    assert loser["processing_status"] == "failed"
-    assert loser["summary"] == f"purchase_changed_during_activation {row['id']}"
+    assert loser["processing_status"] == "ok"
+    assert loser["summary"] == f"purchase_already_activated {row['id']}"
     assert row["activated_at"] == race["row"]["activated_at"] and row["stripe_payment_intent_id"] == "pi_winner"
     assert len(_notices(db, "trainer_package.purchased")) == 1
 
@@ -302,10 +303,62 @@ def test_a_failure_that_loses_to_another_delivery_of_it_tells_the_buyer_once(wor
                           when=lambda sets: sets.get("status") == "failed")
     loser = _post(db, _event(row, "checkout.session.async_payment_failed", payment_status="unpaid"))
     assert race["delivered"] and race["ledger_row"]["summary"] == f"purchase_failed {row['id']}"
-    assert loser["processing_status"] == "failed"
-    assert loser["summary"] == f"purchase_changed_during_failure {row['id']}"
+    assert loser["processing_status"] == "ok"
+    assert loser["summary"] == f"purchase_already_failed {row['id']}"
     assert row["failed_at"] == race["row"]["failed_at"]
     assert len(_notices(db, "trainer_package.payment_returned")) == 1
+
+
+def _notice_write_fails_once(db, monkeypatch):
+    """The notice's write fails the first time it is tried (a database hiccup), then works."""
+    original = db.notifications.update_one
+    state = {"failed": 0}
+
+    async def flaky(query, update, **kw):
+        if not state["failed"]:
+            state["failed"] += 1
+            raise RuntimeError("database hiccup")
+        return await original(query, update, **kw)
+
+    monkeypatch.setattr(db.notifications, "update_one", flaky)
+    return state
+
+
+def test_a_trainers_notice_lost_after_the_credits_were_issued_arrives_on_the_redelivery(world, monkeypatch):
+    """The credits are issued, then the notice's write fails: Stripe gets a 500 and sends the event again.
+    The redelivery issues nothing again, and the trainer is still told, once."""
+    db, _ = world
+    row = _bought(db)
+    lost = _notice_write_fails_once(db, monkeypatch)
+    event = _event(row)
+    first = _webhook_client(db).post(WEBHOOK, json=event)
+    assert first.status_code == 500 and lost["failed"] == 1
+    assert row["status"] == "active" and row["lesson_credits_remaining"] == 10
+    assert _notices(db, "trainer_package.purchased") == []
+    activated_at = row["activated_at"]
+    row["lesson_credits_remaining"] = 9  # a lesson is taken before Stripe's retry (see the docstring above)
+    again = _post(db, event)
+    assert again["processing_status"] == "ok" and again["summary"] == f"purchase_already_activated {row['id']}"
+    assert row["lesson_credits_remaining"] == 9 and row["activated_at"] == activated_at
+    assert len(_notices(db, "trainer_package.purchased")) == 1
+    _post(db, _event(row, "checkout.session.async_payment_succeeded"))  # and a third report adds no second notice
+    assert len(_notices(db, "trainer_package.purchased")) == 1
+
+
+def test_a_buyers_notice_lost_after_a_returned_transfer_arrives_on_the_redelivery(world, monkeypatch):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    _post(db, _event(row, payment_status="unpaid"))
+    lost = _notice_write_fails_once(db, monkeypatch)
+    event = _event(row, "checkout.session.async_payment_failed", payment_status="unpaid")
+    first = _webhook_client(db).post(WEBHOOK, json=event)
+    assert first.status_code == 500 and lost["failed"] == 1
+    assert row["status"] == "failed" and row["returned_payment_fee_due_cents"] == 2500
+    assert _notices(db, "trainer_package.payment_returned") == []
+    failed_at = row["failed_at"]
+    again = _post(db, event)
+    assert again["processing_status"] == "ok" and again["summary"] == f"purchase_already_failed {row['id']}"
+    assert row["failed_at"] == failed_at and len(_notices(db, "trainer_package.payment_returned")) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -470,6 +523,21 @@ def test_a_resync_activates_from_the_purchases_own_session(world, monkeypatch):
     assert r.json()["applied"] == "activated"
     assert row["status"] == "active" and row["lesson_credits_remaining"] == 10
     assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "ok"
+
+
+def test_a_resync_that_loses_to_the_webhook_says_the_purchase_is_activated(world, monkeypatch):
+    """The operator resync and a late webhook apply the same payment; the webhook's write lands first.
+    The resync issues nothing again and does not answer "refused" for a purchase that is activated."""
+    db, _ = world
+    row = _bought(db)
+    race = _deliver_first(db, monkeypatch, _event(row, payment_intent="pi_webhook"),
+                          when=lambda sets: sets.get("status") == "active")
+    r = _resync(db, monkeypatch, row)
+    assert race["delivered"] and r.status_code == 200, r.text
+    assert r.json()["applied"] == "activated" and "reason" not in r.json()
+    assert row["stripe_payment_intent_id"] == "pi_webhook" and row["activated_at"] == race["row"]["activated_at"]
+    assert db.trainer_package_billing_events.rows[-1]["summary"].startswith(f"purchase_already_activated {row['id']}")
+    assert len(_notices(db, "trainer_package.purchased")) == 1
 
 
 @pytest.mark.parametrize("over, reason", [

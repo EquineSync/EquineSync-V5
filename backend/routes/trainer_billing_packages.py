@@ -1318,26 +1318,87 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # endpoint/secret from subscriptions and provider payments alike.
     # =========================================================================
 
-    async def _activate_purchase(purchase_id: str, obj: Dict[str, Any], *, settled: bool = False):
+    async def _tell_trainer_of_purchase(purchase: Dict[str, Any], at: str) -> None:
+        """Founder finding 27 Sep 2026: the trainer learns of the purchase at once, with a link
+        that opens the schedule sheet for that rider. #1614: the notice is keyed on the purchase
+        and written once, so a redelivery after a lost write sends it and never duplicates it."""
+        if not purchase.get("trainer_user_id"):
+            return
+        purchase_id = purchase["id"]
+        credits_total = purchase.get("lesson_credits_total") or 0
+        rider = await db.riders.find_one({"id": purchase.get("rider_id")}, {"_id": 0, "full_name": 1}) or {}
+        rider_name = rider.get("full_name") or "a rider"
+        notice = {
+            "id": f"trainer-package-purchased-{purchase_id}",
+            "user_id": purchase["trainer_user_id"],
+            "event_id": purchase_id,
+            "event_type": "trainer_package.purchased",
+            "category": "trainer_packages",
+            "title": f"{rider_name} bought {purchase.get('package_name') or 'a package'}",
+            "summary": (f"{rider_name} bought {purchase.get('package_name') or 'a package'} "
+                        f"({credits_total} lesson credit{'s' if credits_total != 1 else ''}). Schedule the first lesson, or send your open times."),
+            "link": f"/lessons?rider={purchase.get('rider_id')}",
+            "link_label": "Schedule now",
+            "task_id": None,
+            "subject_horse_ids": [],
+            "occurred_at": at,
+            "read_at": None,
+            "created_at": at,
+        }
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+
+    async def _tell_buyer_of_return(purchase: Dict[str, Any], at: str) -> None:
+        """Terms 3.4 and 3.6: the buyer is told the transfer was returned and the fee applies.
+        Keyed on the purchase and written once, as the trainer's notice is (#1614)."""
+        if not purchase.get("purchased_by_user_id"):
+            return
+        purchase_id = purchase["id"]
+        notice = {
+            "id": f"trainer-package-payment-returned-{purchase_id}",
+            "user_id": purchase["purchased_by_user_id"],
+            "event_id": purchase_id,
+            "event_type": "trainer_package.payment_returned",
+            "category": "trainer_packages",
+            "title": f"Bank transfer returned for {purchase.get('package_name') or 'a package'}",
+            "summary": (f"Your bank transfer for {purchase.get('package_name') or 'a package'} was returned unpaid. "
+                        f"No lesson credits were issued and the purchase is cancelled. "
+                        f"A ${RETURNED_PAYMENT_FEE_CENTS / 100:.2f} returned-payment fee applies."),
+            "link": f"/billing/trainer-packages/{purchase_id}",
+            "link_label": "View purchase",
+            "task_id": None,
+            "subject_horse_ids": [],
+            "occurred_at": at,
+            "read_at": None,
+            "created_at": at,
+        }
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+
+    async def _activate_purchase(purchase_id: str, obj: Dict[str, Any], *, settled: bool = False, reread: bool = False):
         """Credits issued: on card at checkout.session.completed (paid), on bank
         transfer at checkout.session.async_payment_succeeded (clause 3.5).
 
         FF-33-R005: only for the purchase's own payment (checkout_evidence_mismatch),
         and only while the purchase is still pending. A repeat of that payment after it
-        was applied changes nothing and is ok; a success after the purchase failed or
-        was voided changes nothing and is failed, for an operator. The write repeats
-        those conditions, so of two deliveries only one issues the credits and tells
-        the trainer."""
+        was applied changes nothing and is ok; a success after the purchase failed
+        changes nothing and is failed, for an operator. The write is conditional on
+        pending, so of two deliveries one issues the credits; the other reads the
+        purchase again and answers from what it now is. The trainer's notice is
+        written once, and a repeat writes it if an earlier delivery failed before it."""
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         if not purchase:
             return ledger.STATUS_FAILED, f"purchase_missing {purchase_id}", purchase_id
         reason = checkout_evidence_mismatch(purchase, obj)
         if reason:
             return ledger.STATUS_FAILED, f"{reason} {purchase_id}", purchase_id
+        if purchase.get("status") == "failed":
+            return ledger.STATUS_FAILED, f"activation_after_failed {purchase_id}", purchase_id
         if purchase.get("status") != "pending":
-            if purchase.get("activated_at"):
-                return ledger.STATUS_OK, f"purchase_already_activated {purchase_id}", purchase_id
-            return ledger.STATUS_FAILED, f"activation_after_{purchase.get('status')} {purchase_id}", purchase_id
+            # Its credits were issued by this Session (active, used up or refunded since): nothing
+            # is issued again. The notice is written if an earlier delivery failed before it.
+            await _tell_trainer_of_purchase(purchase, purchase.get("activated_at") or _iso(_now()))
+            return ledger.STATUS_OK, f"purchase_already_activated {purchase_id}", purchase_id
         credits_total = purchase.get("lesson_credits_total") or 0
         ts = _iso(_now())
         update = {
@@ -1347,12 +1408,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "stripe_payment_intent_id": obj.get("payment_intent") or purchase.get("stripe_payment_intent_id"),
         }
         if package_terms.expiring(purchase):
-            # FF-14-R006: credits expire a set time after they are first issued; a replayed
-            # activation keeps the first expiry. Read from the purchase's terms, not the switch:
-            # a purchase made while expiry was on keeps its date even if it is paid after.
+            # FF-14-R006: credits expire a set time after they are issued, which happens once
+            # (#1614: only a pending purchase is activated). Read from the purchase's terms, not the
+            # switch: a purchase made while expiry was on keeps its date even if it is paid after.
             try:
-                update["credit_expires_at"] = purchase.get("credit_expires_at") or package_terms.expires_at(
-                    purchase["credit_expiry"], purchase.get("activated_at") or ts)
+                update["credit_expires_at"] = package_terms.expires_at(purchase["credit_expiry"], ts)
             except ValueError:
                 # The credits are still issued; with no readable expiry they cover no
                 # lesson (package_terms.usable_for fails closed) until the terms are fixed.
@@ -1366,31 +1426,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         issued = await db.trainer_package_purchases.update_one(
             {"id": purchase_id, "status": "pending"}, {"$set": update})
         if not getattr(issued, "matched_count", 0):
-            # Changed since it was read (another delivery, or an operator): nothing is issued twice.
-            return ledger.STATUS_FAILED, f"purchase_changed_during_activation {purchase_id}", purchase_id
-        # Founder finding 27 Sep 2026: the trainer learns of the purchase at
-        # once, with a link that opens the schedule sheet for that rider.
-        if purchase.get("trainer_user_id"):
-            rider = await db.riders.find_one({"id": purchase.get("rider_id")}, {"_id": 0, "full_name": 1}) or {}
-            rider_name = rider.get("full_name") or "a rider"
-            from core import in_app_notices  # C47: the one in-app notice writer (call time)
-            await in_app_notices.insert_one(db, {
-                "id": str(uuid.uuid4()),
-                "user_id": purchase["trainer_user_id"],
-                "event_id": purchase_id,
-                "event_type": "trainer_package.purchased",
-                "category": "trainer_packages",
-                "title": f"{rider_name} bought {purchase.get('package_name') or 'a package'}",
-                "summary": (f"{rider_name} bought {purchase.get('package_name') or 'a package'} "
-                            f"({credits_total} lesson credit{'s' if credits_total != 1 else ''}). Schedule the first lesson, or send your open times."),
-                "link": f"/lessons?rider={purchase.get('rider_id')}",
-                "link_label": "Schedule now",
-                "task_id": None,
-                "subject_horse_ids": [],
-                "occurred_at": ts,
-                "read_at": None,
-                "created_at": ts,
-            })
+            # Another delivery (or the operator resync) wrote first: nothing is issued twice. Answer
+            # from what the purchase now is; a second miss cannot happen (nothing returns a purchase
+            # to pending) and is left failed for an operator.
+            if reread:
+                return ledger.STATUS_FAILED, f"purchase_changed_during_activation {purchase_id}", purchase_id
+            return await _activate_purchase(purchase_id, obj, settled=settled, reread=True)
+        await _tell_trainer_of_purchase(purchase, ts)
         return ledger.STATUS_OK, f"purchase_activated {purchase_id}", purchase_id
 
     async def _authorise_purchase(purchase_id: str, obj: Dict[str, Any]):
@@ -1420,7 +1462,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return ledger.STATUS_IGNORED, f"authorisation_after_outcome {purchase_id}", purchase_id
         return ledger.STATUS_OK, f"purchase_awaiting_settlement {purchase_id}", purchase_id
 
-    async def _fail_purchase(purchase_id: str, obj: Dict[str, Any]):
+    async def _fail_purchase(purchase_id: str, obj: Dict[str, Any], *, reread: bool = False):
         """Terms clause 3.4 and 3.6: a returned bank transfer cancels the
         purchase, issues no credits, and records the returned-payment fee as
         due (collection is a later directive). The buyer is told. FF-33-R005:
@@ -1433,6 +1475,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if reason:
             return ledger.STATUS_FAILED, f"{reason} {purchase_id}", purchase_id
         if purchase.get("status") == "failed":
+            # Already cancelled by this Session: no second fee. The buyer's notice is written if an
+            # earlier delivery failed before it.
+            await _tell_buyer_of_return(purchase, purchase.get("failed_at") or _iso(_now()))
             return ledger.STATUS_OK, f"purchase_already_failed {purchase_id}", purchase_id
         if purchase.get("status") != "pending":
             # Credits already issued on a settled payment (active, used up, or since voided); a late
@@ -1452,27 +1497,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }},
         )
         if not getattr(cancelled, "matched_count", 0):
-            return ledger.STATUS_FAILED, f"purchase_changed_during_failure {purchase_id}", purchase_id
-        if purchase.get("purchased_by_user_id"):
-            from core import in_app_notices  # C47: the one in-app notice writer (call time)
-            await in_app_notices.insert_one(db, {
-                "id": str(uuid.uuid4()),
-                "user_id": purchase["purchased_by_user_id"],
-                "event_id": purchase_id,
-                "event_type": "trainer_package.payment_returned",
-                "category": "trainer_packages",
-                "title": f"Bank transfer returned for {purchase.get('package_name') or 'a package'}",
-                "summary": (f"Your bank transfer for {purchase.get('package_name') or 'a package'} was returned unpaid. "
-                            f"No lesson credits were issued and the purchase is cancelled. "
-                            f"A ${RETURNED_PAYMENT_FEE_CENTS / 100:.2f} returned-payment fee applies."),
-                "link": f"/billing/trainer-packages/{purchase_id}",
-                "link_label": "View purchase",
-                "task_id": None,
-                "subject_horse_ids": [],
-                "occurred_at": ts,
-                "read_at": None,
-                "created_at": ts,
-            })
+            # Another delivery wrote first: answer from what the purchase now is (as activation does).
+            if reread:
+                return ledger.STATUS_FAILED, f"purchase_changed_during_failure {purchase_id}", purchase_id
+            return await _fail_purchase(purchase_id, obj, reread=True)
+        await _tell_buyer_of_return(purchase, ts)
         return ledger.STATUS_OK, f"purchase_failed {purchase_id}", purchase_id
 
     @router.post("/admin/billing/trainer-package-purchases/{purchase_id}/resync")
@@ -1542,7 +1571,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         return {"applied": applied, "session_payment_status": payment_status, "intent_status": intent_status,
-                # Refused: Stripe's Session is not this purchase's own payment; nothing was changed.
+                # Refused: nothing was changed; the reason says why (Stripe's Session is not this
+                # purchase's own payment, or the purchase is recorded failed).
                 **({"reason": summary} if applied == "refused" else {}),
                 "purchase": package_terms.shown_purchase(_safe_row(row or {}))}
 
