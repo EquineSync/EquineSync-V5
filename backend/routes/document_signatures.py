@@ -25,6 +25,7 @@ from core import barn_scope
 from core import guardian_envelopes
 from core import audit
 from core import comms_features
+from core import docusign_signed_copies
 from core import signature_webhook_gate as webhook_gate
 from core.db import db as default_db
 from core.document_signing import (
@@ -955,6 +956,11 @@ def build_webhook_router(*, db=None) -> APIRouter:
         local_status = provider_status_to_local_status(provider_status)
         if gated:
             result = await _gated_webhook_update(request, doc, match_filter, payload, provider_status, local_status)
+            # FF-30-R006 F1: a completed envelope's signed copy and certificate are checked against DocuSign and kept.
+            # Marked first, so the hourly retry finds it; checked after this answers (behind docusign_signed_copies).
+            if docusign_signed_copies.enabled() and doc.get("local_status") == "completed":
+                await docusign_signed_copies.mark_pending(database, doc)
+                docusign_signed_copies.check_soon(database, doc)
             # FF-30-R006: a guardian's copy settles its request (first signature counts, the rest are voided).
             await guardian_envelopes.settle_after_status(database, doc)
             await _start_linked_lease(doc["id"])

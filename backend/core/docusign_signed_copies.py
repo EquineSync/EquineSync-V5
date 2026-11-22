@@ -1,0 +1,277 @@
+"""FF-30-R006 F1a: a completed DocuSign agreement is checked against DocuSign, and its signed copy and certificate are
+kept privately with their sha256. Requirement: "When enabled, full execution requires validated signer
+evidence/certificate/hash, not a local button or generic callback". Lead FQ-1 and FQ-2, 22 Nov 2026.
+
+On only with both COMMS_FEATURES=docusign_signed_copies and signature_webhook_gate. The check runs from the gated
+webhook path, so either switch alone changes nothing. In F1b, lease start and guardian consent wait for it, and the
+signers and the people the founder named (SC-2) can open the copy.
+
+``signed_copy`` on a document request:
+- pending: to be checked at ``next_at``. A completed event marks it, then a check runs; the hourly retry takes the rest.
+- verified: DocuSign's envelope checked out, and both PDFs are stored privately with their sha256.
+- failed: DocuSign or the store could not be reached after MAX_ATTEMPTS tries (staff attention).
+- mismatch: what DocuSign holds does not match what EquineSync sent (staff attention, never verified).
+Records and logs carry an error code only, never a value from DocuSign."""
+import asyncio
+import hashlib
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Mapping, Optional
+
+from core import comms_features
+from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+
+logger = logging.getLogger(__name__)
+
+FEATURE = comms_features.DOCUSIGN_SIGNED_COPIES
+FIELD = "signed_copy"
+EVIDENCE = "signed_copy_verified"
+PENDING, VERIFIED, FAILED, MISMATCH = "pending", "verified", "failed", "mismatch"
+FINAL = (VERIFIED, FAILED, MISMATCH)
+MAX_BYTES = 20 * 1024 * 1024
+MAX_ATTEMPTS = 5
+BACKOFF = (timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2), timedelta(hours=6), timedelta(hours=24))
+RETRY_LIMIT = 50
+DOCUMENT_KIND, CERTIFICATE_KIND = "signed_agreement", "signed_agreement_certificate"
+PDF_TYPE = "application/pdf"
+
+_tasks: set = set()
+
+
+class Transient(Exception):
+    """DocuSign or the store could not be reached: try again later. ``args[0]`` is an error code."""
+
+
+class Mismatch(Exception):
+    """What DocuSign holds does not match what EquineSync sent. ``args[0]`` is an error code."""
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    return (comms_features.enabled(FEATURE, env)
+            and comms_features.enabled(comms_features.SIGNATURE_WEBHOOK_GATE, env))
+
+
+def key_for(kind: str, barn_id: str, request_id: str, sha256: str) -> str:
+    return f"{barn_id}/{kind}/{request_id}/{sha256}.pdf"
+
+
+def _now(now: Optional[datetime] = None) -> datetime:
+    return now or datetime.now(timezone.utc)
+
+
+def _mode(env: Optional[Mapping[str, str]] = None) -> str:
+    from core import docusign_envelopes
+    return docusign_envelopes.mode(env)
+
+
+def _order(value: Any) -> int:
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return -1
+
+
+def _checkable(row: Optional[Dict[str, Any]]) -> bool:
+    """A completed envelope that EquineSync sent."""
+    return bool(row and (row.get("local_status") or row.get("status")) == "completed"
+                and row.get("provider_envelope_id") and (row.get("docusign_send") or {}).get("state") == "sent")
+
+
+def check_pdf(data: bytes, what: str) -> None:
+    if len(data) > MAX_BYTES:
+        raise Mismatch(f"{what}_too_large")
+    if not data.startswith(b"%PDF-"):
+        raise Mismatch(f"{what}_not_pdf")
+
+
+def check_envelope(row: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, Any]:
+    """The envelope is the one EquineSync sent for this request, completed by exactly the signers it was sent to."""
+    from core.docusign_envelopes import REQUEST_ID_FIELD
+    if str(envelope.get("status") or "").lower() != "completed" or not envelope.get("completedDateTime"):
+        raise Mismatch("envelope_not_completed")
+    fields = {f.get("name"): f.get("value")
+              for f in ((envelope.get("customFields") or {}).get("textCustomFields") or [])}
+    if fields.get(REQUEST_ID_FIELD) != row["id"]:
+        raise Mismatch("envelope_request_mismatch")
+    expected = sorted(_order(s.get("routing_order"))
+                      for s in (((row.get("docusign_send") or {}).get("sent") or {}).get("signers") or []))
+    if not expected:
+        raise Mismatch("envelope_signers_unknown")
+    signers = sorted((envelope.get("recipients") or {}).get("signers") or [],
+                     key=lambda s: _order(s.get("routingOrder")))
+    if [_order(s.get("routingOrder")) for s in signers] != expected:
+        raise Mismatch("envelope_signers_mismatch")
+    for signer in signers:
+        if str(signer.get("status") or "").lower() != "completed" or not signer.get("signedDateTime"):
+            raise Mismatch("envelope_signer_not_completed")
+    return {"envelope_completed_at": envelope["completedDateTime"],
+            "signers": [{"routing_order": _order(s.get("routingOrder")), "signed_at": s["signedDateTime"]}
+                        for s in signers]}
+
+
+def _fetch(env: Optional[Mapping[str, str]], path: str, *, params: Optional[Dict[str, str]] = None,
+           kind: str = "json") -> Any:
+    """One GET against the DocuSign account (synchronous: run it in a thread). JSON for ``kind="json"``, else the
+    body's bytes, read no further than MAX_BYTES + 1. Raises Transient with a code."""
+    import requests
+    from core import docusign_envelopes
+    try:
+        session = docusign_envelopes._session(docusign_envelopes._env(env))
+    except Exception:  # noqa: BLE001 - a sign-in that failed is retried; its detail is not recorded
+        raise Transient("docusign_sign_in_failed")
+    try:
+        response = requests.get(f"{session['base']}{path}", headers={"Authorization": session["auth"]},
+                                params=params, timeout=30, stream=kind != "json")
+    except requests.RequestException:
+        raise Transient("docusign_unreachable")
+    try:
+        if response.status_code != 200:
+            raise Transient("docusign_read_failed")
+        if kind == "json":
+            try:
+                return response.json()
+            except ValueError:
+                raise Transient("docusign_read_failed")
+        data = bytearray()
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            data.extend(chunk)
+            if len(data) > MAX_BYTES:
+                break
+        return bytes(data)
+    finally:
+        response.close()
+
+
+async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, str]]) -> Dict[str, Any]:
+    import storage
+    envelope_id = row["provider_envelope_id"]
+    envelope = await asyncio.to_thread(_fetch, env, f"/envelopes/{envelope_id}",
+                                       params={"include": "recipients,custom_fields"})
+    if not isinstance(envelope, dict):
+        raise Transient("docusign_read_failed")
+    checked = check_envelope(row, envelope)
+    document = await asyncio.to_thread(_fetch, env, f"/envelopes/{envelope_id}/documents/combined",
+                                       params={"certificate": "false"}, kind="pdf")
+    check_pdf(document, "document")
+    certificate = await asyncio.to_thread(_fetch, env, f"/envelopes/{envelope_id}/documents/certificate", kind="pdf")
+    check_pdf(certificate, "certificate")
+    document_sha, certificate_sha = hashlib.sha256(document).hexdigest(), hashlib.sha256(certificate).hexdigest()
+    provider = storage.get_provider()
+    try:
+        document_key = await provider.put_private(
+            key_for(DOCUMENT_KIND, row["barn_id"], row["id"], document_sha), document, PDF_TYPE)
+        certificate_key = await provider.put_private(
+            key_for(CERTIFICATE_KIND, row["barn_id"], row["id"], certificate_sha), certificate, PDF_TYPE)
+    except storage.StorageUnavailable:
+        raise Transient("storage_unavailable")
+    except Exception:  # noqa: BLE001 - the store's own error is not recorded
+        raise Transient("storage_write_failed")
+    return {**checked, "document_sha256": document_sha, "certificate_sha256": certificate_sha,
+            "document_bytes": len(document), "certificate_bytes": len(certificate),
+            "document_key": document_key, "certificate_key": certificate_key, "mode": _mode(env)}
+
+
+async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime) -> str:
+    """Compare-and-set from a state that is not final, so a replay or a slower check never changes a final one."""
+    state = fields["state"]
+    update: Dict[str, Any] = {FIELD: fields}
+    if state in (FAILED, MISMATCH):
+        update.update({"provider_attention": True, "provider_attention_at": at.isoformat()})
+    if state == VERIFIED:
+        update["provider_completion_evidence"] = EVIDENCE
+    result = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
+        {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}}, {"$set": update})
+    if not getattr(result, "matched_count", 0):
+        current = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": row["id"], "barn_id": row["barn_id"]},
+                                                                  {"_id": 0, FIELD: 1}) or {}
+        return (current.get(FIELD) or {}).get("state") or state
+    if state in FINAL:
+        from core import audit
+        await audit.record(action=f"document_request.signed_copy_{state}", actor_email="docusign-signed-copies@system",
+                           actor_role="system", barn_id=row["barn_id"], resource_type="document_request",
+                           resource_id=row["id"], metadata={"state": state, "code": fields.get("reason") or
+                                                            fields.get("last_error")}, _db=db)
+        logger.info("signed copy %s for document request %s (%s)", state, row["id"],
+                    fields.get("reason") or fields.get("last_error") or "ok")
+    return state
+
+
+async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str, str]] = None,
+                           now: Optional[datetime] = None) -> Optional[str]:
+    """Check one completed request's envelope and keep its signed copy. Returns the state reached, or None when
+    there is nothing to check. Never raises: the webhook and the retry call it."""
+    if not enabled(env):
+        return None
+    at = _now(now)
+    try:
+        row = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc.get("id"), "barn_id": doc.get("barn_id")},
+                                                              {"_id": 0})
+        if not _checkable(row):
+            return None
+        signed = row.get(FIELD) or {}
+        if signed.get("state") in FINAL:
+            return signed["state"]
+        if signed.get("state") == PENDING and signed.get("next_at") and \
+                datetime.fromisoformat(signed["next_at"]) > at:
+            return PENDING                                  # a replayed event waits for the backoff
+        attempts = int(signed.get("attempts") or 0) + 1
+        try:
+            kept = await _check_and_store(row, env=env)
+        except Mismatch as exc:
+            return await _write(db, row, {"state": MISMATCH, "reason": exc.args[0], "attempts": attempts,
+                                          "at": at.isoformat()}, at)
+        except Transient as exc:
+            code = exc.args[0]
+        except Exception as exc:  # noqa: BLE001 - its text may hold a provider value
+            logger.warning("signed copy check for document request %s failed: %s", row["id"], type(exc).__name__)
+            code = "unexpected"
+        else:
+            return await _write(db, row, {"state": VERIFIED, **kept, "attempts": attempts,
+                                          "fetched_at": at.isoformat()}, at)
+        if attempts >= MAX_ATTEMPTS:
+            return await _write(db, row, {"state": FAILED, "attempts": attempts, "last_error": code,
+                                          "failed_at": at.isoformat()}, at)
+        return await _write(db, row, {"state": PENDING, "attempts": attempts,
+                                      "next_at": (at + BACKOFF[attempts - 1]).isoformat(), "last_error": code,
+                                      "last_attempt_at": at.isoformat()}, at)
+    except Exception as exc:  # noqa: BLE001 - never fail the caller; the retry finds a pending copy again
+        logger.warning("signed copy check could not be recorded: %s", type(exc).__name__)
+        return None
+
+
+async def mark_pending(db, doc: Dict[str, Any], *, now: Optional[datetime] = None) -> None:
+    """A completed event: the copy is to be checked now. Written before the check runs, so the hourly retry finds it
+    if the check never finishes. Once: a later event leaves it as it is."""
+    if not enabled() or not _checkable(doc):
+        return
+    await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
+        {"id": doc["id"], "barn_id": doc["barn_id"], FIELD: {"$exists": False}},
+        {"$set": {FIELD: {"state": PENDING, "attempts": 0, "next_at": _now(now).isoformat()}}})
+
+
+def check_soon(db, doc: Dict[str, Any]) -> None:
+    """Run the check after the webhook answers: three downloads of up to 20 MB must not hold DocuSign's call."""
+    task = asyncio.get_running_loop().create_task(fetch_and_verify(db, doc))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+async def drain() -> None:
+    """Wait for checks started by ``check_soon`` (tests, shutdown)."""
+    while _tasks:
+        await asyncio.gather(*list(_tasks), return_exceptions=True)
+
+
+async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optional[datetime] = None,
+                    limit: int = RETRY_LIMIT) -> int:
+    """The hourly retry: pending copies whose time has come, oldest first, at most ``limit``. Reads nothing with the
+    switch off."""
+    if not enabled(env):
+        return 0
+    at = _now(now)
+    rows = await db[DOCUMENT_REQUESTS_COLLECTION].find(
+        {f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}}, {"_id": 0}
+    ).sort(f"{FIELD}.next_at", 1).to_list(limit)
+    for row in rows:
+        await fetch_and_verify(db, row, env=env, now=at)
+    return len(rows)
