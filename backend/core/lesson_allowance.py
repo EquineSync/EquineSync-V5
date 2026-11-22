@@ -152,8 +152,9 @@ def prorated_count(count: int, days: int, period_days: int, version: Dict[str, A
 # AQ4a "Most trainers split monthly across weeks. trainer may choose to split lessons by week, or to round partial
 # credits up. So if agreement allows for 8 lessons a month and theres only one week left in the month 2 lessons credits
 # are given. Other wise- always round up" (22 Nov 2026 02:38:33Z), and AQ4a-r "AQ4a-r yes, that's it" (04:44:55Z): the
-# trainer picks the method per agreement, by day by default. Round 1 pro-rates by day for every agreement; by week, and
-# the trainer's choice of method, come in round 2, as a term of the version the payer accepts.
+# trainer picks the method per agreement, by day by default; TR-3 "TR-3 no, keep full and custom as choices too"
+# (10:47:36Z). Round 1 pro-rates by day for every agreement; by week, full and custom, and the trainer's choice, come
+# in round 2 as a term of the version the payer accepts, each a new case here.
 def proration_method(version: Dict[str, Any]) -> str:
     return "by_day"
 
