@@ -149,6 +149,14 @@ def test_a_status_filter_after_the_limit_gives_no_count_and_a_zero_limit_is_not_
     assert body["matching"] == 2 and body["more"] is True
 
 
+def test_a_barn_with_no_open_visits_says_none_and_counts_none(client, isolated_app_database):
+    """One read gives the page and the count; with nothing matched both are empty, never an error or a guess."""
+    now = datetime.now(timezone.utc)
+    _, headers = _manager(isolated_app_database)
+    body = _urgent(client, headers, now)
+    assert body["items"] == [] and body["matching"] == 0 and body["more"] is False
+
+
 def test_the_count_and_the_list_agree_under_the_fence(client, isolated_app_database):
     now = datetime.now(timezone.utc)
     uid, headers = _manager(isolated_app_database)
