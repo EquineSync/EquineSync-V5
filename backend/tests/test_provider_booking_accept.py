@@ -1055,3 +1055,85 @@ def test_the_planned_write_itself_records_the_visits_time(client, isolated_app_d
     assert row["status"] == "planned"
     assert row["accepted_timing"] == db.provider_visits.find_one({"id": row["visit_id"]})["timing"] == {
         "mode": "day", "day": _day(8)}
+
+
+# ---- independent review at bff83fb3 --------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("retry", ["accept", "plan"])
+def test_a_retry_without_a_new_time_keeps_the_time_the_provider_moved_the_visit_to(client, isolated_app_database,
+                                                                                   enabled, monkeypatch, retry):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    vid = _interrupted_plan(client, db, monkeypatch, rid)
+    assert _move_visit(client, vid, db, _day(10)).status_code == 200              # the provider moves it themselves
+    r = accept(client, rid) if retry == "accept" else plan(client, rid)            # a retry that gives no time
+    assert r.status_code == 200, r.text
+    row = db.provider_booking_requests.find_one({"id": rid})
+    moved = {"mode": "day", "day": _day(10)}
+    assert row["status"] == "planned" and db.provider_visits.find_one({"id": vid})["timing"] == moved
+    assert row["accepted_timing"] == moved
+
+
+def test_overlapping_reads_tell_a_cancel_once(client, isolated_app_database, enabled, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    vid = accept(client, rid).json()["visit_id"]
+    _hook_never_runs(monkeypatch)
+    assert _cancel_visit(client, vid, db).status_code == 200
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(lambda _: mine(client).status_code, range(4))) == [200] * 4
+    assert _told(db, "visit_cancelled") == 1
+
+
+def test_a_double_submitted_accept_returns_one_result(client, isolated_app_database, enabled):
+    from concurrent.futures import ThreadPoolExecutor
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        answers = list(pool.map(lambda _: accept(client, rid), range(4)))
+    assert [a.status_code for a in answers] == [200] * 4, [a.text for a in answers if a.status_code != 200]
+    assert len({a.json()["visit_id"] for a in answers}) == 1 and len(visits(db)) == 1
+
+
+def test_a_move_whose_hook_never_ran_is_told_on_the_next_read(client, isolated_app_database, enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    vid = accept(client, rid).json()["visit_id"]
+    _hook_never_runs(monkeypatch)
+    assert _move_visit(client, vid, db, _day(10)).status_code == 200
+    seen = next(i for i in mine(client).json()["items"] if i["id"] == rid)
+    assert seen["accepted_timing"] == {"mode": "day", "day": _day(10)} and _told(db, "visit_moved") == 1
+    mine(client)
+    assert _told(db, "visit_moved") == 1
+
+
+def test_an_accept_whose_request_closed_while_planning_says_nothing_untrue_and_is_audited(client,
+                                                                                         isolated_app_database,
+                                                                                         enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    from core import provider_booking_requests as bk
+    from core import provider_visits as pv
+    real = pv.plan
+
+    async def withdrawn_meanwhile(mdb, user, **kwargs):   # the requester withdraws while the accept plans the visit
+        monkeypatch.setattr(pv, "plan", real)
+        out = await real(mdb, user, **kwargs)
+        owner = await mdb.users.find_one({"id": OWNER}, {"_id": 0})
+        await bk.withdraw(mdb, owner, rid)
+        return out
+    monkeypatch.setattr(pv, "plan", withdrawn_meanwhile)
+    assert accept(client, rid).status_code == 409
+    assert db.provider_booking_requests.find_one({"id": rid})["status"] == "withdrawn"
+    assert db.notifications.count_documents({"event_type": "provider_booking_request.accepted"}) == 0
+    assert db.audit_log.count_documents({"action": "provider_booking_request.accepted", "resource_id": rid}) == 1

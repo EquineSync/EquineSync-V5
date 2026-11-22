@@ -76,6 +76,7 @@ comes with the directory's own screens, and the switch stays off until then.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import uuid
@@ -610,7 +611,10 @@ async def _follow_visit(db, row: Dict[str, Any], *, recheck: bool = False) -> Di
         return row
     if visit.get("status") != "cancelled":
         if recheck or visit.get("timing") != row.get("accepted_timing"):
-            return await _keep_visit_time(db, row)
+            kept = await _keep_visit_time(db, row)
+            if not recheck and kept.get("accepted_timing") != row.get("accepted_timing"):
+                await _tell_visit(db, kept, "rescheduled", visit)   # a move whose hook never ran (same key as it)
+            return kept
         return row
     if row.get("visit_status") != "cancelled":
         ts = _now().isoformat()
@@ -755,11 +759,17 @@ async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str,
     eid = event_id or row["id"]
     if await db.notifications.find_one({"user_id": user_id, "event_id": eid, "event_type": event}, {"_id": 1}):
         return False   # once per person, request and event: a retry never repeats it
+    # A stable id, so the store itself refuses a second one from an overlapping call; a guardian's copy takes its id
+    # from this one (core.in_app_notices), so it is written once too (as provider_visit_requests.tell_owner_side).
+    nid = "pbk_" + hashlib.sha256(f"{user_id}|{eid}|{event}".encode()).hexdigest()[:32]
     now = at or _now().isoformat()
-    await in_app_notices.insert_one(db, {
-        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": eid, "event_type": event,
-        "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
-        "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now})
+    try:
+        await in_app_notices.insert_one(db, {
+            "_id": nid, "id": nid, "user_id": user_id, "event_id": eid, "event_type": event,
+            "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
+            "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now})
+    except DuplicateKeyError:
+        return False   # an overlapping call wrote it first
     return True
 
 
@@ -811,8 +821,11 @@ async def _timing_ahead(db, row: Dict[str, Any], timing: Any) -> Dict[str, Any]:
     return chosen
 
 
-async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Plan the visit once, through Providers' own visit workflow, with the timing the provider confirmed."""
+async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, Any]] = None, *,
+                move: bool = False) -> Dict[str, Any]:
+    """Plan the visit once, through Providers' own visit workflow, with the timing the provider confirmed. A visit an
+    interrupted plan already wrote is moved only to a time the provider gives now (``move``); a retry that gives none
+    keeps the visit's own time, which the provider may have changed since."""
     wanted = timing or row.get("accepted_timing") or row["preferred_timing"]
     visit, created = await pv.plan(db, provider, horse_ids=row["horse_ids"], category=row["category"],
                                    service=_label(row), timing=wanted, operation_id=f"booking-{row['id']}")
@@ -822,7 +835,7 @@ async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, An
         stored = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
         await _settle(db, stored or row)
         raise HTTPException(409, "The visit planned for this request was cancelled, so the request closed.")
-    if not created and visit.get("timing") != pv.normalize_timing(wanted, keep_mode=None):
+    if move and not created and visit.get("timing") != pv.normalize_timing(wanted, keep_mode=None):
         # An interrupted plan already wrote this visit at another time: move it, through the visit's own checks.
         visit = await pv.reschedule(db, provider, visit["id"], timing=wanted, reason="Confirmed for the booking request.",
                                     expected_revision=visit.get("revision", 0))
@@ -989,13 +1002,18 @@ async def accept(db, user, request_id: str, *, timing: Any = None):
                   "share_by": (now + timedelta(days=SHARE_DAYS)).isoformat(), "updated_at": ts},
          "$inc": {"version": 1}})
     if result.matched_count != 1:
+        stored = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0, "status": 1})
+        if (stored or {}).get("status") in (ACCEPTED, PLANNED):   # a concurrent accept won: its result, as a retry
+            return await accept(db, user, request_id, timing=timing)
         raise HTTPException(409, "This request changed meanwhile; reload it.")
     fresh = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
     if await _all_reachable(db, fresh):
         try:
             fresh = await _plan(db, user, fresh)
         except HTTPException:
-            await _tell_accepted(db, fresh)   # accepted stands: the requester and the owner side still hear
+            stored = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+            if (stored or {}).get("status") == ACCEPTED:   # accepted stands: the requester and owner side still hear
+                await _tell_accepted(db, stored)
             raise
     else:
         await _tell_accepted(db, fresh)
@@ -1026,4 +1044,4 @@ async def plan(db, user, request_id: str, *, timing: Any = None):
     if not await _all_reachable(db, row):
         raise HTTPException(409, "Not every horse's care records are shared yet.")
     chosen = await _timing_ahead(db, row, timing)   # kept on the request by the plan's own fenced write
-    return provider_view(await _plan(db, user, row, chosen)), True
+    return provider_view(await _plan(db, user, row, chosen, move=timing is not None)), True

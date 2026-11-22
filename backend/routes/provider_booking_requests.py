@@ -157,13 +157,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """Audit what the caller's own request has reached, each step once: a retry that recovers an interrupted accept
         or plan writes the steps it missed, and never one twice, even when retries overlap."""
         stored = await db[bk.COLLECTION].find_one({"id": request_id, "provider_user_id": user.get("id")}, {"_id": 0})
-        if not stored or stored.get("status") not in (bk.ACCEPTED, bk.PLANNED):
+        if not stored or not stored.get("accepted_at"):   # ever accepted, even if it closed since (a racing withdraw)
             return
 
-        def booking(action: str) -> Dict[str, Any]:
+        def booking(action: str) -> Dict[str, Any]:   # the step and when it happened, from the request itself
             return {"action": f"provider_booking_request.{action}", "resource_type": "provider_booking_request",
-                    "resource_id": request_id, "metadata": {"listing_id": stored.get("listing_id"),
-                                                            "status": stored.get("status")}}
+                    "resource_id": request_id, "metadata": {"listing_id": stored.get("listing_id"), "status": action,
+                                                            "at": stored.get(f"{action}_at")}}
         await _record_once("accepted", user, request, stored, **booking("accepted"))
         if stored.get("status") != bk.PLANNED:
             return
