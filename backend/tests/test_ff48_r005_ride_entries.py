@@ -29,7 +29,7 @@ ELSEWHERE = {"id": "manager-x", "role": "barn_manager", "barn_id": "barn-other"}
 GROOM = {"id": "groom-1", "role": "groom", "barn_id": BARN}
 LEGACY_TRAINER = {"id": "trainer-legacy", "role": "trainer", "barn_id": BARN}
 # The horses this rider's saved ride may go to, of everything _seed stores at the barn (RH-1, the recommendation).
-ALLOWED = {"h_mine", "h_rider", "h_lesson", "h_sub_in", "h_swapped", "h_ridden"}
+ALLOWED = {"h_mine", "h_lesson", "h_sub_in", "h_swapped", "h_ridden"}
 
 
 async def _seed(h):
@@ -166,9 +166,10 @@ def test_only_a_saved_ride_can_be_added():
                                    "h_cancelled", "h_sub_out", "h_booked", "h_deleted", "h_no_show", "h_late", "h_payer",
                                    "h_not_mine", "h_merged", "h_away", "h_missing"])
 def test_which_horses_a_ride_may_be_added_to(horse):
-    """RH-1 (open; the recommendation): the rider's own horses, or the horse they actually rode in a lesson that day
-    (substitutions followed, not cancelled, deleted, a no-show or a late cancel). Never a horse they only pay for a
-    rider on, a merged profile, or one in another barn. A refused horse is answered alike, naming nothing."""
+    """Founder RH-1 (2026-11-22T10:56:46Z): "RH-1 a horse they own, lease, or rode in a lesson that day". Lessons
+    follow substitutions and the horse actually ridden, never a cancelled, deleted, no-show or late-cancelled one.
+    Never a horse they are only the assigned rider of (h_rider), one they only pay for a rider on, a merged profile, or
+    one in another barn. A refused horse is answered alike, naming nothing."""
     async def go():
         with patch.dict("os.environ", ON):
             async with Harness() as h:
@@ -207,6 +208,26 @@ def test_a_rescheduled_lesson_reads_attendance_and_the_horse_ridden_for_its_curr
                 assert (await _add(h, sid, "h_other_day")).status_code == 200, "an old no-show doesn't follow a move"
                 assert (await _add(h, sid, "h_cancelled")).status_code == 200, "the booked horse for the new start"
                 assert (await _add(h, sid, "h_not_mine")).status_code == 404, "an old occurrence's ridden horse"
+    run(go())
+
+
+def test_a_horse_the_rider_leases_now_may_have_the_ride_added():
+    """RH-1 "lease": the lease decides (leasee_grants.leased_horse_ids: an active, unexpired lease), as the owner portal
+    reads it. Patched here to the one leased horse; the lease rule itself is leasee_grants' and tested there."""
+    async def go():
+        from core import leasee_grants
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                await h.db.horses.insert_one({"id": "h_leased", "barn_id": BARN, "name": "Laurel",
+                                              "owner_user_id": OWNER["id"], "lessee_user_ids": [ADULT["id"]]})
+                sid = await _saved(h)
+                assert (await _add(h, sid, "h_leased")).status_code == 404, "listed as lessee, but no lease in force"
+
+                async def leased(db, user, now=None):
+                    return ["h_leased"] if user.get("id") == ADULT["id"] else []
+                with patch.object(leasee_grants, "leased_horse_ids", side_effect=leased):
+                    assert (await _add(h, sid, "h_leased")).status_code == 200
     run(go())
 
 
@@ -287,9 +308,9 @@ def test_adding_is_idempotent_and_once_per_ride_per_horse():
                 assert replay.json()["entry"]["id"] == first.json()["entry"]["id"]
                 again = await _add(h, sid, "h_mine", "entry_req_0002")
                 assert again.status_code == 200 and again.json()["entry"]["id"] == first.json()["entry"]["id"]
-                reused = await _add(h, sid, "h_rider", "entry_req_0001")
+                reused = await _add(h, sid, "h_lesson", "entry_req_0001")
                 assert reused.status_code == 409 and reused.json()["detail"]["code"] == "rider_health_request_conflict"
-                other = await _add(h, sid, "h_rider", "entry_req_0003")
+                other = await _add(h, sid, "h_lesson", "entry_req_0003")
                 assert other.status_code == 200
                 assert await h.db[entries.COLLECTION].count_documents({}) == 2
     run(go())
@@ -302,9 +323,9 @@ def test_the_horse_log_shows_entries_to_its_readers_only():
                 await _seed(h)
                 sid = await _saved(h)
                 await _add(h, sid, "h_mine")
-                await _add(h, sid, "h_rider")
+                await _add(h, sid, "h_lesson")
                 for reader, horse in ((MANAGER, "h_mine"), (GROOM, "h_mine"), (TRAINER, "h_mine"),
-                                      (LEGACY_TRAINER, "h_mine"), (ADULT, "h_mine"), (OWNER, "h_rider")):
+                                      (LEGACY_TRAINER, "h_mine"), (ADULT, "h_mine"), (OWNER, "h_lesson")):
                     await _as(h, reader)
                     r = await h.http.get(f"/api/rider-health/horses/{horse}/ride-entries")
                     assert r.status_code == 200, (reader["id"], horse, r.text)
@@ -355,7 +376,7 @@ def test_rh2_default_deleting_rides_keeps_the_entries_and_one_switch_decides():
                 assert await h.db[rh.SESSIONS].count_documents({}) == 0
                 assert len((await h.http.get("/api/rider-health/ride-entries")).json()["entries"]) == 1
                 sid2 = await _saved(h, client_id="client_session_2")
-                await _add(h, sid2, "h_rider")
+                await _add(h, sid2, "h_lesson")
                 with patch.object(entries, "ENTRIES_SURVIVE_RIDE_DELETION", False):
                     await h.http.post("/api/rider-health/data/delete",
                                       json={"request_id": uuid.uuid4().hex, "data_types": ["workout"]})
@@ -455,7 +476,7 @@ def test_concurrent_requests_with_one_id_answer_as_one_and_never_500():
                 assert {r.status_code for r in same} == {200}
                 assert len({r.json()["entry"]["id"] for r in same}) == 1
                 assert await h.db.audit_log.count_documents({"action": "rider_health.ride_entry.add"}) == 1
-                split = await asyncio.gather(_add(h, sid, "h_rider", "entry_req_0202"), _add(h, sid, "h_lesson", "entry_req_0202"))
+                split = await asyncio.gather(_add(h, sid, "h_lesson", "entry_req_0202"), _add(h, sid, "h_sub_in", "entry_req_0202"))
                 assert sorted(r.status_code for r in split) == [200, 409], [r.text for r in split]
                 assert await h.db[entries.COLLECTION].count_documents({}) == 2
     run(go())
@@ -518,7 +539,7 @@ def test_a_capped_export_says_it_is_not_complete():
                 await _seed(h)
                 sid = await _saved(h)
                 await _add(h, sid, "h_mine")
-                await _add(h, sid, "h_rider")
+                await _add(h, sid, "h_lesson")
                 with patch.object(entries, "EXPORT_LIMIT", 1):
                     out = await rh.export_for_account(h.db, ADULT["id"])
                 assert len(out["ride_entries"]) == 1 and out["complete"] is False
@@ -541,13 +562,13 @@ def test_the_merge_preview_counts_entries_as_the_log_shows_them():
                 await _seed(h)
                 sid = await _saved(h)
                 eid = (await _add(h, sid, "h_mine")).json()["entry"]["id"]
-                await _add(h, sid, "h_rider")
+                await _add(h, sid, "h_lesson")
                 assert await entries.count_on_log(h.db, BARN, "h_mine") == 1
                 await h.http.post(f"/api/rider-health/ride-entries/{eid}/remove", json={})
                 assert await entries.count_on_log(h.db, BARN, "h_mine") == 0, "a removed entry"
-                assert await entries.count_on_log(h.db, BARN, "h_rider") == 1
+                assert await entries.count_on_log(h.db, BARN, "h_lesson") == 1
                 await h.db.users.update_one({"id": ADULT["id"]}, {"$set": {"account_status": "deleted"}})
-                assert await entries.count_on_log(h.db, BARN, "h_rider") == 0, "a deleted rider's"
+                assert await entries.count_on_log(h.db, BARN, "h_lesson") == 0, "a deleted rider's"
     run(go())
     preview = (BACKEND / "core/horse_merge_preview.py").read_text(encoding="utf-8")
     assert "rider_ride_entries.count_on_log(db, barn_id, source_id)" in preview

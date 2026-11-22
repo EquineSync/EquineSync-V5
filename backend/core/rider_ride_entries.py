@@ -13,13 +13,13 @@ on 22 Nov 2026 (fac-ai-ff48-prd-design-2026-11-22.md):
   duration in seconds, when it was added, and (internally, never shown) the ride it came from. No readings, no device.
 * **Only from a saved ride** (the rider's own ``confirmed_ride``), by an active adult (founder L20, 2026-11-19T05:51:45Z:
   "L20 adults only at launch"), with ride sessions still on.
-* **Which horses:** ``may_add_to`` (RH-1 on the founder page, open; built as the recommendation, in one place), at the
-  barn the request is in (the active barn), never a merged profile.
+* **Which horses:** ``may_add_to``. Founder RH-1 (2026-11-22T10:56:46Z): "RH-1 a horse they own, lease, or rode in a
+  lesson that day". At the barn the request is in (the active barn), never a merged profile.
 * **Who reads it on the horse's training log:** ``may_read_horse_log``: barn staff other than trainers, the horse's
   named trainer, and the horse's people (``barn_scope.own_horse_ids``). The rider reads their own in Rider health. An
   entry whose rider's account is deleted is shown to no one, while its removal is pending or a legal hold keeps it.
-* **After a deletion:** ``ENTRIES_SURVIVE_RIDE_DELETION`` (RH-2 on the founder page v25, open; built as the
-  recommendation: the entry stays when the ride or rider health is deleted, and the rider may remove it at any time).
+* **After a deletion:** ``ENTRIES_SURVIVE_RIDE_DELETION``. Founder RH-2 (2026-11-22T10:56:35Z): "RH-2 the entry stays,
+  and the rider can remove it any time".
   Account deletion removes the rider's entries (lead ruling, 22 Nov 2026): ``rider_health.purge_for_account``.
 
 Behind ``AI_FEATURES=rider_health``, like every rider-health route.
@@ -34,8 +34,8 @@ from fastapi import HTTPException
 
 COLLECTION = "rider_ride_entries"
 LABEL = "Ride added by the rider from their own device"
-# RH-2 (open): whether an entry stays when its ride, a reading type or all rider health is deleted. The recommendation
-# (the entry stays; the rider can remove it) until the founder answers. The one place this is decided.
+# Founder RH-2 (2026-11-22T10:56:35Z): "RH-2 the entry stays, and the rider can remove it any time". Whether an entry
+# stays when its ride, a reading type or all rider health is deleted is decided here alone.
 ENTRIES_SURVIVE_RIDE_DELETION = True
 # What any reader sees of an entry. Nothing about the ride beyond its day and length.
 READER_FIELDS = ("id", "horse_id", "ride_date", "duration_seconds", "added_at")
@@ -101,15 +101,36 @@ def _current_actuals(row: Dict[str, Any]) -> Dict[str, Any]:
     return current[-1] if current else {}
 
 
+async def _owned_or_leased(db, actor: Dict[str, Any], barn_id: str) -> set:
+    """RH-1 "own" and "lease": the horses whose owner fields name the person or one of their owner records (co-owners
+    included, as the owner portal reads them), and the horses they lease now (``leasee_grants.leased_horse_ids``: an
+    active, unexpired lease). Not a horse they are only the assigned rider of, nor a minor owner's horse they guard:
+    the founder's answer names owning and leasing."""
+    from core import leasee_grants
+    from routes.backlog import _owner_link_ids_for_user  # call time: that module imports a great deal
+    uid = actor.get("id")
+    if not uid:
+        return set()
+    owner_ids = await _owner_link_ids_for_user(db, actor, barn_id)
+    clauses: List[Dict[str, Any]] = [{"owner_user_id": uid}, {"owner_user_ids": uid}]
+    if owner_ids:
+        clauses += [{"owner_id": {"$in": owner_ids}}, {"primary_owner_id": {"$in": owner_ids}},
+                    {"secondary_owner_ids": {"$in": owner_ids}}]
+    leased = await leasee_grants.leased_horse_ids(db, actor)
+    if leased:
+        clauses.append(leasee_grants.lessee_ids_clause(leased))
+    rows = await db.horses.find({"barn_id": barn_id, "$or": clauses}, {"_id": 0, "id": 1}).to_list(500)
+    return {r["id"] for r in rows if r.get("id")}
+
+
 async def may_add_to(db, actor: Dict[str, Any], person: Dict[str, Any], barn_id: str, ride_date: str) -> List[str]:
-    """RH-1 (open; the recommendation): the horses at the barn the request is in that the rider may add a ride to:
-    a horse that is theirs (as ``barn_scope.own_horse_ids`` decides for the owner portal: owner, co-owner, assigned
-    rider, lessee, or a verified guardian of a minor owner), or the horse they rode in a lesson on the ride's day (barn
-    time): booked for them or with them as its substitute rider, the horse actually ridden or substituted in, not
-    cancelled, deleted, a no-show or a late cancel. A merged profile is never one (FF-06-R005)."""
-    from core import barn_clock, barn_scope
+    """Founder RH-1 (2026-11-22T10:56:46Z): "RH-1 a horse they own, lease, or rode in a lesson that day". At the barn
+    the request is in: a horse they own or lease (``_owned_or_leased``), or the horse they rode in a lesson on the
+    ride's day (barn time): booked for them or with them as its substitute rider, the horse actually ridden or
+    substituted in, not cancelled, deleted, a no-show or a late cancel. A merged profile is never one (FF-06-R005)."""
+    from core import barn_clock
     from core.horse_scope import NOT_MERGED
-    ids = set(await barn_scope.own_horse_ids(db, actor, barn_id))
+    ids = set(await _owned_or_leased(db, actor, barn_id))
     riders = set(await _own_rider_ids(db, person, barn_id))
     if riders:
         tz = await barn_clock.barn_zone(db, barn_id)
