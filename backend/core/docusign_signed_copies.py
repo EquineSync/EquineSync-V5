@@ -16,15 +16,22 @@ signer's own documents page shows and the signer cannot act on. ``signed_copy`` 
 (``PRIVATE_DOCUMENT_FIELDS``). Records and logs carry an error code only, never a value from DocuSign: its times are
 parsed and stored as UTC."""
 import asyncio
+import functools
 import hashlib
 import json
 import logging
 import socket
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Mapping, Optional
-from urllib.parse import urlparse
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import HTTPError as TransportError   # what raw.read1 raises: not a requests error
 
 from core import comms_features
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
@@ -50,6 +57,10 @@ DOCUMENT_KIND, CERTIFICATE_KIND = "signed_agreement", "signed_agreement_certific
 PDF_TYPE = "application/pdf"
 
 _tasks: set = set()
+# DocuSign's own workers: a read that is stuck where no deadline reaches (a name lookup) holds one of these, never a
+# worker the rest of the backend shares through asyncio.to_thread (CodeRabbit on #1668).
+_READS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="docusign-read")
+_watching = threading.local()      # the watch of the read running on this thread, for the connections it opens
 
 
 class Transient(Exception):
@@ -137,43 +148,105 @@ def check_envelope(row: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, A
                          "signed_at": _utc(s["signedDateTime"], "envelope_time_unreadable")} for s in signers]}
 
 
-def _trusted_base(base: Any) -> bool:
-    """The bearer token goes only to DocuSign itself, over HTTPS (CodeRabbit on #1668). The host is the one urllib3
-    (what requests connects with) reads, and a base with userinfo, a backslash or whitespace is refused outright:
-    the standard library and urllib3 can read such a URL's host differently."""
-    from urllib3.util import parse_url
-    text = str(base or "")
-    if any(c in text for c in "@\\ \t\r\n"):
-        return False
-    parsed = urlparse(text)
-    try:
-        host = (parse_url(text).host or "").lower()
-    except Exception:  # noqa: BLE001 - unparseable is untrusted
-        return False
-    return (parsed.scheme == "https" and (parsed.hostname or "").lower() == host
-            and (host == "docusign.net" or host.endswith(".docusign.net")))
-
-
 def _session(env: Optional[Mapping[str, str]]) -> Dict[str, str]:
-    """One DocuSign sign-in for a whole check (synchronous: run it in a thread). Raises Transient."""
+    """One DocuSign sign-in for a whole check (synchronous: run it on DocuSign's own workers). Raises Transient. The
+    shared session refuses a base that is not DocuSign's before it signs in; the base it returns is checked again."""
     from core import docusign_envelopes
     try:
         session = docusign_envelopes._session(docusign_envelopes._env(env))
+    except docusign_envelopes.DocuSignSignInFailed as failure:
+        raise Transient("docusign_host_refused" if failure.code == "docusign_host_refused"
+                        else "docusign_sign_in_failed")
     except Exception:  # noqa: BLE001 - a sign-in that failed is retried; its detail is not recorded
         raise Transient("docusign_sign_in_failed")
-    if not _trusted_base(session.get("base")):
+    if not docusign_envelopes.trusted_base(session.get("base")):
         raise Transient("docusign_host_refused")
     return session
 
 
-def _abort(response: Any, fired: threading.Event) -> None:
-    """The watchdog: at the deadline the socket is shut down, which wakes a receive that is still waiting, however the
-    body is framed or encoded (CodeRabbit on #1668)."""
-    fired.set()
-    raw = getattr(response, "raw", None)
+def _shut(sock: socket.socket) -> None:
     try:
-        # urllib3 keeps the socket's shutdown even once http.client has let the connection go (a response that
-        # closes the connection); the connection's own socket is the fallback (review at 4c22f533).
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+class _Watch:
+    """The sockets one read connects, each held through a duplicate of its descriptor from the moment it connects, so
+    that at the deadline the watchdog can shut it down in any phase: the TLS handshake, the response's headers or its
+    body, whether or not http.client still holds it (CodeRabbit on #1668). A shutdown acts on the connection, not on
+    one descriptor, so the read's own receive wakes. The duplicates are closed when the read ends."""
+
+    def __init__(self) -> None:
+        self.fired = threading.Event()
+        self._lock = threading.Lock()
+        self._held: list = []
+
+    def hold(self, sock: socket.socket) -> None:
+        with self._lock:
+            held = sock.dup()
+            self._held.append(held)
+            if self.fired.is_set():          # the deadline passed while it was connecting
+                _shut(held)
+
+    def fire(self) -> None:
+        with self._lock:
+            self.fired.set()
+            for held in self._held:
+                _shut(held)
+
+    def close(self) -> None:
+        with self._lock:
+            for held in self._held:
+                try:
+                    held.close()
+                except OSError:
+                    pass
+            self._held.clear()
+
+
+def _held(sock: socket.socket) -> socket.socket:
+    watch = getattr(_watching, "watch", None)
+    if watch is not None:
+        watch.hold(sock)
+    return sock
+
+
+class _HTTPConnection(HTTPConnection):
+    def _new_conn(self) -> socket.socket:
+        return _held(super()._new_conn())
+
+
+class _HTTPSConnection(HTTPSConnection):
+    def _new_conn(self) -> socket.socket:      # before TLS wraps it, so a handshake is covered too
+        return _held(super()._new_conn())
+
+
+class _HTTPPool(HTTPConnectionPool):
+    ConnectionCls = _HTTPConnection
+
+
+class _HTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _HTTPSConnection
+
+
+class _Adapter(HTTPAdapter):
+    """requests' own adapter, whose connections hand their sockets to the read's watch. Through a proxy the proxy's
+    pool connects instead; then the response's body is still shut down through urllib3 (``_abort``), and DocuSign's
+    own workers bound the rest."""
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _HTTPPool, "https": _HTTPSPool}
+
+
+def _abort(watch: _Watch, box: Dict[str, Any]) -> None:
+    """The watchdog, at the deadline: every socket the read connected is shut down, and the response's own through
+    urllib3, which keeps the socket's shutdown even once http.client has let the connection go (review at 4c22f533).
+    Anything read after this is refused."""
+    watch.fire()
+    raw = getattr(box.get("response"), "raw", None)
+    try:
         shutdown = getattr(raw, "shutdown", None)
         if shutdown is not None:
             shutdown()
@@ -181,7 +254,7 @@ def _abort(response: Any, fired: threading.Event) -> None:
         sock = getattr(getattr(raw, "connection", None), "sock", None)
         if sock is not None:
             sock.shutdown(socket.SHUT_RDWR)
-    except (OSError, ValueError, RuntimeError):
+    except Exception:  # noqa: BLE001 - a response closing under the watchdog (review at e353a6ed); refused anyway
         pass
 
 
@@ -220,63 +293,76 @@ def _error_code(body: bytes) -> str:
 def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str]] = None, kind: str = "json") -> Any:
     """One GET against the DocuSign account (synchronous: run it in a thread). JSON for ``kind="json"``, else the
     body's bytes, read no further than just past MAX_BYTES. A 404, or DocuSign's 400 ENVELOPE_DOES_NOT_EXIST, means
-    the envelope is not in this account (Mismatch); any other failure is Transient. The whole read is bounded by
-    READ_DEADLINE, and the response is always closed."""
-    import requests
-    from urllib3.exceptions import HTTPError as TransportError   # what raw.read1 raises: not a requests error
+    the envelope is not in this account (Mismatch); any other failure is Transient. The whole read, from the
+    connection on, is bounded by READ_DEADLINE: the watchdog is armed before the request (CodeRabbit on #1668). The
+    response is always closed."""
     deadline = _clock() + READ_DEADLINE
-    try:
-        response = requests.get(f"{session['base']}{path}", headers={"Authorization": session["auth"]},
-                                params=params, timeout=30, stream=True)
-    except requests.RequestException:
-        raise Transient("docusign_unreachable")
-    fired = threading.Event()
-    watchdog = threading.Timer(max(0.0, deadline - _clock()), _abort, args=(response, fired))
+    watch, box = _Watch(), {}
+    watchdog = threading.Timer(max(0.0, deadline - _clock()), _abort, args=(watch, box))
     watchdog.daemon = True
+    http = requests.Session()               # its own connections, so the sockets it holds are this read's alone
+    http.mount("https://", _Adapter())
+    http.mount("http://", _Adapter())
+    _watching.watch = watch
     watchdog.start()
     try:
-        missing = response.status_code == 404 or (
-            response.status_code == 400
-            and _error_code(_read(response, JSON_LIMIT, deadline, fired)) == "ENVELOPE_DOES_NOT_EXIST")
-        if missing:
-            raise Mismatch("envelope_not_found" if kind == "json" else f"{kind}_not_found")
-        if response.status_code != 200:
-            raise Transient("docusign_read_failed")
-        if kind == "json":
-            try:
-                return json.loads(_read(response, JSON_LIMIT, deadline, fired))
-            except ValueError:
+        try:
+            response = box["response"] = http.get(f"{session['base']}{path}", headers={"Authorization": session["auth"]},
+                                                  params=params, timeout=30, stream=True)
+        except requests.RequestException:
+            raise Transient("docusign_read_timeout" if watch.fired.is_set() else "docusign_unreachable")
+        try:
+            missing = response.status_code == 404 or (
+                response.status_code == 400
+                and _error_code(_read(response, JSON_LIMIT, deadline, watch.fired)) == "ENVELOPE_DOES_NOT_EXIST")
+            if missing:
+                raise Mismatch("envelope_not_found" if kind == "json" else f"{kind}_not_found")
+            if response.status_code != 200:
                 raise Transient("docusign_read_failed")
-        return _read(response, MAX_BYTES, deadline, fired)
+            if kind == "json":
+                try:
+                    return json.loads(_read(response, JSON_LIMIT, deadline, watch.fired))
+                except ValueError:
+                    raise Transient("docusign_read_failed")
+            return _read(response, MAX_BYTES, deadline, watch.fired)
+        finally:
+            response.close()
     except (Mismatch, Transient):
         raise
     except (requests.RequestException, TransportError):
-        raise Transient("docusign_read_timeout" if fired.is_set() else "docusign_read_failed")
+        raise Transient("docusign_read_timeout" if watch.fired.is_set() else "docusign_read_failed")
     except Exception:
-        if fired.is_set():   # a socket shut down under a read can raise oddly (SSL); it is the deadline either way
+        if watch.fired.is_set():   # a socket shut down under a read can raise oddly (SSL); it is the deadline either way
             raise Transient("docusign_read_timeout")
         raise
     finally:
+        _watching.watch = None
         watchdog.cancel()
-        response.close()
+        http.close()
+        watch.close()
+
+
+async def _within(code: str, call: Any, *args: Any, **kwargs: Any) -> Any:
+    """``call`` on DocuSign's own workers, and the check waits for it no longer than the deadline and a margin
+    (CodeRabbit on #1668); Transient ``code`` when it is still running then. A read's own watchdog ends its thread at
+    the deadline; what no deadline reaches holds one of DocuSign's workers, never a shared one."""
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(loop.run_in_executor(_READS, functools.partial(call, *args, **kwargs)),
+                                      timeout=READ_DEADLINE + WAIT_MARGIN)
+    except asyncio.TimeoutError:
+        raise Transient(code)
 
 
 async def _fetch_within(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str]] = None,
                         kind: str = "json") -> Any:
-    """``_fetch`` in a thread, and the check waits for it no longer than the deadline and a margin, however long the
-    response's headers take (CodeRabbit on #1668): the thread cannot be stopped from here, but the check moves on,
-    and the watchdog frees the thread once its body is being read."""
-    try:
-        return await asyncio.wait_for(asyncio.to_thread(_fetch, session, path, params=params, kind=kind),
-                                      timeout=READ_DEADLINE + WAIT_MARGIN)
-    except asyncio.TimeoutError:
-        raise Transient("docusign_read_timeout")
+    return await _within("docusign_read_timeout", _fetch, session, path, params=params, kind=kind)
 
 
 async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, str]]) -> Dict[str, Any]:
     import storage
     envelope_id = row["provider_envelope_id"]
-    session = await asyncio.to_thread(_session, env)
+    session = await _within("docusign_sign_in_failed", _session, env)
     envelope = await _fetch_within(session, f"/envelopes/{envelope_id}", params={"include": "recipients,custom_fields"})
     if not isinstance(envelope, dict):
         raise Transient("docusign_read_failed")

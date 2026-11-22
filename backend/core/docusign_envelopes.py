@@ -317,6 +317,7 @@ SIGN_IN_CATEGORIES = {
     "account_server_mismatch": "user_or_account_mismatch",
     "docusign_unreachable": "network",
     "userinfo_unavailable": "network",
+    "docusign_host_refused": "base_url_refused",
 }
 SIGN_IN_CHECK_CACHE_SECONDS = 60
 _sign_in_cache: Dict[str, Any] = {}
@@ -352,6 +353,8 @@ def sign_in_check(env: Optional[Mapping[str, str]] = None, timeout: int = 15, *,
     if cached is not None and stamp - _sign_in_cache.get("at", float("-inf")) < SIGN_IN_CHECK_CACHE_SECONDS:
         return {**cached, "cached": True}
     try:
+        if not trusted_base(docusign_base_url(e)):   # every send would be refused: nothing is sent here either
+            raise DocuSignSignInFailed("docusign_host_refused")
         token = access_token(e, timeout=timeout)
     except DocuSignSignInFailed as failure:
         result = _classified(failure.code, failure.missing)
@@ -377,11 +380,30 @@ def sign_in_check(env: Optional[Mapping[str, str]] = None, timeout: int = 15, *,
     return {**result, "cached": False}
 
 
+def trusted_base(base: Any) -> bool:
+    """The bearer token goes only to DocuSign itself, over HTTPS (CodeRabbit on #1668). The host is the one urllib3
+    (what requests connects with) reads, and a base with userinfo, a backslash or whitespace is refused outright:
+    the standard library and urllib3 can read such a URL's host differently."""
+    from urllib3.util import parse_url
+    text = str(base or "")
+    if any(c in text for c in "@\\ \t\r\n"):
+        return False
+    try:
+        parsed, host = urlparse(text), (parse_url(text).host or "").lower()
+    except Exception:  # noqa: BLE001 - unparseable is untrusted
+        return False
+    return (parsed.scheme == "https" and (parsed.hostname or "").lower() == host
+            and (host == "docusign.net" or host.endswith(".docusign.net")))
+
+
 def _session(env: Mapping[str, str]) -> Dict[str, str]:
     from core.document_signing import docusign_base_url
+    base = docusign_base_url(env)
+    if not trusted_base(base):
+        # Checked before the sign-in, so neither it nor the token goes anywhere else (CodeRabbit on #1668).
+        raise DocuSignSignInFailed("docusign_host_refused")
     token = access_token(env)
-    return {"base": f"{docusign_base_url(env)}/v2.1/accounts/{env['DOCUSIGN_ACCOUNT_ID'].strip()}",
-            "auth": f"Bearer {token}"}
+    return {"base": f"{base}/v2.1/accounts/{env['DOCUSIGN_ACCOUNT_ID'].strip()}", "auth": f"Bearer {token}"}
 
 
 def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, timeout: int = 15) -> List[Dict[str, str]]:

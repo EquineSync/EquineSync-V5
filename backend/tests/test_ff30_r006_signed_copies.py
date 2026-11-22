@@ -665,12 +665,12 @@ def _get(monkeypatch, response=None, raises=None):
     import requests
     seen = {}
 
-    def get(url, **kw):
+    def get(self, url, **kw):
         seen.update(url=url, **kw)
         if raises:
             raise raises
         return response
-    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(requests.Session, "get", get)     # each read is its own session, with its own adapter
     return seen
 
 
@@ -1225,7 +1225,9 @@ def test_a_hold_never_takes_away_a_claim_another_deployment_is_using(on_db, monk
 
 def test_what_is_read_once_the_watchdog_fired_is_refused(monkeypatch):
     # Review at 4c22f533: a receive the watchdog wakes may simply end the body early; that is never a whole one.
+    # A response whose connection this module did not open (a proxy's) is shut down through urllib3.
     import threading
+    import time as clock
     woken = threading.Event()
 
     class Raw:
@@ -1240,9 +1242,11 @@ def test_what_is_read_once_the_watchdog_fired_is_refused(monkeypatch):
     r.raw = Raw()
     _get(monkeypatch, r)
     monkeypatch.setattr(copies, "READ_DEADLINE", 0.5)
+    started = clock.monotonic()
     with pytest.raises(copies.Transient) as caught:
         copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
-    assert caught.value.args[0] == "docusign_read_timeout" and r.closed
+    # Woken by the watchdog, not by the read's own five seconds (review at e353a6ed).
+    assert caught.value.args[0] == "docusign_read_timeout" and r.closed and clock.monotonic() - started < 2
 
 
 def test_the_watchdog_ends_a_read_on_a_connection_that_closes_after_its_answer(monkeypatch):
@@ -1263,3 +1267,127 @@ def test_the_watchdog_ends_a_read_on_a_connection_that_closes_after_its_answer(m
         server.close()
     assert caught.value.args[0] == "docusign_read_timeout"
     assert clock.monotonic() - started < 3
+
+
+# ---------- CodeRabbit on #1668 at e353a6ed: the worker itself ends, and the shared session's host ----------
+
+def test_the_worker_itself_gives_up_headers_that_never_end(monkeypatch):
+    # The read's own thread returns at the deadline, not only the check that waits for it: the watchdog holds the
+    # socket from the moment it connects, so it can shut it down while the headers are still arriving.
+    import time as clock
+    _no_proxies(monkeypatch)
+    server, base = _trickle_server(b"HTTP/1.1 200 OK\r\n", _forever(b"X"), lasts=6)     # a header that never ends
+    monkeypatch.setattr(copies, "READ_DEADLINE", 1)
+    started = clock.monotonic()
+    try:
+        with pytest.raises(copies.Transient) as caught:
+            copies._fetch({"base": base, "auth": "Bearer t"}, "/envelopes/e")
+    finally:
+        server.close()
+    assert caught.value.args[0] == "docusign_read_timeout" and clock.monotonic() - started < 3
+
+
+def test_the_worker_gives_up_a_tls_handshake_that_never_answers(monkeypatch):
+    # The socket is held before TLS wraps it, so a server that accepts and never answers the handshake is given up
+    # at the deadline too, not after the 30-second wait for each receive.
+    import time as clock
+    _no_proxies(monkeypatch)
+    server, base = _trickle_server(b"", _forever(b""), lasts=6)                        # silent after accepting
+    monkeypatch.setattr(copies, "READ_DEADLINE", 1)
+    started = clock.monotonic()
+    try:
+        with pytest.raises(copies.Transient) as caught:
+            copies._fetch({"base": base.replace("http://", "https://"), "auth": "Bearer t"}, "/envelopes/e")
+    finally:
+        server.close()
+    assert caught.value.args[0] == "docusign_read_timeout" and clock.monotonic() - started < 3
+
+
+def test_reads_run_on_docusigns_own_workers(monkeypatch):
+    # A read that is stuck (a name lookup, say, which no socket deadline covers) holds one of these workers, never
+    # one the rest of the backend shares through asyncio.to_thread.
+    import threading
+    monkeypatch.setattr(copies, "_fetch", lambda session, path, **kw: threading.current_thread().name)
+    assert asyncio.run(copies._fetch_within(SESSION, "/envelopes/e")).startswith("docusign-read")
+
+
+def test_a_sign_in_that_never_returns_is_given_up_on_docusigns_own_workers(monkeypatch):
+    import threading
+    import time as clock
+    release, ran_on = threading.Event(), []
+
+    def stuck(env):
+        ran_on.append(threading.current_thread().name)
+        release.wait(5)
+        return {"base": "https://demo.docusign.net/restapi/v2.1/accounts/a", "auth": "Bearer t"}
+    monkeypatch.setattr(copies, "_session", stuck)
+    monkeypatch.setattr(copies, "READ_DEADLINE", 0.5)
+    monkeypatch.setattr(copies, "WAIT_MARGIN", 0.1)
+
+    async def check():
+        started = clock.monotonic()
+        with pytest.raises(copies.Transient) as caught:
+            await copies._check_and_store(request_row(), env={})
+        return caught.value.args[0], clock.monotonic() - started
+    try:
+        code, took = asyncio.run(check())
+    finally:
+        release.set()
+    assert code == "docusign_sign_in_failed" and took < 2 and ran_on[0].startswith("docusign-read")
+
+
+@pytest.mark.parametrize("base", [
+    "http://demo.docusign.net/restapi", "https://docusign.net.attacker.example/restapi",
+    "https://attacker.example/restapi", "https://attacker.example\\@demo.docusign.net/restapi",
+    "https://user@demo.docusign.net/restapi"], ids=["plain-http", "lookalike", "other-host", "backslash", "userinfo"])
+def test_a_check_signs_in_nowhere_when_the_base_is_not_docusign(monkeypatch, base):
+    # The shared envelope session refuses the base before it signs in, so not even the sign-in request is sent.
+    import requests
+    from core import docusign_envelopes
+    sent = []
+    for verb in ("get", "post", "put"):
+        monkeypatch.setattr(requests, verb, lambda *a, _verb=verb, **k: sent.append(_verb))
+    with pytest.raises(copies.Transient) as caught:
+        _SESSION_REAL({"DOCUSIGN_BASE_URL": base, "DOCUSIGN_ACCOUNT_ID": "a"})
+    assert caught.value.args[0] == "docusign_host_refused" and sent == []
+    assert docusign_envelopes.trusted_base(base) is False
+
+
+def test_a_deadline_that_passes_while_the_name_is_looked_up_still_ends_the_read(monkeypatch):
+    # The watchdog fires before any socket exists; the socket is shut down as soon as it connects, so the headers
+    # that follow are not waited for.
+    import socket as sockets
+    import time as clock
+    _no_proxies(monkeypatch)
+    lookup = sockets.getaddrinfo
+
+    def slow(*args, **kwargs):
+        clock.sleep(1.5)
+        return lookup(*args, **kwargs)
+    server, base = _trickle_server(b"HTTP/1.1 200 OK\r\n", _forever(b"X"), lasts=6)
+    monkeypatch.setattr(copies, "READ_DEADLINE", 1)
+    monkeypatch.setattr(sockets, "getaddrinfo", slow)
+    started = clock.monotonic()
+    try:
+        with pytest.raises(copies.Transient) as caught:
+            copies._fetch({"base": base, "auth": "Bearer t"}, "/envelopes/e")
+    finally:
+        server.close()
+    assert caught.value.args[0] == "docusign_read_timeout" and clock.monotonic() - started < 3.5
+
+
+def test_a_read_leaves_no_socket_open(monkeypatch):
+    # The read's own session and the duplicates its watch held are closed when it ends, not left to the collector.
+    import gc
+    import warnings
+    _no_proxies(monkeypatch)
+    server, base = _trickle_server(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+                                   [])
+    try:
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always", ResourceWarning)
+            assert copies._fetch({"base": base, "auth": "Bearer t"}, "/envelopes/e") == {}
+            gc.collect()
+    finally:
+        server.close()
+    assert [str(w.message) for w in seen if issubclass(w.category, ResourceWarning)] == []

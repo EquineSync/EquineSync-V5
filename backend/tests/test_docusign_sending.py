@@ -620,6 +620,59 @@ def test_missing_settings_are_named_and_nothing_else_is(fresh_sign_in_cache):
     assert SANDBOX["DOCUSIGN_ACCOUNT_ID"] not in str(out) and "BEGIN RSA" not in str(out)
 
 
+UNTRUSTED_BASES = ["http://demo.docusign.net/restapi", "https://docusign.net.attacker.example/restapi",
+                   "https://attacker.example/restapi", "https://attacker.example\\@demo.docusign.net/restapi",
+                   "https://user@demo.docusign.net/restapi"]
+UNTRUSTED_IDS = ["plain-http", "lookalike", "other-host", "backslash", "userinfo"]
+
+
+def _record_requests(monkeypatch):
+    import requests
+    sent = []
+    for verb in ("get", "post", "put"):
+        monkeypatch.setattr(requests, verb, lambda *a, _verb=verb, **k: sent.append(_verb))
+    return sent
+
+
+@pytest.mark.parametrize("call", ["find", "void", "create"])
+@pytest.mark.parametrize("base", UNTRUSTED_BASES, ids=UNTRUSTED_IDS)
+def test_the_envelope_calls_send_nothing_to_a_base_that_is_not_docusign(monkeypatch, base, call):
+    # CodeRabbit on #1668: the shared session checks the base before it signs in, so neither the token nor the
+    # sign-in itself goes anywhere but DocuSign over HTTPS.
+    sent = _record_requests(monkeypatch)
+    env = {**SANDBOX, "DOCUSIGN_BASE_URL": base}
+    calls = {"find": lambda: envelopes.find_envelopes(env, request_id="req-1",
+                                                       since=datetime(2026, 11, 1, tzinfo=timezone.utc)),
+             "void": lambda: envelopes.void_envelope(env, "env-1", reason="replaced"),
+             "create": lambda: envelopes.create_envelope(env, {})}
+    with pytest.raises(envelopes.DocuSignSignInFailed) as failure:
+        calls[call]()
+    assert failure.value.code == "docusign_host_refused" and sent == []
+
+
+@pytest.mark.parametrize("base", ["https://demo.docusign.net/restapi", "https://na4.docusign.net/restapi",
+                                  "https://www.docusign.net/restapi"], ids=["demo", "na4", "www"])
+def test_docusigns_own_bases_still_sign_in(monkeypatch, base):
+    signed_in = []
+
+    def token(env, timeout=15):
+        signed_in.append(env["DOCUSIGN_BASE_URL"])
+        return "token"
+    monkeypatch.setattr(envelopes, "access_token", token)
+    session = envelopes._session({**SANDBOX, "DOCUSIGN_BASE_URL": base})
+    assert session == {"base": f"{base}/v2.1/accounts/acct", "auth": "Bearer token"} and signed_in == [base]
+
+
+@pytest.mark.parametrize("base", UNTRUSTED_BASES, ids=UNTRUSTED_IDS)
+def test_the_sign_in_check_names_a_base_that_is_not_docusign_and_signs_in_nowhere(monkeypatch, fresh_sign_in_cache,
+                                                                                  base):
+    sent = _record_requests(monkeypatch)
+    out = envelopes.sign_in_check({**SANDBOX, "DOCUSIGN_BASE_URL": base}, now=0)
+    assert out == {"ok": False, "category": "base_url_refused", "docusign_error": "docusign_host_refused",
+                   "cached": False}
+    assert sent == []
+
+
 def test_the_answer_is_kept_for_a_minute_so_checks_never_flood_docusign(monkeypatch, fresh_sign_in_cache):
     calls = []
 
