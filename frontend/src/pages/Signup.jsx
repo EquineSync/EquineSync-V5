@@ -4,6 +4,7 @@ import { GUARDIAN_SIGNUP, selfSignupRefusal } from "../lib/signupBirthdate";
 import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
 import { Logo } from "../components/Logo";
+import PurchaseTerms from "../components/PurchaseTerms";
 import { Check, ArrowRight, ArrowLeft } from "lucide-react";
 import {
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, PLAN_ORDER, availableCycles, cycleSavingsPct, effectiveCycle,
@@ -1090,6 +1091,12 @@ export default function Signup() {
                   You will be asked for a card at checkout before you can use EquineSync. It is not charged until the
                   14-day trial ends.
                 </p>
+              )}
+              {/* Terms 4.8 (#1594): a paid plan bought here on the web says that it renews and how to cancel. */}
+              {!nativeShell && selectedPlanForTier && !selectedPlanForTier.contact_sales
+                && ["monthly", "six_month", "annual"].some((c) => (selectedPlanForTier[`${c}_price_cents`] || 0) > 0) && (
+                <PurchaseTerms cycle={effectiveCycle(selectedPlanForTier, signupCycle)} testid="signup-purchase-terms"
+                  className="text-white/80 text-[14px] -mt-5 mb-8" linkClassName="underline text-brand-lilac" />
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="signup-plan-grid">
