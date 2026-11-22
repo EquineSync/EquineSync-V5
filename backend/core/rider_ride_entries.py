@@ -101,9 +101,10 @@ def _current_actuals(row: Dict[str, Any]) -> Dict[str, Any]:
     return current[-1] if current else {}
 
 
-# An owner record's own people. Never ``account_user_id``: that is the account that pays (founder C27, "a paying-account
-# link gives no owner authority"; CodeRabbit on #1641). The owner portal's shared lookup (routes/backlog
-# _owner_link_ids_for_user) keeps the account link for its own reads; this is the stricter rule for adding a ride.
+# An owner record's own people. Never ``account_user_id``: that is the account that pays, never an owner (founder C27,
+# 2 Nov 2026: "Owners only"; CodeRabbit on #1641). The same fields as FF-07-R001's ``leasee_grants.RECORD_PEOPLE_FIELDS``,
+# copied so this module imports nothing at load (a test keeps them equal). The owner portal's shared lookup
+# (routes/backlog _owner_link_ids_for_user) keeps the account link for its own reads; this is the stricter rule here.
 OWN_OWNER_RECORD_FIELDS = ("user_id", "owner_user_id", "linked_user_id", "user_ids")
 
 

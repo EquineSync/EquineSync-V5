@@ -28,7 +28,7 @@ ELSEWHERE = {"id": "manager-x", "role": "barn_manager", "barn_id": "barn-other"}
 
 GROOM = {"id": "groom-1", "role": "groom", "barn_id": BARN}
 LEGACY_TRAINER = {"id": "trainer-legacy", "role": "trainer", "barn_id": BARN}
-# The horses this rider's saved ride may go to, of everything _seed stores at the barn (RH-1, the recommendation).
+# The horses this rider's saved ride may go to, of everything _seed stores at the barn (founder RH-1).
 ALLOWED = {"h_mine", "h_lesson", "h_sub_in", "h_swapped", "h_ridden"}
 
 
@@ -212,8 +212,8 @@ def test_a_rescheduled_lesson_reads_attendance_and_the_horse_ridden_for_its_curr
 
 
 def test_an_owner_record_counts_only_for_its_own_people_never_its_paying_account():
-    """CodeRabbit on #1641, and founder C27 ("a paying-account link gives no owner authority"): an owner record linked
-    to the rider only as the account that pays for it doesn't make the horse theirs."""
+    """CodeRabbit on #1641, and founder C27 (2 Nov 2026: "Owners only"): an owner record linked to the rider only as
+    the account that pays for it doesn't make the horse theirs."""
     async def go():
         with patch.dict("os.environ", ON):
             async with Harness() as h:
@@ -229,6 +229,32 @@ def test_an_owner_record_counts_only_for_its_own_people_never_its_paying_account
                 refused = await _add(h, sid, "h_by_payer")
                 assert refused.status_code == 404 and "Ivy" not in refused.text
     run(go())
+
+
+def test_a_co_owned_horse_counts_as_their_own():
+    """Review at 998542b6: RH-1 "own" includes co-owning, named on the horse or through one of their own owner
+    records."""
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                await h.db.owners.insert_one({"id": "own_self", "barn_id": BARN, "user_id": ADULT["id"],
+                                              "name": "Synthetic Owner Record"})
+                await h.db.horses.insert_many([
+                    {"id": "h_co_named", "barn_id": BARN, "name": "Thistle",
+                     "owner_user_id": OWNER["id"], "owner_user_ids": [OWNER["id"], ADULT["id"]]},
+                    {"id": "h_co_record", "barn_id": BARN, "name": "Bramble",
+                     "primary_owner_id": "own_other", "secondary_owner_ids": ["own_self"]}])
+                sid = await _saved(h)
+                assert (await _add(h, sid, "h_co_named")).status_code == 200
+                assert (await _add(h, sid, "h_co_record")).status_code == 200
+    run(go())
+
+
+def test_the_owner_record_fields_stay_those_of_ff07_r001():
+    """The copied field list must not drift from FF-07-R001's (founder C27)."""
+    from core import leasee_grants
+    assert entries.OWN_OWNER_RECORD_FIELDS == leasee_grants.RECORD_PEOPLE_FIELDS
 
 
 def test_a_horse_the_rider_leases_now_may_have_the_ride_added():
@@ -389,7 +415,7 @@ def test_rh2_default_deleting_rides_keeps_the_entries_and_one_switch_decides():
                 await _seed(h)
                 sid = await _saved(h)
                 await _add(h, sid, "h_mine")
-                assert entries.ENTRIES_SURVIVE_RIDE_DELETION is True, "RH-2 open: built as the recommendation"
+                assert entries.ENTRIES_SURVIVE_RIDE_DELETION is True, "founder RH-2: the entry stays"
                 deleted = await h.http.post("/api/rider-health/data/delete",
                                             json={"request_id": uuid.uuid4().hex, "data_types": ["workout"]})
                 assert deleted.status_code == 200
