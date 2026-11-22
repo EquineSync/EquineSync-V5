@@ -247,17 +247,23 @@ def register(router, ctx) -> None:
         # 5c) paid_barn_still_restricted: a debt was settled and the lift of its barn has failed at least twice
         # (core/dunning._lift_owed; #960, lead 13 Nov 2026). The barn has paid and may still be restricted; every tick
         # retries the lift and clears the stamp when it works, so the alert ends by itself or needs a person.
+        # The barn named is the one still restricted: the barn the debt holds (core.dunning.held_account). A debt
+        # left on a person's own account holds the barn they created, so the account its row is filed on is named
+        # beside it (``debt_account_id``), for finding the debt (the group lead's ruling, 18 Nov 2026).
         if (not scoped) or "paid_barn_still_restricted" in _BILLING_ADMIN_ALERT_KEYS:
+            from core.dunning import HOLDS_BARN_FIELD, held_account
             rows = await db.subscriptions.find(
                 {"dunning_lift_pending": True, "dunning_lift_failed_at": {"$ne": None}},
-                {"_id": 1, "barn_id": 1, "dunning_lift_failed_at": 1, "dunning_lift_failures": 1},
+                {"_id": 1, "barn_id": 1, HOLDS_BARN_FIELD: 1, "dunning_lift_failed_at": 1, "dunning_lift_failures": 1},
             ).sort("dunning_lift_failed_at", 1).to_list(length=500)
             for r in rows:
+                held = held_account(r)
                 alerts.append({
                     "alert_ref": _alert_ref("paid_barn_still_restricted", [str(r["_id"])]),
                     "key": "paid_barn_still_restricted",
                     "severity": "critical",
-                    "facility_id": r.get("barn_id"), "facility_name": None,
+                    "facility_id": held, "facility_name": None,
+                    "debt_account_id": r.get("barn_id") if held != r.get("barn_id") else None,
                     "count": int(r.get("dunning_lift_failures") or 0),
                     "oldest_at": r.get("dunning_lift_failed_at"), "newest_at": r.get("dunning_lift_failed_at"),
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},

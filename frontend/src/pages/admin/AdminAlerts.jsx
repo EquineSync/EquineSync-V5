@@ -142,6 +142,12 @@ export default function AdminAlerts() {
                       <span className="text-equinesync-graphite">
                         {a.facility_name || a.facility_id || a.actor_email || "—"}
                       </span>
+                      {/* A debt left on a person's own account restricts the barn they created: both are named. */}
+                      {a.debt_account_id && (
+                        <span className="text-equinesync-graphite/55 text-[11.5px]">
+                          debt filed on {a.debt_account_id}
+                        </span>
+                      )}
                       {new Set(rows.map((r) => r.severity)).size > 1 && <UserStatusBadge value={a.severity || "info"} />}
                       <span className="text-equinesync-graphite/55 text-[11.5px]">
                         {a.count} item{a.count === 1 ? "" : "s"} · oldest {formatTs(a.oldest_at)}
