@@ -532,6 +532,27 @@ def test_a_horse_merge_leaves_entries_on_the_old_profile_and_tells_the_person_me
     assert registry.SHOWN_STAYING[entries.COLLECTION] == "horse_id"
 
 
+def test_the_merge_preview_counts_entries_as_the_log_shows_them():
+    """CodeRabbit on #1641: the person merging is told how many entries stay, never counting a removed entry or a
+    deleted rider's, which the log shows to no one."""
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                sid = await _saved(h)
+                eid = (await _add(h, sid, "h_mine")).json()["entry"]["id"]
+                await _add(h, sid, "h_rider")
+                assert await entries.count_on_log(h.db, BARN, "h_mine") == 1
+                await h.http.post(f"/api/rider-health/ride-entries/{eid}/remove", json={})
+                assert await entries.count_on_log(h.db, BARN, "h_mine") == 0, "a removed entry"
+                assert await entries.count_on_log(h.db, BARN, "h_rider") == 1
+                await h.db.users.update_one({"id": ADULT["id"]}, {"$set": {"account_status": "deleted"}})
+                assert await entries.count_on_log(h.db, BARN, "h_rider") == 0, "a deleted rider's"
+    run(go())
+    preview = (BACKEND / "core/horse_merge_preview.py").read_text(encoding="utf-8")
+    assert "rider_ride_entries.count_on_log(db, barn_id, source_id)" in preview
+
+
 def test_legal_holds_and_deletion_bookkeeping_name_the_collection():
     from core import account_lifecycle
     assert account_lifecycle.deletion_rows()[entries.COLLECTION] == ("rider_user_id",)
@@ -543,7 +564,8 @@ def test_only_these_files_name_the_collection_so_no_training_reader_or_ai_draft_
     so a new reader is a deliberate change. The three AI draft builders that read ``training`` are checked by name."""
     allowed = {"core/rider_ride_entries.py", "core/rider_health.py", "core/account_lifecycle.py",
                "routes/rider_health.py", "tests/test_ff48_r005_ride_entries.py",
-               "core/horse_merge_registry.py"}   # classifies it for a horse merge (STAYS); reads nothing
+               "core/horse_merge_registry.py",   # classifies it for a horse merge (STAYS); reads nothing
+               "core/horse_merge_preview.py"}    # counts staying entries for the person merging, as the log shows them
     found = set()
     for path in BACKEND.rglob("*.py"):
         rel = path.relative_to(BACKEND).as_posix()

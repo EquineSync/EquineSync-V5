@@ -279,16 +279,26 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str) -> List[Dict[str, A
     horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
     if not horse or not await may_read_horse_log(db, user, horse):
         _fail("rider_health_horse_unavailable", "Horse not found.", 404)
-    where = {"barn_id": horse.get("barn_id"), "horse_id": horse_id, "removed_at": None}
-    # A deleted account's entries are on their way out (the purge, its retry, or a legal hold keeping them): no one
-    # reads them on the horse's log meanwhile. Left out in the query, so they never take a place in the list.
+    rows = await db[COLLECTION].find(await on_log(db, horse.get("barn_id"), horse_id), {"_id": 0}).sort(
+        "ride_date", -1).to_list(200)
+    return [_project(r) for r in rows]
+
+
+async def on_log(db, barn_id: Optional[str], horse_id: str) -> Dict[str, Any]:
+    """The entries on one horse's training log: not removed by the rider, and not a deleted account's (on their way
+    out through the purge, its retry, or a legal hold keeping them). The one rule for the log and for the merge
+    preview's count of entries that stay (core/horse_merge_preview), so neither shows more than the other."""
+    where: Dict[str, Any] = {"barn_id": barn_id, "horse_id": horse_id, "removed_at": None}
     riders = await db[COLLECTION].distinct("rider_user_id", where)
     gone = [u["id"] for u in await db.users.find({"id": {"$in": riders}, "account_status": "deleted"},
                                                  {"_id": 0, "id": 1}).to_list(len(riders))] if riders else []
     if gone:
         where["rider_user_id"] = {"$nin": gone}
-    rows = await db[COLLECTION].find(where, {"_id": 0}).sort("ride_date", -1).to_list(200)
-    return [_project(r) for r in rows]
+    return where
+
+
+async def count_on_log(db, barn_id: Optional[str], horse_id: str) -> int:
+    return await db[COLLECTION].count_documents(await on_log(db, barn_id, horse_id))
 
 
 async def after_rides_deleted(db, user_id: str, session_ids: Optional[List[str]]) -> int:

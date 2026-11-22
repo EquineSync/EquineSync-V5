@@ -355,7 +355,13 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any], user: Opt
         # for the tick (urgent_change_read).
         "other_urgent_change": await other_urgent_change(db, plan["dup_plan"] and plan["kept_plan"], source),
     }
-    stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
+    from core import rider_ride_entries  # FF-48-R005 PR D: counted as its training log shows it (CodeRabbit on #1641)
+
+    async def staying(c, field):
+        if c == rider_ride_entries.COLLECTION:
+            return await rider_ride_entries.count_on_log(db, barn_id, source_id)
+        return await _count(db, c, barn_id, {field: source_id})
+    stays = {c: n for c, n in [(c, await staying(c, field)) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
     differences = [f for f in IDENTITY_FIELDS if source.get(f) not in (None, "", []) and source.get(f) != target.get(f)]
     medicines = await db.medications.find({"barn_id": barn_id, "horse_id": {"$in": [source_id, target_id]}, "status": "active"},
