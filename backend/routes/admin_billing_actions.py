@@ -1954,10 +1954,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if refused_detail is not None:
             raise HTTPException(409, refused_detail)
         summary = act.summary()
-        await lookup.note_audit(db, act.action_id, summary["audit_outcome_recorded"])
-        entry = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}
+        # The lookup's effect and row stand; keeping the outcome row's fate on the row is a note, and
+        # a failure to write it is reported, not raised.
+        try:
+            await lookup.note_audit(db, act.action_id, summary["audit_outcome_recorded"])
+            entry, status_stored = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}, True
+        except Exception:
+            logger.exception("invoice checkout lookup %s: the audit outcome status was not stored on its row",
+                             act.action_id)
+            status_stored = False
         return {
-            "audit": summary,
+            "audit": summary, "audit_status_stored": status_stored,
             "verdict": verdict, "bound": bound, "invoice_id": invoice_id, "command_id": command["id"],
             "sessions": listed,
             "bound_session": lookup.shown(session, details) if bound else None,

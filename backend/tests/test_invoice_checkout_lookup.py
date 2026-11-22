@@ -882,3 +882,21 @@ def test_a_lost_audit_outcome_is_reported_and_kept_on_the_record(monkeypatch):
         assert entry["verdict"] == "bound" and entry["audit_outcome_recorded"] is False
         assert body["audit"]["audit_action_id"] == entry["lookup_id"]
     asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_failed_audit_status_write_after_the_bind_keeps_the_answer(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        capture_audit(monkeypatch, [])
+        restore = _failing(monkeypatch, db, "billing_actions", "update_one")  # the only update_one there is note_audit's
+        r = await _lookup(db, row)
+        restore()
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["verdict"], body["bound"], body["audit_status_stored"]) == ("bound", True, False)
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert entry["verdict"] == "bound" and "audit_outcome_recorded" not in entry
+        assert (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["state"] == "provider_pending"
+    asyncio.run(scenario(check, monkeypatch))
