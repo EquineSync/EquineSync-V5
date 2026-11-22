@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { CircleDot, LockKeyhole, PlugZap } from "lucide-react";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { FACILITY_READINESS_AREAS, readinessStatusFor } from "../lib/operationalProof";
+import { failureKind } from "../lib/readFailure";
 import { Card, StatusPill } from "./Primitives";
 
 // FF-01-R003 (R003-2b): "Readiness cards state configured / awaiting review / unavailable, with an as-of time.
@@ -28,7 +29,12 @@ const NOUN = {
   emergency_contacts: ["emergency contact", "emergency contacts"],
 };
 // The setup step's own status is said in plain words, never as a green "Done": a finished step is not readiness.
-const SETUP_WORDS = { complete: "Setup step finished", in_progress: "Setup step in progress", pending: "Setup step not started" };
+// The checklist is each person's own (routes/onboarding._progress_key), so the line says whose it is.
+const SETUP_WORDS = {
+  complete: "On your setup checklist: finished",
+  in_progress: "On your setup checklist: in progress",
+  pending: "On your setup checklist: not started",
+};
 
 const AsOf = ({ testid, label, at }) => (
   <p className="mt-2 text-[11.5px] text-equine-inkMuted" data-testid={testid}>
@@ -37,31 +43,37 @@ const AsOf = ({ testid, label, at }) => (
 );
 
 export default function FacilityReadinessPanel({ progress, steps = [], testid = "facility-readiness-panel" }) {
-  const [read, setRead] = useState({ status: "loading" });   // loading | answered (with data) | failed (with at)
+  // loading | answered (with data) | failed (with at) | refused
+  const [read, setRead] = useState({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
-  const epoch = useRef(0);
-  const { capture, requestConfig } = useOperationalContext(() => { epoch.current += 1; setRead({ status: "loading" }); });
+  // A change of person or barn (or a seal before a barn switch) clears what was shown; capture() then refuses every
+  // answer begun before it, and the read that unmounted or was replaced, so only the newest read counts.
+  const { capture, requestConfig } = useOperationalContext(() => setRead({ status: "loading" }));
   const load = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
-    const mine = epoch.current;
     const current = capture();
-    let live = true;
     setRead({ status: "loading" });
     api.get("/dashboard/readiness", requestConfig)
-      .then((r) => { if (live && current() && mine === epoch.current) setRead({ status: "answered", data: r?.data || {} }); })
-      .catch(() => { if (live && current() && mine === epoch.current) setRead({ status: "failed", at: new Date().toISOString() }); });
-    return () => { live = false; };
+      .then((r) => { if (current()) setRead({ status: "answered", data: r?.data || {} }); })
+      .catch((err) => {
+        if (!current()) return;
+        setRead(failureKind(err) === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
+      });
   }, [capture, requestConfig, attempt]);
 
   const sourceArea = (id) => {
     if (read.status === "answered") {
       const found = read.data?.areas?.[id];
-      if (found && STATE[found.state]) return found;
+      // Green needs its source's as-of time too: a state with no time is not known to be current.
+      if (found && STATE[found.state] && found.as_of) return found;
       return { state: "unknown", words: "Could not be read", source: null, as_of: read.data?.as_of };
     }
     return read.status === "failed" ? { state: "unknown", words: "Could not be checked", source: null, as_of: read.at, failed: true } : null;
   };
-  const countOf = (id) => (read.status === "answered" ? read.data?.counts?.[id] : read.status === "failed" ? { count: null, as_of: read.at } : null);
+  const countOf = (id) => {
+    if (read.status === "answered") return read.data?.counts?.[id] || { count: null, as_of: read.data?.as_of };
+    return read.status === "failed" ? { count: null, as_of: read.at } : null;
+  };
 
   return (
     <Card hover={false} className="mb-8" data-testid={testid}>
@@ -83,6 +95,11 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
           <span>Readiness could not be checked. Nothing below is known to be ready.</span>
           <button type="button" className="btn-secondary min-h-[44px]" onClick={load}>Try again</button>
         </div>
+      )}
+      {read.status === "refused" && (
+        <p role="status" className="text-equine-inkMuted text-[13px] mb-3" data-testid={`${testid}-refused`}>
+          Readiness isn't available to you.
+        </p>
       )}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         {FACILITY_READINESS_AREAS.map((area) => {

@@ -5,8 +5,10 @@
 import React from "react";
 import { act, render, screen, fireEvent, within } from "@testing-library/react";
 
-jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: () => "synthetic-barn" } }));
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager", role: "barn_manager", barn_id: "synthetic-barn" } }) }));
+const MANAGER = { id: "manager", role: "barn_manager", barn_id: "synthetic-barn" };
+let mockUser = MANAGER;
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: () => null } }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 import { api } from "../lib/api";
 import FacilityReadinessPanel from "./FacilityReadinessPanel";
 
@@ -27,7 +29,7 @@ const settle = async () => { await act(async () => {}); };
 const tile = (id) => screen.getByTestId(`readiness-${id}`);
 const pillOf = (el) => el.querySelector("[data-tone]");
 
-beforeEach(() => { jest.clearAllMocks(); });
+beforeEach(() => { jest.clearAllMocks(); mockUser = MANAGER; });
 
 test("each source area says its state in words, with its as-of time and source; green is on Configured only", async () => {
   api.get.mockResolvedValue({ data: payload() });
@@ -88,8 +90,66 @@ test("a finished setup step is said in plain words, never as a green Done", asyn
   api.get.mockResolvedValue({ data: payload() });
   render(<FacilityReadinessPanel progress={{ steps: { horses: "complete" } }} steps={[{ id: "horses" }]} />);
   await settle();
-  expect(within(tile("horses")).getByTestId("readiness-horses-setup")).toHaveTextContent("Setup step finished");
+  // The checklist is each person's own (routes/onboarding._progress_key), so the line says whose it is.
+  expect(within(tile("horses")).getByTestId("readiness-horses-setup")).toHaveTextContent("On your setup checklist: finished");
   expect(pillOf(tile("horses"))).toBeNull();
+});
+
+test("a count missing from the answer is unknown, never a blank tile", async () => {
+  const body = payload();
+  delete body.counts.staff;
+  api.get.mockResolvedValue({ data: body });
+  render(<FacilityReadinessPanel progress={{}} steps={[]} />);
+  await settle();
+  expect(tile("staff")).toHaveTextContent("The count could not be read");
+  expect(pillOf(tile("staff"))).toHaveTextContent("Unknown");
+  expect(within(tile("staff")).getByTestId("readiness-staff-as-of").querySelector("time")).toHaveAttribute("dateTime", AS_OF);
+});
+
+test("a configured area with no as-of time is unknown, never green", async () => {
+  const body = payload();
+  delete body.areas.billing.as_of;
+  api.get.mockResolvedValue({ data: body });
+  render(<FacilityReadinessPanel progress={{}} steps={[]} />);
+  await settle();
+  expect(pillOf(tile("billing"))).toHaveTextContent("Unknown");
+  expect(document.querySelector("[data-tone='success']")).toBeNull();
+});
+
+test("a refused read says readiness isn't available, with no states and no Try again", async () => {
+  api.get.mockRejectedValue({ response: { status: 403 } });
+  render(<FacilityReadinessPanel progress={{}} steps={[]} />);
+  await settle();
+  expect(screen.getByTestId("facility-readiness-panel-refused")).toHaveTextContent("Readiness isn't available to you.");
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByText(/could not be checked/i)).toBeNull();
+  expect(document.querySelector("[data-tone='success']")).toBeNull();
+  for (const id of ["billing", "horses"]) expect(pillOf(tile(id))).toBeNull();
+});
+
+test("an answer that arrives after the person or barn changed is dropped", async () => {
+  let answer;
+  api.get.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; })).mockReturnValue(new Promise(() => {}));
+  const { rerender } = render(<FacilityReadinessPanel progress={{}} steps={[]} />);
+  await settle();
+  mockUser = { id: "manager-elsewhere", role: "barn_manager", barn_id: "another-barn" };
+  rerender(<FacilityReadinessPanel progress={{}} steps={[]} />);
+  await settle();
+  await act(async () => { answer({ data: payload() }); });
+  expect(screen.queryByText("Payouts are set up")).toBeNull();
+  expect(document.querySelector("[data-tone='success']")).toBeNull();
+});
+
+test("a change of person or barn clears what was shown", async () => {
+  api.get.mockResolvedValueOnce({ data: payload() }).mockReturnValue(new Promise(() => {}));
+  const { rerender } = render(<FacilityReadinessPanel progress={{}} steps={[]} />);
+  await settle();
+  expect(pillOf(tile("billing"))).toHaveTextContent("Configured");
+  mockUser = { id: "manager-elsewhere", role: "barn_manager", barn_id: "another-barn" };
+  rerender(<FacilityReadinessPanel progress={{}} steps={[]} />);
+  await settle();
+  expect(screen.queryByText("Payouts are set up")).toBeNull();
+  expect(tile("billing")).toHaveTextContent("Checking…");
 });
 
 test("a count that could not be read says so, never 0", async () => {

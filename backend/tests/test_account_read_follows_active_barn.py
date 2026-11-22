@@ -22,7 +22,9 @@ READS = ("/api/horses", "/api/horses/h_b", "/api/dashboard/summary", "/api/dashb
          "/api/pulse/visibility-policy",
          # task_engine.py: the same resolver, so the same gate (lead, 13 Nov 2026: thirteen reads in all)
          "/api/task-templates", "/api/tasks", "/api/tasks/conflicts", "/api/tasks/today", "/api/horses/h_b/timeline",
-         "/api/staff/mgr/activity", "/api/tasks/analytics/summary")
+         "/api/staff/mgr/activity", "/api/tasks/analytics/summary",
+         # FF-01-R003 (R003-2b): the readiness read takes account_id through the same resolver.
+         "/api/dashboard/readiness")
 
 
 def _seed(db):
