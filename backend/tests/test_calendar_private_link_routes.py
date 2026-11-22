@@ -200,10 +200,33 @@ def test_only_a_successful_preview_or_confirm_counts_as_use(client, linked, monk
     assert used == [cid, cid]
 
 
-def test_revoked_supplier_confirm_removes_connection_even_before_a_fetch(client, linked, monkeypatch):
+def test_replaced_link_refuses_old_confirmation_before_another_provider_fetch(client, linked, monkeypatch):
+    cid = create(client)
+    feeds(monkeypatch, cal())  # Only the preview should reach the provider.
+    receipt = use(client, cid).json()["receipt"]
+    replacement = client.put(f"{PATH}/{cid}", headers=h(), json={"url": LINK + "-replacement"})
+    assert replacement.status_code == 200
+
+    assert use(client, cid, "commit", receipt=receipt, rows=[]).status_code == 409
+    row = linked.calendar_link_connections.find_one({"id": cid})
+    assert len(row["fetches"]) == 1
+
+
+def test_confirm_declares_training_write_after_both_feature_gates(app):
+    from core import calendar_private_links as links
+
+    route = next(r for r in app.routes if r.path == PATH + "/{connection_id}/commit")
+    dependencies = [d.dependency for d in route.dependencies]
+    capabilities = [getattr(call, "equinesync_capability", None) for call in dependencies]
+    assert "training:write" in capabilities
+    assert dependencies.index(links.require_enabled) < capabilities.index("training:write")
+
+
+@pytest.mark.parametrize("has_receipt", [True, False], ids=["with-preview", "without-preview"])
+def test_revoked_supplier_confirm_removes_connection_even_before_a_fetch(client, linked, monkeypatch, has_receipt):
     cid = create(client)
     feeds(monkeypatch, cal())
-    receipt = use(client, cid).json()["receipt"]
+    receipt = use(client, cid).json()["receipt"] if has_receipt else None
     linked.users.update_one({"id": "trainer_cal"}, {"$set": {"role": "groom"}})
     assert use(client, cid, "commit", receipt=receipt, rows=[]).status_code in (403, 404)
     assert linked.calendar_link_connections.find_one({"id": cid}) is None

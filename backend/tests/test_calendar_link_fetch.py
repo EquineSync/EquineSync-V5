@@ -228,11 +228,12 @@ def test_small_fixture_stops_at_each_independent_byte_limit(monkeypatch, side, c
 
 
 @pytest.mark.parametrize("data", [
-    reply(TEXT.encode(), status="206 Partial Content"),
-    reply(TEXT.encode(), **{"Content-Range":"bytes 0-43/100"}),
-    reply(b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"), reply(TEXT.encode(), **{"Content-Length":"1000"}),
-    reply(gzip.compress(TEXT.encode())[:-3], **{"Content-Encoding":"gzip"}),
-    reply(TEXT.encode(), **{"Content-Encoding":"unknown"}),
+    pytest.param(reply(TEXT.encode(), status="206 Partial Content"), id="partial-http-status"),
+    pytest.param(reply(TEXT.encode(), **{"Content-Range": "bytes 0-43/100"}), id="content-range"),
+    pytest.param(reply(b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"), id="missing-calendar-end"),
+    pytest.param(reply(TEXT.encode(), **{"Content-Length": "1000"}), id="short-response-body"),
+    pytest.param(reply(gzip.compress(TEXT.encode(), mtime=0)[:-3], **{"Content-Encoding": "gzip"}), id="truncated-gzip"),
+    pytest.param(reply(TEXT.encode(), **{"Content-Encoding": "unknown"}), id="unsupported-encoding"),
 ])
 def test_rejects_partial_or_unsupported_feeds(monkeypatch, data):
     async def run():

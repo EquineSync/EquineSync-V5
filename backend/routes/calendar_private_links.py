@@ -3,7 +3,7 @@ from typing import Any
 
 from fastapi import Body, Depends, HTTPException, Request
 
-from core.permissions import require
+from core.permissions import require_capability
 
 PATH = "/calendar-import/connections"
 
@@ -80,13 +80,20 @@ def attach(router, db, get_current_user, commit_rows):
         await connections.mark_used(db, user, lease)
         return {**result, "receipt": receipt}
 
-    @router.post(PATH + "/{connection_id}/commit", dependencies=gate)
+    async def current_supplier(connection_id: str, user=Depends(get_current_user)):
+        from core import calendar_link_connections as connections
+        # Prune a revoked relationship even when its former supplier can no longer write training records.
+        await connections.check_revision(db, user, connection_id, None)
+        return user
+
+    @router.post(
+        PATH + "/{connection_id}/commit",
+        dependencies=[*gate, Depends(require_capability("training:write", current_supplier))],
+    )
     async def commit(connection_id: str, request: Request, body: dict[str, Any] = Body(...), user=Depends(get_current_user)):
         from core import calendar_import, calendar_link_connections as connections
         from core.tenancy import resolve_barn_id
         receipt = links.read_receipt(body.get("receipt"), actor=user["id"], barn=resolve_barn_id(user), connection=connection_id)
-        await connections.check_revision(db, user, connection_id, receipt["revision"])
-        require(user, "training:write")
         lease, text, digest = await fetched(db, user, connection_id, expected_revision=receipt["revision"])
         plan = await calendar_import.commit_plan(db, user, text, trainer_user_id=lease.trainer_user_id,
                                                  choices=body.get("rows"), connection_id=connection_id)
