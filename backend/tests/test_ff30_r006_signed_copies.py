@@ -1419,3 +1419,34 @@ def test_a_claim_recorded_too_late_for_a_whole_check_starts_none(on_db, monkeypa
         else:
             assert state == copies.VERIFIED and len(docusign.calls) == 3
     on_db(scenario)
+
+
+@pytest.mark.parametrize("woken", [True, False], ids=["after-the-deadline", "before-it"])
+def test_an_odd_error_from_a_read_the_watchdog_woke_is_the_deadline(monkeypatch, woken):
+    # Review at 4c22f533: a TLS read whose socket is shut down under it can raise an SSL error, neither a requests
+    # nor a urllib3 one; once the watchdog has fired, that is the deadline. Before it fires, the error is the read's.
+    import ssl
+    import threading
+    shut = threading.Event()
+
+    class Raw:
+        def shutdown(self):
+            shut.set()
+
+        def read1(self, amt, decode_content=True):
+            if woken:
+                shut.wait(5)
+            raise ssl.SSLError("bad record mac")
+
+    r = Response()
+    r.raw = Raw()
+    _get(monkeypatch, r)
+    monkeypatch.setattr(copies, "READ_DEADLINE", 0.5)
+    if woken:
+        with pytest.raises(copies.Transient) as caught:
+            copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
+        assert caught.value.args[0] == "docusign_read_timeout" and r.closed
+    else:
+        with pytest.raises(ssl.SSLError):
+            copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
+        assert r.closed
