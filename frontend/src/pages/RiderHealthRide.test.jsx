@@ -1,0 +1,311 @@
+import React from 'react';
+import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import {MemoryRouter} from 'react-router-dom';
+import RiderHealth from './RiderHealth';
+import {api} from '../lib/api';
+
+// FF-48-R005 PR C: one closed ride's draft (built in code from the rider's own readings, no model), the rider's
+// corrections, what the device reported it may read, each reading's device confidence, and the rider's private save.
+// Adults only at launch (founder L20, 2026-11-19T05:51:45Z): no guardian wording anywhere. Synthetic data only; the
+// response shapes follow backend/core/rider_health.py (_project, read_readings, ride_draft, confirm_ride).
+jest.mock('../lib/api',()=>({api:{get:jest.fn(),post:jest.fn()},fmtDate:v=>v?String(v).slice(0,10):'—',fmtTime:v=>v?String(v).slice(11,16):'—',parseDate:v=>new Date(v),activeBarn:{get:()=>null}}));
+jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:{id:'rider-1',role:'rider'}})}));
+
+const TEXT={version:'rider-health-placeholder-v0',status:'placeholder_pending_legal_review',text:'PLACEHOLDER'};
+const consents=(on)=>({consents:['workout','heart_rate','active_energy'].map(k=>({data_type:k,effective:on.includes(k)}))});
+const T0='2026-10-26T14:00:00+00:00', T1='2026-10-26T14:20:30+00:00';
+const GAP={from:'2026-10-26T14:10:00+00:00',to:'2026-10-26T14:15:00+00:00'};
+const SEGS=[
+  {id:'segment_0001',started_at:T0,ended_at:'2026-10-26T14:10:00+00:00',state:'complete'},
+  {id:'segment_0002',started_at:'2026-10-26T14:15:00+00:00',ended_at:T1,state:'complete'}];
+const BASE={id:'rhs_1',started_at:T0,ended_at:T1,state:'closed',source:{platform:'ios_healthkit',device:'apple_watch'},
+  sample_counts:{heart_rate:4,active_energy:2},missing_segments:[GAP],corrections:[],confirmed_ride:null,
+  corrected_since_confirmed:false,effective:{started_at:T0,ended_at:T1,segments:SEGS,missing_segments:[GAP],corrected:false},
+  source_permissions:{latest:{heart_rate:{status:'granted',reported_at:T0},active_energy:{status:'denied',reported_at:T0}},reports:[]},
+  proves_ride_occurred:false,training_record_id:null};
+function readingsFor(session){
+  return {truncated:false,collecting:{workout:true,heart_rate:true,active_energy:true},session:{...session,duration_seconds:1230,
+    summary:{heart_rate:{unit:'count/min',count:4,min:90,mean:120.2,max:150},active_energy:{unit:'kcal',count:2,total:19.8}},
+    segments:[
+      {...SEGS[0],duration_seconds:600,readings_cut:false,readings:{
+        heart_rate:[{at:'2026-10-26T14:01:00+00:00',value:110,confidence:0.9},{at:'2026-10-26T14:05:00+00:00',value:150,confidence:0.6},{at:'2026-10-26T14:09:00+00:00',value:131,confidence:null}]},
+       summary:{heart_rate:{min:110,mean:130.3,max:150,count:3},active_energy:{total:19.8,count:2}}},
+      {...SEGS[1],duration_seconds:330,readings_cut:false,readings:{heart_rate:[{at:'2026-10-26T14:16:00+00:00',value:90}]},
+       summary:{heart_rate:{min:90,mean:90,max:90,count:1}}}]}};
+}
+const VERSION='a'.repeat(64), NEWER='b'.repeat(64);
+const field=(value,provenance={})=>({value,provenance:{session_id:'rhs_1',device:'apple_watch',basis:'observation',...provenance}});
+function draftFor({version=VERSION,corrected=false}={}){
+  return {draft:{session_id:'rhs_1',state:'draft',version,label:"Observation, not proof: from your own device's readings. Not a judgement about you or your ride.",
+    fields:{started_at:field(T0,{corrected}),ended_at:field(T1,{corrected}),duration_seconds:field(1230,{corrected}),
+      moving_seconds:field(930,{segment_ids:['segment_0001','segment_0002'],open_segments:0}),pauses:field(1),missing_segments:field([GAP]),
+      heart_rate:field({unit:'count/min',count:4,min:90,mean:120.2,max:150},{readings:4}),
+      active_energy:field({unit:'kcal',count:2,total:19.8},{readings:2})},
+    corrections_applied:corrected?1:0,source_permissions:BASE.source_permissions.latest,basis:'observation',
+    proves_ride_occurred:false,model_used:false,training_record_id:null}};
+}
+
+let state;
+function routes({session=BASE,on=['workout','heart_rate','active_energy'],collecting,draft,draftFail=null}={}){
+  state={session,draft:draft||draftFor()};
+  api.get.mockImplementation((url)=>{
+    if(url==='/rider-health/consent-text') return Promise.resolve({data:TEXT});
+    if(url==='/rider-health/consents') return Promise.resolve({data:consents(on)});
+    if(url==='/rider-health/sessions') return Promise.resolve({data:{sessions:[state.session]}});
+    if(url==='/rider-health/sessions/rhs_1/readings'){
+      const r=readingsFor(state.session);
+      return Promise.resolve({data:collecting?{...r,collecting}:r});
+    }
+    if(url==='/rider-health/sessions/rhs_1/ride-draft'){
+      if(draftFail) return Promise.reject({response:{status:draftFail}});
+      return Promise.resolve({data:state.draft});
+    }
+    return Promise.reject(new Error('unexpected '+url));
+  });
+}
+const calls=(path)=>api.get.mock.calls.filter(([u])=>u===path).length;
+async function openRide(){
+  render(<MemoryRouter><RiderHealth/></MemoryRouter>);
+  fireEvent.click(within(await screen.findByTestId('rider-health-rides')).getByRole('button'));
+  return screen.findByTestId('rider-health-ride');
+}
+const refused=(status,code)=>({response:{status,data:{detail:{code,message:'server words'}}}});
+beforeEach(()=>{jest.clearAllMocks();});
+
+test('a closed ride shows its draft: times, moving time, pauses, summaries with their source, and the observation label',async()=>{
+  routes();
+  await openRide();
+  const draft=await screen.findByTestId('rider-health-draft');
+  expect(draft).toHaveTextContent("Observation, not proof: from your own device's readings. Not a judgement about you or your ride.");
+  expect(draft).toHaveTextContent('Start: 14:00');
+  expect(draft).toHaveTextContent('End: 14:20');
+  expect(draft).toHaveTextContent('Length: 20 min 30 s');
+  expect(draft).toHaveTextContent('Moving: 15 min 30 s');
+  expect(draft).toHaveTextContent('Pauses: 1 (5 min not recorded)');
+  expect(draft).toHaveTextContent('Heart rate: lowest 90, average 120.2, highest 150 beats per minute, from 4 readings');
+  expect(draft).toHaveTextContent('Active energy: 19.8 kcal in total, from 2 readings');
+  expect(draft).toHaveTextContent('From your Apple Watch.');
+  expect(draft).not.toHaveTextContent('your corrections');
+  // An observation, never a judgement or a training record.
+  expect(screen.queryByText(/zone|score|normal|healthy|proves|happened/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/guardian|parent/i)).not.toBeInTheDocument();
+});
+
+test('a corrected draft says its times include the corrections',async()=>{
+  routes({draft:draftFor({corrected:true})});
+  await openRide();
+  expect(await screen.findByTestId('rider-health-draft')).toHaveTextContent('These times include your corrections.');
+});
+
+test('a ride still recording has no draft and nothing to correct or save',async()=>{
+  routes({session:{...BASE,state:'open',ended_at:null}});
+  const ride=await openRide();
+  await act(async()=>{await Promise.resolve();});
+  expect(within(ride).queryByTestId('rider-health-draft')).not.toBeInTheDocument();
+  expect(calls('/rider-health/sessions/rhs_1/ride-draft')).toBe(0);
+  expect(within(ride).queryByRole('button',{name:/save this ride|correct the times/i})).not.toBeInTheDocument();
+});
+
+test('a draft that fails to load says so; the readings stay',async()=>{
+  routes({draftFail:500});
+  const ride=await openRide();
+  expect(await within(ride).findByText('The ride draft could not be loaded. Try again.')).toBeInTheDocument();
+  expect(within(ride).getByTestId('rider-health-ride-summary')).toHaveTextContent('Heart rate: lowest 90');
+  expect(within(ride).queryByRole('button',{name:'Save this ride'})).not.toBeInTheDocument();
+});
+
+test('what the device reported it may read is shown per type, apart from the rider\'s own choices',async()=>{
+  routes();
+  const ride=await openRide();
+  const perms=within(ride).getByTestId('rider-health-permissions');
+  expect(perms).toHaveTextContent('What your Apple Watch reported EquineSync may read');
+  expect(perms).toHaveTextContent('Heart rate: allowed');
+  expect(perms).toHaveTextContent('Active energy: not allowed');
+  expect(perms).toHaveTextContent('Ride sessions: not reported');
+  expect(perms).toHaveTextContent('a setting on your device, separate from your choices above');
+});
+
+test('device confidence: a line under the summary, and the lowest per part in the table',async()=>{
+  routes();
+  const ride=await openRide();
+  expect(within(ride).getByTestId('rider-health-confidence')).toHaveTextContent(
+    '2 readings came with a confidence from your device; the lowest was 0.6.');
+  fireEvent.click(within(ride).getByRole('button',{name:/show the numbers by part/i}));
+  const table=within(ride).getByTestId('rider-health-ride-table');
+  expect(within(table).getByText('Device confidence (lowest)')).toBeInTheDocument();
+  const rows=within(table).getAllByRole('row');
+  expect(rows[1]).toHaveTextContent('0.6 (2 readings)');
+  expect(rows[2]).toHaveTextContent('—');
+});
+
+test('no confidence column or line when no reading came with one',async()=>{
+  routes();
+  const plain=readingsFor(BASE);
+  plain.session.segments.forEach(s=>Object.values(s.readings).forEach(list=>list.forEach(r=>{r.confidence=null;})));
+  const base=api.get.getMockImplementation();
+  api.get.mockImplementation((url)=>url==='/rider-health/sessions/rhs_1/readings'?Promise.resolve({data:plain}):base(url));
+  const ride=await openRide();
+  expect(within(ride).queryByTestId('rider-health-confidence')).not.toBeInTheDocument();
+  fireEvent.click(within(ride).getByRole('button',{name:/show the numbers by part/i}));
+  expect(within(ride).queryByText('Device confidence (lowest)')).not.toBeInTheDocument();
+});
+
+test('saving sends the draft version read, says where it went, and reloads the ride',async()=>{
+  routes();
+  api.post.mockImplementation(()=>{
+    state.session={...state.session,confirmed_ride:{status:'confirmed_by_rider',confirmed_at:'2026-10-27T09:00:00+00:00',values:{},left_out:[]}};
+    return Promise.resolve({data:{confirmed_ride:state.session.confirmed_ride,label:'Saved to your rider health. Only you can see it.'}});
+  });
+  const ride=await openRide();
+  const save=await within(ride).findByRole('button',{name:'Save this ride'});
+  expect(within(ride).getByTestId('rider-health-save')).toHaveTextContent(
+    'Only you can see a saved ride. It is not added to any barn, horse or training record.');
+  const before=calls('/rider-health/sessions/rhs_1/readings');
+  await act(async()=>{fireEvent.click(save);});
+  const [url,body]=api.post.mock.calls[0];
+  expect(url).toBe('/rider-health/sessions/rhs_1/ride-draft/confirm');
+  expect(body.version).toBe(VERSION);
+  expect(body.request_id).toMatch(/^[0-9a-f]{32}$/);
+  expect(await within(ride).findByRole('status')).toHaveTextContent('Saved to your rider health. Only you can see it.');
+  await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/readings')).toBeGreaterThan(before));
+  expect(await within(ride).findByText(/You saved this ride on 2026-10-27, 09:00\./)).toBeInTheDocument();
+  expect(within(ride).getByRole('button',{name:'Save again'})).toBeInTheDocument();
+});
+
+test('a draft that changed since it was read is not saved: the page says so and reads it again',async()=>{
+  routes();
+  api.post.mockRejectedValueOnce(refused(409,'rider_health_draft_changed'));
+  const ride=await openRide();
+  const save=await within(ride).findByRole('button',{name:'Save this ride'});
+  state.draft=draftFor({version:NEWER});
+  const draftsBefore=calls('/rider-health/sessions/rhs_1/ride-draft');
+  await act(async()=>{fireEvent.click(save);});
+  expect(await within(ride).findByRole('alert')).toHaveTextContent('The ride changed since you read it. Check it again, then save.');
+  await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/ride-draft')).toBeGreaterThan(draftsBefore));
+  expect(within(ride).queryByRole('status')).not.toBeInTheDocument();   // never a saved line beside the refusal
+  api.post.mockResolvedValueOnce({data:{confirmed_ride:{},label:'Saved to your rider health. Only you can see it.'}});
+  await act(async()=>{fireEvent.click(within(ride).getByRole('button',{name:'Save this ride'}));});
+  expect(api.post.mock.calls[1][1].version).toBe(NEWER);    // the version now on screen, not the stale one
+  expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
+});
+
+test('a saved ride says when, what was left out, and that a later correction is not in it yet',async()=>{
+  routes({session:{...BASE,corrected_since_confirmed:true,
+    confirmed_ride:{status:'confirmed_by_rider',confirmed_at:'2026-10-27T09:00:00+00:00',values:{},left_out:['heart_rate']}}});
+  const ride=await openRide();
+  const saved=await within(ride).findByTestId('rider-health-saved');
+  expect(saved).toHaveTextContent('You saved this ride on 2026-10-27, 09:00. Only you can see it.');
+  // left_out: types off at the save, or turned off or deleted while it was being saved (core/rider_health._finish_check).
+  expect(saved).toHaveTextContent('Heart rate was left out: it was off or deleted when you saved.');
+  expect(saved).toHaveTextContent('You corrected the times after saving. Save again to keep the corrected times.');
+});
+
+test('saving is refused for an account under 18 or of unknown age in plain words, with no guardian wording',async()=>{
+  routes();
+  api.post.mockRejectedValue(refused(403,'rider_health_guardian_consent_unavailable'));
+  const ride=await openRide();
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save this ride'}));});
+  const alert=await within(ride).findByRole('alert');
+  expect(alert).toHaveTextContent('Correcting and saving rides is for adults only for now.');
+  expect(alert).not.toHaveTextContent(/guardian|server words/i);
+});
+
+test('a ride deleted while saving says nothing of it is kept',async()=>{
+  routes();
+  api.post.mockRejectedValue(refused(410,'rider_health_session_deleted'));
+  const ride=await openRide();
+  await act(async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Save this ride'}));});
+  expect(await within(ride).findByRole('alert')).toHaveTextContent('This ride was deleted. Nothing of it is kept.');
+});
+
+test('with ride sessions off there is nothing to correct or save, and the page says why',async()=>{
+  routes({on:['heart_rate'],collecting:{workout:false,heart_rate:false,active_energy:false}});
+  const ride=await openRide();
+  expect(await within(ride).findByTestId('rider-health-draft')).toBeInTheDocument();
+  expect(within(ride).getByText('Ride sessions are off, so rides cannot be corrected or saved now.')).toBeInTheDocument();
+  expect(within(ride).queryByRole('button',{name:/save this ride|correct the times/i})).not.toBeInTheDocument();
+});
+
+test('correcting the whole ride sends the times and the reason, keeps the recorded times, and reloads',async()=>{
+  routes();
+  api.post.mockImplementation((url,body)=>{
+    state.session={...state.session,corrections:[{id:'rhk_1',target:'session',segment_id:null,reason:body.reason,
+      before:{started_at:T0,ended_at:T1},after:{started_at:body.started_at,ended_at:body.ended_at},created_at:'2026-10-27T08:00:00+00:00'}]};
+    return Promise.resolve({data:{session:state.session}});
+  });
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  expect(within(form).getByLabelText('What to correct')).toHaveValue('session');
+  const start=within(form).getByLabelText('Start');
+  const end=within(form).getByLabelText('End');
+  expect(new Date(start.value).getTime()).toBe(new Date(T0).getTime());   // prefilled with the times in use
+  expect(new Date(end.value).getTime()).toBe(new Date(T1).getTime());
+  const saveButton=within(form).getByRole('button',{name:'Save the correction'});
+  expect(saveButton).toBeDisabled();                                       // a reason is required
+  fireEvent.change(start,{target:{value:'2026-10-26T09:02:00'}});
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started the watch late'}});
+  await act(async()=>{fireEvent.click(saveButton);});
+  const [url,body]=api.post.mock.calls[0];
+  expect(url).toBe('/rider-health/sessions/rhs_1/corrections');
+  expect(body).toMatchObject({target:'session',segment_id:null,reason:'Started the watch late',
+    started_at:new Date('2026-10-26T09:02:00').toISOString(),ended_at:new Date(T1).toISOString()});
+  expect(body.request_id).toMatch(/^[0-9a-f]{32}$/);
+  expect(await within(ride).findByRole('status')).toHaveTextContent(
+    'Correction saved. The times your device recorded are kept as they were; the ride now uses yours.');
+  const list=await within(ride).findByTestId('rider-health-corrections');
+  expect(list).toHaveTextContent('The whole ride');
+  expect(list).toHaveTextContent('Started the watch late');
+  expect(list).toHaveTextContent('was 14:00 to 14:20');
+});
+
+test('correcting one part sends that part, and an end before the start is caught before sending',async()=>{
+  routes();
+  api.post.mockResolvedValue({data:{session:BASE}});
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('What to correct'),{target:{value:'segment_0002'}});
+  expect(new Date(within(form).getByLabelText('Start').value).getTime()).toBe(new Date(SEGS[1].started_at).getTime());
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Paused late'}});
+  fireEvent.change(within(form).getByLabelText('End'),{target:{value:'2000-01-01T00:00:00'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  expect(api.post).not.toHaveBeenCalled();
+  expect(within(form).getByRole('alert')).toHaveTextContent('The end has to be after the start.');
+  fireEvent.change(within(form).getByLabelText('End'),{target:{value:'2026-10-26T23:59:00'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  expect(api.post.mock.calls[0][1]).toMatchObject({target:'segment',segment_id:'segment_0002',reason:'Paused late'});
+});
+
+test('a refused correction says why in plain words; a retry of the same correction reuses its request id',async()=>{
+  routes();
+  api.post.mockRejectedValueOnce(refused(422,'rider_health_correction_out_of_bounds'))
+    .mockRejectedValueOnce({request:{}})   // no answer at all (network)
+    .mockResolvedValueOnce({data:{session:BASE}});
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Typo'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  expect(within(form).getByRole('alert')).toHaveTextContent(
+    'A part of the ride has to stay inside the ride and not overlap another part, and the ride has to keep every part.');
+  expect(within(ride).queryByRole('status')).not.toBeInTheDocument();
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Typo fixed'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  // No answer: the write may have landed, so the page never claims nothing changed; a retry reuses the request id.
+  expect(within(form).getByRole('alert')).toHaveTextContent(
+    'No clear answer came back, so this may not have gone through. Try again: the same change is never made twice.');
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  const ids=api.post.mock.calls.map(([,b])=>b.request_id);
+  expect(ids[1]).not.toBe(ids[0]);   // a different correction: a new request id
+  expect(ids[2]).toBe(ids[1]);       // the same correction retried: the same id, so it is never applied twice
+});
+
+test('corrections of a part read by part number, with what the times were',async()=>{
+  routes({session:{...BASE,corrections:[{id:'rhk_1',target:'segment',segment_id:'segment_0002',reason:'Paused late',
+    before:{started_at:'2026-10-26T14:15:00+00:00',ended_at:T1},after:{started_at:'2026-10-26T14:16:00+00:00',ended_at:T1},
+    created_at:'2026-10-27T08:00:00+00:00'}]}});
+  const ride=await openRide();
+  const list=await within(ride).findByTestId('rider-health-corrections');
+  expect(list).toHaveTextContent('Part 2: 14:16 to 14:20 (was 14:15 to 14:20). Why: Paused late. Corrected 2026-10-27, 08:00.');
+});
