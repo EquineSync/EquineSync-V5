@@ -45,10 +45,21 @@ afterEach(() => {
   }
 });
 
-const searchRequests = () => api.get.mock.calls.filter(([path]) =>
-  ["/horses", "/owners", "/riders"].includes(path));
+// R004-2 (lead, 22 Nov 2026, RQ5): each role reads only the record sources whose pages it can open, and a failure
+// names what that role searches. A role with none searches pages only, and nothing "could not be searched".
+const STAFF_READS = ["/horses", "/tasks/today", "/feature-modules/health-documents", "/feature-modules/forms-signatures"];
+const FAMILY_READS = ["/my-lessons", "/owner-portal/documents"];
+const SEARCH_READS = new Set([...STAFF_READS, ...FAMILY_READS, "/owners", "/riders", "/owner/upcoming", "/document-signatures/requests"]);
+const EXPECTED = {
+  groom: [STAFF_READS, "Could not search horses, work or documents. Try again."],
+  working_student: [STAFF_READS, "Could not search horses, work or documents. Try again."],
+  parent: [FAMILY_READS, "Could not search work or documents. Try again."],
+  rider: [FAMILY_READS, "Could not search work or documents. Try again."],
+};
+const searchRequests = () => api.get.mock.calls.filter(([path]) => SEARCH_READS.has(path));
 
-async function searchAIWithRejectedEntities() {
+async function searchAIWithRejectedEntities(role) {
+  const [reads, copy] = EXPECTED[role] || [[], null];
   fireEvent.change(screen.getByTestId("global-search"), { target: { value: "AI" } });
   await act(async () => { jest.advanceTimersByTime(179); });
   expect(searchRequests()).toEqual([]);
@@ -56,11 +67,13 @@ async function searchAIWithRejectedEntities() {
 
   // Settle the actual mocked rejections and Promise.allSettled state update.
   await act(async () => { jest.advanceTimersByTime(1); });
-  expect(screen.getByTestId("global-search-unavailable")).toBeInTheDocument();
-  // Every record source failed, so the search says it could not search (FF-01-AC004).
-  expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent(
-    "Could not search horses, owners or riders. Try again.");
-  expect(searchRequests()).toEqual([["/horses"], ["/owners"], ["/riders"]]);
+  if (copy) {
+    // Every record source failed, so the search says it could not search (FF-01-AC004).
+    expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent(copy);
+  } else {
+    expect(screen.queryByTestId("global-search-unavailable")).not.toBeInTheDocument();
+  }
+  expect(searchRequests()).toEqual(reads.map((path) => [path]));
 }
 
 test.each(["groom", "working_student"])("%s reaches AI Drafts from the actual sidebar and page search", async (role) => {
@@ -69,7 +82,7 @@ test.each(["groom", "working_student"])("%s reaches AI Drafts from the actual si
   expect(link).toHaveAttribute("href", "/ai-automation");
   fireEvent.click(link);
   expect(screen.getByTestId("location")).toHaveTextContent("/ai-automation");
-  await searchAIWithRejectedEntities();
+  await searchAIWithRejectedEntities(role);
   fireEvent.click(screen.getByRole("button", { name: /AI Drafts/ }));
   expect(screen.getByTestId("location")).toHaveTextContent("/ai-automation");
   expect(screen.queryByRole("link", { name: "Manage invoices" })).not.toBeInTheDocument();
@@ -78,7 +91,7 @@ test.each(["groom", "working_student"])("%s reaches AI Drafts from the actual si
 test.each(["parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s does not gain AI discovery", async (role) => {
   open(role);
   expect(screen.queryByRole("link", { name: "AI Drafts" })).not.toBeInTheDocument();
-  await searchAIWithRejectedEntities();
+  await searchAIWithRejectedEntities(role);
   expect(screen.queryByRole("button", { name: /AI Drafts/ })).not.toBeInTheDocument();
   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/staff");
 });

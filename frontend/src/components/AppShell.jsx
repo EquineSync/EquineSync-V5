@@ -11,6 +11,8 @@ import { getRoleNavigation } from "../lib/roleNavigation";
 import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import { keepSearchForReturn, noteSearchLocation, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
+import { ROLE_GROUPS, STAFF_ROLES } from "../lib/permissions";
+import { OPERATIONAL_MESSAGING_ROLES, PARTICIPANT_MESSAGING_ROLES } from "../lib/participantInbox";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
@@ -18,7 +20,9 @@ import MissingAgesPrompt from "./MissingAgesPrompt";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
 
 const MIN_SEARCH_LENGTH = 2;
-const MAX_ENTITY_RESULTS = 6;
+// FF-01-R004 (lead, 22 Nov 2026, RQ4): 3 per category and 8 records in all, so one category never hides the rest.
+const MAX_PER_CATEGORY = 3;
+const MAX_RECORD_RESULTS = 8;
 const DESKTOP_NAVIGATION_QUERY = "(min-width: 1024px)";
 
 const normalize = (value) => String(value || "").toLowerCase();
@@ -51,38 +55,179 @@ const activeContextName = (user) => {
   }
 };
 
-const recordMatches = (record, fields, query) =>
-  fields.some((field) => normalize(record[field]).includes(query));
+const recordMatches = (record, source, query) =>
+  source.values(record).some((value) => normalize(value).includes(query));
+
+// A malformed answer cannot establish that there are no matches: each parser throws on the wrong shape.
+const listOf = (data) => {
+  if (!Array.isArray(data)) throw new Error("Search collection unavailable");
+  return data;
+};
+const listUnder = (data, key) => {
+  if (!data || typeof data !== "object" || !Array.isArray(data[key])) throw new Error("Search collection unavailable");
+  return data[key];
+};
+const when = (value) => {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.getTime()) ? date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+};
+const joined = (...parts) => parts.filter(Boolean).join(" · ");
+
+// FF-01-R004 (lead, 22 Nov 2026, RQ5): a role searches a source only where it can open the result's page, and only
+// where the source's read serves that role. Each `roles` is the page's route permit (App.js) narrowed to the read's
+// own gate, so a category that doesn't apply is absent, never "could not be searched".
+const BARN_STAFF = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"];
+const FAMILY = ["horse_owner", "parent", "rider"];
+const MESSAGING_ROLES = [...OPERATIONAL_MESSAGING_ROLES, ...PARTICIPANT_MESSAGING_ROLES];
+// The requirement's order, and how a failure names each category.
+const CATEGORIES = [
+  { key: "horses", noun: "horses" },
+  { key: "people", noun: "people" },
+  { key: "work", noun: "work" },
+  { key: "documents", noun: "documents" },
+];
 
 const searchSources = [
   {
     key: "horses",
+    category: "horses",
     label: "Horse",
     endpoint: "/horses",
-    fields: ["name", "barn_name", "breed", "discipline", "stall"],
+    roles: BARN_STAFF,   // /horses/:id (App.js horseDirectory)
+    rows: listOf,
+    values: (h) => [h.name, h.barn_name, h.breed, h.discipline, h.stall],
     title: (h) => h.name || "Unnamed horse",
-    subtitle: (h) => [h.breed, h.discipline, h.stall].filter(Boolean).join(" · ") || "Horse record",
+    subtitle: (h) => joined(h.breed, h.discipline, h.stall) || "Horse record",
     to: (h) => `/horses/${h.id}`,
   },
   {
     key: "owners",
+    category: "people",
     label: "Owner",
     endpoint: "/owners",
-    fields: ["full_name", "email", "phone"],
+    roles: ["admin", "barn_owner", "barn_manager"],   // /owners (App.js ownerDirectory)
+    rows: listOf,
+    values: (o) => [o.full_name, o.email, o.phone],
     title: (o) => o.full_name || o.email || "Owner",
-    subtitle: (o) => [o.email, o.phone].filter(Boolean).join(" · ") || "Owner record",
+    subtitle: (o) => joined(o.email, o.phone) || "Owner record",
     to: () => "/owners",
   },
   {
     key: "riders",
+    category: "people",
     label: "Rider",
     endpoint: "/riders",
-    fields: ["full_name", "skill_level", "goals", "emergency_contact"],
+    roles: ["admin", "barn_owner"],   // /riders (App.js facilityDirectory)
+    rows: listOf,
+    values: (r) => [r.full_name, r.skill_level, r.goals, r.emergency_contact],
     title: (r) => r.full_name || "Rider",
-    subtitle: (r) => [r.skill_level, r.goals].filter(Boolean).join(" · ") || "Rider record",
+    subtitle: (r) => joined(r.skill_level, r.goals) || "Rider record",
     to: () => "/riders",
   },
+  {
+    // The barn's day of work (FD-27 fenced on the server), by title.
+    key: "tasks",
+    category: "work",
+    label: "Work",
+    endpoint: "/tasks/today",
+    roles: BARN_STAFF,   // /today (App.js barnOperations); the read is barn staff only
+    rows: (data) => {
+      const groups = data?.groups;
+      if (!groups || typeof groups !== "object" || Array.isArray(groups)) throw new Error("Search collection unavailable");
+      return Object.values(groups).flatMap(listOf);
+    },
+    values: (t) => [t.title],
+    title: (t) => t.title || "Task",
+    subtitle: (t) => joined(t.category, when(t.scheduled_at)) || "Today's work",
+    to: () => "/today",
+  },
+  {
+    // The family's own lessons, in the family projection (core/own_lessons.FAMILY_LESSON_FIELDS).
+    key: "lessons",
+    category: "work",
+    label: "Lesson",
+    endpoint: "/my-lessons",
+    roles: FAMILY,   // /my-lessons; the read serves these roles only
+    rows: (data) => listUnder(data, "lessons"),
+    values: (l) => [l.trainer_name, l.horse_name, l.location_name],
+    title: (l) => (l.trainer_name ? `Lesson with ${l.trainer_name}` : "Lesson"),
+    subtitle: (l) => joined(when(l.start_time), l.horse_name) || "Lesson",
+    to: () => "/my-lessons",
+  },
+  {
+    // An owner's coming vet, farrier and rehab visits for their own horses.
+    key: "upcoming",
+    category: "work",
+    label: "Visit",
+    endpoint: "/owner/upcoming",
+    roles: ["horse_owner"],   // /owner-portal; the read is horse owners only
+    rows: listOf,
+    values: (v) => [v.title, v.horse_name],
+    title: (v) => v.title || "Visit",
+    subtitle: (v) => joined(v.horse_name, when(v.scheduled_at)) || "Upcoming visit",
+    to: () => "/owner-portal",
+  },
+  {
+    // Health documents, by type and horse (health-fenced on the server).
+    key: "healthDocuments",
+    category: "documents",
+    label: "Document",
+    endpoint: "/feature-modules/health-documents",
+    roles: STAFF_ROLES,   // /documents (care roles) narrowed to the read: health:read and barn staff
+    rows: (data) => listUnder(data, "records"),
+    values: (d) => [d?.data?.document_type, d?.data?.horse_name],
+    title: (d) => d?.data?.document_type || "Health document",
+    subtitle: (d) => d?.data?.horse_name || "Health document",
+    to: () => "/documents",
+  },
+  {
+    key: "forms",
+    category: "documents",
+    label: "Document",
+    endpoint: "/feature-modules/forms-signatures",
+    roles: ROLE_GROUPS.documents,   // /forms-signatures; the read is barn staff with document_forms:read
+    rows: (data) => listUnder(data, "records"),
+    values: (f) => [f?.data?.form_name],
+    title: (f) => f?.data?.form_name || "Form",
+    subtitle: (f) => f?.data?.status || "Form",
+    to: () => "/forms-signatures",
+  },
+  {
+    key: "signatureRequests",
+    category: "documents",
+    label: "Document",
+    endpoint: "/document-signatures/requests",
+    roles: ["admin", "barn_owner", "barn_manager"],   // /forms-signatures; the read is the document managers'
+    rows: (data) => listUnder(data, "requests"),
+    values: (s) => [s.display_name, s.document_type],
+    title: (s) => s.display_name || "Signature request",
+    subtitle: (s) => joined(s.document_type, s.status) || "Signature request",
+    to: () => "/forms-signatures",
+  },
+  {
+    // RQ2: the active barn's own rows only. With barn contexts off the read is the active barn's alone; with them
+    // on, rows from other barns, rows with no barn, and the withheld count are all left out.
+    key: "familyDocuments",
+    category: "documents",
+    label: "Document",
+    endpoint: "/owner-portal/documents",
+    roles: FAMILY,   // /owner-documents; the read serves these roles only
+    rows: (data, { barnId }) => {
+      const documents = listUnder(data, "documents");
+      return data.contexts === true ? documents.filter((doc) => barnId && doc?.barn_id === barnId) : documents;
+    },
+    values: (d) => [d.display_name, d.document_type],
+    title: (d) => d.display_name || "Document",
+    subtitle: (d) => joined(d.document_type, d.status) || "Document",
+    to: () => "/owner-documents",
+  },
 ];
+
+const sourcesFor = (role) => searchSources.filter((source) => source.roles.includes(role));
+const categoryNouns = (sources) => {
+  const nouns = CATEGORIES.filter((category) => sources.some((source) => source.category === category.key)).map((c) => c.noun);
+  return nouns.length > 1 ? `${nouns.slice(0, -1).join(", ")} or ${nouns[nouns.length - 1]}` : nouns[0] || "";
+};
 
 export default function AppShell() {
   const [open, setOpen] = useState(false);
@@ -133,6 +278,9 @@ export default function AppShell() {
   const canSearchEntities = Boolean(user?.id) && loading === false
     && confirmed[0] === user.id && confirmed[1] === homeBarn
     && Number.isInteger(confirmed[3]) && confirmed[4] === true && confirmed[5] === true;
+  const role = user?.role;
+  const roleSources = sourcesFor(role);
+  const hasSources = roleSources.length > 0;
 
   useLayoutEffect(() => {
     const observe = (next = searchAuthoritySnapshot(), synchronous = true) => {
@@ -170,11 +318,15 @@ export default function AppShell() {
   useEffect(() => {
     const query = normalize(searchValue.trim());
     const generation = ++searchGeneration.current;
-    if (query.length < MIN_SEARCH_LENGTH || !canSearchEntities) {
-      const refused = query.length >= MIN_SEARCH_LENGTH;
+    const sources = sourcesFor(role);
+    // A role with no record category searches pages only: nothing to fetch, and nothing that could not be searched.
+    if (query.length < MIN_SEARCH_LENGTH || !canSearchEntities || sources.length === 0) {
+      const refused = query.length >= MIN_SEARCH_LENGTH && sources.length > 0;
       setSearchState({ query, generation, contextKey, loading: false, error: refused, failedAll: refused, records: [] });
       return undefined;
     }
+    // The active barn the authority snapshot confirmed (searchAuthoritySnapshot's third entry).
+    const barnId = (authority ? JSON.parse(authority)[2] : null) || null;
 
     let alive = true;
     const current = () => {
@@ -190,15 +342,15 @@ export default function AppShell() {
     const timer = window.setTimeout(async () => {
       if (!current()) return;
       const settled = await Promise.allSettled(
-        searchSources.map(async (source) => {
+        sources.map(async (source) => {
           const response = await api.get(source.endpoint);
-          // A malformed collection cannot establish that there are no matches.
-          if (!Array.isArray(response.data)) throw new Error("Search collection unavailable");
-          return response.data
-            .filter((record) => recordMatches(record, source.fields, query))
-            .slice(0, MAX_ENTITY_RESULTS)
+          // A malformed collection cannot establish that there are no matches: rows() throws on the wrong shape.
+          return source.rows(response.data, { barnId })
+            .filter((record) => record && typeof record === "object" && recordMatches(record, source, query))
+            .slice(0, MAX_PER_CATEGORY)
             .map((record) => ({
               key: `${source.key}-${record.id || source.title(record)}`,
+              category: source.category,
               label: source.label,
               title: source.title(record),
               subtitle: source.subtitle(record),
@@ -212,9 +364,11 @@ export default function AppShell() {
 
       if (!current()) return;
 
-      const availableRecords = settled
-        .filter((result) => result.status === "fulfilled")
-        .flatMap((result) => result.value);
+      const answered = settled.filter((result) => result.status === "fulfilled").flatMap((result) => result.value);
+      // RQ4: 3 per category in the requirement's order, then 8 in all.
+      const availableRecords = CATEGORIES
+        .flatMap((category) => answered.filter((record) => record.category === category.key).slice(0, MAX_PER_CATEGORY))
+        .slice(0, MAX_RECORD_RESULTS);
       const hasFailure = settled.some((result) => result.status === "rejected");
       setSearchState({
         query,
@@ -224,7 +378,7 @@ export default function AppShell() {
         error: hasFailure,
         // AC004: with no record source answering, the search failed; it never reads as "no matches".
         failedAll: settled.every((result) => result.status === "rejected"),
-        records: availableRecords.slice(0, MAX_ENTITY_RESULTS),
+        records: availableRecords,
       });
     }, 180);
 
@@ -232,13 +386,14 @@ export default function AppShell() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [searchValue, contextKey, authority, authorityRevision, canSearchEntities]);
+  }, [searchValue, contextKey, authority, authorityRevision, canSearchEntities, role]);
 
   const searchQuery = searchValue.trim();
   const showSearchPanel = searchOpen && searchQuery.length >= MIN_SEARCH_LENGTH;
   const currentSearchState = searchState.query === normalize(searchQuery)
     && searchState.generation === searchGeneration.current && searchState.contextKey === contextKey
-    ? searchState : { loading: canSearchEntities, error: !canSearchEntities, failedAll: !canSearchEntities, records: [] };
+    ? searchState : { loading: canSearchEntities && hasSources, error: hasSources && !canSearchEntities,
+      failedAll: hasSources && !canSearchEntities, records: [] };
   const combinedResults = [...navResults, ...currentSearchState.records];
   const contextName = activeContextName(user);
 
@@ -246,8 +401,8 @@ export default function AppShell() {
     // Invalidate before effects run, including A -> B -> A and same-query reopen.
     const generation = ++searchGeneration.current;
     const query = normalize(value.trim());
-    const refused = query.length >= MIN_SEARCH_LENGTH && !canSearchEntities;
-    setSearchState({ query, generation, contextKey, loading: query.length >= MIN_SEARCH_LENGTH && canSearchEntities,
+    const refused = query.length >= MIN_SEARCH_LENGTH && hasSources && !canSearchEntities;
+    setSearchState({ query, generation, contextKey, loading: query.length >= MIN_SEARCH_LENGTH && canSearchEntities && hasSources,
       error: refused, failedAll: refused, records: [] });
     setSearchValue(value);
   };
@@ -266,6 +421,14 @@ export default function AppShell() {
     // Keep the query for the return to this exact history entry, under this person and barn only.
     keepSearchForReturn({ entryKey: location.key, query: searchValue, user });
     navigate(result.to);
+    closeSearch();
+  };
+
+  // RQ1 (lead, 22 Nov 2026): Messages stays out of this search. The link opens Messages itself, with no query (the
+  // query is never put in a URL), and sits outside the results so Enter never chooses it. It reads "Open Messages"
+  // because no message search exists; it becomes "Search messages" when one does.
+  const openMessages = () => {
+    navigate("/messaging");
     closeSearch();
   };
 
@@ -336,7 +499,7 @@ export default function AppShell() {
               }}
               onFocus={() => setSearchOpen(true)}
               onKeyDown={handleSearchKeyDown}
-              placeholder="Search pages, horses, owners, riders…"
+              placeholder={hasSources ? `Search pages, ${CATEGORIES.filter((c) => roleSources.some((s) => s.category === c.key)).map((c) => c.noun).join(", ")}…` : "Search pages…"}
               data-testid="global-search"
               role="combobox"
               aria-expanded={showSearchPanel}
@@ -358,7 +521,7 @@ export default function AppShell() {
                   <div data-testid="global-search-unavailable" role="status" className="flex items-start gap-2 px-4 py-3 text-[13px] text-equine-clay">
                     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                     <span>{currentSearchState.failedAll
-                      ? "Could not search horses, owners or riders. Try again."
+                      ? `Could not search ${categoryNouns(roleSources)}. Try again.`
                       : "Some records could not be searched. Try again for missing records."}</span>
                   </div>
                 )}
@@ -393,6 +556,20 @@ export default function AppShell() {
                         </div>
                       </button>
                     ))}
+                  </div>
+                )}
+                {MESSAGING_ROLES.includes(role) && (
+                  <div className="border-t border-equine-graphite/50 px-4 py-2 flex items-center justify-between gap-3">
+                    <span className="text-[12px] text-equine-inkMuted">Messages are not searched here.</span>
+                    <button
+                      type="button"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={openMessages}
+                      data-testid="global-search-open-messages"
+                      className="text-[13px] text-equine-ivory underline min-h-[44px] px-2 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-lavender"
+                    >
+                      Open Messages
+                    </button>
                   </div>
                 )}
               </div>
