@@ -757,3 +757,43 @@ def test_another_providers_visit_under_the_same_operation_changes_nothing_when_c
     assert db.provider_booking_requests.find_one({"id": rid})["status"] == "accepted"
     assert _told(db, "visit_cancelled") == 0
     assert plan(client, rid).json()["status"] == "planned"
+
+
+def test_a_plan_that_finishes_after_another_moved_its_visit_reads_the_visits_time(client, isolated_app_database,
+                                                                                 enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    from core import provider_visits as pv
+    real = pv.plan
+    moved_to = {"mode": "day", "day": _day(11)}
+
+    async def moved_meanwhile(mdb, user, **kwargs):
+        monkeypatch.setattr(pv, "plan", real)
+        visit, created = await real(mdb, user, **kwargs)                          # this plan writes the visit
+        await pv.reschedule(mdb, user, visit["id"], timing=moved_to, reason="Another plan.",
+                            expected_revision=visit["revision"])                  # another plan moves it, and stops
+        return visit, created                                                     # this plan holds its snapshot
+    monkeypatch.setattr(pv, "plan", moved_meanwhile)
+    r = _plan_at(client, rid, _day(8))
+    assert r.status_code == 200, r.text
+    row = db.provider_booking_requests.find_one({"id": rid})
+    linked = db.provider_visits.find_one({"id": row["visit_id"]})
+    assert linked["timing"] == moved_to and row["accepted_timing"] == linked["timing"], row["accepted_timing"]
+
+
+@pytest.mark.parametrize("replay", ["accept", "plan"])
+def test_a_planned_replay_takes_the_time_an_interrupted_plan_moved_its_visit_to(client, isolated_app_database,
+                                                                               enabled, replay):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    vid = accept(client, rid).json()["visit_id"]
+    moved = {"mode": "day", "day": _day(13)}
+    # A plan that moved the visit inside _plan (not through the visit routes) and stopped before reconciling.
+    db.provider_visits.update_one({"id": vid}, {"$set": {"timing": moved}, "$inc": {"revision": 1}})
+    r = accept(client, rid) if replay == "accept" else plan(client, rid)
+    assert r.status_code == 200, r.text
+    assert r.json()["accepted_timing"] == moved
+    assert db.provider_booking_requests.find_one({"id": rid})["accepted_timing"] == moved

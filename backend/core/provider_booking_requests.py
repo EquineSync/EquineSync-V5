@@ -23,7 +23,9 @@ owner does not work with yet, and hands off to it:
   request, sent notification to share records when provider accepts") and has 14 days (founder B-Q4, 10:55:04Z, "B-Q4
   14 days"); an accepted request not shared in time lapses ``not_shared_in_time``.
 * **A planned request keeps its visit's time**: the request records the timing the visit was planned at, in the same
-  fenced write that marks it planned, and a plan that lost a race to another copies the visit's time again. An
+  fenced write that marks it planned; the plan then re-reads the visit and copies its time again (another plan may
+  have moved it since), as does a plan that lost the race, and a planned replay heals a move an interrupted plan
+  never copied. An
   accepted request whose visit the provider cancelled before the request read as planned lapses ``visit_cancelled``;
   a retry never links a cancelled visit.
 * **The request follows its visit** (lead, 22 Nov 2026, as a group visit request does): when the provider cancels
@@ -784,6 +786,7 @@ async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, An
             await _cancel_unfinished(db, row)
             raise HTTPException(409, "This request closed before the visit was planned.")
         return await _keep_visit_time(db, fresh)
+    fresh = await _keep_visit_time(db, fresh)   # another plan may have moved the visit since this one read it
     await _tell_planned(db, fresh)
     return fresh
 
@@ -798,8 +801,8 @@ async def _visit_timing(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 async def _keep_visit_time(db, row: Dict[str, Any]) -> Dict[str, Any]:
-    """Another plan finished first, and this one may have moved the visit since: the request copies the visit's
-    time again, so a planned request always reads the time its visit is at. Each copy applies only while the request
+    """The visit may have moved since this plan read it (another plan, or one interrupted after moving it): the
+    request copies the visit's time again, so a planned request always reads the time its visit is at. Each copy applies only while the request
     still holds the time this copy read, and is checked again after, so overlapping copies can't leave an older
     time behind."""
     for _ in range(KEEP_TIME_TRIES):
@@ -887,6 +890,7 @@ async def accept(db, user, request_id: str, *, timing: Any = None):
     Returns (view, newly accepted); a retry returns what was done."""
     row = await _own_request(db, user, request_id)
     if row.get("status") == PLANNED:
+        row = await _keep_visit_time(db, row)   # a move an interrupted plan made and never copied
         await _tell_planned(db, row)   # a notice an interrupted accept never sent
         return provider_view(row), False
     if row.get("status") == ACCEPTED:   # a retry heals an accept that stopped before planning or telling anyone
@@ -949,6 +953,7 @@ async def plan(db, user, request_id: str, *, timing: Any = None):
     or a new one if that has passed. Returns (view, newly planned)."""
     row = await _own_request(db, user, request_id)
     if row.get("status") == PLANNED:
+        row = await _keep_visit_time(db, row)   # a move an interrupted plan made and never copied
         await _tell_planned(db, row)   # a notice an interrupted plan never sent
         return provider_view(row), False
     row = await _settle(db, row)
