@@ -1,9 +1,11 @@
 """Private calendar transport tests use in-memory HTTPS peers, DNS answers and synthetic feeds."""
 import asyncio
+from concurrent.futures import Future
 import gzip
 import logging
 import socket
 import ssl
+from threading import BoundedSemaphore
 import traceback
 from unittest.mock import AsyncMock, Mock
 
@@ -38,7 +40,7 @@ class Transport:
         self.lookups = []
         self.closed = []
 
-        async def resolve(host, port, **kwargs):
+        def resolve(host, port, *args, **kwargs):
             host = host.rstrip(".")
             self.lookups.append(host)
             return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "",
@@ -64,7 +66,9 @@ class Transport:
             writer.close.side_effect = lambda: self.closed.append(True)
             return reader, writer
 
-        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+        monkeypatch.setattr(fetch, "getaddrinfo", resolve)
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo",
+                            AsyncMock(side_effect=AssertionError("Unexpected shared resolver")))
         monkeypatch.setattr(asyncio, "open_connection", connect)
 
 
@@ -372,3 +376,156 @@ def test_utf8_limit_includes_the_hostname_even_when_the_request_target_fits():
     with pytest.raises(fetch.CalendarFetchError) as caught:
         fetch.validate_link(link)
     assert caught.value.code == "invalid_link"
+
+
+def test_calendar_dns_is_independent_of_the_event_loops_default_pool(monkeypatch):
+    async def run():
+        transport = Transport(monkeypatch, [reply(TEXT.encode())])
+        loop = asyncio.get_running_loop()
+        run_in_executor = loop.run_in_executor
+
+        def dedicated_only(executor, function, *args):
+            assert executor is not None, "calendar lookup attempted to use the shared pool"
+            return run_in_executor(executor, function, *args)
+
+        monkeypatch.setattr(loop, "run_in_executor", dedicated_only)
+        assert await fetch.fetch_calendar(LINK) == TEXT
+        assert transport.lookups == [HOST] and transport.hosts == [(PUBLIC, HOST)]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("late_error", [False, True])
+def test_timed_out_dns_holds_its_slot_until_the_worker_finishes(monkeypatch, caplog, late_error):
+    async def run():
+        transport = Transport(monkeypatch, [reply(TEXT.encode())])
+        pending = Future()
+        assert pending.set_running_or_notify_cancel()
+        done = Future()
+        answers = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (PUBLIC, 443))]
+        done.set_result(answers)
+        executor = Mock()
+        executor.submit.side_effect = [pending, done]
+        monkeypatch.setattr(fetch, "_DNS_POOL", executor, raising=False)
+        monkeypatch.setattr(fetch, "_DNS_SLOTS", BoundedSemaphore(1), raising=False)
+        real_timeout = asyncio.timeout
+        timers = []
+
+        def timeout(seconds):
+            timers.append(real_timeout(seconds))
+            return timers[-1]
+
+        monkeypatch.setattr(asyncio, "timeout", timeout)
+        first = asyncio.create_task(fetch.fetch_calendar(LINK))
+        try:
+            await asyncio.sleep(0)
+            assert executor.submit.call_count == 1
+            timers[0].reschedule(asyncio.get_running_loop().time())
+            with pytest.raises(fetch.CalendarFetchError) as caught:
+                await first
+            check_error(caught.value, "timeout", caplog)
+            with pytest.raises(fetch.CalendarFetchError) as caught:
+                await fetch.fetch_calendar(LINK)
+            check_error(caught.value, "unavailable", caplog)
+            assert executor.submit.call_count == 1 and not transport.hosts
+        finally:
+            # The fake worker is independent of its cancelled awaiter.
+            if late_error:
+                pending.set_exception(socket.gaierror("synthetic lookup failed"))
+            else:
+                pending.set_result(answers)
+            if not first.done():
+                first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
+
+        assert await fetch.fetch_calendar(LINK) == TEXT
+        assert executor.submit.call_count == 2 and transport.hosts == [(PUBLIC, HOST)]
+    asyncio.run(run())
+
+
+def test_dns_submission_failure_releases_capacity_and_keeps_its_error_private(monkeypatch, caplog):
+    async def run():
+        Transport(monkeypatch, [reply(TEXT.encode())])
+        done = Future()
+        done.set_result([(socket.AF_INET, socket.SOCK_STREAM, 0, "", (PUBLIC, 443))])
+        executor = Mock()
+        executor.submit.side_effect = [RuntimeError(LINK), done]
+        monkeypatch.setattr(fetch, "_DNS_POOL", executor, raising=False)
+        monkeypatch.setattr(fetch, "_DNS_SLOTS", BoundedSemaphore(1), raising=False)
+        with pytest.raises(fetch.CalendarFetchError) as caught:
+            await fetch.fetch_calendar(LINK)
+        check_error(caught.value, "unavailable", caplog)
+        assert await fetch.fetch_calendar(LINK) == TEXT
+    asyncio.run(run())
+
+
+CONTINUE = b"HTTP/1.1 100 Continue\r\n\r\n"
+HINTS = b"HTTP/1.1 103 Early Hints\r\nLink: </calendar.css>; rel=preload\r\n\r\n"
+
+
+def test_interim_headers_are_ignored_until_the_final_feed(monkeypatch):
+    async def run():
+        final = reply(TEXT.encode())
+        total = len(CONTINUE + HINTS + final) - len(TEXT.encode())
+        monkeypatch.setattr(fetch, "_HEADER_LIMIT", total)
+        transport = Transport(monkeypatch, [CONTINUE + HINTS + final])
+        assert await fetch.fetch_calendar(LINK) == TEXT
+        assert transport.closed == [True] and len(transport.hosts) == 1
+    asyncio.run(run())
+
+
+def test_header_budget_includes_interim_final_and_redirect_headers(monkeypatch, caplog):
+    async def run():
+        redirect = reply(status="302 Found", Location=REDIRECT)
+        final = reply(TEXT.encode())
+        total = len(HINTS + redirect + HINTS + final) - len(TEXT.encode())
+        monkeypatch.setattr(fetch, "_HEADER_LIMIT", total - 1)
+        transport = Transport(monkeypatch, [HINTS + redirect, HINTS + final])
+        with pytest.raises(fetch.CalendarFetchError) as caught:
+            await fetch.fetch_calendar(LINK)
+        check_error(caught.value, "invalid_feed", caplog)
+        assert len(transport.closed) == 2
+    asyncio.run(run())
+
+
+def test_switching_protocols_cannot_produce_a_calendar(monkeypatch):
+    async def run():
+        upgrade = b"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: test\r\n\r\n"
+        transport = Transport(monkeypatch, [upgrade + reply(TEXT.encode())])
+        with pytest.raises(fetch.CalendarFetchError) as caught:
+            await fetch.fetch_calendar(LINK)
+        assert caught.value.code in {"unavailable", "invalid_feed"} and transport.closed == [True]
+    asyncio.run(run())
+
+
+def test_protocol_upgrade_event_is_refused_even_if_a_parser_returns_it():
+    async def run():
+        reader = Mock()
+        reader.readuntil = AsyncMock(return_value=b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+        protocol = Mock()
+        protocol.next_event.side_effect = [
+            fetch.h11.InformationalResponse(status_code=101, headers=[]),
+            fetch.h11.Response(status_code=200, headers=[]),
+        ]
+        with pytest.raises(fetch.CalendarFetchError) as caught:
+            await fetch._response_headers(reader, protocol, asyncio.get_running_loop().time() + 10, 1024)
+        assert caught.value.code == "unavailable" and reader.readuntil.await_count == 1
+    asyncio.run(run())
+
+
+def test_elapsed_deadline_stops_before_reading_another_buffered_header(monkeypatch):
+    async def run():
+        reader = Mock()
+        reader.readuntil = AsyncMock(return_value=HINTS)
+        protocol = Mock()
+        protocol.next_event.side_effect = [
+            fetch.h11.InformationalResponse(status_code=103, headers=[]),
+            fetch.h11.Response(status_code=200, headers=[]),
+        ]
+        loop = asyncio.get_running_loop()
+        # Advance the synthetic clock as soon as the first header block reaches the parser.
+        with monkeypatch.context() as clock:
+            clock.setattr(loop, "time", lambda: 11 if protocol.receive_data.called else 9)
+            with pytest.raises(TimeoutError):
+                await fetch._response_headers(reader, protocol, 10, 1024)
+        assert reader.readuntil.await_count == 1
+    asyncio.run(run())

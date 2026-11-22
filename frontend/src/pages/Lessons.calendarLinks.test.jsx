@@ -47,7 +47,7 @@ beforeEach(() => {
       return { data: listing };
     }
     if (url === "/staff-portal/staff-directory") return { data: staff };
-    if (url === "/riders") return { data: [{ id: "r1", full_name: "Avery Rider" }] };
+    if (url === "/riders") return { data: [{ id: "r1", full_name: "Avery Rider" }, { id: "r2", full_name: "Second Rider" }] };
     if (url === "/horses") return { data: [{ id: "h1", name: "Juniper" }] };
     if (url === "/safety-stops/record-flags") return { data: { flags: [] } };
     return { data: [] };
@@ -133,7 +133,7 @@ test("preview fetches on click; confirm sends only explicitly selected importabl
   fireEvent.click(screen.getByRole("checkbox", { name: "Import Training ride" }));
   fireEvent.click(button("Confirm import"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(path + "/connection-1/commit",
-    { receipt: "signed-receipt", rows: [{ key: "ev02", horse_id: "h1" }] }, expect.any(Object)));
+    { receipt: "signed-receipt", rows: [{ key: "ev02", horse_id: "h1", reviewed_match: { rider_id: null, horse_id: null, start: null } }] }, expect.any(Object)));
   expect(await screen.findByText(/1 imported/)).toBeInTheDocument();
 });
 
@@ -237,7 +237,7 @@ test("file-only import uses the existing C1/C2 endpoints and sends the same revi
   expect(api.post).toHaveBeenCalledWith("/calendar-import/preview", { ics, trainer_user_id: "trainer" }, expect.any(Object));
   fireEvent.click(button("Confirm import"));
   expect(await screen.findByText(/1 imported/)).toBeInTheDocument();
-  expect(api.post).toHaveBeenCalledWith("/calendar-import/commit", { ics, trainer_user_id: "trainer", rows: [{ key: row.key }] }, expect.any(Object));
+  expect(api.post).toHaveBeenCalledWith("/calendar-import/commit", { ics, trainer_user_id: "trainer", rows: [{ key: row.key, rider_id: "r1", horse_id: null, reviewed_match: { rider_id: "r1", horse_id: null, start: row.start } }] }, expect.any(Object));
   expect(api.get.mock.calls.some(([url]) => url === path)).toBe(false);
 });
 
@@ -332,4 +332,124 @@ test("a file import confirmed after switching to Private link refreshes Lessons 
   await act(async () => confirm({ data: { results: [{ key: row.key, status: "created" }] } }));
   expect(api.get.mock.calls.filter(([url]) => url === "/lessons")).toHaveLength(loads + 1);
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
+});
+
+test.each(["lesson", "past_training"])("a cleared required %s match can be chosen again without another preview", async kind => {
+  const event = kind === "lesson" ? row : { ...row, kind, horse_id: "h1", rider_id: undefined };
+  api.post.mockResolvedValue({ data: { receipt: "reviewed", rows: [event] } });
+  openPage(); await panel(); fireEvent.click(button("Preview"));
+  const check = await screen.findByRole("checkbox", { name: "Import Lesson with Avery" });
+  fireEvent.click(check);
+  const label = (kind === "lesson" ? "Rider" : "Horse") + " for Lesson with Avery";
+  fireEvent.change(screen.getByLabelText(label), { target: { value: "" } });
+  expect(check).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(label), { target: { value: kind === "lesson" ? "r1" : "h1" } });
+  expect(check).toBeEnabled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("the selected row contains its reviewed auto-match and time separately from deliberate choices", async () => {
+  const matched = { ...row, horses: [{ id: "h1", name: "Juniper" }] };
+  const training = { ...row, key: "training", kind: "past_training", title: "Comet workout", rider_id: undefined, horse_id: "h1" };
+  const ambiguous = { ...row, key: "ambiguous", title: "Barn lesson", horses: [{ id: "h1" }, { id: "h2" }] };
+  api.post.mockResolvedValueOnce({ data: { receipt: "signed", rows: [matched, training, ambiguous] } })
+    .mockResolvedValueOnce({ data: { results: [] } });
+  openPage(); await panel(); fireEvent.click(button("Preview"));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
+  fireEvent.change(screen.getByLabelText("Lesson horse for Lesson with Avery (optional)"), { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Rider for Lesson with Avery"), { target: { value: "r2" } });
+  for (const title of ["Comet workout", "Barn lesson"]) fireEvent.click(screen.getByRole("checkbox", { name: "Import " + title }));
+  fireEvent.click(button("Confirm import"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(path + "/connection-1/commit", { receipt: "signed", rows: [
+    { key: row.key, rider_id: "r2", horse_id: null, reviewed_match: { rider_id: "r1", horse_id: "h1", start: row.start } },
+    { key: "training", horse_id: "h1", reviewed_match: { rider_id: null, horse_id: "h1", start: row.start } },
+    { key: "ambiguous", rider_id: "r1", horse_id: null, reviewed_match: { rider_id: "r1", horse_id: null, start: row.start } },
+  ] }, expect.any(Object)));
+});
+
+test.each(["file", "link"])("a failed %s confirmation refreshes possible partial writes for the same barn", async source => {
+  api.post.mockResolvedValueOnce({ data: { receipt: "signed", rows: [row] } })
+    .mockRejectedValueOnce({ response: { status: 500 } });
+  openPage();
+  if (source === "file") {
+    fireEvent.change(await screen.findByLabelText("Calendar file (.ics)"), { target: { files: [new File(["test"], "a.ics")] } });
+    fireEvent.click(button("Preview file"));
+  } else { await panel(); fireEvent.click(button("Preview")); }
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
+  const loads = api.get.mock.calls.filter(([url]) => url === "/lessons").length;
+  fireEvent.click(button("Confirm import"));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/lessons")).toHaveLength(loads + 1));
+});
+
+test.each(["file", "link"])("a failed %s confirmation from the old barn cannot refresh or report in the new barn", async source => {
+  let fail;
+  api.post.mockResolvedValueOnce({ data: { receipt: "signed", rows: [row] } })
+    .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  const { rerender } = openPage();
+  if (source === "file") {
+    fireEvent.change(await screen.findByLabelText("Calendar file (.ics)"), { target: { files: [new File(["test"], "a.ics")] } });
+    fireEvent.click(button("Preview file"));
+  } else { await panel(); fireEvent.click(button("Preview")); }
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" })); fireEvent.click(button("Confirm import"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  useAuth.mockReturnValue({ user: { id: "trainer", role: "trainer", barn_id: "new" } });
+  rerender(<MemoryRouter><Lessons /></MemoryRouter>);
+  await screen.findByLabelText("Calendar file (.ics)");
+  const loads = api.get.mock.calls.filter(([url]) => url === "/lessons").length;
+  await act(async () => fail({ response: { status: 500 } }));
+  expect(api.get.mock.calls.filter(([url]) => url === "/lessons")).toHaveLength(loads);
+  expect(screen.queryByText(/import could not be confirmed/i)).toBeNull();
+});
+
+test("a temporary list failure keeps a safe action status and a metadata-only retry; a subsequent refusal clears them", async () => {
+  api.put.mockImplementation(async () => {
+    listing = Object.assign(new Error(secret), { response: { status: 503 } });
+    return { data: own };
+  });
+  openPage(); await panel(); fireEvent.click(button("Replace link"));
+  fireEvent.change(screen.getByLabelText("Replacement calendar link"), { target: { value: secret } });
+  fireEvent.click(button("Save replacement"));
+  expect(await screen.findByRole("button", { name: "Retry connection list" })).toBeInTheDocument();
+  expect(screen.getByText("Calendar link saved.")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Private calendar link")).toBeNull();
+  expect(screen.queryByText(/Tess Manager/)).toBeNull();
+  expect(document.body).not.toHaveTextContent("fictional-marker");
+  listing = Object.assign(new Error(secret), { response: { status: 403 } });
+  fireEvent.click(button("Retry connection list"));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry connection list" })).toBeNull());
+  expect(screen.queryByRole("region", { name: "Private calendar links" })).toBeNull();
+  expect(screen.queryByText("Calendar link saved.")).toBeNull();
+  expect(api.put).toHaveBeenCalledTimes(1);
+});
+
+test("recovering the connection list restores only a still-authorized supplier's pending preview", async () => {
+  api.post.mockImplementation(async () => {
+    listing = Object.assign(new Error(secret), { response: { status: 502 } });
+    return { data: { receipt: "signed", rows: [row] } };
+  });
+  openPage(); await panel(); fireEvent.click(button("Preview"));
+  await screen.findByRole("button", { name: "Retry connection list" });
+  expect(screen.queryByText("Lesson with Avery")).toBeNull();
+  listing = { can_supply: true, connections: [own] };
+  fireEvent.click(button("Retry connection list"));
+  expect(await screen.findByText("Lesson with Avery")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+
+test("a temporary list failure after commit shows only counts until authority for detailed results is confirmed", async () => {
+  api.post.mockResolvedValueOnce({ data: { receipt: "signed", rows: [row] } }).mockImplementationOnce(async () => {
+    listing = Object.assign(new Error(secret), { response: { status: 500 } });
+    return { data: { results: [{ key: row.key, status: "created" }] } };
+  });
+  openPage(); await panel(); fireEvent.click(button("Preview"));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" })); fireEvent.click(button("Confirm import"));
+  await screen.findByRole("button", { name: "Retry connection list" });
+  expect(screen.getByText(/1 imported/)).toBeInTheDocument();
+  expect(screen.queryByText(/Lesson with Avery/)).toBeNull();
+  listing = { can_supply: true, connections: [{ ...own, can_use: false }] };
+  fireEvent.click(button("Retry connection list"));
+  await screen.findByRole("button", { name: "Disconnect" });
+  expect(screen.queryByRole("list", { name: "Import results" })).toBeNull();
+  expect(screen.queryByText(/1 imported/)).toBeNull();
 });

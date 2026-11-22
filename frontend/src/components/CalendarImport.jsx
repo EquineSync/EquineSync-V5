@@ -41,8 +41,6 @@ function CalendarFile({ scope, user, trainers, riders, horses, onImported }) {
       const url = rows ? "/calendar-import/commit" : "/calendar-import/preview";
       const body = { ics, trainer_user_id: trainer, ...(rows ? { rows } : {}) };
       const { data } = await api.post(url, body, scope.requestConfig);
-      // The schedule may have changed even when the user switched sources while confirming.
-      if (rows && current() && Array.isArray(data?.results)) onImported?.();
       if (!active()) return;
       if (rows && Array.isArray(data?.results)) {
         setOutcome(summarizeImport(review.data, data.results));
@@ -55,6 +53,8 @@ function CalendarFile({ scope, user, trainers, riders, horses, onImported }) {
       if (active()) setMessage(rows ? "The import could not be confirmed. Check the schedule and preview the file again."
         : "The file could not be previewed. Choose an iCalendar (.ics) file and try again.");
     } finally {
+      // A later row can fail after earlier rows were saved. Refresh only in the same workspace.
+      if (rows && current()) onImported?.();
       if (active()) setBusy(false);
     }
   };

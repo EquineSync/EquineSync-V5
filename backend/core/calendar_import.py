@@ -23,6 +23,7 @@ What an event becomes (the importer can pick the rider or horse before the commi
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from collections import Counter
@@ -564,6 +565,24 @@ def _result(key: str, status: str, reasons: List[str], **fields: Any) -> Dict[st
     return {"key": key, "status": status, "reasons": reasons, **fields}
 
 
+def reviewed_match(row):
+    """Baseline displayed before a person's optional rider/horse override, as used by both input modes."""
+    if row["kind"] == LESSON:
+        horses = row.get("horses") or []
+        horse_id = horses[0]["id"] if len(horses) == 1 else None
+    else:
+        horse_id = row.get("horse_id")
+    return {"start": row.get("start"), "rider_id": row.get("rider_id"), "horse_id": horse_id}
+
+
+def review_context(zone, rows):
+    # A provider's event order is insignificant. Bind the resolved instant, category and matches of
+    # the actual plan. Neither titles nor identity lists need to leave the server in a signed receipt.
+    records = sorted(json.dumps([row["key"], row["kind"], reviewed_match(row)], sort_keys=True,
+                                separators=(",", ":")) for row in rows)
+    return hashlib.sha256(json.dumps([str(zone), records], separators=(",", ":")).encode()).hexdigest()
+
+
 async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any = None, choices: Any = None,
                       connection_id: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
     """The writes a commit makes, re-read from the calendar text and today's records (a preview is never trusted):
@@ -589,6 +608,9 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
             continue
         seen.add(key)
         row = rows.get(key)
+        if "reviewed_match" in choice and (row is None or choice["reviewed_match"] != reviewed_match(row)):
+            raise HTTPException(409, {"code": "calendar_preview_required",
+                                      "message": "The time or participant match changed. Preview the calendar again."})
         if row is None:
             results.append(_result(key, "not_found", ["This event isn't in the calendar file any more."]))
             continue
@@ -650,7 +672,10 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
             actions.append({"key": key, "kind": PAST_TRAINING, "stamp": stamp, "fields": {
                 "horse_id": horse_id, "date": day, "trainer_id": trainer_id,
                 "notes": row.get("title") or "Imported from the trainer's calendar."}})
-    return {"trainer_id": trainer_id, "actions": actions, "results": results}
+    result = {"trainer_id": trainer_id, "actions": actions, "results": results}
+    if connection_id is not None:
+        result["review_context"] = review_context(plan["zone"], plan["rows"])
+    return result
 
 
 def _rows_for(event: Dict[str, Any], ctx: Dict[str, Any], existing: Dict[str, Any], zone: ZoneInfo,

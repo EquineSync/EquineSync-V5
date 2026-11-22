@@ -50,6 +50,7 @@ function LinkForm({ replacement = false, trainers, disabled, onSave }) {
 export default function CalendarLinks({ scope, user, trainers, staff, riders, horses, onImported }) {
   const { capture, requestConfig } = scope;
   const [listing, setListing] = useState(null);
+  const [retryList, setRetryList] = useState(false);
   const [action, setAction] = useState(null);
   const [preview, setPreview] = useState(null);
   const [notice, setNotice] = useState("");
@@ -61,11 +62,23 @@ export default function CalendarLinks({ scope, user, trainers, staff, riders, ho
     const current = capture();
     const turn = ++generation.current;
     let available = null;
+    let temporary = false;
     try {
       const { data } = await api.get(CONNECTIONS, requestConfig);
       if (Array.isArray(data?.connections) && typeof data.can_supply === "boolean") available = data;
-    } catch { /* A disabled or unauthorized importer has no controls. */ }
-    if (current() && generation.current === turn) setListing(available);
+    } catch (error) {
+      const status = error?.response?.status;
+      temporary = !status || status >= 500 || status === 408 || status === 429;
+    }
+    if (!current() || generation.current !== turn) return;
+    setListing(available); setRetryList(temporary);
+    if (!temporary) {
+      // A successful refresh can also withdraw access to a single connection.
+      const mayUse = id => available?.connections.some(link => link.id === id && link.can_use === true);
+      setPreview(last => last && mayUse(last.id) ? last : null);
+      setOutcome(last => last && mayUse(last.id) ? last : null);
+      if (!available) { setAction(null); setNotice(""); }
+    }
   }, [capture, requestConfig]);
   useEffect(() => { refresh(); }, [refresh]);
 
@@ -84,6 +97,7 @@ export default function CalendarLinks({ scope, user, trainers, staff, riders, ho
       if (current()) setNotice(errorWords(error, kind));
     } finally {
       if (current()) {
+        if (kind === "commit") onImported?.();
         await refresh();
         if (current()) { sending.current = false; setBusy(false); }
       }
@@ -110,11 +124,18 @@ export default function CalendarLinks({ scope, user, trainers, staff, riders, ho
     run("commit", () => api.post(linkPath(id) + "/commit", { receipt, rows }, requestConfig), data => {
       if (!Array.isArray(data?.results)) { setNotice("Check the schedule, then preview again to confirm the result."); return; }
       setOutcome({ id, ...summarizeImport(preview.data, data.results) });
-      onImported?.();
     });
   };
 
-  if (!listing) return null;
+  if (!listing) {
+    if (!retryList) return null;
+    return <section aria-label="Private calendar links">
+      {notice && <p role="status">{notice}</p>}
+      {outcome && <p role="status">{outcome.created} imported. {outcome.rows.length - outcome.created} not imported.</p>}
+      <p className="text-sm mb-2">The connection list could not be refreshed.</p>
+      <button type="button" disabled={busy} className="btn-secondary" onClick={refresh}>Retry connection list</button>
+    </section>;
+  }
   return <section aria-label="Private calendar links">
       <fieldset disabled={busy} className="min-w-0">
         {listing.can_supply && <LinkForm trainers={trainers} disabled={busy} onSave={(url, target) => save(url, target)} />}

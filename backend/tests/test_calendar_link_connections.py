@@ -191,8 +191,11 @@ def test_fetch_limit_is_atomic_and_ages_out_at_one_hour(run):
         assert sum(r is not None for r in results) == 10
         row = await db.calendar_link_connections.find_one({"id": cid})
         assert len(row["fetches"]) == 10
-        old = datetime.now(timezone.utc) - timedelta(hours=1, seconds=2)
-        await db.calendar_link_connections.update_one({"id": cid}, {"$set": {"fetches.0": old}})
+        # Age one timestamp on the same Mongo clock that enforces the rolling window.
+        expired = {"$subtract": ["$$NOW", 3_602_000]}
+        remaining = {"$slice": ["$fetches", 1, 9]}
+        await db.calendar_link_connections.update_one(
+            {"id": cid}, [{"$set": {"fetches": {"$concatArrays": [[expired], remaining]}}}])
         assert (await links.start_fetch(db, TRAINER, cid)).url == LINK
         with refused("calendar_link_fetch_limit"):
             await links.start_fetch(db, TRAINER, cid)

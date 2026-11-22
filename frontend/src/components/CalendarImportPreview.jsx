@@ -43,6 +43,16 @@ function Pick({ caption, value, people, onChange }) {
   </label>;
 }
 
+function reviewedMatch(row) {
+  const lesson = row.kind === "lesson";
+  const lessonHorse = row.horses?.length === 1 ? row.horses[0].id : null;
+  return {
+    rider_id: lesson ? row.rider_id ?? null : null,
+    horse_id: lesson ? lessonHorse : row.horse_id ?? null,
+    start: row.start ?? null,
+  };
+}
+
 export default function CalendarImportPreview({ preview, riders, horses, busy, onConfirm }) {
   const [choices, setChoices] = useState({});
   const [selected, setSelected] = useState([]);
@@ -56,6 +66,18 @@ export default function CalendarImportPreview({ preview, riders, horses, busy, o
     }
   };
   const toggle = key => setSelected(old => old.includes(key) ? old.filter(value => value !== key) : [...old, key]);
+  const confirm = () => {
+    const byKey = new Map(rows.map(row => [row.key, row]));
+    onConfirm(selected.map(key => {
+      const row = byKey.get(key);
+      const reviewed = reviewedMatch(row);
+      return {
+        key, reviewed_match: reviewed,
+        ...(row.kind === "lesson" ? { rider_id: reviewed.rider_id } : {}),
+        horse_id: reviewed.horse_id, ...choices[key],
+      };
+    }));
+  };
   const numPages = Math.ceil(rows.length / PER_PAGE);
   return <div className="mt-4 space-y-3">
     <h3 className="font-display text-xl">Review calendar events</h3>
@@ -79,11 +101,11 @@ export default function CalendarImportPreview({ preview, riders, horses, busy, o
           </div>
           {row.reasons?.map((reason, j) => <p key={j} className="text-sm">{reason}</p>)}
           {editable && <>
-            {(row.status === "needs_choice" || isSelected) && <>
+            {(row.status === "needs_choice" || isSelected || !match) && <>
               <Pick caption={`${lesson ? "Rider" : "Horse"} for ${title}`} value={match} people={lesson ? riders : horses}
                 onChange={value => update(row, matchField, value)} />
               {lesson && <Pick caption={`Lesson horse for ${title} (optional)`}
-                value={"horse_id" in picks ? picks.horse_id : row.horses?.length === 1 ? row.horses[0].id : ""}
+                value={"horse_id" in picks ? picks.horse_id : reviewedMatch(row).horse_id}
                 people={horses} onChange={value => update(row, "horse_id", value)} />}
             </>}
             <label className="inline-flex items-center gap-2 text-sm">
@@ -102,7 +124,7 @@ export default function CalendarImportPreview({ preview, riders, horses, busy, o
     </div>}
     <div className="flex flex-wrap items-center gap-3">
       <button type="button" className="btn-primary" disabled={!selected.length || busy}
-        onClick={() => onConfirm(selected.map(key => ({ key, ...choices[key] })))}>Confirm import</button>
+        onClick={confirm}>Confirm import</button>
       <span className="text-sm">{selected.length} selected</span>
     </div>
   </div>;

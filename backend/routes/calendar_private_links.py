@@ -75,7 +75,8 @@ def attach(router, db, get_current_user, commit_rows):
         lease, text, digest = await fetched(db, user, connection_id)
         result = await calendar_import.preview(db, user, text, trainer_user_id=lease.trainer_user_id, connection_id=connection_id)
         receipt = links.issue_receipt(actor=user["id"], barn=lease.barn_id, trainer=lease.trainer_user_id,
-                                      connection=connection_id, revision=lease.revision, digest=digest)
+                                      connection=connection_id, revision=lease.revision,
+                                      digest=digest + ":" + calendar_import.review_context(result["barn_timezone"], result["rows"]))
         await connections.mark_used(db, user, lease)
         return {**result, "receipt": receipt}
 
@@ -87,16 +88,23 @@ def attach(router, db, get_current_user, commit_rows):
         await connections.check_revision(db, user, connection_id, receipt["revision"])
         require(user, "training:write")
         lease, text, digest = await fetched(db, user, connection_id, expected_revision=receipt["revision"])
-        links.check_snapshot(receipt, trainer=lease.trainer_user_id, revision=lease.revision, digest=digest)
         plan = await calendar_import.commit_plan(db, user, text, trainer_user_id=lease.trainer_user_id,
                                                  choices=body.get("rows"), connection_id=connection_id)
+        links.check_snapshot(receipt, trainer=lease.trainer_user_id, revision=lease.revision,
+                             digest=digest + ":" + plan["review_context"])
+
         async def guard(session):
             await connections.guard_write(db, user, connection_id, lease.revision, session=session)
         try:
             result = await commit_rows(plan, request, user, guard)
-            await connections.mark_used(db, user, lease)
-            return result
         except connections.ConnectionAccessChanged:
             # If an authority check found a revoked connection in an aborted row transaction, durably clean it up.
             await connections.check_revision(db, user, connection_id, lease.revision)
             raise
+        try:
+            await connections.mark_used(db, user, lease)
+        except connections.ConnectionAccessChanged:
+            # The confirmed rows and their audit are durable. A later disconnect or replacement wins
+            # for the credential; it cannot turn a completed import into a failed response.
+            pass
+        return result

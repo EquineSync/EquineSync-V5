@@ -231,3 +231,63 @@ def test_normal_lessons_screen_discovers_only_its_available_import_modes(client,
     if expected:
         assert response.json() == {**dict(zip(("file_import", "private_links", "can_supply"), expected)),
                                    "can_select_trainer": who == "manager_cal"}
+
+
+@pytest.mark.parametrize("change", ["barn_timezone", "rider", "lesson_horse", "training_horse"])
+def test_signed_review_binds_barn_time_and_matches_even_if_the_client_omits_them(client, linked, monkeypatch, change):
+    cid = create(client)
+    story = (ev("session", "Schooling Apple", past_stamp(1)) if change == "training_horse" else
+             ev("session", "Lesson Ada Lovelace on Apple", "20990105T160000", "DTSTART:20990105T160000"))
+    feeds(monkeypatch, cal(story), cal(story))
+    before = use(client, cid).json()
+    if change == "barn_timezone":
+        linked.barns.update_one({"id": "barn_cal"}, {"$set": {"timezone": "America/New_York"}})
+    elif change == "rider":
+        linked.riders.update_one({"id": "r_ada"}, {"$set": {"full_name": "Former Rider"}})
+        linked.riders.update_one({"id": "r_bea"}, {"$set": {"full_name": "Ada Lovelace"}})
+    else:
+        linked.horses.update_one({"id": "h_apple"}, {"$set": {"name": "Former Horse"}})
+        linked.horses.update_one({"id": "h_berry"}, {"$set": {"name": "Apple"}})
+    result = use(client, cid, "commit", receipt=before["receipt"], rows=[{"key": before["rows"][0]["key"]}])
+    assert result.status_code == 409
+    assert "preview" in result.text.lower()
+    assert linked.lessons.count_documents({}) == linked.training.count_documents({}) == 0
+
+
+def test_file_confirm_accepts_deliberate_picks_but_rejects_a_changed_reviewed_match(client, linked):
+    from tests.test_calendar_import_commit import commit
+    text = cal(ev("a", "Lesson Ada Lovelace on Apple", "20990105T160000"))
+    row = file_import.rows(client, text)[0]
+    matched = dict(rider_id="r_ada", horse_id="h_apple", start=row["start"])
+    pick = {"key": row["key"], "rider_id": "r_bea", "horse_id": None, "reviewed_match": matched}
+    linked.horses.update_one({"id": "h_apple"}, {"$set": {"name": "Different"}})
+    response = commit(client, text, [pick])
+    assert response.status_code == 409
+    assert linked.lessons.count_documents({}) == 0
+    linked.horses.update_one({"id": "h_apple"}, {"$set": {"name": "Apple"}})
+    response = commit(client, text, [pick])
+    assert response.is_success, response.text
+    lesson = linked.lessons.find_one({"calendar_event_key": row["key"]})
+    assert lesson["rider_id"] == "r_bea" and lesson["horse_id"] is None
+
+
+def test_disconnect_after_completed_import_preserves_response_and_audit(client, linked, monkeypatch):
+    from core import calendar_link_connections as connections
+    cid = create(client)
+    story = cal(ev("lesson", "Lesson Ada Lovelace", "20990105T160000"))
+    feeds(monkeypatch, story, story)
+    before = use(client, cid).json()
+    original = connections.mark_used
+
+    async def disconnect_then_mark(db, user, lease):
+        await connections.disconnect(db, user, lease.connection_id)
+        return await original(db, user, lease)
+
+    monkeypatch.setattr(connections, "mark_used", disconnect_then_mark)
+    result = use(client, cid, "commit", receipt=before["receipt"], rows=[{"key": before["rows"][0]["key"]}])
+    assert result.status_code == 200, result.text
+    assert result.json()["counts"] == {"created": 1}
+    assert linked.lessons.count_documents({"calendar_connection_id": cid}) == 1
+    assert linked.calendar_link_connections.find_one({"id": cid}) is None
+    audit = linked.audit_log.find_one({"action": "calendar_import.committed"})
+    assert audit["status_code"] == 200 and audit["outcome"] == "success"
