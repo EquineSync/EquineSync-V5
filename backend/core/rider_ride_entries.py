@@ -101,17 +101,28 @@ def _current_actuals(row: Dict[str, Any]) -> Dict[str, Any]:
     return current[-1] if current else {}
 
 
+# An owner record's own people. Never ``account_user_id``: that is the account that pays (founder C27, "a paying-account
+# link gives no owner authority"; CodeRabbit on #1641). The owner portal's shared lookup (routes/backlog
+# _owner_link_ids_for_user) keeps the account link for its own reads; this is the stricter rule for adding a ride.
+OWN_OWNER_RECORD_FIELDS = ("user_id", "owner_user_id", "linked_user_id", "user_ids")
+
+
+async def _own_owner_record_ids(db, uid: str, barn_id: str) -> List[str]:
+    rows = await db.owners.find({"barn_id": barn_id, "$or": [{f: uid} for f in OWN_OWNER_RECORD_FIELDS]},
+                                {"_id": 0, "id": 1}).to_list(50)
+    return [uid] + [r["id"] for r in rows if r.get("id")]
+
+
 async def _owned_or_leased(db, actor: Dict[str, Any], barn_id: str) -> set:
-    """RH-1 "own" and "lease": the horses whose owner fields name the person or one of their owner records (co-owners
-    included, as the owner portal reads them), and the horses they lease now (``leasee_grants.leased_horse_ids``: an
-    active, unexpired lease). Not a horse they are only the assigned rider of, nor a minor owner's horse they guard:
-    the founder's answer names owning and leasing."""
+    """RH-1 "own" and "lease": the horses whose owner fields name the person or one of their own owner records
+    (co-owners included), and the horses they lease now (``leasee_grants.leased_horse_ids``: an active, unexpired
+    lease). Not a horse they are only the assigned rider of, a minor owner's horse they guard, or one whose owner
+    record they only pay for: the founder's answer names owning and leasing."""
     from core import leasee_grants
-    from routes.backlog import _owner_link_ids_for_user  # call time: that module imports a great deal
     uid = actor.get("id")
     if not uid:
         return set()
-    owner_ids = await _owner_link_ids_for_user(db, actor, barn_id)
+    owner_ids = await _own_owner_record_ids(db, uid, barn_id)
     clauses: List[Dict[str, Any]] = [{"owner_user_id": uid}, {"owner_user_ids": uid}]
     if owner_ids:
         clauses += [{"owner_id": {"$in": owner_ids}}, {"primary_owner_id": {"$in": owner_ids}},

@@ -211,6 +211,26 @@ def test_a_rescheduled_lesson_reads_attendance_and_the_horse_ridden_for_its_curr
     run(go())
 
 
+def test_an_owner_record_counts_only_for_its_own_people_never_its_paying_account():
+    """CodeRabbit on #1641, and founder C27 ("a paying-account link gives no owner authority"): an owner record linked
+    to the rider only as the account that pays for it doesn't make the horse theirs."""
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                await h.db.owners.insert_many([
+                    {"id": "own_self", "barn_id": BARN, "user_id": ADULT["id"], "name": "Synthetic Owner Record"},
+                    {"id": "own_paid", "barn_id": BARN, "account_user_id": ADULT["id"], "name": "Synthetic Paid Owner"}])
+                await h.db.horses.insert_many([
+                    {"id": "h_by_record", "barn_id": BARN, "name": "Holly", "owner_id": "own_self"},
+                    {"id": "h_by_payer", "barn_id": BARN, "name": "Ivy", "primary_owner_id": "own_paid"}])
+                sid = await _saved(h)
+                assert (await _add(h, sid, "h_by_record")).status_code == 200
+                refused = await _add(h, sid, "h_by_payer")
+                assert refused.status_code == 404 and "Ivy" not in refused.text
+    run(go())
+
+
 def test_a_horse_the_rider_leases_now_may_have_the_ride_added():
     """RH-1 "lease": the lease decides (leasee_grants.leased_horse_ids: an active, unexpired lease), as the owner portal
     reads it. Patched here to the one leased horse; the lease rule itself is leasee_grants' and tested there."""
