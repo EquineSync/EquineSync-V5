@@ -154,12 +154,19 @@ def test_owners_and_management_still_plan_a_service_ending(monkeypatch, links):
     _run(check, monkeypatch)
 
 
-def test_an_engagement_link_is_refused_while_the_switch_is_off(monkeypatch):
+def test_an_engagement_is_ignored_while_the_switch_is_off(monkeypatch):
+    """Dormant: with service_ending_links off, the field is ignored as it was before FF-46-R007. Nothing is stored,
+    nothing is refused, and no refusal names the switch."""
     async def check(as_user, db):
         await _seed_engagements(db)
-        made = await _plan(as_user, **_ending(engagement={"kind": "training_enrollment", "id": "ten-tb"}))
-        assert made.status_code == 422
-        assert await db[hs.COLLECTION].count_documents({}) == 0
+        for rid, body in (("plan-00055", _ending(engagement={"kind": "training_enrollment", "id": "ten-tb"})),
+                          ("plan-00056", {"engagement": {"kind": "training_enrollment", "id": "ten-tb"}}),  # physical
+                          ("plan-00057", _ending(engagement={"kind": [], "id": "ten-tb"}))):              # not even read
+            made = await _plan(as_user, rid=rid, **body)
+            assert made.status_code == 200, made.text
+            stored = await db[hs.COLLECTION].find_one({"id": made.json()["id"]}, {"_id": 0})
+            assert "engagement" not in stored
+            await db[hs.COLLECTION].delete_many({})
     _run(check, monkeypatch)
 
 
@@ -481,6 +488,45 @@ def test_an_owner_does_not_cancel_a_physical_departure_management_planned(monkey
         _links_on(monkeypatch)
         stay = (await _plan(as_user, uid="mgr")).json()                            # physical, planned by management
         assert (await _cancel(as_user, stay, "olive")).status_code == 403
+    _run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("opened, retyped_by", [("physical_departure", "olive"), ("temporary_absence", "olive"),
+                                                ("physical_departure", "mgr")],
+                         ids=["physical-owner-retypes", "absence-owner-retypes", "physical-management-retypes"])
+def test_only_a_case_opened_as_a_service_ending_is_the_owner_sides_to_cancel(monkeypatch, opened, retyped_by):
+    """Re-planning management's departure as a service ending doesn't make it the owner side's to cancel. Otherwise
+    an owner could re-type it and cancel it (independent review of 822fae62). The owner side cancels only a case
+    opened as a service ending by another side."""
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        stay = (await _plan(as_user, uid="mgr", departure_type=opened)).json()
+        retyped = await as_user(retyped_by).post(f"/api/horse-stays/{stay['id']}/plan", json={
+            "request_id": "plan-00171", "version": stay["version"], "departure_type": "service_ending"})
+        assert retyped.status_code == 200, retyped.text
+        assert retyped.json()["plan"]["departure_type"] == "service_ending"
+        assert (await as_user("olive").get(f"/api/horse-stays/{stay['id']}")).json()["can_owner_cancel"] is False
+        assert (await _cancel(as_user, retyped.json(), "olive")).status_code == 403
+        stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
+        assert stored["status"] == "open" and stored["opened_type"] == opened    # the type it was opened as stays
+    _run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("retyped_to", ["physical_departure", "temporary_absence"])
+def test_a_service_ending_re_planned_as_a_departure_is_not_the_owner_sides_to_cancel(monkeypatch, retyped_to):
+    """The other way round: what is a departure or an absence now is management's to close, whatever it was
+    opened as."""
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        stay = (await _plan(as_user, uid="mgr", **_ending())).json()
+        url = f"/api/horse-stays/{stay['id']}"
+        assert (await as_user("olive").get(url)).json()["can_owner_cancel"] is True    # as opened, it was theirs
+        retyped = await as_user("mgr").post(url + "/plan", json={
+            "request_id": "plan-00181", "version": stay["version"], "departure_type": retyped_to})
+        assert retyped.status_code == 200, retyped.text
+        assert (await as_user("olive").get(url)).json()["can_owner_cancel"] is False
+        assert (await _cancel(as_user, retyped.json(), "olive")).status_code == 403
+        assert (await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0}))["status"] == "open"
     _run(check, monkeypatch)
 
 

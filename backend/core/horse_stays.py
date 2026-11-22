@@ -240,11 +240,10 @@ def _still_open() -> str:
 
 async def _engagement(db, raw: Any, horse: Dict[str, Any], barn_id: str):
     """The engagement a service ending ends, as ``({kind, id}, record)``, checked here against the record itself: it
-    exists, names this horse and belongs to this barn. Nothing of the record is copied onto the case."""
+    exists, names this horse and belongs to this barn. Nothing of the record is copied onto the case. Only called with
+    service_ending_links on (the caller ignores the field otherwise)."""
     if raw is None:
         return None, None
-    if not links_enabled():
-        raise HTTPException(422, "Linking a service ending to what ends is not switched on here.")
     if not isinstance(raw, dict) or set(raw) != {"kind", "id"} or not isinstance(raw.get("kind"), str) \
             or raw["kind"] not in ENGAGEMENTS \
             or not isinstance(raw.get("id"), str) or not 1 <= len(raw["id"]) <= 120:
@@ -826,9 +825,12 @@ def _owner_may_cancel(case: Dict[str, Any], horse: Dict[str, Any], user, roles: 
     service ending it did not open, while no departure is recorded, so an owner is never left unable to plan their
     own horse's departure. Everything already worked stays on the record, with who cancelled and when. Once the
     departure is recorded it is management's call, as before. "It did not open": a case the owner side opened (any
-    co-owner) is not the owner side's to cancel (HLC review, 22 Nov 2026)."""
+    co-owner) is not the owner side's to cancel (HLC review, 22 Nov 2026). "A service ending": the case was opened as
+    one, so re-planning a departure as a service ending never makes it the owner side's to cancel. A case from before
+    ``opened_type`` was recorded is not (independent review of 822fae62)."""
     return (links_enabled() and OWNER in _acts(roles) and case["kind"] == DEPARTURE
-            and case.get("departure_type") == SERVICE_ENDING and case["status"] == OPEN and not case.get("departure")
+            and case.get("departure_type") == SERVICE_ENDING and case.get("opened_type") == SERVICE_ENDING
+            and case["status"] == OPEN and not case.get("departure")
             and bool(user.get("id")) and case.get("created_by_user_id") != user.get("id")
             and _opened_side(case, horse) != OWNER)
 
@@ -870,6 +872,8 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         raise HTTPException(404, "Horse not found")
     if _acts(roles) & {MANAGEMENT, OWNER}:
         plan = _plan_fields(departure_type, planned_date, destination, notice_reference)
+        if not links_enabled():
+            engagement = None   # dormant: ignored, as before FF-46-R007, and nothing says why
         if engagement is not None and plan["departure_type"] != SERVICE_ENDING:
             raise HTTPException(422, "Only a service ending names the engagement that ends.")
         link, _record = await _engagement(db, engagement, horse, barn_id)
@@ -895,6 +899,7 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         **({"engagement": link} if link else {}),
         # the side that opened it, read by the owner side's cancel: the owner side first, then management, else trainer
         "opened_as": OWNER if OWNER in _acts(roles) else MANAGEMENT if MANAGEMENT in roles else TRAINER,
+        "opened_type": plan["departure_type"],   # as opened; a re-plan changes departure_type only
         "items": _departure_items(plan["departure_type"]), "departure": None, "obligations": [],
         "request_log": [{"request_id": request_id, "op": "create", "by_user_id": user.get("id"), "at": now}],
     }
