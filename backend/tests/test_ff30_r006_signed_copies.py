@@ -52,7 +52,7 @@ class FakeDocuSign:
         self.document, self.certificate, self.status = document, certificate, status
         self.calls = []
 
-    def __call__(self, env, path, *, params=None, kind="json"):
+    def __call__(self, session, path, *, params=None, kind="json"):
         self.calls.append(path)
         if self.status != 200:
             raise copies.Transient("docusign_read_failed")
@@ -100,6 +100,7 @@ def wire(monkeypatch, docusign=None, store=None):
     docusign = docusign or FakeDocuSign()
     store = store or FakeStore()
     monkeypatch.setattr(copies, "_fetch", docusign)
+    monkeypatch.setattr(copies, "_session", lambda env: {"base": "https://docusign.test/accounts/a", "auth": "Bearer t"})
     monkeypatch.setattr(storage, "get_provider", lambda: store)
     return docusign, store
 
@@ -157,9 +158,9 @@ def test_a_completed_envelope_that_checks_out_is_kept_with_its_hashes(on_db, mon
         assert (signed["document_bytes"], signed["certificate_bytes"]) == (len(PDF), len(CERT))
         assert signed["document_key"] == f"{BARN}/signed_agreement/req-1/{doc_sha}.pdf"
         assert signed["certificate_key"] == f"{BARN}/signed_agreement_certificate/req-1/{cert_sha}.pdf"
-        assert signed["signers"] == [{"routing_order": 1, "signed_at": "2026-11-22T17:50:00Z"},
-                                     {"routing_order": 2, "signed_at": "2026-11-22T17:59:00Z"}]
-        assert signed["envelope_completed_at"] == "2026-11-22T17:59:00Z"
+        assert signed["signers"] == [{"routing_order": 1, "signed_at": "2026-11-22T17:50:00+00:00"},
+                                     {"routing_order": 2, "signed_at": "2026-11-22T17:59:00+00:00"}]
+        assert signed["envelope_completed_at"] == "2026-11-22T17:59:00+00:00"   # parsed, never stored as sent
         assert signed["mode"] == "sandbox"
         assert row["provider_completion_evidence"] == "signed_copy_verified"
         assert store.puts == [(signed["document_key"], doc_sha, "application/pdf"),
@@ -195,9 +196,16 @@ def test_a_replay_changes_nothing_and_asks_docusign_nothing(on_db, monkeypatch):
         {"recipientId": "2", "routingOrder": "2", "status": "delivered"}]}}, "envelope_signer_not_completed"),
     ("a signer with no signing time", {"recipients": {"signers": [
         {"recipientId": "1", "routingOrder": "1", "status": "completed", "signedDateTime": "2026-11-22T17:50:00Z"},
-        {"recipientId": "2", "routingOrder": "2", "status": "completed"}]}}, "envelope_signer_not_completed")],
+        {"recipientId": "2", "routingOrder": "2", "status": "completed"}]}}, "envelope_signer_not_completed"),
+    ("a signer added", {"recipients": {"signers": [
+        {"recipientId": str(n), "routingOrder": str(n), "status": "completed", "signedDateTime": "2026-11-22T17:50:00Z"}
+        for n in (1, 2, 3)]}}, "envelope_signers_mismatch"),
+    ("a signer missing", {"recipients": {"signers": [
+        {"recipientId": "1", "routingOrder": "1", "status": "completed", "signedDateTime": "2026-11-22T17:50:00Z"}]}},
+     "envelope_signers_mismatch"),
+    ("an unreadable time", {"completedDateTime": "yesterday"}, "envelope_time_unreadable")],
     ids=["status", "no-completion-time", "another-request", "no-request-field", "other-signers", "a-signer-not-done",
-         "a-signer-with-no-signing-time"])
+         "a-signer-with-no-signing-time", "a-signer-added", "a-signer-missing", "an-unreadable-time"])
 def test_an_envelope_that_does_not_check_out_is_never_verified(on_db, monkeypatch, case, over, code):
     docusign, store = wire(monkeypatch, FakeDocuSign(envelope_json=envelope(**over)))
 
@@ -206,7 +214,7 @@ def test_an_envelope_that_does_not_check_out_is_never_verified(on_db, monkeypatc
         assert await copies.fetch_and_verify(db, request_row(), now=NOW) == copies.MISMATCH
         row = await stored(db)
         assert row["signed_copy"]["state"] == "mismatch" and row["signed_copy"]["reason"] == code
-        assert row["provider_attention"] is True and store.puts == []
+        assert "provider_attention" not in row and store.puts == []   # for staff, never the signer's own page
         assert row.get("provider_completion_evidence") != "signed_copy_verified"
     on_db(scenario)
 
@@ -225,7 +233,7 @@ def test_a_copy_that_is_not_a_pdf_or_too_large_is_never_verified(on_db, monkeypa
         await db[REQUESTS].insert_one(request_row())
         assert await copies.fetch_and_verify(db, request_row(), now=NOW) == copies.MISMATCH
         row = await stored(db)
-        assert row["signed_copy"]["reason"] == code and row["provider_attention"] is True and store.puts == []
+        assert row["signed_copy"]["reason"] == code and "provider_attention" not in row and store.puts == []
     on_db(scenario)
 
 
@@ -273,7 +281,7 @@ def test_a_store_that_cannot_write_retries_with_backoff_then_fails_and_flags_sta
         assert await copies.fetch_and_verify(db, await stored(db), now=at) == copies.FAILED
         row = await stored(db)
         assert row["signed_copy"]["state"] == "failed" and row["signed_copy"]["attempts"] == 5
-        assert row["provider_attention"] is True
+        assert "provider_attention" not in row
     on_db(scenario)
 
 
@@ -338,14 +346,18 @@ def test_with_the_switch_off_nothing_is_checked(on_db, monkeypatch):
     on_db(scenario)
 
 
-def test_live_mode_is_recorded_as_live(on_db, monkeypatch):
-    wire(monkeypatch)
-    monkeypatch.setattr(copies, "_mode", lambda env=None: "live")
+def test_the_mode_recorded_is_the_one_the_envelope_was_sent_in(on_db, monkeypatch):
+    wire(monkeypatch)                                  # this deployment answers "sandbox" (on_db)
 
     async def scenario(db):
-        await db[REQUESTS].insert_one(request_row())
-        await copies.fetch_and_verify(db, request_row(), now=NOW)
+        live = request_row()
+        live["docusign_send"]["sent"]["mode"] = "live"
+        await db[REQUESTS].insert_many([live, request_row("req-2")])
+        await copies.fetch_and_verify(db, live, now=NOW)
+        wire(monkeypatch, FakeDocuSign(envelope_json=envelope("req-2")))
+        await copies.fetch_and_verify(db, request_row("req-2"), now=NOW)
         assert (await stored(db))["signed_copy"]["mode"] == "live"
+        assert (await stored(db, "req-2"))["signed_copy"]["mode"] == "sandbox"   # none recorded: this deployment's
     on_db(scenario)
 
 
@@ -457,3 +469,205 @@ def test_the_retry_is_a_registered_hourly_job_that_can_be_turned_off():
     spec = next(j for j in background_jobs.JOBS if j.name == "docusign_signed_copy_retry")
     assert spec.switch == "DISABLE_DOCUSIGN_SIGNED_COPY_RETRY" and spec.on_when_unset is True
     assert "docusign_signed_copy_retry" in runtime_state.JOB_NAMES
+
+
+# ---------- review at 7c0ce538 ----------
+
+def test_the_signed_copy_record_is_private_to_the_backend():
+    from core.document_workflows import PRIVATE_DOCUMENT_FIELDS, project_document_record
+    from routes.document_signatures import _owner_document_projection
+    row = request_row(signed_copy={"state": "verified", "document_key": "barn-1/signed_agreement/req-1/x.pdf"})
+    assert "signed_copy" in PRIVATE_DOCUMENT_FIELDS
+    assert "signed_copy" not in project_document_record(row)            # the managers' request list
+    assert "signed_copy" not in _owner_document_projection(row)          # the signer's own documents page
+
+
+def test_an_envelope_sent_without_its_signers_recorded_is_never_verified(on_db, monkeypatch):
+    wire(monkeypatch)                                # an adopted earlier envelope records no signers
+
+    async def scenario(db):
+        row = request_row()
+        row["docusign_send"]["sent"]["signers"] = None
+        await db[REQUESTS].insert_one(row)
+        assert await copies.fetch_and_verify(db, row, now=NOW) == copies.MISMATCH
+        assert (await stored(db))["signed_copy"]["reason"] == "envelope_signers_unknown"
+    on_db(scenario)
+
+
+def test_an_envelope_answer_that_is_not_an_object_is_tried_again(on_db, monkeypatch):
+    wire(monkeypatch, FakeDocuSign(envelope_json=["not", "an", "envelope"]))
+
+    async def scenario(db):
+        await db[REQUESTS].insert_one(request_row())
+        assert await copies.fetch_and_verify(db, request_row(), now=NOW) == copies.PENDING
+        assert (await stored(db))["signed_copy"]["last_error"] == "docusign_read_failed"
+    on_db(scenario)
+
+
+def test_two_checks_at_once_ask_docusign_once(on_db, monkeypatch):
+    import time
+
+    class Slow(FakeDocuSign):
+        def __call__(self, session, path, *, params=None, kind="json"):
+            time.sleep(0.3)                          # the second event arrives while the first is still asking
+            return super().__call__(session, path, params=params, kind=kind)
+    docusign, store = wire(monkeypatch, Slow())
+
+    async def scenario(db):
+        await db[REQUESTS].insert_one(request_row())
+        results = await asyncio.gather(copies.fetch_and_verify(db, request_row(), now=NOW),
+                                       copies.fetch_and_verify(db, request_row(), now=NOW))
+        assert sorted(results) == [copies.PENDING, copies.VERIFIED]
+        assert len(docusign.calls) == 3 and len(store.puts) == 2
+    on_db(scenario)
+
+
+def test_a_check_that_died_is_taken_over_after_its_claim_runs_out(on_db, monkeypatch):
+    docusign, _ = wire(monkeypatch)
+
+    async def scenario(db):
+        held = {"state": "pending", "attempts": 1, "next_at": (NOW - timedelta(hours=1)).isoformat(),
+                "claimed_until": (NOW + timedelta(minutes=3)).isoformat()}
+        await db[REQUESTS].insert_one(request_row(signed_copy=held))
+        assert await copies.fetch_and_verify(db, await stored(db), now=NOW) == copies.PENDING
+        assert docusign.calls == []                                 # still claimed by a check that may be running
+        later = NOW + copies.CLAIM
+        assert await copies.fetch_and_verify(db, await stored(db), now=later) == copies.VERIFIED
+    on_db(scenario)
+
+
+def test_one_sign_in_serves_a_whole_check(on_db, monkeypatch):
+    wire(monkeypatch)
+    sign_ins = []
+    monkeypatch.setattr(copies, "_session", lambda env: sign_ins.append(1) or {"base": "b", "auth": "a"})
+
+    async def scenario(db):
+        await db[REQUESTS].insert_one(request_row())
+        assert await copies.fetch_and_verify(db, request_row(), now=NOW) == copies.VERIFIED
+        assert len(sign_ins) == 1
+    on_db(scenario)
+
+
+def test_marking_a_copy_pending_never_fails_the_webhook():
+    import os
+
+    class Broken:
+        def __getitem__(self, name):
+            return self
+
+        async def update_one(self, *a, **k):
+            raise RuntimeError("database down")
+    old = os.environ.get("COMMS_FEATURES")
+    os.environ["COMMS_FEATURES"] = ON
+    try:
+        asyncio.run(copies.mark_pending(Broken(), request_row(), now=NOW))   # no exception
+    finally:
+        if old is None:
+            os.environ.pop("COMMS_FEATURES", None)
+        else:
+            os.environ["COMMS_FEATURES"] = old
+
+
+def test_a_completed_event_replayed_through_the_webhook_checks_nothing_again(on_mongo, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "signature_webhook_gate,docusign_signed_copies")
+    docusign, store = wire(monkeypatch)
+
+    async def scenario(db, send, audits):
+        await send(gate_event("completed", "2026-10-27T12:00:00Z"))
+        await copies.drain()
+        await send(gate_event("completed", "2026-10-27T12:00:00Z"))       # DocuSign retries the same event
+        await copies.drain()
+        assert len(docusign.calls) == 3 and len(store.puts) == 2
+    on_mongo(scenario, rows=[_sent(gate_row())])
+
+
+# ---------- _fetch, against a fake requests ----------
+
+class Response:
+    def __init__(self, status=200, body=None, chunks=(), bad_json=False):
+        self.status_code, self.body, self.chunks, self.bad_json = status, body, list(chunks), bad_json
+        self.closed, self.read = False, 0
+
+    def json(self):
+        if self.bad_json:
+            raise ValueError("no json")
+        return self.body
+
+    def iter_content(self, chunk_size):
+        for chunk in self.chunks:
+            self.read += 1
+            yield chunk
+
+    def close(self):
+        self.closed = True
+
+
+SESSION = {"base": "https://docusign.test/accounts/a", "auth": "Bearer t"}
+
+
+def _get(monkeypatch, response=None, raises=None):
+    import requests
+    seen = {}
+
+    def get(url, **kw):
+        seen.update(url=url, **kw)
+        if raises:
+            raise raises
+        return response
+    monkeypatch.setattr(requests, "get", get)
+    return seen
+
+
+def test_fetch_reads_json_with_the_session_and_closes(monkeypatch):
+    r = Response(body={"status": "completed"})
+    seen = _get(monkeypatch, r)
+    assert copies._fetch(SESSION, "/envelopes/e", params={"include": "recipients"}) == {"status": "completed"}
+    assert seen["url"] == "https://docusign.test/accounts/a/envelopes/e"
+    assert seen["headers"] == {"Authorization": "Bearer t"} and seen["timeout"] == 30 and r.closed
+
+
+@pytest.mark.parametrize("kind,code", [("json", "envelope_not_found"), ("document", "document_not_found"),
+                                       ("certificate", "certificate_not_found")], ids=["envelope", "document",
+                                                                                     "certificate"])
+def test_fetch_a_404_is_a_mismatch_not_a_retry(monkeypatch, kind, code):
+    r = Response(status=404)
+    _get(monkeypatch, r)
+    with pytest.raises(copies.Mismatch) as caught:
+        copies._fetch(SESSION, "/envelopes/e", kind=kind)
+    assert caught.value.args[0] == code and r.closed
+
+
+@pytest.mark.parametrize("response", [Response(status=500), Response(bad_json=True)], ids=["server-error", "bad-json"])
+def test_fetch_another_failure_is_tried_again_and_closes(monkeypatch, response):
+    _get(monkeypatch, response)
+    with pytest.raises(copies.Transient) as caught:
+        copies._fetch(SESSION, "/envelopes/e")
+    assert caught.value.args[0] == "docusign_read_failed" and response.closed
+
+
+def test_fetch_unreachable_is_tried_again(monkeypatch):
+    import requests
+    _get(monkeypatch, raises=requests.ConnectionError("down"))
+    with pytest.raises(copies.Transient) as caught:
+        copies._fetch(SESSION, "/envelopes/e")
+    assert caught.value.args[0] == "docusign_unreachable"
+
+
+def test_fetch_stops_reading_just_past_the_bound(monkeypatch):
+    eight = b"x" * (8 * 1024 * 1024)
+    r = Response(chunks=[eight] * 5)
+    seen = _get(monkeypatch, r)
+    data = copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
+    assert copies.MAX_BYTES < len(data) <= copies.MAX_BYTES + len(eight)
+    assert r.read == 3 and r.closed and seen["stream"] is True
+
+
+def test_a_sign_in_that_fails_is_tried_again(monkeypatch):
+    from core import docusign_envelopes
+
+    def refuse(env):
+        raise RuntimeError("secret detail")
+    monkeypatch.setattr(docusign_envelopes, "_session", refuse)
+    with pytest.raises(copies.Transient) as caught:
+        copies._session({})
+    assert caught.value.args[0] == "docusign_sign_in_failed"

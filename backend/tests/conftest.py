@@ -127,6 +127,7 @@ TEST_ENV_DEFAULTS = {
     "DISABLE_HORSE_MERGE_SWEEP": "true",
     "DISABLE_RIDER_HEALTH_PURGE_RETRY": "true",  # same: it would change deleted test accounts mid-run
     "DISABLE_DELETION_REMOVAL_RETRY": "true",    # same
+    "DISABLE_DOCUSIGN_SIGNED_COPY_RETRY": "true",  # same: it would check test agreements mid-run
     # Same: the notice retries first run 7 (lesson) and 8 (hand-over) minutes after the session's app boots, then every
     # 15, so in a long shard a pass can land between a test's failed delivery and its next step and send what the test
     # means its route to send. It failed #1482's gate (run 43669124863,

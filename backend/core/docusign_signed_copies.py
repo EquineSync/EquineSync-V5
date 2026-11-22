@@ -9,9 +9,12 @@ signers and the people the founder named (SC-2) can open the copy.
 ``signed_copy`` on a document request:
 - pending: to be checked at ``next_at``. A completed event marks it, then a check runs; the hourly retry takes the rest.
 - verified: DocuSign's envelope checked out, and both PDFs are stored privately with their sha256.
-- failed: DocuSign or the store could not be reached after MAX_ATTEMPTS tries (staff attention).
-- mismatch: what DocuSign holds does not match what EquineSync sent (staff attention, never verified).
-Records and logs carry an error code only, never a value from DocuSign."""
+- failed: DocuSign or the store could not be reached after MAX_ATTEMPTS tries.
+- mismatch: what DocuSign holds does not match what EquineSync sent; never verified.
+Failed and mismatch are for staff: F1b shows them in Documents. They never set ``provider_attention``, which the
+signer's own documents page shows and the signer cannot act on. ``signed_copy`` is private to the backend
+(``PRIVATE_DOCUMENT_FIELDS``). Records and logs carry an error code only, never a value from DocuSign: its times are
+parsed and stored as UTC."""
 import asyncio
 import hashlib
 import logging
@@ -30,7 +33,8 @@ PENDING, VERIFIED, FAILED, MISMATCH = "pending", "verified", "failed", "mismatch
 FINAL = (VERIFIED, FAILED, MISMATCH)
 MAX_BYTES = 20 * 1024 * 1024
 MAX_ATTEMPTS = 5
-BACKOFF = (timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2), timedelta(hours=6), timedelta(hours=24))
+BACKOFF = (timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2), timedelta(hours=6))   # between tries
+CLAIM = timedelta(minutes=10)   # one check at a time per copy; a check that died is taken over after this
 RETRY_LIMIT = 50
 DOCUMENT_KIND, CERTIFICATE_KIND = "signed_agreement", "signed_agreement_certificate"
 PDF_TYPE = "application/pdf"
@@ -71,6 +75,15 @@ def _order(value: Any) -> int:
         return -1
 
 
+def _utc(value: Any, code: str) -> str:
+    """A time DocuSign gave, as UTC in this module's own format, or Mismatch: its text is never stored as sent."""
+    from core.signature_webhook_gate import _instant
+    parsed = _instant(value) if isinstance(value, str) else None
+    if parsed is None:
+        raise Mismatch(code)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
 def _checkable(row: Optional[Dict[str, Any]]) -> bool:
     """A completed envelope that EquineSync sent."""
     return bool(row and (row.get("local_status") or row.get("status")) == "completed"
@@ -104,27 +117,33 @@ def check_envelope(row: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, A
     for signer in signers:
         if str(signer.get("status") or "").lower() != "completed" or not signer.get("signedDateTime"):
             raise Mismatch("envelope_signer_not_completed")
-    return {"envelope_completed_at": envelope["completedDateTime"],
-            "signers": [{"routing_order": _order(s.get("routingOrder")), "signed_at": s["signedDateTime"]}
-                        for s in signers]}
+    return {"envelope_completed_at": _utc(envelope["completedDateTime"], "envelope_time_unreadable"),
+            "signers": [{"routing_order": _order(s.get("routingOrder")),
+                         "signed_at": _utc(s["signedDateTime"], "envelope_time_unreadable")} for s in signers]}
 
 
-def _fetch(env: Optional[Mapping[str, str]], path: str, *, params: Optional[Dict[str, str]] = None,
-           kind: str = "json") -> Any:
-    """One GET against the DocuSign account (synchronous: run it in a thread). JSON for ``kind="json"``, else the
-    body's bytes, read no further than MAX_BYTES + 1. Raises Transient with a code."""
-    import requests
+def _session(env: Optional[Mapping[str, str]]) -> Dict[str, str]:
+    """One DocuSign sign-in for a whole check (synchronous: run it in a thread). Raises Transient."""
     from core import docusign_envelopes
     try:
-        session = docusign_envelopes._session(docusign_envelopes._env(env))
+        return docusign_envelopes._session(docusign_envelopes._env(env))
     except Exception:  # noqa: BLE001 - a sign-in that failed is retried; its detail is not recorded
         raise Transient("docusign_sign_in_failed")
+
+
+def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str]] = None, kind: str = "json") -> Any:
+    """One GET against the DocuSign account (synchronous: run it in a thread). JSON for ``kind="json"``, else the
+    body's bytes, read no further than just past MAX_BYTES. A 404 means the envelope is not in this account (Mismatch);
+    any other failure is Transient. The response is always closed."""
+    import requests
     try:
         response = requests.get(f"{session['base']}{path}", headers={"Authorization": session["auth"]},
                                 params=params, timeout=30, stream=kind != "json")
     except requests.RequestException:
         raise Transient("docusign_unreachable")
     try:
+        if response.status_code == 404:
+            raise Mismatch("envelope_not_found" if kind == "json" else f"{kind}_not_found")
         if response.status_code != 200:
             raise Transient("docusign_read_failed")
         if kind == "json":
@@ -145,17 +164,20 @@ def _fetch(env: Optional[Mapping[str, str]], path: str, *, params: Optional[Dict
 async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, str]]) -> Dict[str, Any]:
     import storage
     envelope_id = row["provider_envelope_id"]
-    envelope = await asyncio.to_thread(_fetch, env, f"/envelopes/{envelope_id}",
+    session = await asyncio.to_thread(_session, env)
+    envelope = await asyncio.to_thread(_fetch, session, f"/envelopes/{envelope_id}",
                                        params={"include": "recipients,custom_fields"})
     if not isinstance(envelope, dict):
         raise Transient("docusign_read_failed")
     checked = check_envelope(row, envelope)
-    document = await asyncio.to_thread(_fetch, env, f"/envelopes/{envelope_id}/documents/combined",
-                                       params={"certificate": "false"}, kind="pdf")
+    document = await asyncio.to_thread(_fetch, session, f"/envelopes/{envelope_id}/documents/combined",
+                                       params={"certificate": "false"}, kind="document")
     check_pdf(document, "document")
-    certificate = await asyncio.to_thread(_fetch, env, f"/envelopes/{envelope_id}/documents/certificate", kind="pdf")
+    certificate = await asyncio.to_thread(_fetch, session, f"/envelopes/{envelope_id}/documents/certificate",
+                                          kind="certificate")
     check_pdf(certificate, "certificate")
-    document_sha, certificate_sha = hashlib.sha256(document).hexdigest(), hashlib.sha256(certificate).hexdigest()
+    document_sha = await asyncio.to_thread(lambda: hashlib.sha256(document).hexdigest())
+    certificate_sha = await asyncio.to_thread(lambda: hashlib.sha256(certificate).hexdigest())
     provider = storage.get_provider()
     try:
         document_key = await provider.put_private(
@@ -168,15 +190,15 @@ async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, st
         raise Transient("storage_write_failed")
     return {**checked, "document_sha256": document_sha, "certificate_sha256": certificate_sha,
             "document_bytes": len(document), "certificate_bytes": len(certificate),
-            "document_key": document_key, "certificate_key": certificate_key, "mode": _mode(env)}
+            "document_key": document_key, "certificate_key": certificate_key,
+            # The mode the envelope was sent in, else this deployment's.
+            "mode": ((row.get("docusign_send") or {}).get("sent") or {}).get("mode") or _mode(env)}
 
 
 async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime) -> str:
     """Compare-and-set from a state that is not final, so a replay or a slower check never changes a final one."""
     state = fields["state"]
     update: Dict[str, Any] = {FIELD: fields}
-    if state in (FAILED, MISMATCH):
-        update.update({"provider_attention": True, "provider_attention_at": at.isoformat()})
     if state == VERIFIED:
         update["provider_completion_evidence"] = EVIDENCE
     result = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
@@ -215,6 +237,15 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
                 datetime.fromisoformat(signed["next_at"]) > at:
             return PENDING                                  # a replayed event waits for the backoff
         attempts = int(signed.get("attempts") or 0) + 1
+        # Claim the check: DocuSign's envelope-completed and recipient-completed events arrive together, and the
+        # retry may meet a check still running. One check at a time; one that died is taken over after CLAIM.
+        claimed = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
+            {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)},
+             "$or": [{f"{FIELD}.claimed_until": {"$exists": False}},
+                     {f"{FIELD}.claimed_until": {"$lte": at.isoformat()}}]},
+            {"$set": {f"{FIELD}.claimed_until": (at + CLAIM).isoformat()}})
+        if not getattr(claimed, "matched_count", 0):
+            return PENDING
         try:
             kept = await _check_and_store(row, env=env)
         except Mismatch as exc:
@@ -244,9 +275,12 @@ async def mark_pending(db, doc: Dict[str, Any], *, now: Optional[datetime] = Non
     if the check never finishes. Once: a later event leaves it as it is."""
     if not enabled() or not _checkable(doc):
         return
-    await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
-        {"id": doc["id"], "barn_id": doc["barn_id"], FIELD: {"$exists": False}},
-        {"$set": {FIELD: {"state": PENDING, "attempts": 0, "next_at": _now(now).isoformat()}}})
+    try:
+        await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
+            {"id": doc["id"], "barn_id": doc["barn_id"], FIELD: {"$exists": False}},
+            {"$set": {FIELD: {"state": PENDING, "attempts": 0, "next_at": _now(now).isoformat()}}})
+    except Exception as exc:  # noqa: BLE001 - the status is already applied; the check after the answer still runs
+        logger.warning("signed copy for document request %s not marked pending: %s", doc.get("id"), type(exc).__name__)
 
 
 def check_soon(db, doc: Dict[str, Any]) -> None:
@@ -257,7 +291,7 @@ def check_soon(db, doc: Dict[str, Any]) -> None:
 
 
 async def drain() -> None:
-    """Wait for checks started by ``check_soon`` (tests, shutdown)."""
+    """Wait for checks started by ``check_soon`` (tests)."""
     while _tasks:
         await asyncio.gather(*list(_tasks), return_exceptions=True)
 
