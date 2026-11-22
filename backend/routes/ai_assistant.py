@@ -1693,8 +1693,14 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         items = [item.model_dump() for item in body.items]
         for index, item in enumerate(items):
             _require_save_ready_item(item, index=index)
+        hashed = body.model_dump(exclude={"idempotency_key"})
+        for item in hashed["items"]:
+            # FF-05-R007: an unticked mark is how every request read before it existed, so a retry of a save made
+            # before this change still matches its receipt.
+            if not item.get("current_quantity_verified"):
+                item.pop("current_quantity_verified", None)
         request_hash = _hash_text(json.dumps(
-            body.model_dump(exclude={"idempotency_key"}), sort_keys=True,
+            hashed, sort_keys=True,
             separators=(",", ":"), ensure_ascii=False,
         ))
 
@@ -1732,8 +1738,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     if item.get("quantity") is not None and not item.get("current_quantity_verified"):
                         raise HTTPException(422, {
                             "code": "current_quantity_unverified", "index": index,
-                            "message": f"Item {index + 1}: confirm you counted this current quantity, or leave it "
-                                       "blank. A receipt, a photo or a walk note is not stock on hand.",
+                            "message": f"{item.get('name') or 'An item'}: tick “I verified this current quantity”, or "
+                                       "leave the quantity blank. A receipt, a photo or a walk note is not stock on hand.",
                         })
             source = await db[AI_SOURCE_COLLECTION].find_one(
                 {"id": job.get("source_id"), "barn_id": barn_id, "user_id": user.get("id")},

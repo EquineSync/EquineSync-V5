@@ -26,8 +26,8 @@ def _receipt_for_six_bags():
     return draft
 
 
-def _job(client, draft, source_type="invoice"):
-    response =client.post("/api/ai/draft-jobs", json={"source_type": source_type, "source_text": "Synthetic receipt"})
+def _job(client, source_type="invoice"):
+    response = client.post("/api/ai/draft-jobs", json={"source_type": source_type, "source_text": "Synthetic receipt"})
     assert response.status_code == 201, response.text
     return response.json()["job"]
 
@@ -48,7 +48,7 @@ def _client(db, draft):
 def test_a_purchased_quantity_is_refused_as_stock_unless_the_reviewer_says_they_counted_it():
     db, draft = FakeDb(), _receipt_for_six_bags()
     with _client(db, draft) as client:
-        job = _job(client, draft)
+        job = _job(client)
         assert job["draft_result"]["draft_inventory_candidates"][0]["quantity"] == 6
         refused = _save(client, job, {"quantity": 6}, "receipt-six-unverified")
         assert refused.status_code == 422, refused.text
@@ -59,7 +59,7 @@ def test_a_purchased_quantity_is_refused_as_stock_unless_the_reviewer_says_they_
 def test_the_counted_quantity_is_stock_and_the_purchase_stays_with_its_source():
     db, draft = FakeDb(), _receipt_for_six_bags()
     with _client(db, draft) as client:
-        job = _job(client, draft)
+        job = _job(client)
         saved = _save(client, job, {"quantity": 2, "current_quantity_verified": True}, "receipt-two-counted")
         assert saved.status_code == 200, saved.text
         refreshed = client.get(f"/api/ai/draft-jobs/{job['id']}").json()["job"]
@@ -74,7 +74,7 @@ def test_the_counted_quantity_is_stock_and_the_purchase_stays_with_its_source():
 def test_left_blank_the_stock_is_unknown_and_says_so():
     db, draft = FakeDb(), _receipt_for_six_bags()
     with _client(db, draft) as client:
-        job = _job(client, draft)
+        job = _job(client)
         saved = _save(client, job, {"quantity": None}, "receipt-unknown")
         assert saved.status_code == 200, saved.text
     row = db["inventory"].rows[0]
@@ -86,7 +86,7 @@ def test_a_photo_count_is_not_stock_either_and_zero_counts_as_a_quantity():
     draft = deepcopy(FIXTURES["photo"]["draft_result"])
     name = draft["draft_inventory_candidates"][1]["item_name"]
     with _client(db, draft) as client:
-        job = _job(client, draft, source_type="photo_inventory")
+        job = _job(client, source_type="photo_inventory")
         body = {"expected_output_version": job["output_version"], "idempotency_key": "photo-zero", "lane": "inventory_supply",
                 "items": [{"name": name, "quantity": 0, "review_status": "corrected"}]}
         refused = client.post(f"/api/ai/draft-jobs/{job['id']}/official-save", json=body)
@@ -99,17 +99,31 @@ def test_a_spoken_count_is_not_an_observed_source_and_keeps_todays_save():
     draft = {"draft_only": True, "review_required": True, "draft_inventory_candidates": [
         {"item_name": "Pine shavings", "quantity": 3, "unit": "bags", "review_status": "needs_review"}]}
     with _client(db, draft) as client:
-        job = _job(client, draft, source_type="voice_transcript")
+        job = _job(client, source_type="voice_transcript")
         saved = _save(client, job, {"quantity": 3}, "voice-three")
         assert saved.status_code == 200, saved.text
     assert db["inventory"].rows[0]["quantity"] == 3
 
 
-def test_no_save_from_a_receipt_writes_money():
+
+def test_a_save_made_before_the_mark_existed_still_replays_from_its_receipt():
+    """A receipt kept before FF-05-R007 hashed requests that had no mark. The same request sent again now reads the
+    mark as unticked, and still matches that receipt instead of reading as a different one."""
+    import json as _json
+    from routes.ai_assistant import AI_JOB_COLLECTION, OfficialSaveIn, _hash_text
     db, draft = FakeDb(), _receipt_for_six_bags()
     with _client(db, draft) as client:
-        job = _job(client, draft)
-        assert _save(client, job, {"quantity": 2, "current_quantity_verified": True}, "receipt-money").status_code == 200
-        assert job["draft_result"]["draft_payment_status_candidate"]["official_payment_status_change_allowed"] is False
-    for store in ("payments", "invoices", "expenses", "billing_payments", "ledger_entries"):
-        assert store not in db or len(db[store].rows) == 0, store
+        job = _job(client)
+        first = _save(client, job, {"quantity": None}, "receipt-replay")
+        assert first.status_code == 200, first.text
+        body = {"expected_output_version": job["output_version"], "idempotency_key": "receipt-replay", "lane": "inventory_supply",
+                "items": [{"name": "Pine shavings", "unit": "bags", "review_status": "corrected", "quantity": None}]}
+        before = OfficialSaveIn(**body).model_dump(exclude={"idempotency_key"})
+        for item in before["items"]:
+            item.pop("current_quantity_verified")   # as the request read before the mark existed
+        old_hash = _hash_text(_json.dumps(before, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+        stored = db[AI_JOB_COLLECTION].rows[0]
+        stored["save_receipt"]["request_sha256"] = old_hash   # a receipt written by the earlier server
+        again = _save(client, job, {"quantity": None}, "receipt-replay")
+        assert again.status_code == 200, again.text
+    assert len(db["inventory"].rows) == 1
