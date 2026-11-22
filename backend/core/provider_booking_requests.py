@@ -749,12 +749,13 @@ def _label(row: Dict[str, Any]) -> str:
 
 
 async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str, summary: str, link: str,
-                  horse_ids: List[str], *, event_id: Optional[str] = None) -> bool:
+                  horse_ids: List[str], *, event_id: Optional[str] = None, at: Optional[str] = None) -> bool:
+    """``at`` dates the notice at its event rather than its write (the bell lists by ``created_at``)."""
     from core import in_app_notices   # C47: the one in-app notice writer (call time)
     eid = event_id or row["id"]
     if await db.notifications.find_one({"user_id": user_id, "event_id": eid, "event_type": event}, {"_id": 1}):
         return False   # once per person, request and event: a retry never repeats it
-    now = _now().isoformat()
+    now = at or _now().isoformat()
     await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": eid, "event_type": event,
         "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
@@ -874,14 +875,20 @@ async def _stored(db, request_id: str) -> Optional[Dict[str, Any]]:
 async def _tell_planned(db, row: Dict[str, Any]) -> None:
     """The requester hears the visit is planned (once: a replay sends it only if it never went). Not once the visit
     is cancelled: they hear that instead. The visit is read here, just before the notice, since a cancel can land
-    after the caller read the request."""
-    visit = await db[pv.COLLECTION].find_one(
-        {"id": row.get("visit_id"), "provider_user_id": row.get("provider_user_id")}, {"_id": 0, "status": 1})
-    if not visit or visit.get("status") == "cancelled":
+    after the caller read the request; and the notice is dated when the visit was planned, so a cancel landing even
+    after this read is dated later and reads after it, whichever notice is written first."""
+    status = await _visit_status(db, row)
+    if not status or status == "cancelled":
         return
     await _notify(db, row["requester_user_id"], row, "provider_booking_request.planned",
                   f"{row.get('provider_name')} planned the visit", f"{_label(row)} is planned.",
-                  f"/me/booking-requests/{row['id']}", list(row.get("horse_ids") or []))
+                  f"/me/booking-requests/{row['id']}", list(row.get("horse_ids") or []), at=row.get("planned_at"))
+
+
+async def _visit_status(db, row: Dict[str, Any]) -> Optional[str]:
+    visit = await db[pv.COLLECTION].find_one(
+        {"id": row.get("visit_id"), "provider_user_id": row.get("provider_user_id")}, {"_id": 0, "status": 1})
+    return visit.get("status") if visit else None
 
 
 # What the requester hears when the provider changes the visit (event key, title, summary).

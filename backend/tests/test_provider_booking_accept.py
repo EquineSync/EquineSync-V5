@@ -1010,3 +1010,31 @@ def test_a_cancel_landing_just_before_the_planned_notice_sends_only_the_cancel(c
     assert plan(client, rid).status_code == 200
     assert db.provider_booking_requests.find_one({"id": rid})["visit_status"] == "cancelled"
     assert _told(db, "visit_cancelled") == 1 and _told(db, "planned") == 0
+
+
+def test_a_cancel_landing_after_the_planned_notice_read_the_visit_still_reads_after_it(client, isolated_app_database,
+                                                                                      enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    from core import provider_booking_requests as bk
+    from core import provider_visits as pv
+    real_status = bk._visit_status
+
+    async def cancelled_after_the_read(mdb, row):   # the notice read the visit planned; then the cancel and its notice
+        monkeypatch.setattr(bk, "_visit_status", real_status)
+        status = await real_status(mdb, row)
+        visit = await mdb.provider_visits.find_one({"id": row["visit_id"]}, {"_id": 0})
+        cancelled = await pv.cancel(mdb, {"id": visit["provider_user_id"]}, visit["id"], reason="Called away.",
+                                    expected_revision=visit["revision"])
+        await bk.visit_changed(mdb, cancelled, "cancelled")
+        return status                                                             # the planned notice resumes
+    monkeypatch.setattr(bk, "_visit_status", cancelled_after_the_read)
+    assert plan(client, rid).status_code == 200
+    cancel = db.notifications.find_one({"user_id": OWNER, "event_type": "provider_booking_request.visit_cancelled"})
+    planned = db.notifications.find_one({"user_id": OWNER, "event_type": "provider_booking_request.planned"})
+    assert cancel and planned
+    assert planned["created_at"] < cancel["created_at"], (planned["created_at"], cancel["created_at"])
+    newest_first = [n["event_type"] for n in db.notifications.find(
+        {"user_id": OWNER, "event_type": {"$in": [cancel["event_type"], planned["event_type"]]}}).sort("created_at", -1)]
+    assert newest_first == [cancel["event_type"], planned["event_type"]]       # the bell's order: the cancel reads last
