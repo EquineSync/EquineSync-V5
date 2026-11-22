@@ -82,6 +82,20 @@ test("an overdue visit comes first even when it was booked after one that is due
   expect(card.getByTestId("care-visit-now")).toHaveTextContent("Due now");
 });
 
+test("a visit due now comes before an upcoming one even when it was booked later", async () => {
+  items = [task("up", "scheduled", "2026-10-21T13:00:00.000Z"), task("now", "due", "2026-10-21T15:00:00.000Z")];
+  const card = await show();
+  const order = [...card.getAllByTestId(/care-visit-/)].map((row) => row.dataset.testid);
+  expect(order).toEqual(["care-visit-now", "care-visit-up"]);
+});
+
+test("a state the card doesn't know reads as open, never as upcoming", async () => {
+  items = [task("odd", "pending", "2026-10-22T13:00:00.000Z")];
+  const card = await show();
+  expect(card.getByTestId("care-visit-odd")).toHaveTextContent("Open");
+  expect(card.getByTestId("care-visit-odd")).not.toHaveTextContent("Upcoming");
+});
+
 test("a visit started and not finished is work in hand, never upcoming", async () => {
   items = [task("up", "scheduled", "2026-10-21T13:00:00.000Z"), task("hand", "in_progress", "2026-10-21T14:00:00.000Z")];
   const card = await show();

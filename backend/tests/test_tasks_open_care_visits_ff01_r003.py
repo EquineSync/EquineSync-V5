@@ -74,6 +74,26 @@ def test_without_the_filters_the_same_read_is_crowded_out_as_before(client, isol
     assert not any(task_id.startswith(("vet", "farrier", "rehab")) for task_id in seen)
 
 
+def test_open_only_is_applied_before_the_limit_even_when_closed_visits_alone_would_fill_it(client, isolated_app_database):
+    now = datetime.now(timezone.utc)
+    headers = _manager(isolated_app_database)
+    _seed(isolated_app_database, now)
+    # 220 closed vet visits older than everything else: oldest first, they alone would fill a limit of 200.
+    isolated_app_database.tasks.insert_many([
+        _task(f"vet_closed_{n}", "vet", now - timedelta(days=60, minutes=n), status="completed") for n in range(220)])
+    seen = _read(client, headers, categories="vet,farrier,rehab", open_only="true",
+                 end=_iso(now + timedelta(days=7)), limit=200)
+    assert set(seen) == {"farrier_overdue_old", "vet_overdue_today", "rehab_upcoming"}
+
+
+def test_a_single_category_wins_over_categories(client, isolated_app_database):
+    now = datetime.now(timezone.utc)
+    headers = _manager(isolated_app_database)
+    _seed(isolated_app_database, now)
+    seen = _read(client, headers, category="rehab", categories="vet,farrier", limit=50)
+    assert set(seen) == {"rehab_upcoming"}
+
+
 def test_categories_and_open_only_change_nothing_for_existing_callers(client, isolated_app_database):
     now = datetime.now(timezone.utc)
     headers = _manager(isolated_app_database)
