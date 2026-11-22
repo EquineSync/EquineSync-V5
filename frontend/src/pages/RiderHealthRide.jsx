@@ -289,15 +289,17 @@ export function RideDraft({ ride, canChange, onChanged, pending, readingBack, on
   const answer = useRef(null);
   const toAnswer = useRef(false);
   const wasCorrecting = useRef(false);
-  // After a saved correction, or a refusal because the ride changed, the form opens again only once a read started
-  // after it has landed, so it never pre-fills the times from before (CodeRabbit and the review at 5eec5ac3 on #1629).
-  // The page keeps that wait by ride (``readingBack``), so it outlasts this draft and its detail.
+  // After a saved correction, a refusal because the ride changed, or a correction with no clear answer, the form opens
+  // again only once a read started after it has landed, so it never pre-fills the times from before (CodeRabbit and the
+  // reviews on #1629). The page keeps that wait by ride (``readingBack``), so it outlasts this draft and its detail.
   const waitForReread = () => onWaitForReread();
-  // When the form closes, focus goes back to the button that opened it, once it is on screen again (else the section's
-  // heading). A refusal that closed it takes focus itself, so it is read out and stays put if the draft read fails.
+  // When the form closes, focus goes back to the button that opened it, once it is on screen again, or to the section's
+  // heading while that button waits for a read-back (a disabled button can't take focus). A refusal that closed it takes
+  // focus itself, so it is read out and stays put if the draft read fails.
   useEffect(() => {
     if (wasCorrecting.current && !correcting) {
-      (toAnswer.current ? answer.current : opener.current || heading.current)?.focus();
+      const back = opener.current && !opener.current.disabled ? opener.current : heading.current;
+      (toAnswer.current ? answer.current : back)?.focus();
       toAnswer.current = false;
     }
     wasCorrecting.current = correcting;

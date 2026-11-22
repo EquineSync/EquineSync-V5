@@ -336,7 +336,12 @@ test('a correction with no answer reloads the ride, and its retry after Cancel a
   routes();
   api.post.mockRejectedValueOnce({request:{}}).mockResolvedValueOnce({data:{session:BASE}});
   const ride=await openRide();
-  const open=async()=>{fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));return within(ride).getByTestId('rider-health-correct');};
+  const open=async()=>{   // the opener waits for any read-back first (it may have landed)
+    const opener=await within(ride).findByRole('button',{name:'Correct the times'});
+    await waitFor(()=>expect(opener).not.toBeDisabled());
+    fireEvent.click(opener);
+    return within(ride).getByTestId('rider-health-correct');
+  };
   let form=await open();
   fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Typo'}});
   const readingsBefore=calls('/rider-health/sessions/rhs_1/readings');
@@ -729,8 +734,46 @@ test('a correction with no clear answer holds the form, after Cancel, until the 
   await waitFor(()=>expect(readings).toBe(2));
   fireEvent.click(within(form).getByRole('button',{name:'Cancel'}));
   expect(within(ride).getByRole('button',{name:'Correct the times'})).toBeDisabled();
+  // A disabled button can't take focus, so the draft's heading does: focus is never lost (review at 76e20d29).
+  await waitFor(()=>expect(document.activeElement?.id).toBe('rider-health-draft-rhs_1'));
   await act(async()=>{release(); await Promise.resolve();});
   await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
+});
+
+test('a ride opened again is read again when the reload after its correction fails',async()=>{
+  // Review at 76e20d29: the read that follows a failed page reload must reach the ride on screen, not the closed one.
+  routes();
+  const base=api.get.getMockImplementation();
+  let readings=0, lists=0, saved;
+  api.get.mockImplementation((u)=>{
+    if(u==='/rider-health/sessions/rhs_1/readings') readings+=1;
+    if(u==='/rider-health/sessions'&&++lists===2) return Promise.reject({response:{status:500}});   // after the save
+    return base(u);
+  });
+  api.post.mockImplementation((url,body)=>new Promise(r=>{saved=()=>{
+    state.session={...state.session,updated_at:'2026-10-27T08:00:01+00:00',
+      effective:{...BASE.effective,started_at:body.started_at,corrected:true}};
+    r({data:{session:state.session}});
+  };}));
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T13:59:00Z')}});
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started early'}});
+  fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));   // on its way
+  const toggle=within(screen.getByTestId('rider-health-rides')).getAllByRole('button')[0];
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  await within(await screen.findByTestId('rider-health-ride')).findByRole('button',{name:'Correct the times'});
+  await waitFor(()=>expect(readings).toBe(2));
+  await act(async()=>{saved(); await Promise.resolve();});       // lands; the page reload after it fails
+  expect(await screen.findByText('Rider health could not be loaded. Try again.')).toBeInTheDocument();
+  await waitFor(()=>expect(readings).toBe(3));                   // so the ride on screen is read again itself
+  const shown=await screen.findByTestId('rider-health-ride');
+  await waitFor(()=>expect(within(shown).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
+  fireEvent.click(within(shown).getByRole('button',{name:'Correct the times'}));
+  const start=within(within(shown).getByTestId('rider-health-correct')).getByLabelText('Start');
+  expect(new Date(start.value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
 });
 
 test('a correction saved after its ride was closed and opened again still holds the form until it is read back',async()=>{

@@ -114,11 +114,10 @@ function confidenceWords(found) {
   return `${readingWords(found.count)} came with a confidence from your device; the lowest was ${found.lowest}.`;
 }
 
-function RideDetail({ sessionId, refresh, pending, onPageChanged, reads, rereadAfter, onWaitForReread }) {
+function RideDetail({ sessionId, refresh, pending, onPageChanged, reads, rereadAfter, onWaitForReread, rereads, onReread }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [showTable, setShowTable] = useState(false);
-  const [changed, setChanged] = useState(0); // a correction or a save: read the ride again
   // Reads are numbered as they start, from the page's one counter (``reads``), and ``landed`` is the number of the one
   // shown. The draft waits while the page's wait for this ride (``rereadAfter``) is not passed.
   const [landed, setLanded] = useState(0);
@@ -131,7 +130,7 @@ function RideDetail({ sessionId, refresh, pending, onPageChanged, reads, rereadA
       .then((r) => { if (alive) { setData(r.data); setLanded(n); } })
       .catch(() => { if (alive) setError("This ride could not be loaded. Try again."); });
     return () => { alive = false; };
-  }, [sessionId, refresh, changed, reads]);
+  }, [sessionId, refresh, rereads, reads]);
   if (error) return <p className="text-sm text-equine-clay mt-4" role="alert">{error}</p>;
   if (!data) return <p className="text-sm text-equine-inkMuted mt-4">Loading the ride…</p>;
   const ride = data.session;
@@ -204,8 +203,9 @@ function RideDetail({ sessionId, refresh, pending, onPageChanged, reads, rereadA
         <RideDraft ride={ride} canChange={Boolean(collecting.workout)} pending={pending} readingBack={readingBack}
           onWaitForReread={() => onWaitForReread(sessionId)}
           onChanged={async () => {
-            // One reload: the page's reload reads this ride again through ``refresh``; only if it fails, read it here.
-            if (!(await onPageChanged())) setChanged((n) => n + 1);
+            // One reload: the page's reload reads this ride again through ``refresh``. Only if it fails, the page asks
+            // for one read of the open ride (``rereads``), which reaches it even if it was closed and opened since.
+            if (!(await onPageChanged())) onReread();
           }} />
       )}
     </div>
@@ -304,6 +304,10 @@ export default function RiderHealth() {
   const readsStarted = useRef(0);
   const [rereadAfter, setRereadAfter] = useState({});
   const waitForReread = useCallback((id) => setRereadAfter((m) => ({ ...m, [id]: readsStarted.current })), []);
+  // A read of the open ride after a page reload that failed, asked for here so it reaches the ride on screen (review at
+  // 76e20d29 on #1629): the detail that asked may have been closed and opened again since.
+  const [rereads, setRereads] = useState(0);
+  const reread = useCallback(() => setRereads((n) => n + 1), []);
 
   const latest = useRef(0); // only the newest load may write: an older one finishing late must not undo a change
   // True once this load itself landed. False when it failed or a newer load overtook it: that one may still fail, so
@@ -422,7 +426,8 @@ export default function RiderHealth() {
                           )}
                         </button>
                         {open === s.id && <RideDetail sessionId={s.id} refresh={refresh} pending={pending.current} onPageChanged={load}
-                          reads={readsStarted} rereadAfter={rereadAfter[s.id]} onWaitForReread={waitForReread} />}
+                          reads={readsStarted} rereadAfter={rereadAfter[s.id]} onWaitForReread={waitForReread}
+                          rereads={rereads} onReread={reread} />}
                       </li>
                     );
                   })}
