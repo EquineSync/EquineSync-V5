@@ -516,7 +516,9 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
                                         reference=texts.reference(text_row), signers=signers)
     contents = {"text": texts.reference(text_row), "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
                 "signers": [{"role": s["role"], "user_id": s["user_id"], "routing_order": s["routing_order"]} for s in signers],
-                "mode": send_mode}
+                "mode": send_mode,
+                # FF-30-R006 F1: the account the envelope is in, so its signed copy is read from that account only.
+                "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     now = _now()
     attempt_id = uuid.uuid4().hex
     key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None}
@@ -557,8 +559,10 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
         if envelopes_found:
             found, extra = envelopes_found[0], [r["envelope_id"] for r in envelopes_found[1:]]
             by_attempt = {u.get("attempt_id"): u.get("contents") for u in uncertain}
-            sent_contents = by_attempt.get(found.get("attempt_id")) or {"text": None, "pdf_sha256": None,
-                                                                        "signers": None, "mode": None}
+            sent_contents = by_attempt.get(found.get("attempt_id")) or {
+                "text": None, "pdf_sha256": None, "signers": None, "mode": None,
+                # Found in this account, so it is in this account.
+                "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     if found is None:
         body = envelope_body(title=title, pdf=pdf_bytes, signers=signers, request_id=doc["id"], attempt_id=attempt_id,
                              sandbox_inbox=sandbox_inbox)

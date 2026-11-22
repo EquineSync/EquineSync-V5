@@ -91,6 +91,11 @@ def _utc(value: Any, code: str) -> str:
     return parsed.astimezone(timezone.utc).isoformat()
 
 
+def _account(env: Optional[Mapping[str, str]] = None) -> str:
+    from core import docusign_envelopes
+    return str(docusign_envelopes._env(env).get("DOCUSIGN_ACCOUNT_ID") or "").strip()
+
+
 def _checkable(row: Optional[Dict[str, Any]]) -> bool:
     """A completed envelope that EquineSync sent."""
     return bool(row and (row.get("local_status") or row.get("status")) == "completed"
@@ -130,10 +135,20 @@ def check_envelope(row: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, A
 
 
 def _trusted_base(base: Any) -> bool:
-    """The bearer token goes only to DocuSign itself, over HTTPS (CodeRabbit on #1668)."""
-    parsed = urlparse(str(base or ""))
-    host = (parsed.hostname or "").lower()
-    return parsed.scheme == "https" and (host == "docusign.net" or host.endswith(".docusign.net"))
+    """The bearer token goes only to DocuSign itself, over HTTPS (CodeRabbit on #1668). The host is the one urllib3
+    (what requests connects with) reads, and a base with userinfo, a backslash or whitespace is refused outright:
+    the standard library and urllib3 can read such a URL's host differently."""
+    from urllib3.util import parse_url
+    text = str(base or "")
+    if any(c in text for c in "@\\ \t\r\n"):
+        return False
+    parsed = urlparse(text)
+    try:
+        host = (parse_url(text).host or "").lower()
+    except Exception:  # noqa: BLE001 - unparseable is untrusted
+        return False
+    return (parsed.scheme == "https" and (parsed.hostname or "").lower() == host
+            and (host == "docusign.net" or host.endswith(".docusign.net")))
 
 
 def _session(env: Optional[Mapping[str, str]]) -> Dict[str, str]:
@@ -150,9 +165,16 @@ def _session(env: Optional[Mapping[str, str]]) -> Dict[str, str]:
 
 def _read(response: Any, limit: int, deadline: float) -> bytes:
     """The body, no further than just past ``limit``, within the read's total deadline: each wait on the socket is
-    bounded by its own timeout, but a slow trickle is not (CodeRabbit on #1668)."""
+    bounded by its own timeout, but a slow trickle is not (CodeRabbit on #1668). One receive at a time
+    (urllib3's ``read1``), so the deadline is checked after each, not after each 64 KiB that a trickle may take
+    minutes to fill (review at 1afb5aea)."""
+    read1 = getattr(getattr(response, "raw", None), "read1", None)
+    if read1 is not None:
+        chunks = iter(lambda: read1(64 * 1024, decode_content=True), b"")
+    else:
+        chunks = response.iter_content(chunk_size=64 * 1024)
     data = bytearray()
-    for chunk in response.iter_content(chunk_size=64 * 1024):
+    for chunk in chunks:
         data.extend(chunk)
         if len(data) > limit:
             break
@@ -283,14 +305,20 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
                 datetime.fromisoformat(signed["next_at"]) > at:
             return PENDING                                  # a replayed event waits for the backoff
         tried = {f"{FIELD}.attempts": signed["attempts"] if "attempts" in signed else {"$exists": False}}
-        sent_mode = ((row.get("docusign_send") or {}).get("sent") or {}).get("mode")
-        if sent_mode and sent_mode != _mode(env):
-            # Read only from the account that sent it: another account answers "not found", which must never finalize
-            # the copy (CodeRabbit on #1668). Held, its tries unchanged, until this deployment is in that mode again.
+        sent = (row.get("docusign_send") or {}).get("sent") or {}
+        mode_now = _mode(env)
+        held = None
+        if sent.get("mode") and sent["mode"] != mode_now:
+            held = "docusign_mode_changed" if mode_now in ("sandbox", "live") else "docusign_not_configured"
+        elif sent.get("account_id") and sent["account_id"] != _account(env):
+            held = "docusign_account_changed"
+        if held:
+            # Read only from the account that sent it: another answers "not found", which must never finalize the
+            # copy (CodeRabbit on #1668). Held, its tries unchanged, until this deployment is in that mode and account.
             await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
                 {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}, **tried},
                 {"$set": {FIELD: {"state": PENDING, "attempts": int(signed.get("attempts") or 0),
-                                  "next_at": (at + HOLD).isoformat(), "last_error": "docusign_mode_changed",
+                                  "next_at": (at + HOLD).isoformat(), "last_error": held,
                                   "last_attempt_at": at.isoformat()}}})
             return PENDING
         attempts = int(signed.get("attempts") or 0) + 1
@@ -313,8 +341,12 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         try:
             kept = await _check_and_store(row, env=env)
         except Mismatch as exc:
-            return await _write(db, row, {"state": MISMATCH, "reason": exc.args[0], "attempts": attempts,
-                                          "at": at.isoformat()}, at, claim)
+            if not (exc.args[0].endswith("_not_found") and not sent.get("account_id")):
+                return await _write(db, row, {"state": MISMATCH, "reason": exc.args[0], "attempts": attempts,
+                                              "at": at.isoformat()}, at, claim)
+            # Sent before its account was recorded: "not found" may only mean another account, so it is tried
+            # again and, if it keeps failing, ends failed for staff, never a mismatch.
+            code = "docusign_not_found_account_unknown"
         except Transient as exc:
             code = exc.args[0]
         except Exception as exc:  # noqa: BLE001 - its text may hold a provider value

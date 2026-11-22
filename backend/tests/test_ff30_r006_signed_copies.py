@@ -47,13 +47,16 @@ def envelope(rid="req-1", **over):
 class FakeDocuSign:
     """Answers the three GETs fetch_and_verify makes, and counts them."""
 
-    def __init__(self, envelope_json=None, document=PDF, certificate=CERT, status=200):
+    def __init__(self, envelope_json=None, document=PDF, certificate=CERT, status=200, missing=False):
         self.envelope_json = envelope_json if envelope_json is not None else envelope()
-        self.document, self.certificate, self.status = document, certificate, status
-        self.calls = []
+        self.document, self.certificate, self.status, self.missing = document, certificate, status, missing
+        self.calls, self.sessions = [], []
 
     def __call__(self, session, path, *, params=None, kind="json"):
         self.calls.append(path)
+        self.sessions.append(session["base"])
+        if self.missing:
+            raise copies.Mismatch("envelope_not_found")
         if self.status != 200:
             raise copies.Transient("docusign_read_failed")
         if path.endswith("/documents/combined"):
@@ -239,7 +242,8 @@ def test_a_copy_that_is_not_a_pdf_or_too_large_is_never_verified(on_db, monkeypa
 
 
 def test_a_check_that_finishes_after_another_verified_the_copy_changes_nothing(on_db, monkeypatch):
-    # Its own answer is final too (a mismatch, written without a claim), so only the final-state guard stops it.
+    # Its own answer is final too (a mismatch), and the claim it holds still matches: only the final-state guard
+    # stops it. Real writers always drop the claim; this pins the guard as defence in depth.
     wire(monkeypatch, FakeDocuSign(envelope_json=envelope(status="sent")))
 
     async def scenario(db):
@@ -249,7 +253,7 @@ def test_a_check_that_finishes_after_another_verified_the_copy_changes_nothing(o
 
         async def overtaken(row, *, env):
             # A final state lands while this check is still asking DocuSign, and (unlike any real writer) leaves this
-            # check's claim in place: only the final-state guard can refuse the mismatch that follows.
+            # check's claim in place, so the claim check passes: only the final-state guard refuses the mismatch.
             claim = (await stored(db))["signed_copy"]["claimed_until"]
             await db[REQUESTS].update_one({"id": row["id"]},
                                           {"$set": {"signed_copy": {"state": "verified", "claimed_until": claim}}})
@@ -855,7 +859,10 @@ def test_fetch_gives_up_a_read_that_runs_past_its_total_deadline(monkeypatch):
     ("https://na4.docusign.net/restapi/v2.1/accounts/a", True),
     ("http://demo.docusign.net/restapi/v2.1/accounts/a", False),
     ("https://docusign.net.attacker.example/restapi", False),
-    ("https://attacker.example/restapi", False)], ids=["demo", "live", "plain-http", "lookalike", "other-host"])
+    ("https://attacker.example/restapi", False),
+    ("https://attacker.example\\@demo.docusign.net/restapi", False),
+    ("https://user@demo.docusign.net/restapi", False)],
+    ids=["demo", "live", "plain-http", "lookalike", "other-host", "backslash", "userinfo"])
 def test_the_token_goes_only_to_docusign_over_https(monkeypatch, base, ok):
     from core import docusign_envelopes
     monkeypatch.setattr(docusign_envelopes, "_session", lambda env: {"base": base, "auth": "Bearer t"})
@@ -963,3 +970,86 @@ def test_a_mark_that_fails_is_logged_with_its_type_only(on_mongo, monkeypatch, c
         assert logged == ["signed copy for document request req-1 not marked: RuntimeError"]
         assert "private detail" not in caplog.text
     on_mongo(scenario, rows=[_sent(gate_row())])
+
+
+# ---------- CodeRabbit (account) and the review at 1afb5aea ----------
+
+def test_a_copy_sent_from_another_account_waits_and_a_check_reads_from_its_own(on_db, monkeypatch):
+    docusign, _ = wire(monkeypatch)
+    monkeypatch.setattr(copies, "_session", lambda env: {
+        "base": f"https://demo.docusign.net/restapi/v2.1/accounts/{copies._account(env)}", "auth": "Bearer t"})
+
+    async def scenario(db):
+        row = request_row()
+        row["docusign_send"]["sent"]["account_id"] = "acct-A"
+        await db[REQUESTS].insert_one(row)
+        monkeypatch.setenv("DOCUSIGN_ACCOUNT_ID", "acct-B")
+        assert await copies.fetch_and_verify(db, row, now=NOW) == copies.PENDING
+        signed = (await stored(db))["signed_copy"]
+        assert signed["last_error"] == "docusign_account_changed" and signed["attempts"] == 0 and docusign.calls == []
+        monkeypatch.setenv("DOCUSIGN_ACCOUNT_ID", "acct-A")
+        assert await copies.fetch_and_verify(db, await stored(db), now=NOW + copies.HOLD) == copies.VERIFIED
+        assert docusign.sessions and all(b.endswith("/accounts/acct-A") for b in docusign.sessions)
+    on_db(scenario)
+
+
+def test_not_found_with_no_account_recorded_is_tried_again_never_a_mismatch(on_db, monkeypatch):
+    wire(monkeypatch, FakeDocuSign(missing=True))
+
+    async def scenario(db):
+        unknown, known = request_row(), request_row("req-2")
+        known["docusign_send"]["sent"]["account_id"] = "acct-A"
+        await db[REQUESTS].insert_many([unknown, known])
+        monkeypatch.setenv("DOCUSIGN_ACCOUNT_ID", "acct-A")
+        assert await copies.fetch_and_verify(db, unknown, now=NOW) == copies.PENDING
+        assert (await stored(db))["signed_copy"]["last_error"] == "docusign_not_found_account_unknown"
+        assert await copies.fetch_and_verify(db, known, now=NOW) == copies.MISMATCH       # its own account said so
+        assert (await stored(db, "req-2"))["signed_copy"]["reason"] == "envelope_not_found"
+    on_db(scenario)
+
+
+def test_a_copy_waits_while_docusign_is_not_configured_here(on_db, monkeypatch):
+    docusign, _ = wire(monkeypatch)
+    monkeypatch.setattr(copies, "_mode", lambda env=None: "off")
+
+    async def scenario(db):
+        row = request_row()
+        row["docusign_send"]["sent"]["mode"] = "sandbox"
+        await db[REQUESTS].insert_one(row)
+        assert await copies.fetch_and_verify(db, row, now=NOW) == copies.PENDING
+        assert (await stored(db))["signed_copy"]["last_error"] == "docusign_not_configured" and docusign.calls == []
+    on_db(scenario)
+
+
+class Raw:
+    def __init__(self, chunks):
+        self.chunks, self.calls = list(chunks), 0
+
+    def read1(self, amt, decode_content=True):
+        self.calls += 1
+        return self.chunks.pop(0) if self.chunks else b""
+
+
+def test_fetch_reads_one_receive_at_a_time_within_the_deadline(monkeypatch):
+    ticks = iter([0, 10, 20, copies.READ_DEADLINE + 1, copies.READ_DEADLINE + 2])
+    monkeypatch.setattr(copies, "_clock", lambda: next(ticks))
+    r = Response()
+    r.raw = Raw([b"%PDF-" + b"x" * 100] * 10)             # each receive a few bytes: a trickle
+    _get(monkeypatch, r)
+    with pytest.raises(copies.Transient) as caught:
+        copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
+    assert caught.value.args[0] == "docusign_read_timeout" and r.raw.calls == 3 and r.closed
+
+
+def test_fetch_a_connection_dropped_mid_body_is_tried_again(monkeypatch):
+    import requests
+
+    class Dropping(Response):
+        def iter_content(self, chunk_size):
+            yield b"%PDF-"
+            raise requests.ConnectionError("reset")
+    r = Dropping()
+    _get(monkeypatch, r)
+    with pytest.raises(copies.Transient) as caught:
+        copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
+    assert caught.value.args[0] == "docusign_read_failed" and r.closed

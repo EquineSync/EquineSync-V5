@@ -178,6 +178,7 @@ def test_an_adult_signs_the_stored_text_and_a_sandbox_send_reaches_only_the_sand
         assert row[receipts.ENVELOPE_FIELD]["sha256"] == version["sha256"]
         sent = row["docusign_send"]
         assert sent["state"] == "sent" and sent["sent"]["mode"] == "sandbox"
+        assert sent["sent"]["account_id"] == SANDBOX["DOCUSIGN_ACCOUNT_ID"]   # FF-30-R006 F1: read from this account
         assert [s["role"] for s in sent["sent"]["signers"]] == ["subject", "facility_countersigner"]
         assert sent["sent"]["pdf_sha256"] == row[receipts.ENVELOPE_FIELD]["rendered_pdf_sha256"]
         assert sent["adopted_earlier_envelope"] is False
