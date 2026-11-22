@@ -1357,7 +1357,8 @@ def test_the_lift_after_a_settle_that_landed_during_a_sync_is_owed_too(monkeypat
     _at(db, 62, "canceled")
     _resubscribe(db)
     _paid(db, "sub_new", fee)
-    real_stamp, real_lift, state = dunning._stamp_barn, dunning._relift_barn, {"settled": False, "failed": False}
+    real_stamp, real_lift = dunning._stamp_barn, dunning._relift_barn
+    state = {"settled": False, "lifts": 0, "failed": False}
 
     async def settle_lands_before_the_stamp(*args, **kwargs):
         if not state["settled"]:
@@ -1365,10 +1366,15 @@ def test_the_lift_after_a_settle_that_landed_during_a_sync_is_owed_too(monkeypat
             _stripe().invoice_facts[f"in_sub_dunning_1_1"]["status"] = "paid"
             assert await dunning.settle_if_paid(db, "sub_dunning_1") is True       # lifts, and clears its mark
             assert db.barns.rows[0]["dunning_restricted"] is False
+            assert state["lifts"] == 1 and db.subscriptions.rows[0]["dunning_lift_pending"] is False
         return await real_stamp(*args, **kwargs)
 
     async def lift(*args, **kwargs):
-        if state["settled"] and not state["failed"] and db.barns.rows[0].get("dunning_restricted"):
+        # The settle's own lift (the first) goes through; the lift the sync makes after its stamp (the second) is
+        # the one that fails. (Phase C, 22 Nov 2026: this failed the first lift, so the test passed without ever
+        # reaching the sync's own mark, and its mutant was caught only by another test.)
+        state["lifts"] += 1
+        if state["lifts"] == 2:
             state["failed"] = True
             raise ConnectionError("the store did not answer")
         return await real_lift(*args, **kwargs)
@@ -1591,6 +1597,36 @@ def test_a_plan_that_recovers_while_its_fee_is_being_assessed_does_not_leave_the
         dunning.STAGE_NONE, False, False), stage
     # And the overtaken stage's own email is not sent to someone who has paid.
     assert f"dunning_{stage}" not in [key for key in row.get("pending_emails") or [] if key != dunning.FEE_EMAIL]
+
+
+def test_a_plan_that_recovers_and_falls_behind_again_while_its_fee_is_assessed_keeps_the_new_debts_stage(monkeypatch):
+    """Phase C, 22 Nov 2026. The mutant that removes the "this sync was overtaken" check survived: when the plan
+    only recovers meanwhile, the check after the stamp lifts the barn again and the end state is the same. This is
+    the state that check alone prevents. While the old debt's fee is being assessed (day 46, suspended), the plan
+    is paid and then falls behind again: a new debt, at warning, stamped on the barn. The overtaken sync must not
+    then put the old debt's stage back on the barn, where no later sync of an unchanged stage would correct it,
+    nor queue the old stage's email."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    row, barn, real = db.subscriptions.rows[0], db.barns.rows[0], dunning._assess_reinstatement_fee
+
+    async def the_plan_recovers_and_owes_again_meanwhile(*args, **kwargs):
+        row["status"] = "active"
+        await dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="active",
+                                         now=START + timedelta(days=46, seconds=5))
+        row["status"] = "past_due"
+        await dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="past_due",
+                                         now=START + timedelta(days=46, seconds=10))
+        assert (row["dunning_stage"], barn["dunning_stage"]) == (dunning.STAGE_WARNING, dunning.STAGE_WARNING)
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", the_plan_recovers_and_owes_again_meanwhile)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="past_due",
+                                           now=START + timedelta(days=46)))
+    assert row["dunning_stage"] == dunning.STAGE_WARNING
+    assert (barn["dunning_stage"], bool(barn.get("dunning_restricted"))) == (dunning.STAGE_WARNING, False)
+    assert "dunning_suspended" not in " ".join(key for key in row.get("pending_emails") or [] if key != dunning.FEE_EMAIL)
 
 
 def test_a_plan_that_recovers_between_the_check_and_the_barns_stamp_is_lifted_again(monkeypatch):
@@ -5607,6 +5643,30 @@ def test_a_dispute_whose_payment_figures_cannot_be_read_records_no_payment(monke
                "status": "needs_response"}
     _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute))
     ledger = _ledger(db)
+    assert "fee_paid" not in ledger and ledger["disputed"]["amount_cents"] == 1000
+
+
+def test_a_dispute_whose_payment_read_fails_records_no_payment(monkeypatch):
+    """Phase C, 22 Nov 2026 (the mutant that recorded a payment when this read failed survived: no test reached the
+    branch). The dispute is tied back to its barn by one read of the payment intent; the read of the payment's
+    figures then fails for a reason that is not a blip (Stripe refuses the key, say). Nothing is recovered: no
+    fee_paid fact is made up. The dispute itself is recorded."""
+    from routes import subscriptions_webhook_handlers as handlers
+
+    db, process_event = _fee_event_db(monkeypatch)
+    reads = []
+
+    def read(pi_id):
+        reads.append(pi_id)
+        if len(reads) > 1:
+            raise ValueError("the figures could not be read")
+        return {"id": pi_id, "metadata": FEE_METADATA, "amount_received": 5000, "created": PAID_AT}
+    monkeypatch.setattr(handlers, "_read_fee_payment_intent", read)
+    dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 1000, "created": DISPUTED_AT,
+               "status": "needs_response"}
+    _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute))
+    ledger = _ledger(db)
+    assert len(reads) == 2, reads
     assert "fee_paid" not in ledger and ledger["disputed"]["amount_cents"] == 1000
 
 
