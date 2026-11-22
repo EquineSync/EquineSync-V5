@@ -159,6 +159,27 @@ def test_switch_off_a_package_and_an_allowance_still_refuse(ctx, monkeypatch, fe
 
 
 @pytest.mark.parametrize("features", ["lessons", "allowance_counting"])
+def test_switch_off_package_checks_refuse_in_todays_order(ctx, monkeypatch, features):
+    """With the switch off, a held package and an agreement refuse as today, in today's order: the writers'
+    declaration, then the package's hold, then needs_review. Nothing is counted."""
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", features)
+    c.agreement(count=2, period="weekly")
+    purchase = c.package()
+    c.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {"lesson_credit_events": [{"unreadable": True}]}})
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    monkeypatch.delenv("LESSON_COVERAGE_WRITERS_READY")
+    refused(c.complete(lesson), "lesson_coverage_protocol_unavailable")
+    monkeypatch.setenv("LESSON_COVERAGE_WRITERS_READY", "true")
+    refused(c.complete(lesson), "lesson_package_review_required")
+    listed = {row["id"]: row for row in ok(c.call("GET", "/lessons"))}
+    assert listed[lesson]["completion_review"]["code"] == "lesson_package_review_required"
+    c.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {"lesson_credit_events": []}})
+    refused(c.complete(lesson), "lesson_coverage_review_required")
+    assert not c.stored(lesson).get("completed") and c.db[USES].count_documents({}) == 0
+
+
+@pytest.mark.parametrize("features", ["lessons", "allowance_counting"])
 def test_switch_off_an_allowance_alone_completes_with_nothing_counted(ctx, monkeypatch, features):
     c = ctx
     monkeypatch.setenv("TRAINING_FEATURES", features)
@@ -649,6 +670,22 @@ def test_a_completion_that_fails_after_allocating_leaves_no_use(ctx, monkeypatch
     assert state(c, lesson) == "used"
 
 
+def _count_fence_tries(monkeypatch):
+    """Each attempt on the trainer's coverage fence inside a transaction (core.lesson_coverage_safety.transaction), so
+    a race test can show the rival reached the fence while the first transaction held it, not merely that it started
+    (CodeRabbit's note on #1642)."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    original = AsyncIOMotorCollection.update_one
+    tries = []
+
+    async def counting(self, query, change, *args, **kwargs):
+        if self.name == "lesson_coverage_revisions" and "$inc" in change and kwargs.get("session") is not None:
+            tries.append(time.monotonic())
+        return await original(self, query, change, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", counting)
+    return tries
+
+
 def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
     """A rival completion starts while the first holds its transaction open, after the first has counted. The trainer's
     coverage fence makes the rival wait and count again, so the last unit is used once."""
@@ -660,6 +697,7 @@ def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
     first, rival = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T10:00:00-06:00")
     original = lesson_allowance.open_uses
     results, tasks, started, held = [], [], [], []
+    fence_tries = _count_fence_tries(monkeypatch)
 
     async def rival_completion():
         started.append(True)
@@ -671,9 +709,11 @@ def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
     async def counted_then_rival(*args, **kwargs):
         count = await original(*args, **kwargs)
         if not tasks:
+            ours = len(fence_tries)  # this transaction's own attempt is already counted
             tasks.append(asyncio.get_running_loop().create_task(rival_completion()))
             await asyncio.sleep(1.0)  # far longer than a completion takes: the rival runs while this one is open
-            held.append((bool(started), not results))  # it started, and it can't finish before this one commits
+            # The rival tried the fence while this transaction held it, and couldn't finish before this one commits.
+            held.append((len(fence_tries) > ours, not results))
         return count
     monkeypatch.setattr(lesson_allowance, "open_uses", counted_then_rival)
     ok(c.complete(first))
@@ -797,6 +837,7 @@ def test_a_late_cancel_racing_a_completion_for_the_last_unit_uses_it_once(ctx, m
     completed, cancelled = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson(_soon(2))
     original = lesson_allowance.open_uses
     results, tasks, started, held = [], [], [], []
+    fence_tries = _count_fence_tries(monkeypatch)
 
     async def rival_cancel():
         started.append(True)
@@ -809,9 +850,10 @@ def test_a_late_cancel_racing_a_completion_for_the_last_unit_uses_it_once(ctx, m
     async def counted_then_rival(*args, **kwargs):
         count = await original(*args, **kwargs)
         if not tasks:
+            ours = len(fence_tries)  # this transaction's own attempt is already counted
             tasks.append(asyncio.get_running_loop().create_task(rival_cancel()))
             await asyncio.sleep(1.0)
-            held.append((bool(started), not results))
+            held.append((len(fence_tries) > ours, not results))
         return count
     monkeypatch.setattr(lesson_allowance, "open_uses", counted_then_rival)
     ok(c.complete(completed))
