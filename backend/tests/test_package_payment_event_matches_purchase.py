@@ -226,6 +226,50 @@ def test_a_second_event_for_the_same_payment_does_not_refill_used_credits(world)
     assert len(_notices(db, "trainer_package.purchased")) == 1
 
 
+@pytest.mark.parametrize("status", ["depleted", "refunded"])
+@pytest.mark.parametrize("event_type", ["checkout.session.completed", "checkout.session.async_payment_succeeded"])
+def test_a_payment_reported_again_after_the_credits_were_used_up_or_refunded_issues_nothing(world, status, event_type):
+    """Every status past pending except failed means the credits were issued. The status is set here as
+    the lesson routes (the last credit used) and the refund route leave it; they need a real database and
+    Stripe's refund calls."""
+    db, _ = world
+    row = _bought(db)
+    _post(db, _event(row))
+    row.update(status=status, lesson_credits_remaining=0)
+    activated_at = row["activated_at"]
+    ledger_row = _post(db, _event(row, event_type))
+    assert ledger_row["processing_status"] == "ok"
+    assert ledger_row["summary"] == f"purchase_already_activated {row['id']}"
+    assert row["status"] == status and row["lesson_credits_remaining"] == 0 and row["activated_at"] == activated_at
+    assert len(_notices(db, "trainer_package.purchased")) == 1
+
+
+def test_the_acceptance_sequence_out_of_order_posts_one_capture(world, monkeypatch):
+    """FF-33-R005's acceptance: one authentic capture sent twice, an older pending event, and variants in
+    another currency and for another Session (another tenant's payment naming this purchase), all out of
+    order. One capture posts; nothing regresses or is issued twice; the bad events change nothing."""
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    outcomes = [
+        _post(db, _event(row, "checkout.session.async_payment_succeeded", currency="eur")),
+        _post(db, _event(row, "checkout.session.async_payment_succeeded", id="cs_test_another_tenants")),
+        _post(db, _event(row, "checkout.session.async_payment_succeeded")),                 # the capture
+        _post(db, _event(row, payment_status="unpaid", payment_intent="pi_older")),         # the older pending event
+        _post(db, _event(row, "checkout.session.async_payment_succeeded")),                 # the capture, sent again
+        _post(db, _event(row, "checkout.session.async_payment_succeeded", amount_total=row["amount_cents"] + 100)),
+        _post(db, _event(row, "checkout.session.async_payment_failed", id="cs_test_another_tenants", payment_status="unpaid")),
+    ]
+    assert [(o["processing_status"], o["summary"].split(" ")[0]) for o in outcomes] == [
+        ("failed", "currency_mismatch"), ("failed", "session_mismatch"), ("ok", "purchase_activated"),
+        ("ignored", "authorisation_after_outcome"), ("ok", "purchase_already_activated"),
+        ("failed", "amount_mismatch"), ("failed", "session_mismatch")]
+    assert row["status"] == "active" and row["settlement_status"] == "settled"
+    assert row["lesson_credits_remaining"] == row["lesson_credits_total"] == 10
+    assert row["stripe_payment_intent_id"] == "pi_own" and "authorized_at" not in row and "failed_at" not in row
+    assert len(_notices(db, "trainer_package.purchased")) == 1 and len(db.notifications.rows) == 1
+    assert len(db.trainer_package_billing_events.rows) == 7  # each event keeps its own ledger row
+
+
 def test_another_paid_session_does_not_refill_an_active_purchase(world):
     db, _ = world
     row = _bought(db)
