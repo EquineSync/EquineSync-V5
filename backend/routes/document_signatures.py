@@ -965,6 +965,8 @@ def build_webhook_router(*, db=None) -> APIRouter:
                 try:
                     await docusign_signed_copies.mark_pending(database, doc)
                 except Exception as exc:  # noqa: BLE001 - raised again below, after settling
+                    logger.warning("signed copy for document request %s not marked: %s", doc.get("id"),
+                                   type(exc).__name__)
                     mark_failed = exc
             # FF-30-R006: a guardian's copy settles its request (first signature counts, the rest are voided).
             await guardian_envelopes.settle_after_status(database, doc)

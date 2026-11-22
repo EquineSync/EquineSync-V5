@@ -473,14 +473,20 @@ def test_a_mark_that_fails_still_lets_settling_and_lease_start_run_before_the_we
 
     async def settle(db, doc):
         steps.append("settle")
+
+    async def lease(db, stored):
+        steps.append("lease")
+        return False
     monkeypatch.setattr(copies, "mark_pending", failing_mark)
     monkeypatch.setattr("routes.document_signatures.guardian_envelopes.settle_after_status", settle)
+    monkeypatch.setattr("core.lease_agreements.start_from_signed_request", lease)
+    monkeypatch.setattr(copies, "check_soon", lambda db, doc: steps.append("check"))
 
     async def scenario(db, send, audits):
         with pytest.raises(RuntimeError, match="database down"):
             await send(gate_event("completed", "2026-10-27T12:00:00Z"))
-        assert steps == ["mark", "settle"] and docusign.calls == []     # no check started from a failed mark
-    on_mongo(scenario, rows=[_sent(gate_row())])
+        assert steps == ["mark", "settle", "lease"]                    # and no check started from a failed mark
+    on_mongo(scenario, rows=[_sent(gate_row(leasee_grant_id="grant-1"))])
 
 
 def test_with_signed_copies_off_the_gated_webhook_asks_docusign_nothing(on_mongo, monkeypatch):
