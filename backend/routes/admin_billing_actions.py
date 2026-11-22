@@ -1849,56 +1849,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"ok": True, "previous_status": before, "status": after, "changed": before != after, "action": entry,
                 "eligibility": target["eligibility_view"]({**row, "payout_eligibility": elig}, now=now_dt)}
 
-    async def _finish_lookup_record(invoice: Dict[str, Any], row: Dict[str, Any], *, body: CheckoutLookupBody,
-                                    request: Request, user: Dict[str, Any]) -> Dict[str, Any]:
-        """An earlier lookup of this invoice stopped with its billing-actions row still `binding`. Close
-        it: from what the invoice and its claim receipt show now, it either recorded its session (then the
-        receipt is finished too) or stopped before. The row keeps the earlier lookup's operator, reason,
-        window and sessions seen; this request is recorded only as the one that finished it, under its
-        own fail-closed audit. Stripe is not asked; nothing new is bound."""
-        running = lookup.still_running(row, datetime.now(timezone.utc))
-        if running:
-            raise HTTPException(409, running)
-        receipt = await db[lookup.commands.COLLECTION].find_one({"_id": row["command_id"]})
-        happened = lookup.bind_happened(invoice, receipt, row)
-        now = lookup.now_iso()
-        async with audit.required_action(
-            action=lookup.COMPLETION_AUDIT_ACTION, user=user, request=request, resource_type="invoice",
-            resource_id=invoice["id"],
-            metadata={"completes_lookup": row["lookup_id"], "command_id": row["command_id"],
-                      "session_id": row.get("session_id"), "bind_happened": happened, "reason": body.reason},
-        ) as act:
-            act.effect_started()
-            receipt_updated, resend = None, []
-            if happened:
-                receipt_updated = await lookup.finish_receipt(db, row["command_id"], session_id=row["session_id"],
-                                                              lookup_id=row["lookup_id"], now_iso=now)
-                resend = await lookup.events_to_resend(db, row["session_id"], before=row["created_at"])
-            updates = {"receipt_updated": receipt_updated, "completed_by": act.action_id,
-                       "completed_by_user": user.get("id"), "completion_reason": body.reason, "completed_at": now}
-            if not happened:
-                updates.update(verdict=lookup.STOPPED_BEFORE_BIND, session_id=None)
-            entry = await lookup.close_row(db, row["lookup_id"], updates)
-            if entry is None:
-                act.outcome_override, act.status_override = "refused", 409
-                act.note(completes_lookup=row["lookup_id"], result="closed_by_another_request")
-            else:
-                act.note(completes_lookup=row["lookup_id"], bind_happened=happened, receipt_updated=receipt_updated,
-                         billing_action_id=entry["id"])
-        if entry is None:
-            raise HTTPException(409, "Another request finished this lookup's record first; nothing was changed.")
-        summary = act.summary()
-        await lookup.note_audit(db, row["lookup_id"], "completion_audit_outcome_recorded", summary["audit_outcome_recorded"])
-        entry = {**entry, "completion_audit_outcome_recorded": summary["audit_outcome_recorded"]}
-        return {
-            "audit": summary,
-            "verdict": entry["verdict"], "bound": False, "completes_lookup": row["lookup_id"],
-            "invoice_id": invoice["id"], "command_id": row["command_id"], "sessions": [],
-            "bound_session": {"id": row["session_id"]} if happened else None, "events_to_resend": resend,
-            "next_step": lookup.finished_next_step(row, happened=happened, resend=resend, receipt_updated=receipt_updated),
-            "action": entry,
-        }
-
     @router.post("/admin/billing/invoices/{invoice_id}/checkout-lookup")
     async def look_up_lost_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
                                             user=Depends(get_current_user)):
@@ -1916,9 +1866,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         invoice = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
         if not invoice:
             raise HTTPException(404, "Invoice not found")
-        unfinished = await lookup.unfinished_row(db, invoice_id)
-        if unfinished:
-            return await _finish_lookup_record(invoice, unfinished, body=body, request=request, user=user)
         refused = lookup.refusal(invoice)
         if refused:
             raise HTTPException(409, refused)
@@ -1960,9 +1907,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         sessions_seen = [s["id"] for s in listed]
         bound, receipt_updated, resend, entry, refused_detail = False, None, [], None, None
         # Stripe has been read; from here the lookup is audited fail-closed: a durable intent row
-        # before anything is written, and an outcome row after ("uncertain" once the bind may have
-        # been written). The intent's id is the lookup's identity: its billing-actions row is keyed
-        # by it, and is written before the bind as `binding`.
+        # before anything is written, and an outcome row after ("uncertain" if the bind's transaction
+        # cannot be confirmed). The intent's id is the lookup's identity and keys its row.
         async with audit.required_action(
             action=lookup.AUDIT_ACTION, user=user, request=request, resource_type="invoice", resource_id=invoice_id,
             metadata={"command_id": command["id"], "verdict": verdict, "session_id": candidate,
@@ -1972,54 +1918,43 @@ def build_router(*, db, get_current_user) -> APIRouter:
             row = lookup.ledger_entry(
                 lookup_id=act.action_id, invoice=invoice, command_id=command["id"], verdict=verdict,
                 session_id=candidate, sessions_seen=sessions_seen, window={"gte": gte, "lte": lte},
-                reason=body.reason, user=user, status=lookup.BINDING if record is not None else lookup.COMPLETE, now=now)
+                reason=body.reason, user=user, now=now)
+            act.effect_started()  # every branch below writes
             if record is None:
-                act.effect_started()
                 entry = await lookup.insert_row(db, row)
                 act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
             else:
                 try:
-                    await lookup.insert_row(db, row)
-                except lookup.BindingInProgress:
-                    refused_detail = ("Another lookup of this invoice is recording its result; nothing was bound. "
-                                      "Try again in a few minutes.")
-                if refused_detail is None:
-                    act.effect_started()  # the bind below is a local write of the attempt's state
-                    try:
-                        bound, receipt_updated = await lookup.bind(db, invoice, session_id=candidate, record=record,
-                                                                   action_id=act.action_id, now_iso=now)
-                        if bound:
-                            resend = await lookup.events_to_resend(db, candidate, before=now)
-                            entry = await lookup.close_row(db, act.action_id, {
-                                "receipt_updated": receipt_updated, "completed_at": lookup.now_iso()})
-                        else:
-                            entry = await lookup.close_row(db, act.action_id, {
-                                "verdict": lookup.CHANGED_DURING_READ, "session_id": None,
-                                "completed_at": lookup.now_iso()})
-                        if entry is None:
-                            raise RuntimeError("the lookup's binding row was closed by another request")
-                    except Exception:
-                        logger.exception("invoice checkout lookup %s: stopped after the bind may have been written",
-                                         act.action_id)
-                        raise HTTPException(500, lookup.unfinished_detail(row))
-                    if not bound:
-                        refused_detail = ("This invoice changed while Stripe was being read; nothing was bound. "
-                                          "Open it again to see the latest.")
-                    elif not receipt_updated:
+                    entry = await lookup.bind_and_record(db, invoice, session_id=candidate, record=record, row=row,
+                                                         now_iso=now)
+                except Exception:
+                    logger.exception("invoice checkout lookup %s: the bind's transaction could not be confirmed",
+                                     act.action_id)
+                    raise HTTPException(500, lookup.UNCONFIRMED)
+                if entry is None:
+                    refused_detail = ("This invoice changed while Stripe was being read; nothing was bound. "
+                                      "Open it again to see the latest.")
+                    entry = await lookup.insert_row(db, {**row, "verdict": lookup.CHANGED_DURING_READ, "session_id": None})
+                    act.outcome_override, act.status_override = "refused", 409
+                    act.note(verdict=lookup.CHANGED_DURING_READ, session_id=None, billing_action_id=entry["id"],
+                             before=before, after=before)
+                else:
+                    bound, receipt_updated = True, entry["receipt_updated"]
+                    if not receipt_updated:
                         logger.warning("invoice checkout lookup: invoice %s bound to %s but its claim receipt %s had "
                                        "moved on", invoice_id, candidate, command["id"])
-                if refused_detail is not None:
-                    act.outcome_override, act.status_override = "refused", 409
-                    act.note(verdict=verdict, result="not_bound", before=before, after=before,
-                             billing_action_id=entry["id"] if entry else None)
-                else:
+                    try:
+                        resend = await lookup.events_to_resend(db, candidate, before=lookup.now_iso())
+                    except Exception:
+                        logger.exception("invoice checkout lookup %s: the webhook record could not be read", act.action_id)
+                        resend = None
                     act.note(verdict=verdict, session_id=candidate, receipt_updated=receipt_updated,
                              billing_action_id=entry["id"], before=before,
                              after={"command_state": "provider_pending", "session_id": candidate})
         if refused_detail is not None:
             raise HTTPException(409, refused_detail)
         summary = act.summary()
-        await lookup.note_audit(db, act.action_id, "audit_outcome_recorded", summary["audit_outcome_recorded"])
+        await lookup.note_audit(db, act.action_id, summary["audit_outcome_recorded"])
         entry = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}
         return {
             "audit": summary,

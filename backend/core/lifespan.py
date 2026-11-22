@@ -25,7 +25,6 @@ from core import runtime_state
 from core import horse_ledger_grants
 from core import identity_duplicates
 from core import agreement_texts
-from core import invoice_checkout_lookup
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
@@ -462,9 +461,6 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await identity_duplicates.ensure_indexes(db)
             # FF-30-R012 — immutable agreement text versions (core/agreement_texts.py).
             await agreement_texts.ensure_indexes(db)
-            # FF-33-R001 — one billing-actions row per checkout lookup, one binding per invoice
-            # (core/invoice_checkout_lookup.py).
-            await invoice_checkout_lookup.ensure_indexes(db)
 
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(

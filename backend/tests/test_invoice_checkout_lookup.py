@@ -24,7 +24,6 @@ from fastapi import FastAPI
 
 from audit_test_support import capture_audit
 from privileged_session_support import proven_verdict
-from core import invoice_checkout_lookup as lookup_mod
 from routes.admin_billing_actions import build_router as build_admin_router
 from routes.barn_invoice_payments import build_router as webhook_router
 from test_designated_adult_payers import accept, invoice, scenario
@@ -99,7 +98,6 @@ async def _setup(c, actors, actor, monkeypatch, fake, *, features="checkout_look
     monkeypatch.setenv("FINANCE_FEATURES", features)
     monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
     monkeypatch.delenv("STRIPE_BARN_INVOICE_CONNECT_WEBHOOK_SECRET", raising=False)
-    await lookup_mod.ensure_indexes(db)  # created at startup (core/lifespan.py)
     return made.json(), assignment
 
 
@@ -241,7 +239,7 @@ def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatc
         assert (entry["action"], entry["invoice_id"], entry["verdict"], entry["session_id"], entry["reason"]) == (
             "invoice.checkout_lookup", row["id"], "bound", session["id"], REASON["reason"])
         assert entry["performed_by"] == BILLING_ADMIN["id"] and entry["command_id"] == command_id
-        assert entry["status"] == "complete" and "completed_by" not in entry
+        assert entry["bound_at"] and "status" not in entry
         assert entry["receipt_updated"] is True
         # A durable intent row before the bind, then its outcome with the values before and after.
         [intent] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup.intent"]
@@ -323,8 +321,11 @@ def test_an_event_answered_before_the_bind_is_named_and_applies_when_resent(monk
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["verdict"] == "bound" and body["bound_session"]["status"] == "complete"
-        assert body["events_to_resend"] == [{"id": "evt_early", "type": "checkout.session.completed",
-                                             "processing_status": "failed"}]
+        # A delivery still being processed may have read the invoice before the bind: it is listed too
+        # (resending one already applied is answered as a duplicate).
+        assert sorted(body["events_to_resend"], key=lambda e: e["id"]) == [
+            {"id": "evt_early", "type": "checkout.session.completed", "processing_status": "failed"},
+            {"id": "evt_inflight", "type": "checkout.session.async_payment_failed", "processing_status": "processing"}]
         assert "resend" in body["next_step"]
         async with _hooks(db) as hook:  # Stripe resends the event it was answered for
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=done)).status_code == 200
@@ -517,9 +518,10 @@ def test_a_change_while_stripe_is_read_binds_nothing(monkeypatch, change):
         receipt = await db.invoice_financial_commands.find_one({"_id": command_id})
         assert receipt["state"] == "processing" and "session_id" not in receipt
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
-        assert (entry["status"], entry["verdict"], entry["session_id"]) == ("complete", "changed_during_read", None)
+        assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
         [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"]
         assert (outcome["outcome"], outcome["status_code"]) == ("refused", 409)
+        assert outcome["metadata"]["verdict"] == "changed_during_read"
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -750,40 +752,66 @@ def test_a_live_session_is_recorded_as_live(monkeypatch):
     asyncio.run(scenario(check, monkeypatch))
 
 
-OTHER_ADMIN = {"id": "billing-admin-2", "platform_role": "billing_admin", "role": "admin", "barn_id": "primary"}
-
-
-async def _age_row(db, row, *, minutes=6):
-    """Move an unfinished lookup row's start back, as if its lookup stopped that long ago."""
-    entry = await db.billing_actions.find_one({"invoice_id": row["id"], "status": "binding"})
-    started = datetime.fromisoformat(entry["created_at"]) - timedelta(minutes=minutes)
-    await db.billing_actions.update_one({"_id": entry["_id"]}, {"$set": {"created_at": started.isoformat()}})
-    return entry["lookup_id"]
-
-
-async def _stop_after_bind(db, row, monkeypatch, fails):
-    """Run a lookup whose write after the bind fails: the receipt, the events read or the row's close."""
-    cls, name, collection = {
-        "close": (type(db.billing_actions), "update_one", "billing_actions"),
-        "events": (type(db.barn_invoice_billing_events), "find", "barn_invoice_billing_events"),
-        "receipt": (type(db.invoice_financial_commands), "update_one", "invoice_financial_commands")}[fails]
-    original = getattr(cls, name)
+def _failing(monkeypatch, db, collection_name, method):
+    """Make the first `method` call on `collection_name` raise, as a database that stops mid-write."""
+    cls = type(db[collection_name])
+    original = getattr(cls, method)
     state = {"failed": False}
 
     def failing(coll, *args, **kwargs):
-        if coll.name == collection and not state["failed"]:
+        if coll.name == collection_name and not state["failed"]:
             state["failed"] = True
-            raise RuntimeError(f"{collection} unavailable")
+            raise RuntimeError(f"{collection_name} unavailable")
         return original(coll, *args, **kwargs)
-    monkeypatch.setattr(cls, name, failing)
-    try:
-        return await _lookup(db, row)
-    finally:
-        monkeypatch.setattr(cls, name, original)
+    monkeypatch.setattr(cls, method, failing)
+    return lambda: monkeypatch.setattr(cls, method, original)
 
 
-@pytest.mark.parametrize("fails", ["close", "events", "receipt"])
-def test_a_bind_whose_record_stops_is_finished_later_by_another_operator(monkeypatch, fails):
+@pytest.mark.parametrize("collection_name, method", [("invoice_financial_commands", "update_one"),
+                                                     ("billing_actions", "insert_one")])
+def test_a_failure_inside_the_bind_writes_nothing_and_the_next_lookup_binds(monkeypatch, collection_name, method):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        receipt_before = await db.invoice_financial_commands.find_one({"_id": held["financial_command"]["id"]})
+        sink = []
+        capture_audit(monkeypatch, sink)
+        restore = _failing(monkeypatch, db, collection_name, method)
+        r = await _lookup(db, row)
+        restore()
+        assert r.status_code == 500 and "nothing is recorded unless all of its writes were" in r.json()["detail"], r.text
+        # The bind, the receipt and the record are one transaction: none of them stands.
+        assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
+        assert await db.invoice_financial_commands.find_one({"_id": held["financial_command"]["id"]}) == receipt_before
+        assert await db.billing_actions.count_documents({}) == 0
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"]
+        assert outcome["outcome"] == "uncertain"
+        again = await _lookup(db, row)
+        assert again.status_code == 200 and again.json()["verdict"] == "bound", again.text
+        assert await db.billing_actions.count_documents({}) == 1
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_an_unreadable_webhook_record_after_the_bind_keeps_the_bind_and_says_so(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        capture_audit(monkeypatch, [])
+        restore = _failing(monkeypatch, db, "barn_invoice_billing_events", "find")
+        r = await _lookup(db, row)
+        restore()
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["verdict"], body["bound"], body["events_to_resend"]) == ("bound", True, None)
+        assert "could not be read" in body["next_step"]
+        assert (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["state"] == "provider_pending"
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_delivery_that_fails_while_the_bind_is_prepared_is_named_for_resend(monkeypatch):
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
@@ -791,136 +819,24 @@ def test_a_bind_whose_record_stops_is_finished_later_by_another_operator(monkeyp
         session = fake.sessions[0]
         sink = []
         capture_audit(monkeypatch, sink)
-        first = await _stop_after_bind(db, row, monkeypatch, fails)
-        assert first.status_code == 500 and "its record is incomplete" in first.json()["detail"], first.text
-        assert "Run the lookup again after" in first.json()["detail"]
-        bound = await db.invoices.find_one({"id": row["id"]})
-        assert bound["financial_command"]["session_id"] == session["id"]
-        [pending] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
-        assert (pending["status"], pending["session_id"], pending["performed_by"]) == ("binding", session["id"], BILLING_ADMIN["id"])
-        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"]
-        assert outcome["outcome"] == "uncertain" and outcome["metadata"]["action_id"] == pending["lookup_id"]
-        # Until five minutes after it wrote its row, the stopped lookup may still be running.
-        early = await _lookup(db, row, user=OTHER_ADMIN)
-        assert early.status_code == 409 and "still recording its result" in early.json()["detail"], early.text
-        # Then the next lookup, by another operator, finishes it: the record keeps who ran it and why.
-        await _age_row(db, row)
-        done = await _lookup(db, row, user=OTHER_ADMIN, body={"reason": "Finishing the record of the earlier lookup"})
-        assert done.status_code == 200, done.text
-        body = done.json()
-        assert (body["verdict"], body["bound"], body["completes_lookup"]) == ("bound", False, pending["lookup_id"])
-        assert body["bound_session"] == {"id": session["id"]} and "finishes the record" in body["next_step"]
-        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
-        assert entry == body["action"]
-        assert (entry["status"], entry["verdict"], entry["session_id"]) == ("complete", "bound", session["id"])
-        assert (entry["performed_by"], entry["reason"], entry["window"], entry["sessions_seen"]) == (
-            BILLING_ADMIN["id"], REASON["reason"], pending["window"], pending["sessions_seen"])
-        assert (entry["completed_by_user"], entry["completion_reason"]) == (
-            OTHER_ADMIN["id"], "Finishing the record of the earlier lookup")
-        receipt = await db.invoice_financial_commands.find_one({"_id": bound["financial_command"]["id"]})
-        assert receipt["state"] == "provider_pending" and receipt["session_id"] == session["id"]
-        [completion] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup_completion"]
-        assert completion["outcome"] == "success" and completion["metadata"]["completes_lookup"] == pending["lookup_id"]
-        assert completion["metadata"]["action_id"] == entry["completed_by"]
-        assert len(fake.list_calls) == 1  # finishing the record asks Stripe nothing
-        # Once its record is closed, the bind is refused like any recorded session.
-        again = await _lookup(db, row)
-        assert again.status_code == 409 and "already has its Stripe session recorded" in again.json()["detail"]
-        assert await db.billing_actions.count_documents({}) == 1
-    asyncio.run(scenario(check, monkeypatch))
+        from core import audit as audit_mod
+        stored = audit_mod.record_required
 
-
-def test_a_stopped_record_is_finished_after_a_webhook_released_the_invoice(monkeypatch):
-    async def check(c, db, actors, actor):
-        fake = _Stripe()
-        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
-        await _lose_reply(c, db, row)
-        session = fake.sessions[0]
-        capture_audit(monkeypatch, [])
-        assert (await _stop_after_bind(db, row, monkeypatch, "close")).status_code == 500
-        async with _hooks(db) as hook:  # the session expires before anyone looks again
-            gone = _event("evt_gone", "checkout.session.expired", session, row, status="expired", payment_status="unpaid")
-            assert (await hook.post("/api/webhook/stripe-barn-invoices", json=gone)).status_code == 200
-        released = await db.invoices.find_one({"id": row["id"]})
-        assert released["financial_command"] is None
-        lookup_id = await _age_row(db, row)
-        done = await _lookup(db, row, user=OTHER_ADMIN)
-        assert done.status_code == 200, done.text
-        assert (done.json()["verdict"], done.json()["completes_lookup"]) == ("bound", lookup_id)
-        assert (await db.billing_actions.find_one({"lookup_id": lookup_id}))["status"] == "complete"
-        # The invoice is no longer held; there is nothing left to look up.
-        after = await _lookup(db, row)
-        assert after.status_code == 409 and "not held by a payment attempt" in after.json()["detail"]
-    asyncio.run(scenario(check, monkeypatch))
-
-
-def test_a_lookup_that_stopped_before_its_bind_is_closed_and_binds_nothing(monkeypatch):
-    async def check(c, db, actors, actor):
-        fake = _Stripe()
-        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
-        await _lose_reply(c, db, row)
-        held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
-        stale = (datetime.now(timezone.utc) - timedelta(minutes=9)).isoformat()
-        await db.billing_actions.insert_one({
-            "id": "billing_action_stale", "action": "invoice.checkout_lookup", "lookup_id": "lookup_stale",
-            "status": "binding", "invoice_id": row["id"], "command_id": held["financial_command"]["id"],
-            "verdict": "bound", "session_id": fake.sessions[0]["id"], "performed_by": BILLING_ADMIN["id"],
-            "reason": "A lookup whose process stopped", "created_at": stale})
-        capture_audit(monkeypatch, [])
-        r = await _lookup(db, row, user=OTHER_ADMIN)
+        async def deliver_after_intent(**kwargs):
+            entry = await stored(**kwargs)
+            if (kwargs.get("metadata") or {}).get("phase") == "intent":
+                # The session's completion arrives after the lookup's intent, before its bind.
+                done = _event("evt_between", "checkout.session.completed", session, row,
+                              payment_intent="pi_between", payment_status="paid")
+                async with _hooks(db) as hook:
+                    assert (await hook.post("/api/webhook/stripe-barn-invoices", json=done)).status_code == 200
+            return entry
+        monkeypatch.setattr("core.audit.record_required", deliver_after_intent)
+        r = await _lookup(db, row)
         assert r.status_code == 200, r.text
-        body = r.json()
-        assert (body["verdict"], body["bound"], body["bound_session"]) == ("stopped_before_bind", False, None)
-        assert "stopped before it recorded" in body["next_step"]
-        assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
-        closed = await db.billing_actions.find_one({"lookup_id": "lookup_stale"}, {"_id": 0})
-        assert (closed["status"], closed["verdict"], closed["session_id"]) == ("complete", "stopped_before_bind", None)
-        assert fake.list_calls == []
-        # Its record closed, a new lookup reads Stripe and binds.
-        again = await _lookup(db, row)
-        assert again.status_code == 200 and again.json()["verdict"] == "bound", again.text
+        assert [e["id"] for e in r.json()["events_to_resend"]] == ["evt_between"]
+        assert (await db.barn_invoice_billing_events.find_one({"id": "evt_between"}))["processing_status"] == "failed"
     asyncio.run(scenario(check, monkeypatch))
-
-
-def test_finishing_a_record_needs_the_switch_the_authority_and_the_step_up(monkeypatch):
-    async def check(c, db, actors, actor):
-        fake = _Stripe()
-        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
-        await _lose_reply(c, db, row)
-        capture_audit(monkeypatch, [])
-        assert (await _stop_after_bind(db, row, monkeypatch, "close")).status_code == 500
-        await _age_row(db, row)
-        support = {"id": "support-1", "platform_role": "support_admin", "role": "admin", "barn_id": "barn"}
-        assert (await _lookup(db, row, user=support)).status_code == 403
-        stale = {**OTHER_ADMIN, "_privileged_session": proven_verdict(step_up=False)}
-        assert (await _lookup(db, row, user=stale)).status_code == 403
-        monkeypatch.setenv("FINANCE_FEATURES", "")
-        assert (await _lookup(db, row, user=OTHER_ADMIN)).status_code == 404
-        assert (await db.billing_actions.find_one({}))["status"] == "binding"
-    asyncio.run(scenario(check, monkeypatch))
-
-
-def test_the_record_indexes_allow_one_row_per_lookup_and_one_binding_per_invoice(monkeypatch):
-    async def check(c, db, actors, actor):
-        await lookup_mod.ensure_indexes(db)
-        await lookup_mod.ensure_indexes(db)  # idempotent at every start
-        base = {"action": "invoice.checkout_lookup", "invoice_id": "inv_1", "status": "complete"}
-        await db.billing_actions.insert_one({**base, "id": "a", "lookup_id": "lk_1"})
-        with pytest.raises(pymongo.errors.DuplicateKeyError):
-            await db.billing_actions.insert_one({**base, "id": "b", "lookup_id": "lk_1"})
-        await db.billing_actions.insert_one({**base, "id": "c", "lookup_id": "lk_2", "status": "binding"})
-        with pytest.raises(pymongo.errors.DuplicateKeyError):
-            await db.billing_actions.insert_one({**base, "id": "d", "lookup_id": "lk_3", "status": "binding"})
-        await db.billing_actions.insert_one({**base, "id": "e", "lookup_id": "lk_4", "invoice_id": "inv_2", "status": "binding"})
-        # Other billing actions carry no lookup id and are untouched by either index.
-        await db.billing_actions.insert_many([{"id": "f", "action": "kyc.resync"}, {"id": "g", "action": "kyc.resync"}])
-    asyncio.run(scenario(check, monkeypatch))
-
-
-def test_startup_creates_the_record_indexes():
-    from pathlib import Path
-    source = (Path(__file__).resolve().parents[1] / "core" / "lifespan.py").read_text(encoding="utf-8")
-    assert "invoice_checkout_lookup.ensure_indexes(db)" in source
 
 
 def test_an_audit_store_that_cannot_take_the_intent_binds_nothing(monkeypatch):
@@ -942,17 +858,12 @@ def test_an_audit_store_that_cannot_take_the_intent_binds_nothing(monkeypatch):
     asyncio.run(scenario(check, monkeypatch))
 
 
-@pytest.mark.parametrize("path", ["lookup", "finish"])
-def test_a_lost_audit_outcome_is_reported_and_kept_on_the_record(monkeypatch, path):
+def test_a_lost_audit_outcome_is_reported_and_kept_on_the_record(monkeypatch):
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         await _lose_reply(c, db, row)
-        sink = []
-        capture_audit(monkeypatch, sink)
-        if path == "finish":
-            assert (await _stop_after_bind(db, row, monkeypatch, "close")).status_code == 500
-            await _age_row(db, row)
+        capture_audit(monkeypatch, [])
         from core import audit as audit_mod
         stored = audit_mod.record_required
 
@@ -961,15 +872,13 @@ def test_a_lost_audit_outcome_is_reported_and_kept_on_the_record(monkeypatch, pa
                 raise audit_mod.AuditUnavailable(kwargs.get("action"))
             return await stored(**kwargs)
         monkeypatch.setattr("core.audit.record_required", outcome_lost)
-        r = await _lookup(db, row, user=OTHER_ADMIN if path == "finish" else None)
+        r = await _lookup(db, row)
         assert r.status_code == 200, r.text
         body = r.json()
         # The lookup's effect stands, and the response says its outcome row was not stored.
         assert body["audit"]["audit_intent_recorded"] is True and body["audit"]["audit_outcome_recorded"] is False
         assert body["audit"]["audit_outcome"] == "success"
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
-        assert entry["status"] == "complete" and entry["verdict"] == "bound"
-        key = "completion_audit_outcome_recorded" if path == "finish" else "audit_outcome_recorded"
-        assert entry[key] is False
-        assert body["audit"]["audit_action_id"] == (entry["completed_by"] if path == "finish" else entry["lookup_id"])
+        assert entry["verdict"] == "bound" and entry["audit_outcome_recorded"] is False
+        assert body["audit"]["audit_action_id"] == entry["lookup_id"]
     asyncio.run(scenario(check, monkeypatch))
