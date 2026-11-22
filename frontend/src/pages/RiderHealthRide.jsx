@@ -291,7 +291,7 @@ export function RideDraft({ ride, canChange, onChanged, pending, readingBack, on
   const wasCorrecting = useRef(false);
   // After a saved correction, or a refusal because the ride changed, the form opens again only once a read started
   // after it has landed, so it never pre-fills the times from before (CodeRabbit and the review at 5eec5ac3 on #1629).
-  // RideDetail keeps that wait (``readingBack``), so it outlasts this draft when a read fails and hides it.
+  // The page keeps that wait by ride (``readingBack``), so it outlasts this draft and its detail.
   const waitForReread = () => onWaitForReread();
   // When the form closes, focus goes back to the button that opened it, once it is on screen again (else the section's
   // heading). A refusal that closed it takes focus itself, so it is read out and stays put if the draft read fails.
@@ -377,7 +377,7 @@ export function RideDraft({ ride, canChange, onChanged, pending, readingBack, on
           {correcting && canChange && (
             <CorrectForm ride={ride} pending={pending}
               onCancel={() => setCorrecting(false)}
-              onUnsure={onChanged}
+              onUnsure={() => { waitForReread(); onChanged(); }}   // it may have landed: the times shown may be from before
               onStale={(text) => {
                 toAnswer.current = true;
                 waitForReread();

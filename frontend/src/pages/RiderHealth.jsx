@@ -114,29 +114,24 @@ function confidenceWords(found) {
   return `${readingWords(found.count)} came with a confidence from your device; the lowest was ${found.lowest}.`;
 }
 
-function RideDetail({ sessionId, refresh, pending, onPageChanged }) {
+function RideDetail({ sessionId, refresh, pending, onPageChanged, reads, rereadAfter, onWaitForReread }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [showTable, setShowTable] = useState(false);
   const [changed, setChanged] = useState(0); // a correction or a save: read the ride again
-  // Reads are numbered as they start, and ``landed`` is the number of the one shown: after a correction the draft waits
-  // for a read started after it, never one already on its way (review at 5eec5ac3 on #1629).
-  const started = useRef(0);
+  // Reads are numbered as they start, from the page's one counter (``reads``), and ``landed`` is the number of the one
+  // shown. The draft waits while the page's wait for this ride (``rereadAfter``) is not passed.
   const [landed, setLanded] = useState(0);
-  // After a saved correction, or a refusal because the ride changed, the draft's "Correct the times" waits for a read
-  // started after it. Kept here, not in the draft: a read that fails hides the draft, and the next read shows the times
-  // from before while it is on its way, so the wait must outlast the draft (CodeRabbit on #1629, 15:19Z).
-  const [rereadAfter, setRereadAfter] = useState(null);
-  const readingBack = rereadAfter !== null && landed <= rereadAfter;
+  const readingBack = typeof rereadAfter === "number" && landed <= rereadAfter;
   useEffect(() => {
     let alive = true;
-    const n = ++started.current;
+    const n = ++reads.current;
     setError(null);
     api.get(`/rider-health/sessions/${encodeURIComponent(sessionId)}/readings`)
       .then((r) => { if (alive) { setData(r.data); setLanded(n); } })
       .catch(() => { if (alive) setError("This ride could not be loaded. Try again."); });
     return () => { alive = false; };
-  }, [sessionId, refresh, changed]);
+  }, [sessionId, refresh, changed, reads]);
   if (error) return <p className="text-sm text-equine-clay mt-4" role="alert">{error}</p>;
   if (!data) return <p className="text-sm text-equine-inkMuted mt-4">Loading the ride…</p>;
   const ride = data.session;
@@ -207,7 +202,7 @@ function RideDetail({ sessionId, refresh, pending, onPageChanged }) {
       <DevicePermissions ride={ride} />
       {ride.state === "closed" && (
         <RideDraft ride={ride} canChange={Boolean(collecting.workout)} pending={pending} readingBack={readingBack}
-          onWaitForReread={() => setRereadAfter(started.current)}
+          onWaitForReread={() => onWaitForReread(sessionId)}
           onChanged={async () => {
             // One reload: the page's reload reads this ride again through ``refresh``; only if it fails, read it here.
             if (!(await onPageChanged())) setChanged((n) => n + 1);
@@ -300,6 +295,15 @@ export default function RiderHealth() {
   // Request ids of writes whose answer never came (ride id and kind): a retry of the same change reuses its id even
   // after Cancel or closing the ride, so it is never made twice (FF-48-R005 PR C).
   const pending = useRef(new Map());
+  // Each ride's wait for a read-back, after a saved correction, a refusal because the ride changed, or a correction with
+  // no clear answer: its "Correct the times" stays disabled until a read of that ride started after it has landed, so
+  // the form never pre-fills times from before (the server takes no baseline, so they could undo the change). Kept here,
+  // by ride, so it outlasts the ride's draft (a failed read hides it) and its detail (closing and opening the ride makes
+  // a new one). Reads of every ride are numbered from one counter as they start, so a read already on its way never
+  // counts, in any detail (CodeRabbit and the reviews at 5eec5ac3 and dc5cf231 on #1629).
+  const readsStarted = useRef(0);
+  const [rereadAfter, setRereadAfter] = useState({});
+  const waitForReread = useCallback((id) => setRereadAfter((m) => ({ ...m, [id]: readsStarted.current })), []);
 
   const latest = useRef(0); // only the newest load may write: an older one finishing late must not undo a change
   // True once this load itself landed. False when it failed or a newer load overtook it: that one may still fail, so
@@ -417,7 +421,8 @@ export default function RiderHealth() {
                             <span className="text-[12.5px] text-equine-inkMuted"> · {s.missing_segments.map(gapWords).join("; ")}</span>
                           )}
                         </button>
-                        {open === s.id && <RideDetail sessionId={s.id} refresh={refresh} pending={pending.current} onPageChanged={load} />}
+                        {open === s.id && <RideDetail sessionId={s.id} refresh={refresh} pending={pending.current} onPageChanged={load}
+                          reads={readsStarted} rereadAfter={rereadAfter[s.id]} onWaitForReread={waitForReread} />}
                       </li>
                     );
                   })}

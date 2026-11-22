@@ -710,4 +710,62 @@ test('a read-back that fails after a saved correction still holds the form until
   const start=within(within(shown).getByTestId('rider-health-correct')).getByLabelText('Start');
   expect(new Date(start.value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
 });
+
+test('a correction with no clear answer holds the form, after Cancel, until the ride is read back',async()=>{
+  // Review at dc5cf231: it may have landed, so the times on screen may be from before it.
+  routes();
+  const base=api.get.getMockImplementation();
+  let readings=0, release;
+  api.get.mockImplementation((u)=>{
+    if(u==='/rider-health/sessions/rhs_1/readings'&&++readings===2) return new Promise(r=>{release=()=>r(base(u));});
+    return base(u);
+  });
+  api.post.mockRejectedValueOnce({request:{}});
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  await waitFor(()=>expect(readings).toBe(2));
+  fireEvent.click(within(form).getByRole('button',{name:'Cancel'}));
+  expect(within(ride).getByRole('button',{name:'Correct the times'})).toBeDisabled();
+  await act(async()=>{release(); await Promise.resolve();});
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
+});
+
+test('a correction saved after its ride was closed and opened again still holds the form until it is read back',async()=>{
+  // Review at dc5cf231: the reopened ride is a new detail; the wait must reach it, by ride, from the page.
+  routes();
+  const base=api.get.getMockImplementation();
+  let readings=0, saved, releaseRead;
+  api.get.mockImplementation((u)=>{
+    if(u==='/rider-health/sessions/rhs_1/readings'&&++readings===3) return new Promise(r=>{releaseRead=()=>r(base(u));});
+    return base(u);
+  });
+  api.post.mockImplementation((url,body)=>new Promise(r=>{saved=()=>{
+    state.session={...state.session,updated_at:'2026-10-27T08:00:01+00:00',
+      effective:{...BASE.effective,started_at:body.started_at,corrected:true}};
+    r({data:{session:state.session}});
+  };}));
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T13:59:00Z')}});
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started early'}});
+  fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));   // on its way
+  const toggle=within(screen.getByTestId('rider-health-rides')).getAllByRole('button')[0];
+  fireEvent.click(toggle);                                       // closed
+  fireEvent.click(toggle);                                       // and opened again: a new read, from before the save
+  const again=await within(await screen.findByTestId('rider-health-ride')).findByRole('button',{name:'Correct the times'});
+  await waitFor(()=>expect(readings).toBe(2));
+  await act(async()=>{saved(); await Promise.resolve();});       // the correction lands; its reload is read 3, held
+  await waitFor(()=>expect(readings).toBe(3));
+  expect(again).toBeDisabled();
+  await act(async()=>{releaseRead(); await Promise.resolve();});
+  const shown=await screen.findByTestId('rider-health-ride');
+  await waitFor(()=>expect(within(shown).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
+  fireEvent.click(within(shown).getByRole('button',{name:'Correct the times'}));
+  const start=within(within(shown).getByTestId('rider-health-correct')).getByLabelText('Start');
+  expect(new Date(start.value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
+});
 function calls_(path){return api.get.mock.calls.filter(([u])=>u===path).length;}
