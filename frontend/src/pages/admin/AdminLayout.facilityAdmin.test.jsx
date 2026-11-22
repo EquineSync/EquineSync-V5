@@ -3,7 +3,7 @@
 // counts." A facility-admin label is never platform access: the barn role "admin" with no platform_role.
 // (The server side is backend/tests/test_ff01_r008_separate_administration.py.)
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 let mockUser;
@@ -25,15 +25,21 @@ const morgan = { id: "morgan", full_name: "Morgan Lee", email: "morgan@cedar.tes
 
 beforeEach(() => { jest.clearAllMocks(); mockUser = morgan; api.get.mockResolvedValue({ data: {} }); });
 
-test("AC008: a facility admin's platform deep link shows the forbidden page and asks the server for nothing", () => {
-  render(<MemoryRouter initialEntries={["/admin/portal/users"]}><AdminLayout /></MemoryRouter>);
-  expect(screen.getByTestId("admin-forbidden")).toBeInTheDocument();
-  expect(screen.queryByTestId("admin-layout-shell")).not.toBeInTheDocument();
-  expect(screen.queryByTestId("platform-sidebar")).not.toBeInTheDocument();
-  expect(screen.queryByTestId("platform-topbar")).not.toBeInTheDocument();
-  // No platform read at all, so no platform record or count can arrive.
-  expect(api.get).not.toHaveBeenCalled();
-  expect(screen.getByTestId("admin-forbidden").textContent).not.toMatch(/\d/);
+test("AC008: a facility admin's platform deep link shows the forbidden page and asks the server for nothing", async () => {
+  const fetchSpy = jest.spyOn(globalThis, "fetch").mockImplementation(() => Promise.reject(new Error("no request expected")));
+  try {
+    render(<MemoryRouter initialEntries={["/admin/portal/users"]}><AdminLayout /></MemoryRouter>);
+    expect(screen.getByTestId("admin-forbidden")).toBeInTheDocument();
+    expect(screen.queryByTestId("admin-layout-shell")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("platform-sidebar")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("platform-topbar")).not.toBeInTheDocument();
+    // Let effects and microtasks settle: still no platform request of any kind, so no record or count can arrive.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(api.get).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId("admin-forbidden").textContent).not.toMatch(/\d/);
+  } finally { fetchSpy.mockRestore(); }
 });
 
 test("AC008: the facility admin's menu has Facility Settings and no platform destination", () => {
