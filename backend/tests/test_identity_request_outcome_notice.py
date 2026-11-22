@@ -197,13 +197,17 @@ def test_a_decision_whose_notice_reaches_nobody_says_the_person_could_not_be_rea
     assert notice["state"] == "not_notified" and notice["reason"] == "requester_unreachable" and notice["outcome"] == "accepted"
 
 
-def test_a_request_keeps_the_version_the_person_read(client, isolated_app_database):
+def test_a_request_keeps_the_version_the_person_read_and_refuses_one_that_has_changed(client, isolated_app_database):
     db = isolated_app_database
-    _seed(db)
-    made = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 2},
+    _seed(db)   # the horse is at profile version 3
+    stale = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 2},
+                        headers=_trainer())
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "horse_changed"
+    assert db[requests.COLLECTION].count_documents({}) == 0
+    made = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 3},
                        headers=_trainer())
     assert made.status_code == 200, made.text
-    assert _row(db, made.json()["id"])["base_profile_version"] == 2
+    assert _row(db, made.json()["id"])["base_profile_version"] == 3
 
 
 def test_a_request_sent_again_after_it_was_decided_is_the_decision_and_tells_nobody_again(client, isolated_app_database):
@@ -225,7 +229,8 @@ def test_a_request_saved_without_its_notice_state_tells_the_decider_when_sent_ag
     _seed(db)
     body = {"updates": {"breed": "Arabian"}, "reason": "Papers", "operation_id": "op-unkept"}
     rid = _rid(client.post(f"{URL}/requests", json=body, headers=_trainer()))
-    db[requests.COLLECTION].update_one({"id": rid}, {"$unset": {"notification": ""}})
+    db[requests.COLLECTION].update_one({"id": rid}, {"$unset": {"notification": ""},
+                                                     "$set": {"created_at": "2026-11-22T05:00:00+00:00"}})
     again = client.post(f"{URL}/requests", json=body, headers=_trainer())
     assert again.status_code == 200, again.text
     assert again.json()["notification"]["state"] == "notified"
@@ -280,3 +285,17 @@ def test_the_same_request_sent_twice_at_once_is_one_request():
                                       updates={"breed": "Arabian"}, reason="Papers", now="2026-11-22T06:00:00+00:00",
                                       today=date(2026, 11, 22), operation_id="op-race", base_version=3))
     assert row["id"] == "hir_first" and row["replayed"] is True
+
+
+def test_a_resend_while_the_first_send_may_still_be_telling_tells_nobody_again(client, isolated_app_database):
+    """Two sends at once: the second finds the request saved a moment ago with no notice state yet, and leaves the
+    telling to the first."""
+    db = isolated_app_database
+    _seed(db)
+    body = {"updates": {"breed": "Arabian"}, "reason": "Papers", "operation_id": "op-overlap"}
+    rid = _rid(client.post(f"{URL}/requests", json=body, headers=_trainer()))
+    db[requests.COLLECTION].update_one({"id": rid}, {"$unset": {"notification": ""}})   # as if the first send is still telling
+    again = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert again.status_code == 200, again.text
+    assert _row(db, rid)["notify_attempts"] == 1
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1

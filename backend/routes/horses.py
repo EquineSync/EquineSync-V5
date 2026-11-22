@@ -779,10 +779,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         now = _iso(_now_utc())
         row = await requests.create(db, user=user, horse=horse, updates=body.updates, reason=body.reason, now=now,
                                     today=_now_utc().date(), operation_id=body.operation_id,
-                                    base_version=body.base_version if body.base_version is not None else _profile_version(horse))
+                                    base_version=body.base_version, current_version=_profile_version(horse))
         if row.get("replayed"):   # sent again with its operation id: the saved request, as it stands now
-            if row.get("status") == requests.PENDING and not (row.get("notification") or {}).get("state"):
-                # Its first send saved it but never kept whether anyone was told: tell now (once per person).
+            if requests.notice_never_kept(row, now):
+                # Its first send saved it long enough ago but never kept whether anyone was told (a restart, a lost
+                # write): tell now. Within the grace the first send may still be telling, so this one doesn't.
                 row["notification"] = await requests.notify_decider(db, row, horse, now=now)
             return requests.public(row)
         # Founder 14b: saving, notifying and deciding are separate. The request is saved; this says whether the owner was told.

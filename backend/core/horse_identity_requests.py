@@ -36,7 +36,7 @@ import hashlib
 import json
 import logging
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException
@@ -81,8 +81,25 @@ async def _replayed(db, user: Dict[str, Any], horse: Dict[str, Any], operation_i
     if prior.get("asked_sha256") != asked or prior.get("horse_id") != horse.get("id") \
             or prior.get("barn_id") != horse.get("barn_id"):
         raise HTTPException(409, {"code": "operation_id_reused",
-                                  "message": "That operation id was already used for a different request."})
+                                  "message": "This was already sent as a different request, or for this horse at another "
+                                             "barn. Reload the horse and ask again."})
     return {**prior, "replayed": True}
+
+
+REPLAY_TELLS_AFTER = timedelta(seconds=30)   # a first send still telling is not a send that never kept it
+
+
+def notice_never_kept(row: Dict[str, Any], now: str) -> bool:
+    """A pending request saved long enough ago that its first send should have kept whether anyone was told, and
+    didn't (a restart, a lost write). A resend tells then; within the grace the first send may still be telling."""
+    if row.get("status") != PENDING or (row.get("notification") or {}).get("state"):
+        return False
+    try:
+        made = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00"))
+        at = datetime.fromisoformat(str(now).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return at - made >= REPLAY_TELLS_AFTER
 
 
 async def _ensure_operation_index(db) -> None:
@@ -93,7 +110,7 @@ async def _ensure_operation_index(db) -> None:
 
 async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Dict[str, Any], reason: Any,
                  now: str, today: date, source: str = "request", operation_id: Optional[str] = None,
-                 base_version: Optional[int] = None) -> Dict[str, Any]:
+                 base_version: Optional[int] = None, current_version: Optional[int] = None) -> Dict[str, Any]:
     """Saves the request. ``operation_id`` is the sender's operation id; ``base_version`` the horse's profile version it
     was asked against. A row marked ``replayed`` is one saved earlier, sent again: nothing new is saved or told."""
     asked = _asked(horse["id"], updates, reason) if operation_id else None
@@ -101,6 +118,10 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
         prior = await _replayed(db, user, horse, operation_id, asked)
         if prior:
             return prior
+    if base_version is not None and current_version is not None and base_version != current_version:
+        # Asked against details that have changed since: the request would record values the person never saw.
+        raise HTTPException(409, {"code": "horse_changed", "message": "This horse changed while you were asking. "
+                                                                      "Reload it and ask again."})
     note = authority.clean_note(reason)
     if not note:
         raise HTTPException(422, {"code": "identity_reason_required", "message": "Say why the owner should make this change."})
@@ -118,7 +139,7 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
            "fields": fields, "updates": changes, "also": also, "previous": {f: _value_of(horse, f) for f in fields},
            "reason": note, "source": source, "requester_user_id": user.get("id"), "requester_name": user.get("full_name"),
            "requester_role": barn_scope.role_of(user), "horse_name": horse.get("name"), "created_at": now,
-           "base_profile_version": base_version}
+           "base_profile_version": base_version if base_version is not None else current_version}
     if operation_id:
         row.update(operation_id=operation_id, asked_sha256=asked)
         await _ensure_operation_index(db)
