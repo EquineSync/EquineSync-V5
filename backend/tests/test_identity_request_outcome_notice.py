@@ -1041,6 +1041,28 @@ def test_a_passport_with_another_number_than_the_uploaders_waiting_request_says_
     assert _owner_asked(db) == 1
 
 
+def test_a_passport_whose_waiting_request_closed_meanwhile_asks_about_its_number(client, isolated_app_database,
+                                                                                 monkeypatch):
+    """The save met the uploader's own waiting request, which was decided or withdrawn before the upload read it: the
+    passport's number is asked again, so it isn't lost."""
+    from fastapi import HTTPException
+    db = isolated_app_database
+    _seed(db)
+    real = requests.create
+    tries = []
+
+    async def open_then_closed(*args, **kwargs):
+        tries.append(True)
+        if len(tries) == 1:
+            raise HTTPException(409, {"code": "identity_request_open", "message": "You already asked about this."})
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(requests, "create", open_then_closed)
+    assert "identity_request" not in _upload(client, "222")
+    assert len(tries) == 2
+    assert [r["updates"] for r in db[requests.COLLECTION].find({}, {"_id": 0})] == [{"microchip_number": "222"}]
+    assert _owner_asked(db) == 1
+
+
 def _merge(client):
     return client.post("/api/horses/h_twin/merge", json={"source_horse_id": "h_comet", "reason": "Entered twice"},
                        headers=_admin())
@@ -1060,29 +1082,30 @@ def test_a_merge_whose_serial_cannot_be_set_up_is_a_merge_not_saved(client, isol
     assert db.horses.find_one({"id": "h_comet"}).get("lifecycle_state") != "merged"
 
 
+def _editor_merge(client, request_id):
+    """The merge as the screen's form sends it (/editor-commands/care_editor_reconcile/merge)."""
+    from core.recovery_care_editors import SOURCE_VERSION
+    source = client.get("/api/editor-sources/care_editor_reconcile", headers=_admin(), params={"subject_id": "h_twin"}).json()
+    return client.post("/api/editor-commands/care_editor_reconcile/merge", headers=_admin(), json={
+        "request_id": request_id, "context": {"subject_id": "h_twin", "record_id": None, "source_version": SOURCE_VERSION},
+        "base_version": source["source_version"], "data": {"source_horse_id": "h_comet", "reason": "Entered twice"}})
+
+
 def test_through_the_screens_editor_a_waiting_request_refuses_the_merge_before_a_receipt_is_held(client,
                                                                                                 isolated_app_database):
     """As the form sends it: the refusal comes before the receipt is held (founder C91), so the form is left free, and
     once the request is withdrawn the same form merges and its receipt completes."""
     from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
-    from core.recovery_care_editors import SOURCE_VERSION
     db = isolated_app_database
     _seed(db)
     _twin(db)
     rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
-
-    def editor_merge(request_id):
-        source = client.get("/api/editor-sources/care_editor_reconcile", headers=_admin(),
-                            params={"subject_id": "h_twin"}).json()
-        return client.post("/api/editor-commands/care_editor_reconcile/merge", headers=_admin(), json={
-            "request_id": request_id, "context": {"subject_id": "h_twin", "record_id": None, "source_version": SOURCE_VERSION},
-            "base_version": source["source_version"], "data": {"source_horse_id": "h_comet", "reason": "Entered twice"}})
-    refused = editor_merge("merge-held-1")
+    refused = _editor_merge(client, "merge-held-1")
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected", refused.text
     assert db[COMMAND_RECEIPTS].count_documents({}) == 0
     assert db.horses.find_one({"id": "h_comet"}).get("lifecycle_state") != "merged"
     assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200
-    done = editor_merge("merge-held-2")
+    done = _editor_merge(client, "merge-held-2")
     assert done.status_code == 200, done.text
     assert [r["state"] for r in db[COMMAND_RECEIPTS].find({})] == ["completed"]
     assert db.horses.find_one({"id": "h_comet"})["lifecycle_state"] == "merged"
@@ -1091,15 +1114,24 @@ def test_through_the_screens_editor_a_waiting_request_refuses_the_merge_before_a
 def test_with_identity_authority_off_a_request_left_waiting_still_holds_the_merge(client, isolated_app_database,
                                                                                  monkeypatch):
     """Saved while the switch was on, a request waiting on the profile still holds the merge once it's off: switching
-    it off never lets a merge leave a request where nobody could decide or withdraw it."""
+    it off never lets a merge leave a request where nobody could decide or withdraw it. The screen's form is refused
+    before its receipt is held, as with the switch on."""
     from core import hlc_features
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
     db = isolated_app_database
     _seed(db)
     _twin(db)
     _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
     monkeypatch.setenv(hlc_features.ENV_VAR, "")
+    refused = _editor_merge(client, "merge-off-1")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected", refused.text
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0
     held = _merge(client)
     assert held.status_code == 409 and held.json()["detail"]["code"] == "horse_merge_identity_request_open", held.text
+    # Nobody can decide or withdraw it while the switch is off, so the refusal never says to.
+    assert held.json()["detail"]["message"] == ("This profile has a change request waiting for the owner. Keep that "
+                                                "profile instead: change requests are switched off here, so it can't be "
+                                                "decided or withdrawn until they're back on.")
     assert db.horses.find_one({"id": "h_comet"}).get("lifecycle_state") != "merged"
 
 
@@ -1126,3 +1158,32 @@ def test_a_request_saved_after_the_merges_first_check_is_found_by_its_transactio
     assert held.status_code == 409 and held.json()["detail"]["code"] == "horse_merge_identity_request_open", held.text
     assert db.horses.find_one({"id": "h_comet"}).get("lifecycle_state") != "merged"
     assert _serial(db) == before
+
+
+def test_two_sends_that_meet_before_the_first_is_safely_saved_ask_to_be_sent_again():
+    """Two sends of one operation id meet on the unique index while the first's save isn't yet held by a majority: the
+    replay read finds nothing it can trust, so the person is told it may not have been saved and to send it again (it
+    won't be asked twice), never a 500."""
+    from fastapi import HTTPException
+    # the replay check, the replay in the save's transaction, the horse there, the already-asked check, the replay
+    # after the clash (nothing a majority holds yet)
+    with pytest.raises(HTTPException) as refused:
+        _create(_fake_db([None, None, {"profile_version": 3}, None, None]))
+    assert refused.value.status_code == 409 and refused.value.detail["code"] == "identity_request_unknown"
+
+
+def test_an_identity_change_whose_serial_cannot_be_set_up_is_a_change_not_saved(client, isolated_app_database,
+                                                                                monkeypatch):
+    from pymongo.errors import PyMongoError
+    db = isolated_app_database
+    _seed(db)
+
+    async def stepped_down(*args, **kwargs):
+        raise PyMongoError("primary stepped down")
+    monkeypatch.setattr(requests, "ensure_serial", stepped_down)
+    view = client.get(f"{URL}/authority", headers=_owner()).json()
+    edited = client.post(f"{URL}/edit", json={"version": view["version"], "updates": {"breed": "Thoroughbred"},
+                                              "note": "Checked the registry papers"}, headers=_owner())
+    assert edited.status_code == 409 and edited.json()["detail"]["code"] == "horse_correction_retry", edited.text
+    assert db.horses.find_one({"id": "h_comet"})["breed"] != "Thoroughbred"
+    assert db.horse_corrections.count_documents({"horse_id": "h_comet"}) == 0
