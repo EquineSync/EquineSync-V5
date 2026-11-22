@@ -11,6 +11,7 @@ leaves the process. Behind FINANCE_FEATURES=checkout_lookup.
 """
 import asyncio
 import os
+import threading
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -36,8 +37,11 @@ RECORD_FIELDS = (
     "stripe_destination_account_id", "platform_fee_cents", "platform_fee_bps", "platform_fee_cap_cents",
     "platform_fee_policy_mode", "platform_fee_policy_source", "platform_fee_status", "platform_fee_is_live",
     "platform_service_fee_cents", "buyer_price_cents", "discount_cents", "amount_charged_cents", "payment_rail",
-    "settlement_status", "pricing_version", "guardian_guard_scope_reference", "guardian_guard_state_token",
+    "settlement_status", "pricing_version",
 )
+# The checkout's payment guard sets these in memory before it records them; that result is lost with
+# the request, so a bind keeps the invoice's stored values and the guard runs again on the next payment.
+GUARD_FIELDS = ("guardian_guard_scope_reference", "guardian_guard_state_token")
 
 
 class _Stripe:
@@ -217,6 +221,8 @@ def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatc
         normal = await db.invoices.find_one({"id": control["id"]}, {"_id": 0})
         for field in RECORD_FIELDS:
             assert bound.get(field) == normal.get(field), field
+        for field in GUARD_FIELDS:
+            assert bound.get(field) == held.get(field), field
         assert bound["stripe_checkout_session_id"] == session["id"]
         assert bound["settlement_status"] == ("awaiting_authorization" if rail == "bank_transfer" else None)
         assert bound["financial_command"]["state"] == "provider_pending"
@@ -265,7 +271,7 @@ def test_a_bound_session_that_expires_releases_the_invoice_for_a_new_checkout(mo
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
         assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
-        assert "expires" in r.json()["next_step"]
+        assert "Stripe expires it unpaid at" in r.json()["next_step"]
         async with _hooks(db) as hook:
             gone = _event("evt_expired", "checkout.session.expired", session, row, status="expired", payment_status="unpaid")
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=gone)).status_code == 200
@@ -407,8 +413,21 @@ def test_stripe_unreadable_changes_nothing_and_a_page_cap_keeps_it_held(monkeypa
     asyncio.run(scenario(check, monkeypatch))
 
 
-@pytest.mark.parametrize("case", ["not_held", "credit_command", "session_recorded", "trainer_program", "unknown",
-                                  "pending_without_session", "receipt_moved", "receipt_missing", "receipt_of_another_invoice"])
+REFUSED = {
+    "not_held": "not held by a payment attempt",
+    "credit_command": "held by another change, not a checkout",
+    "session_recorded": "already has its Stripe session recorded; its own webhooks finish it",
+    "trainer_program": "Trainer program invoices use their own payee adapter",
+    "unknown": "Invoice not found",
+    "pending_without_session": "not waiting on a lost Stripe reply",
+    "half_written": "needs manual reconciliation",
+    "receipt_moved": "claim receipt is missing or has moved on",
+    "receipt_missing": "claim receipt is missing or has moved on",
+    "receipt_of_another_invoice": "claim receipt is missing or has moved on",
+}
+
+
+@pytest.mark.parametrize("case", list(REFUSED))
 def test_only_a_held_checkout_with_no_session_is_looked_up(monkeypatch, case):
     async def check(c, db, actors, actor):
         fake = _Stripe()
@@ -424,6 +443,11 @@ def test_only_a_held_checkout_with_no_session_is_looked_up(monkeypatch, case):
         elif case == "pending_without_session":
             await _lose_reply(c, db, row)
             await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command.state": "provider_pending"}})
+        elif case == "half_written":
+            # Stripe answered and the invoice recorded the session, but the claim did not: the checkout
+            # stopped between its two writes, and no webhook can match the claim.
+            await _lose_reply(c, db, row)
+            await db.invoices.update_one({"id": row["id"]}, {"$set": {"stripe_checkout_session_id": fake.sessions[0]["id"]}})
         elif case.startswith("receipt_"):
             await _lose_reply(c, db, row)
             command_id = (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["id"]
@@ -437,6 +461,7 @@ def test_only_a_held_checkout_with_no_session_is_looked_up(monkeypatch, case):
         target = {"id": "inv_missing"} if case == "unknown" else row
         r = await _lookup(db, target)
         assert r.status_code == (404 if case == "unknown" else 409), r.text
+        assert REFUSED[case] in r.json()["detail"], r.text
         assert fake.list_calls == [] and await db.billing_actions.count_documents({}) == 0
     asyncio.run(scenario(check, monkeypatch))
 
@@ -601,6 +626,7 @@ def test_a_receipt_that_moves_during_the_read_is_reported(monkeypatch):
             writer.close()
         assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
         assert r.json()["action"]["receipt_updated"] is False
+        assert "receipt had moved on" in r.json()["next_step"]
         assert (await db.invoice_financial_commands.find_one({"_id": command_id}))["state"] == "rejected"
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
         assert entry["receipt_updated"] is False
@@ -618,5 +644,83 @@ def test_an_empty_page_that_says_more_follow_is_never_read_as_the_end(monkeypatc
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
         assert (r.json()["verdict"], r.json()["bound"]) == ("incomplete", False)
+        assert "was not read to its end" in r.json()["next_step"]
         assert len(fake.list_calls) == 1
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("status", ["open", "expired"])
+def test_an_expiry_answered_before_the_bind_is_named_and_releases_when_resent(monkeypatch, status):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake)
+        await _lose_reply(c, db, row)
+        session = fake.sessions[0]
+        session["status"] = status  # Stripe may still list it open just after its expiry event
+        gone = _event("evt_gone", "checkout.session.expired", session, row, status="expired", payment_status="unpaid")
+        async with _hooks(db) as hook:
+            assert (await hook.post("/api/webhook/stripe-barn-invoices", json=gone)).status_code == 200
+        assert (await db.barn_invoice_billing_events.find_one({"id": "evt_gone"}))["processing_status"] == "failed"
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["verdict"] == "bound" and body["bound_session"]["status"] == status
+        assert [e["id"] for e in body["events_to_resend"]] == ["evt_gone"]
+        assert "resend them from Stripe" in body["next_step"] and "evt_gone" in body["next_step"]
+        async with _hooks(db) as hook:
+            assert (await hook.post("/api/webhook/stripe-barn-invoices", json=gone)).status_code == 200
+        released = await db.invoices.find_one({"id": row["id"]})
+        assert released["financial_command"] is None and released["status"] == "open"
+        fake.lose_reply = False
+        actor["value"] = actors["mixed"]
+        assert (await _checkout(c, row)).status_code == 200
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_an_open_session_past_its_expiry_time_says_so(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake)
+        await _lose_reply(c, db, row)
+        fake.sessions[0]["expires_at"] = int(time.time()) - 60
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        assert "its expiry time has passed" in r.json()["next_step"]
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_two_lookups_at_once_bind_once(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake)
+        await _lose_reply(c, db, row)
+        both_read = threading.Barrier(2, timeout=10)
+        listing = fake._list
+
+        def list_together(params=None, options=None):
+            both_read.wait()  # each lookup has read the invoice before either binds
+            return listing(params, options)
+        fake.checkout.sessions.list = list_together
+        capture_audit(monkeypatch, [])
+        async with _admin(db) as one, _admin(db) as two:
+            results = await asyncio.gather(one.post(LOOKUP.format(row["id"]), json=REASON),
+                                           two.post(LOOKUP.format(row["id"]), json=REASON))
+        assert sorted(r.status_code for r in results) == [200, 409], [r.text for r in results]
+        assert await db.billing_actions.count_documents({"verdict": "bound"}) == 1
+        assert (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["state"] == "provider_pending"
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_live_session_is_recorded_as_live(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake)
+        await _lose_reply(c, db, row)
+        fake.sessions[0]["livemode"] = True
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        assert (await db.invoices.find_one({"id": row["id"]}))["platform_fee_is_live"] is True
     asyncio.run(scenario(check, monkeypatch))

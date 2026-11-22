@@ -21,12 +21,17 @@ read, never written, and no money moves. One session is bound, and only when:
   amount, fee and pricing version.
 
 A lookup waits until the claim is MIN_AGE old, so the checkout request that made
-it has ended: the Stripe client makes one attempt with an 80-second timeout
-(stripe 15.1.0, which applies it to connecting and to reading). Until then the
-reply may still arrive, and Stripe may not have created the session yet.
+it has almost certainly ended: the Stripe client makes one attempt with an
+80-second timeout (stripe 15.1.0, which applies it to connecting and to
+reading). Until then Stripe may not have created the session yet. If that
+request is somehow still running, its own write records the same session.
 
-Binding records on the invoice what the checkout would have recorded had the
-reply arrived, so the session's own webhooks finish the attempt. Every other
+Binding records on the invoice what the checkout records when Stripe answers
+(the same function, `routes.billing.checkout_session_record`), so the session's
+own webhooks finish the attempt. One difference: the checkout's payment guard
+sets its fields in memory before they are recorded, and that result is lost
+with the request, so a bind keeps the invoice's stored guard fields; the guard
+runs again on the next payment action. Every other
 answer is reported and the invoice stays held. A complete negative answer does
 not release the hold: that waits for a ruling (plan #1670, Q4).
 Behind FINANCE_FEATURES=checkout_lookup.
@@ -62,8 +67,9 @@ NEXT_STEP = {
                "the attempt. Nothing was bound and the invoice stays held; review the session in Stripe."),
     AMBIGUOUS: ("Stripe has more than one Checkout Session for this invoice in the attempt's window. Nothing was bound "
                 "and the invoice stays held; review the sessions in Stripe."),
-    INCOMPLETE: ("Stripe listed more sessions in the attempt's window than this lookup reads. Nothing was bound and "
-                 "the invoice stays held."),
+    INCOMPLETE: ("Stripe's list of sessions in the attempt's window was not read to its end (more sessions than this "
+                 "lookup reads, or a page that said more follow but held none). Nothing was bound and the invoice "
+                 "stays held."),
     QUOTE_CHANGED: ("Today's payment quote for this invoice differs from the one the attempt claimed. Nothing was "
                     "bound and the invoice stays held."),
 }
@@ -85,10 +91,14 @@ def refusal(invoice: Dict[str, Any]) -> Optional[str]:
         return "This invoice is not held by a payment attempt; there is nothing to look up."
     if command.get("kind") != "checkout":
         return "This invoice is held by another change, not a checkout; there is nothing to look up."
-    if command.get("session_id") or invoice.get("stripe_checkout_session_id"):
+    if command.get("session_id"):
         return "This checkout already has its Stripe session recorded; its own webhooks finish it."
     if command.get("state") != "processing":
         return "This checkout is not waiting on a lost Stripe reply; there is nothing to look up."
+    if invoice.get("stripe_checkout_session_id"):
+        return ("This invoice records a Stripe session that its checkout claim does not: the checkout stopped between "
+                "its two writes, so no webhook can finish it. This lookup does not cover that; it needs manual "
+                "reconciliation.")
     return None
 
 
@@ -231,20 +241,29 @@ async def events_to_resend(db, session_id: str) -> List[Dict[str, Any]]:
     return [{"id": r.get("id"), "type": r.get("type"), "processing_status": r.get("processing_status")} for r in rows]
 
 
-def bound_next_step(session: Dict[str, Any], resend: List[Dict[str, Any]]) -> str:
+def bound_next_step(session: Dict[str, Any], resend: List[Dict[str, Any]], *, receipt_updated: bool,
+                    now: datetime) -> str:
     status = session.get("status")
-    if status == "open":
-        expires = session.get("expires_at")
+    expires = session.get("expires_at")
+    if resend:
+        text = (f"The session is recorded on the invoice. Stripe reports it {status}. These deliveries of its events "
+                "reached us before it was recorded and were not applied; resend them from Stripe: "
+                + ", ".join(r["id"] for r in resend) + ".")
+    elif status == "open" and isinstance(expires, int) and expires <= now.timestamp():
+        text = ("The session is recorded on the invoice. Stripe still lists it open, but its expiry time has passed; "
+                "when Stripe sends its expiry event, the invoice is released.")
+    elif status == "open":
         when = (datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%d %b %Y %H:%M UTC")
                 if isinstance(expires, int) else "its expiry time")
-        return ("The session is recorded on the invoice. Its link was never returned to the payer, so it expires "
-                f"unpaid at {when}, and its expiry releases the invoice.")
-    names = ", ".join(r["id"] for r in resend)
-    if names:
-        return (f"Stripe reports this session {status}. Its events reached us before the session was recorded and "
-                f"were not applied; resend them from Stripe to apply them: {names}.")
-    return (f"Stripe reports this session {status}, and no delivery of its events is on record here; "
-            "resend its events from Stripe to apply them.")
+        text = (f"The session is recorded on the invoice. Stripe expires it unpaid at {when} unless it is paid first. "
+                "Either way its own webhook finishes the attempt: an expiry releases the invoice, a payment settles it.")
+    else:
+        text = (f"The session is recorded on the invoice. Stripe reports it {status}, and no unapplied delivery of its "
+                "events is on record here; if the invoice still shows this attempt held, resend its events from Stripe.")
+    if not receipt_updated:
+        text += (" The claim's receipt had moved on and was not updated; the session's webhook rewrites it when it "
+                 "finishes the attempt.")
+    return text
 
 
 def now_iso() -> str:

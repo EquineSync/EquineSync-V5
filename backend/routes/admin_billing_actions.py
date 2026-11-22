@@ -1935,7 +1935,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "sessions": listed,
             "bound_session": lookup.shown(session, details) if record is not None else None,
             "events_to_resend": resend,
-            "next_step": (lookup.bound_next_step(session, resend) if record is not None
+            "next_step": (lookup.bound_next_step(session, resend, receipt_updated=bool(receipt_updated),
+                                                 now=datetime.now(timezone.utc)) if record is not None
                           else lookup.next_step(verdict, projection)),
             "action": entry,
         }
