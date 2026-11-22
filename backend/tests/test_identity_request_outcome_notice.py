@@ -210,6 +210,17 @@ def test_a_request_keeps_the_version_the_person_read_and_refuses_one_that_has_ch
     assert _row(db, made.json()["id"])["base_profile_version"] == 3
 
 
+def test_a_request_against_details_that_have_changed_says_so_before_asking_why(client, isolated_app_database):
+    """Asked against a version that has changed since, the request can't be saved whatever its reason. The person is
+    told the horse changed first, not asked for a reason they would write only to be refused."""
+    db = isolated_app_database
+    _seed(db)   # profile version 3
+    stale = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "base_version": 2}, headers=_trainer())
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["detail"]["code"] == "horse_changed"
+    assert db[requests.COLLECTION].count_documents({}) == 0
+
+
 def test_a_request_sent_again_after_it_was_decided_is_the_decision_and_tells_nobody_again(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
