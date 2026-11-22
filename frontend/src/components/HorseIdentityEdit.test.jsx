@@ -284,3 +284,28 @@ test('FF-06-R007: changing the request after a lost answer makes it a new operat
   expect(second).toBeTruthy();
   expect(second).not.toBe(first);
 });
+
+test('FF-06-R007: a request sent again after a lost answer sends what was first sent, even after the horse reloads',async()=>{
+  api.get.mockResolvedValue(asking());
+  api.post.mockRejectedValueOnce(new Error('Network Error')).mockResolvedValue({data:{notification:{state:'notified'}}});
+  const {rerender}=render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
+  fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Registered name'}});
+  fireEvent.click(screen.getByTestId('identity-save'));
+  expect(await screen.findByTestId('identity-error')).toBeInTheDocument();
+  // Someone else changes the colour meanwhile; the page reads the horse again and keeps what is typed here.
+  api.get.mockResolvedValue(asking({values:{name:'Comet',breed:'Morgan',age:9,date_of_birth:'2015-04-02',color:'Bay'},version:4,
+    closed_requests:[{...decided,id:'r2'}]}));
+  rerender(<HorseIdentityEdit horseId='h' refresh={1}/>);
+  await screen.findByTestId('identity-receipt-r2');   // the horse as read again is on the page
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
+  expect(api.post.mock.calls[1][1]).toMatchObject({updates:{name:'Star'},reason:'Registered name',base_version:3});
+});
+
+test("FF-06-R007: a decision whose notice didn't finish sending says they may not have been told",async()=>{
+  api.get.mockResolvedValue(reading({closed_requests:[{...decided,outcome_notice:{state:'sending',at:'2026-11-22T06:00:00Z'},can_retry_outcome_notice:true}]}));
+  render(<HorseIdentityEdit horseId='h'/>);
+  expect(await screen.findByTestId('identity-outcome-not-told-r1')).toHaveTextContent("Tess may not have been told how this ended. Sending the notice didn't finish.");
+});

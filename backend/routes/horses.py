@@ -576,13 +576,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         stamp = _iso(_now_utc())
         staled: List[Dict[str, Any]] = []   # founder 14b: pending requests this change made stale, told after commit
         changed_horse: Dict[str, Any] = {}
+        before_horse: Dict[str, Any] = {}
+        changed_fields: List[str] = []
 
         # FF-06-R002: the correction record, the horse's new values and the lifecycle event commit together or not
         # at all. The prior values come from the horse as the transaction reads it (and as the editor reviewed it),
         # and the correction carries the profile version it produced, shared with guarded edits (FF-06-R010).
         async def apply(session):
-            nonlocal updates, staled, changed_horse
-            staled, changed_horse = [], {}
+            nonlocal updates, staled, changed_horse, before_horse, changed_fields
+            staled, changed_horse, before_horse, changed_fields = [], {}, {}, []
             current = await db.horses.find_one(scope, {"_id": 0}, session=session)
             if not current:
                 raise HTTPException(404, "Horse not found")
@@ -622,7 +624,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if updates and authority.enabled():
                 # After on_commit, so a request being accepted here is already closed and never goes stale itself.
                 changed_horse = {**current, **updates, **also}
-                staled = await requests.stale_on_change(db, current, [*updates, *also], by_user_id=user.get("id"),
+                before_horse, changed_fields = current, [*updates, *also]
+                staled = await requests.stale_on_change(db, current, changed_fields, by_user_id=user.get("id"),
                                                         now=stamp, after=changed_horse, session=session)
             await db.horse_lifecycle_events.insert_one({
                 "id": new_id(), "barn_id": correction["barn_id"], "horse_id": horse_id,
@@ -645,6 +648,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                      "horse's history before trying again."}) from None
             raise HTTPException(409, {"code": "horse_correction_retry",
                                       "message": "The correction was not saved. Check the horse, then try again."}) from None
+        if changed_horse:
+            # FF-06-R007: a request saved while this transaction was open was read before it existed. Now the change
+            # has landed, it goes stale too. The change stands whatever happens here.
+            try:
+                staled += await requests.stale_on_change(db, before_horse, changed_fields, by_user_id=user.get("id"),
+                                                         now=stamp, after=changed_horse)
+            except Exception:  # noqa: BLE001
+                import logging
+                logging.getLogger(__name__).exception("horse identity: requests saved during the change not checked")
         for row in staled:   # the change stands whether or not a notice can be sent
             await _tell_quietly(requests.tell_the_requester(db, row, changed_horse, outcome=requests.STALE, now=stamp))
         return correction
@@ -689,11 +701,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         view["requests"] = pending
         view["decides_for_owner"] = not acting and (decides or any(r["can_decide"] for r in pending))
         # Founder 14b: Identity/Passport > Change requests keeps the decided ones too, for the same readers.
-        view["closed_requests"] = await requests.history_for(db, horse, user_id=None if sees_all or decides else user.get("id"))
-        for row in view["closed_requests"]:
+        closed = await requests.history_for(db, horse, user_id=None if sees_all or decides else user.get("id"), stored=True)
+        now = _iso(_now_utc())
+        view["closed_requests"] = []
+        for kept in closed:
             # FF-06-R007: apart from the decision, whether the person who asked was told it, for whoever may try again.
-            row["can_retry_outcome_notice"] = ((row.get("outcome_notice") or {}).get("state") == requests.NOT_NOTIFIED
-                                               and await requests.may_retry_outcome_notice(db, user, horse, row, acting))
+            # Read from the row as kept: who decided it isn't in the public view.
+            row = requests.public(kept)
+            row["can_retry_outcome_notice"] = (requests.outcome_notice_retryable(kept, now)
+                                               and await requests.may_retry_outcome_notice(db, user, horse, kept, acting))
+            view["closed_requests"].append(row)
         return view
 
     @router.get("/me/identity-requests")
@@ -814,10 +831,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     async def _close_request(request_id: str, status: str, user, *, note: Optional[str] = None, session=None) -> None:
         from core import horse_identity_requests as requests
+        stamp = _iso(_now_utc())
+        closing = {"status": status, "decided_at": stamp, "decided_by_user_id": user.get("id"), "decision_note": note}
+        if status in requests.DECIDED:   # FF-06-R007: until it is told, its notice is being sent
+            closing["outcome_notice"] = requests.sending_outcome(stamp)
         closed = await db[requests.COLLECTION].update_one(
-            {"id": request_id, "status": requests.PENDING},
-            {"$set": {"status": status, "decided_at": _iso(_now_utc()), "decided_by_user_id": user.get("id"), "decision_note": note}},
-            session=session)
+            {"id": request_id, "status": requests.PENDING}, {"$set": closing}, session=session)
         if not closed.modified_count:
             raise HTTPException(409, {"code": "identity_request_closed", "message": "This request was already decided."})
 

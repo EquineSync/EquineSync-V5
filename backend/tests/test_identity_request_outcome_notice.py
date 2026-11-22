@@ -311,3 +311,152 @@ def test_the_person_who_asked_never_retries_it_even_after_they_come_to_decide_fo
     assert client.post(f"{URL}/requests/{rid}/decline", json={}, headers=_owner()).status_code == 200
     db.horses.update_one({"id": "h_comet"}, {"$set": {"owner_id": TRAINER, "primary_owner_id": TRAINER}})   # they own it now
     assert client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_trainer()).status_code == 403
+
+
+def _fake_db(reads):
+    """A requests collection whose reads answer in turn and whose save meets an earlier one in the unique index."""
+    reads = iter(reads)
+
+    class Coll:
+        async def find_one(self, *args, **kwargs):
+            return next(reads)
+
+        async def insert_one(self, *args, **kwargs):
+            raise DuplicateKeyError("E11000 duplicate key")
+
+        async def create_index(self, *args, **kwargs):
+            return "uniq_identity_request_operation"
+
+    class Db(dict):
+        def __getitem__(self, name):
+            return Coll()
+    return Db()
+
+
+def _create(db, operation_id="op-race"):
+    from datetime import date
+    horse = {"id": "h", "barn_id": "b", "breed": "Morgan", "owner_id": "o"}
+    return asyncio.run(requests.create(db, user={"id": "t", "full_name": "T", "role": "trainer", "barn_id": "b"}, horse=horse,
+                                       updates={"breed": "Arabian"}, reason="Papers", now="2026-11-22T06:00:00+00:00",
+                                       today=date(2026, 11, 22), operation_id=operation_id, base_version=3))
+
+
+def test_a_send_that_finds_its_own_request_already_asked_is_that_request():
+    """Two sends at once: the first saves between the second's replay check and its already-asked check. The second is
+    the same request, not "You already asked"; a different request about the same detail still is."""
+    saved = {"id": "hir_first", "requester_user_id": "t", "operation_id": "op-race", "horse_id": "h", "barn_id": "b",
+             "asked_sha256": requests._asked("h", {"breed": "Arabian"}, "Papers"), "status": "pending"}
+    row = _create(_fake_db([None, {"id": "hir_first"}, saved]))   # replay check, already asked, replay again
+    assert row["id"] == "hir_first" and row["replayed"] is True
+    import pytest
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        _create(_fake_db([None, {"id": "hir_other"}, None]))   # another request of theirs about the same detail
+    assert refused.value.status_code == 409 and refused.value.detail["code"] == "identity_request_open"
+
+
+def test_a_request_is_not_saved_when_the_horse_changes_while_it_is_being_saved(client, isolated_app_database, monkeypatch):
+    """An edit lands after the route read the horse and before the request is saved: the request would keep values
+    and a version the horse no longer has, so it is refused and nothing is kept, with or without the version sent."""
+    db = isolated_app_database
+    _seed(db)   # profile version 3
+    real = requests.authority.changed
+
+    def changed_meanwhile(horse, wanted, birth):
+        db.horses.update_one({"id": "h_comet"}, {"$inc": {"profile_version": 1}, "$set": {"breed": "Thoroughbred"}})
+        return real(horse, wanted, birth)
+    monkeypatch.setattr(requests.authority, "changed", changed_meanwhile)
+    sent = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 3,
+                                                "operation_id": "op-mid"}, headers=_trainer())
+    assert sent.status_code == 409 and sent.json()["detail"]["code"] == "horse_changed", sent.text
+    legacy = _ask(client, _trainer(), {"breed": "Arabian"})   # an older client that sends no version
+    assert legacy.status_code == 409 and legacy.json()["detail"]["code"] == "horse_changed", legacy.text
+    assert db[requests.COLLECTION].count_documents({}) == 0
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 0
+
+
+def test_a_request_saved_while_an_edit_is_committing_goes_stale_when_the_edit_lands(client, isolated_app_database, monkeypatch):
+    """The edit's transaction read the requests before this one was saved, so it can't see it; once the edit lands, the
+    request about the detail it changed goes stale and its requester is told."""
+    db = isolated_app_database
+    _seed(db)
+    real = requests.stale_on_change
+    rid = "hir_saved_meanwhile"
+
+    async def saved_meanwhile(db_, horse, changed, **kwargs):
+        if kwargs.get("session") is not None and not db[requests.COLLECTION].find_one({"id": rid}):
+            db[requests.COLLECTION].insert_one({
+                "id": rid, "barn_id": BARN, "horse_id": "h_comet", "status": "pending", "fields": ["breed"],
+                "updates": {"breed": "Arabian"}, "also": {}, "previous": {"breed": "Morgan"}, "reason": "Papers",
+                "source": "request", "requester_user_id": TRAINER, "requester_name": TRAINER, "requester_role": "trainer",
+                "horse_name": "Comet", "created_at": "2026-11-22T06:00:00+00:00", "base_profile_version": 3})
+        return await real(db_, horse, changed, **kwargs)
+    monkeypatch.setattr(requests, "stale_on_change", saved_meanwhile)
+    view = client.get(f"{URL}/authority", headers=_owner()).json()
+    edited = client.post(f"{URL}/edit", json={"version": view["version"], "updates": {"breed": "Thoroughbred"},
+                                              "note": "Checked the registry papers"}, headers=_owner())
+    assert edited.status_code == 200, edited.text
+    row = _row(db, rid)
+    assert row["status"] == "stale" and row["stale_fields"] == ["breed"]
+    assert db.notifications.count_documents({"user_id": TRAINER, "event_id": f"identity_request:{rid}:stale"}) == 1
+
+
+def test_a_decision_whose_notice_state_was_never_kept_is_offered_again_once_its_send_has_had_time(client, isolated_app_database, monkeypatch):
+    """The decision saves its notice as being sent; the process stops before the notice or its state is kept. While
+    the send may still be under way nothing is offered; after that, whoever decided is offered to tell them again."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    real = requests.tell_the_requester
+
+    async def stopped(*args, **kwargs):
+        return {}
+    monkeypatch.setattr(requests, "tell_the_requester", stopped)
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner()).status_code == 200
+    assert _row(db, rid)["outcome_notice"]["state"] == "sending"
+    closed = client.get(f"{URL}/authority", headers=_owner()).json()["closed_requests"]
+    assert closed[0]["can_retry_outcome_notice"] is False   # the first send may still be telling
+    db[requests.COLLECTION].update_one({"id": rid}, {"$set": {"outcome_notice.at": "2026-11-22T05:00:00+00:00"}})
+    closed = client.get(f"{URL}/authority", headers=_owner()).json()["closed_requests"]
+    assert closed[0]["can_retry_outcome_notice"] is True
+    monkeypatch.setattr(requests, "tell_the_requester", real)
+    again = client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_owner())
+    assert again.status_code == 200 and again.json()["outcome_notice"]["state"] == "notified", again.text
+    # A request decided before notices were kept says nothing either way, so nothing is offered for it.
+    db[requests.COLLECTION].update_one({"id": rid}, {"$unset": {"outcome_notice": ""}})
+    closed = client.get(f"{URL}/authority", headers=_owner()).json()["closed_requests"]
+    assert closed[0]["can_retry_outcome_notice"] is False
+
+
+def test_a_request_that_goes_stale_keeps_its_notice_as_being_sent_until_it_is_told(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+
+    async def stopped(*args, **kwargs):
+        return {}
+    monkeypatch.setattr(requests, "tell_the_requester", stopped)
+    view = client.get(f"{URL}/authority", headers=_owner()).json()
+    edited = client.post(f"{URL}/edit", json={"version": view["version"], "updates": {"breed": "Thoroughbred"},
+                                              "note": "Checked the registry papers"}, headers=_owner())
+    assert edited.status_code == 200, edited.text
+    row = _row(db, rid)
+    assert row["status"] == "stale" and row["outcome_notice"]["state"] == "sending"
+
+
+def test_whoever_decided_is_offered_the_retry_after_they_no_longer_decide_for_the_horse(client, isolated_app_database, monkeypatch):
+    """Management decided while no owner was on file; an owner is on file now. Management still reads the request and,
+    having decided it, may still tell the person who asked."""
+    db = isolated_app_database
+    _seed(db, owner=None)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    working = requests._tell
+    _break_the_requesters_notice(monkeypatch)
+    assert client.post(f"{URL}/requests/{rid}/decline", json={}, headers=_admin()).status_code == 200
+    monkeypatch.setattr(requests, "_tell", working)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"owner_id": OWNER, "primary_owner_id": OWNER}})
+    closed = client.get(f"{URL}/authority", headers=_admin()).json()["closed_requests"]
+    assert closed[0]["id"] == rid and closed[0]["can_retry_outcome_notice"] is True
+    assert "decided_by_user_id" not in closed[0]
+    again = client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_admin())
+    assert again.status_code == 200 and again.json()["outcome_notice"]["state"] == "notified", again.text

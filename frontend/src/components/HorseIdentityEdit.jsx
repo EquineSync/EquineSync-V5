@@ -20,7 +20,8 @@ const message = (err) => {
 const shown = (value) => (value == null || value === "" ? "blank" : text(value));
 // FF-06-R007: the operation id a request is sent with. The same id sent again (after a lost answer) is the same request.
 const newOperationId = () => globalThis.crypto?.randomUUID?.() || `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-const OUTCOME_NOT_TOLD = { delivery_failed: "The notice couldn't be sent.", requester_unreachable: "They couldn't be reached in EquineSync." };
+const OUTCOME_NOT_TOLD = { delivery_failed: "The notice couldn't be sent.", requester_unreachable: "They couldn't be reached in EquineSync.",
+  sending: "Sending the notice didn't finish." };
 const birthForm = (data) => {
   const stated = data.values.date_of_birth || "";
   if (data.date_of_birth_precision === "age_range" && data.age_range) return { mode: "range", value: "", low: text(data.age_range.low), high: text(data.age_range.high) };
@@ -36,7 +37,9 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const editing = useRef(false);   // a save elsewhere re-reads the version without wiping what is being typed here
-  const operation = useRef(null);   // FF-06-R007: kept while the same request is sent again, dropped once it changes
+  // FF-06-R007: the request as it was sent, {id, body}. Sent again after a lost answer it goes exactly as it went, even
+  // if the horse is read again meanwhile; dropped once the person changes it.
+  const operation = useRef(null);
   const read = useCareRead(() => setData(null), horseId);
   const load = useCallback(() => read(`/horses/${encodeURIComponent(horseId)}/identity/authority`).then((r) => {
     setData(r.data);
@@ -72,10 +75,11 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
       let told = true;
       if (canEdit) await api.post(`/horses/${encodeURIComponent(horseId)}/identity/edit`, { version: data.version, updates, note });
       else {
-        if (!operation.current) operation.current = newOperationId();
+        if (!operation.current) operation.current = { id: newOperationId(), body: { updates, reason: note, base_version: data.version } };
+        const { id, body } = operation.current;
         // Told only when the server says so: a state it never kept is not a notice sent.
         told = (await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests`,
-          { updates, reason: note, operation_id: operation.current, base_version: data.version }))?.data?.notification?.state === "notified";
+          { ...body, operation_id: id }))?.data?.notification?.state === "notified";
         operation.current = null;
       }
       editing.current = false; toast.success(canEdit ? "Saved" : told ? "Sent to the owner" : NOT_NOTIFIED); await load(); onChanged?.();
@@ -159,7 +163,8 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
           ? <ul className="space-y-3">{data.closed_requests.map((row) => <IdentityRequestReceipt key={row.id} row={row}>
             {/* FF-06-R007: apart from the decision, whether the person who asked was told it, for whoever may try again. */}
             {row.can_retry_outcome_notice && <div className="space-y-1" role="status" data-testid={`identity-outcome-not-told-${row.id}`}>
-              <p>{row.requester_name || "The person who asked"} hasn't been told how this ended. {OUTCOME_NOT_TOLD[row.outcome_notice?.reason] || OUTCOME_NOT_TOLD.delivery_failed}</p>
+              <p>{row.requester_name || "The person who asked"} {row.outcome_notice?.state === "sending" ? "may not have been told" : "hasn't been told"} how this ended.{" "}
+                {OUTCOME_NOT_TOLD[row.outcome_notice?.state === "sending" ? "sending" : row.outcome_notice?.reason] || OUTCOME_NOT_TOLD.delivery_failed}</p>
               <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => tellAgain(row)}
                 data-testid={`identity-outcome-retry-${row.id}`}>Tell them again</button>
             </div>}
