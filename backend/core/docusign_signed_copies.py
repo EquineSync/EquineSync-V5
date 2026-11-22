@@ -348,9 +348,12 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             held = "docusign_account_changed"
         if held:
             # Read only from the account that sent it: another answers "not found", which must never finalize the
-            # copy (CodeRabbit on #1668). Held, its tries unchanged, until this deployment is in that mode and account.
+            # copy (CodeRabbit on #1668). Held, its tries unchanged, until this deployment is in that mode and account;
+            # never over a claim that is still live, so a check another deployment is running keeps it.
             await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
-                {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}, **tried},
+                {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}, **tried,
+                 "$or": [{f"{FIELD}.claimed_until": {"$exists": False}},
+                         {f"{FIELD}.claimed_until": {"$lte": at.isoformat()}}]},
                 {"$set": {FIELD: {"state": PENDING, "attempts": int(signed.get("attempts") or 0),
                                   "next_at": (at + HOLD).isoformat(), "last_error": held,
                                   "last_attempt_at": at.isoformat()}}})

@@ -1202,3 +1202,22 @@ def test_the_watchdog_wakes_a_receive_that_blocks_and_what_it_read_is_refused(mo
     with pytest.raises(copies.Transient) as caught:
         copies._fetch(SESSION, "/envelopes/e/documents/combined", kind="document")
     assert caught.value.args[0] == "docusign_read_timeout" and clock.monotonic() - started < 2 and r.closed
+
+
+def test_a_hold_never_takes_away_a_claim_another_deployment_is_using(on_db, monkeypatch):
+    # CodeRabbit on #1668: a deployment in another mode holds the copy only when no check holds a live claim on it.
+    docusign, _ = wire(monkeypatch)                  # this deployment is in sandbox mode (on_db)
+
+    async def scenario(db):
+        row = request_row()
+        row["docusign_send"]["sent"]["mode"] = "live"
+        claimed = {"state": "pending", "attempts": 1, "next_at": (NOW - timedelta(minutes=1)).isoformat(),
+                   "claimed_until": (NOW + timedelta(minutes=5)).isoformat()}
+        row["signed_copy"] = claimed
+        await db[REQUESTS].insert_one(row)
+        assert await copies.fetch_and_verify(db, row, now=NOW) == copies.PENDING
+        assert (await stored(db))["signed_copy"] == claimed and docusign.calls == []    # the live check keeps it
+        later = NOW + timedelta(minutes=6)                                               # once the claim has run out
+        assert await copies.fetch_and_verify(db, await stored(db), now=later) == copies.PENDING
+        assert (await stored(db))["signed_copy"]["last_error"] == "docusign_mode_changed"
+    on_db(scenario)
