@@ -296,17 +296,17 @@ async def _share(db, user, row: Dict[str, Any], horses: List[Dict[str, Any]],
                  provider: Dict[str, Any]) -> List[str]:
     """One FD-27 provider grant per horse not shared yet (an existing active grant counts), recorded on the request."""
     from core import horse_ledger_grants as hlg
-    shared = set(row.get("shared_horse_ids") or [])
     grant_ids: List[str] = []
     new_ids: List[str] = []
     for horse in horses:
-        if horse["id"] in shared:
-            continue
+        # An active grant makes a share a no-op; a share whose grant has since been revoked is given again.
         existing = await db[hlg.COLLECTION].find_one(
             {"horse_id": horse["id"], "grantee_user_id": provider["id"], "grant_type": hlg.GRANT_TYPE,
              "status": hlg.STATUS_ACTIVE}, {"_id": 0, "id": 1})
         if existing:
             grant_ids.append(existing["id"])
+            if horse["id"] in (row.get("shared_horse_ids") or []):
+                continue
         else:
             doc = await hlg.grant(db, horse=horse, grantor=user, grantor_kind=hlg.grantor_role(user, horse, owner=True),
                                   category=hlg.CATEGORY_PROVIDER, grantee=provider, grantee_email=None, redactions=[],
@@ -656,8 +656,8 @@ async def withdraw(db, user, request_id: str) -> Dict[str, Any]:
         {"$set": {"status": WITHDRAWN, "withdrawn_at": ts, "updated_at": ts}, "$inc": {"version": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "Only your own waiting request can be withdrawn.")
-    if row and row.get("status") == ACCEPTED:
-        await _cancel_unfinished(db, row)   # a visit an interrupted plan left behind goes with the request
+    if row:   # a visit an interrupted plan left behind goes with the request (a no-op without one)
+        await _cancel_unfinished(db, row)
     return requester_view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
 
 
@@ -692,10 +692,11 @@ async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str,
 async def _ask_to_share_on_accept(db, row: Dict[str, Any]) -> int:
     """At accept, each unshared horse's owner side is asked to share by the deadline (founder B-Q2 and B-Q4)."""
     from core.provider_dormancy import deciders
-    shared = set(row.get("shared_horse_ids") or [])
+    provider = await _current_provider(db, row.get("provider_user_id"))
+    reach = {g.get("horse_id") for g in await provider_grants(db, provider)} if provider else set()
     people: Dict[str, List[Dict[str, Any]]] = {}
     for horse_id in row.get("horse_ids") or []:
-        if horse_id in shared:
+        if horse_id in reach:   # an active grant now; a share whose grant was revoked is asked for again
             continue
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         for uid in await deciders(db, horse) if horse else []:
@@ -738,9 +739,13 @@ async def _timing_ahead(db, row: Dict[str, Any], timing: Any) -> Dict[str, Any]:
 
 async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Plan the visit once, through Providers' own visit workflow, with the timing the provider confirmed."""
-    visit, _ = await pv.plan(db, provider, horse_ids=row["horse_ids"], category=row["category"], service=_label(row),
-                             timing=timing or row.get("accepted_timing") or row["preferred_timing"],
-                             operation_id=f"booking-{row['id']}")
+    wanted = timing or row.get("accepted_timing") or row["preferred_timing"]
+    visit, created = await pv.plan(db, provider, horse_ids=row["horse_ids"], category=row["category"],
+                                   service=_label(row), timing=wanted, operation_id=f"booking-{row['id']}")
+    if not created and visit.get("timing") != pv.normalize_timing(wanted, keep_mode=None):
+        # An interrupted plan already wrote this visit at another time: move it, through the visit's own checks.
+        visit = await pv.reschedule(db, provider, visit["id"], timing=wanted, reason="Confirmed for the booking request.",
+                                    expected_revision=visit.get("revision", 0))
     ts = _now().isoformat()
     moved = await db[COLLECTION].update_one(
         {"id": row["id"], "status": ACCEPTED},
@@ -752,10 +757,15 @@ async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, An
             await _cancel_unfinished(db, row)
             raise HTTPException(409, "This request closed before the visit was planned.")
         return fresh
-    await _notify(db, row["requester_user_id"], fresh, "provider_booking_request.planned",
+    await _tell_planned(db, fresh)
+    return fresh
+
+
+async def _tell_planned(db, row: Dict[str, Any]) -> None:
+    """The requester hears the visit is planned (once: a replay sends it only if it never went)."""
+    await _notify(db, row["requester_user_id"], row, "provider_booking_request.planned",
                   f"{row.get('provider_name')} planned the visit", f"{_label(row)} is planned.",
                   f"/me/booking-requests/{row['id']}", list(row.get("horse_ids") or []))
-    return fresh
 
 
 async def _own_request(db, user, request_id: str) -> Dict[str, Any]:
@@ -771,12 +781,15 @@ async def accept(db, user, request_id: str, *, timing: Any = None):
     Returns (view, newly accepted); a retry returns what was done."""
     row = await _own_request(db, user, request_id)
     if row.get("status") == PLANNED:
+        await _tell_planned(db, row)   # a notice an interrupted accept never sent
         return provider_view(row), False
     if row.get("status") == ACCEPTED:   # a retry heals an accept that stopped before planning or telling anyone
         row = await _settle(db, row)
         if status_of(row) == ACCEPTED:
             await _tell_accepted(db, row)
             if await _all_reachable(db, row):
+                if not pv.enabled():
+                    raise HTTPException(409, "Provider visits are not switched on.")
                 row = await _plan(db, user, row, await _timing_ahead(db, row, None))
         return provider_view(row), False
     row = await _settle(db, row)
@@ -830,6 +843,7 @@ async def plan(db, user, request_id: str, *, timing: Any = None):
     or a new one if that has passed. Returns (view, newly planned)."""
     row = await _own_request(db, user, request_id)
     if row.get("status") == PLANNED:
+        await _tell_planned(db, row)   # a notice an interrupted plan never sent
         return provider_view(row), False
     row = await _settle(db, row)
     if status_of(row) != ACCEPTED:
