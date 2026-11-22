@@ -35,6 +35,8 @@ for _p in (_HERE, _HERE.parent):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import stripe  # noqa: E402
+
 from test_trainer_billing_packages import _FakeStripeObj, _admin, _client, _webhook_client  # noqa: E402
 from test_package_purchase_retry_once import _buy, _rows, world  # noqa: E402,F401  (world is a fixture)
 from routes import trainer_billing_packages as route  # noqa: E402
@@ -160,6 +162,36 @@ def test_a_completed_session_that_does_not_say_it_is_paid_issues_nothing(world, 
     assert _untouched(row), row
     assert ledger_row["processing_status"] == "failed"
     assert ledger_row["summary"] == f"payment_status_unreadable {row['id']}"
+
+
+def _bought_without_a_saved_session(db, fake):
+    """Stripe's answer to the checkout request is lost, so the purchase holds no Session (the purchase
+    route lets the Stripe failure through, as test_package_purchase_retry_once.py shows)."""
+    fake.fail_next = stripe.APIConnectionError("network dropped")
+    with pytest.raises(stripe.APIConnectionError):
+        _buy(db)
+    row = _rows(db)[-1]
+    assert row["status"] == "pending" and not row.get("stripe_checkout_session_id") and row["open_attempt_key"]
+    return row
+
+
+@pytest.mark.parametrize("session_id", ["cs_test_any", _ABSENT, None], ids=["some-session", "no-session-id", "null-session-id"])
+def test_a_purchase_with_no_saved_session_is_never_paid_by_an_event(world, session_id):
+    """Nothing saved means nothing to match: not even an event that names no Session at all."""
+    db, fake = world
+    row = _bought_without_a_saved_session(db, fake)
+    paid = {"id": session_id, "object": "checkout.session", "metadata": {"trainer_package_purchase_id": row["id"]},
+            "payment_intent": "pi_x", "payment_status": "paid", "amount_total": row["amount_cents"], "currency": "usd"}
+    if session_id is _ABSENT:
+        del paid["id"]
+    for number, event_type in enumerate(("checkout.session.completed", "checkout.session.async_payment_succeeded",
+                                         "checkout.session.async_payment_failed", "checkout.session.expired")):
+        event = {"id": f"evt_nosession_{number}", "type": event_type, "data": {"object": dict(paid)}}
+        ledger_row = _post(db, event)
+        if event_type != "checkout.session.expired":
+            assert ledger_row["processing_status"] == "failed" and ledger_row["summary"] == f"session_mismatch {row['id']}"
+        assert row["status"] == "pending" and row["lesson_credits_remaining"] == 0 and row["open_attempt_key"], event_type
+    assert db.notifications.rows == []
 
 
 def test_a_failed_row_is_replayed_when_stripe_sends_the_event_again(world):
@@ -438,6 +470,27 @@ def test_a_resync_activates_from_the_purchases_own_session(world, monkeypatch):
     assert r.json()["applied"] == "activated"
     assert row["status"] == "active" and row["lesson_credits_remaining"] == 10
     assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "ok"
+
+
+@pytest.mark.parametrize("over, reason", [
+    ({"amount_total": 1}, "amount_mismatch"),
+    ({"currency": "eur"}, "currency_mismatch"),
+], ids=["another-amount", "another-currency"])
+def test_a_resync_of_a_returned_transfer_whose_session_does_not_match_cancels_nothing_and_says_so(world, monkeypatch, over, reason):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    session = {"id": row["stripe_checkout_session_id"], "object": "checkout.session", "payment_status": "unpaid",
+               "payment_intent": "pi_resync", "amount_total": row["amount_cents"], "currency": "usd",
+               "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False, **over}
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client",
+                        lambda api_key=None: _ResyncStripe(session, intent_status="canceled"))
+    client, _ = _client(_admin(), db)
+    r = client.post(f"/api/admin/billing/trainer-package-purchases/{row['id']}/resync")
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == "refused" and r.json()["reason"] == f"{reason} {row['id']}"
+    assert _untouched(row) and "returned_payment_fee_due_cents" not in row
+    assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "failed"
+    assert db.notifications.rows == []
 
 
 @pytest.mark.parametrize("over, reason", [

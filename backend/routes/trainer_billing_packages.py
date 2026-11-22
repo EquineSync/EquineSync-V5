@@ -1361,10 +1361,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if purchase.get("payment_rail") == RAIL_BANK_TRANSFER or settled:
             update["settlement_status"] = "settled"
             update["settled_at"] = ts
+        # The saved Session and the amount are written once on a purchase, so what was compared above
+        # still holds here; the status is what another delivery can change.
         issued = await db.trainer_package_purchases.update_one(
-            {"id": purchase_id, "status": "pending", "stripe_checkout_session_id": obj["id"],
-             "amount_cents": obj["amount_total"]},
-            {"$set": update})
+            {"id": purchase_id, "status": "pending"}, {"$set": update})
         if not getattr(issued, "matched_count", 0):
             # Changed since it was read (another delivery, or an operator): nothing is issued twice.
             return ledger.STATUS_FAILED, f"purchase_changed_during_activation {purchase_id}", purchase_id
@@ -1405,12 +1405,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         reason = checkout_evidence_mismatch(purchase, obj)
         if reason:
             return ledger.STATUS_FAILED, f"{reason} {purchase_id}", purchase_id
-        if purchase.get("status") != "pending":
-            # An older event after the transfer settled or was returned: never set back.
-            return ledger.STATUS_IGNORED, f"authorisation_after_outcome {purchase_id}", purchase_id
         if purchase.get("settlement_status") != "processing":
             waiting = await db.trainer_package_purchases.update_one(
-                {"id": purchase_id, "status": "pending", "stripe_checkout_session_id": obj["id"]},
+                {"id": purchase_id, "status": "pending"},
                 {"$set": {
                     "settlement_status": "processing",
                     "authorized_at": _iso(_now()),
@@ -1418,7 +1415,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 }},
             )
             if not getattr(waiting, "matched_count", 0):
-                # Settled or returned between the read and this write: its outcome stands.
+                # No longer pending: an older event after the transfer settled or was returned (or one
+                # that lost to it between the read and this write). Its outcome stands; nothing is set back.
                 return ledger.STATUS_IGNORED, f"authorisation_after_outcome {purchase_id}", purchase_id
         return ledger.STATUS_OK, f"purchase_awaiting_settlement {purchase_id}", purchase_id
 
@@ -1442,7 +1440,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return ledger.STATUS_FAILED, f"failure_after_activation {purchase_id}", purchase_id
         ts = _iso(_now())
         cancelled = await db.trainer_package_purchases.update_one(
-            {"id": purchase_id, "status": "pending", "stripe_checkout_session_id": obj["id"]},
+            {"id": purchase_id, "status": "pending"},
             {"$set": {
                 "status": "failed",
                 "settlement_status": "returned",

@@ -219,10 +219,10 @@ def test_a_provider_invoices_own_paid_session_marks_it_paid(monkeypatch):
 @pytest.mark.parametrize("over", [
     {"id": "cs_test_someone_elses"}, {"id": _ABSENT},
     {"amount_total": 10599}, {"amount_total": 10601}, {"amount_total": _ABSENT}, {"amount_total": "10600"},
-    {"amount_total": True},
+    {"amount_total": 10600.0}, {"amount_total": True},
     {"currency": "eur"}, {"currency": _ABSENT},
 ], ids=["another-session", "no-session-id", "one-cent-less", "one-cent-more", "no-amount", "amount-as-text",
-        "amount-true", "eur", "no-currency"])
+        "amount-as-float", "amount-true", "eur", "no-currency"])
 def test_a_paid_session_that_is_not_the_provider_invoices_own_leaves_it_unpaid(monkeypatch, event_type, over):
     db, row = _provider_invoice(monkeypatch)
     ledger_row = _provider_post(db, _provider_event(row, event_type, **over))
