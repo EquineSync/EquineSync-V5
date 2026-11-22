@@ -36,7 +36,7 @@ export function NotNotified({ row, onRetry, busy }) {
   );
 }
 
-export default function IdentityRequestReceipt({ row, highlight = false }) {
+export default function IdentityRequestReceipt({ row, highlight = false, children = null }) {
   const limited = row.access === "ended";
   const changes = (row.fields || []).map((field) => (limited || !row.previous
     ? `${named(field)} to ${text(row.updates?.[field])}`
@@ -57,6 +57,7 @@ export default function IdentityRequestReceipt({ row, highlight = false }) {
       {row.status === "pending" && row.notification?.via === "profile_manager" && <p className="text-equine-inkMuted" data-testid={`identity-receipt-via-${row.id}`}>The owner can't be reached in EquineSync, so whoever manages the horse's profile at the barn decides.</p>}
       <p className="text-equine-inkMuted">Asked {fmtDate(row.created_at)} · Request {row.id}</p>
       {limited && <p className="text-equine-inkMuted" data-testid={`identity-receipt-limited-${row.id}`}>You can no longer open this horse, so this shows only your own request and its outcome.</p>}
+      {children}
     </li>
   );
 }

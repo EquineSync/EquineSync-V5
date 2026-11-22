@@ -38,7 +38,7 @@ test('someone who asks always gives a reason, and it goes to the owner',async()=
   fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Registered name'}});
   expect(screen.getByTestId('identity-save')).toHaveTextContent('Send to the owner');
   fireEvent.click(screen.getByTestId('identity-save'));
-  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/horses/h/identity/requests',{updates:{name:'Star'},reason:'Registered name'}));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/horses/h/identity/requests',{updates:{name:'Star'},reason:'Registered name',request_id:expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/)}));
 });
 
 test('the owner reads a request with both values, and accepts or declines it',async()=>{
@@ -209,4 +209,47 @@ test('the profile manager reminds a reachable owner, and the request says when (
   render(<HorseIdentityEdit horseId='h'/>);
   expect(await screen.findByTestId('identity-reminded-r1')).toHaveTextContent(/^The owner was reminded .+\.$/);
   mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
+});
+
+// FF-06-R007: a request carries the operation id it was sent with. Sent again after a lost answer it is the same
+// operation, so the server returns the saved request instead of a second one; changing what is asked is a new one.
+test('a request sent again after a lost answer is the same operation, and a changed request is a new one',async()=>{
+  api.get.mockResolvedValue(asking());
+  api.post.mockRejectedValueOnce(new Error('Network Error')).mockResolvedValue({data:{notification:{state:'notified'}}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
+  fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Registered name'}});
+  fireEvent.click(screen.getByTestId('identity-save'));
+  expect(await screen.findByTestId('identity-error')).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  const [first,second]=api.post.mock.calls.map(([,body])=>body.request_id);
+  expect(first).toBeTruthy();
+  expect(second).toBe(first);
+  fireEvent.change(screen.getByTestId('identity-name'),{target:{value:'Starlight'}});
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[2][1].request_id).not.toBe(first);
+});
+
+const decided={...open,status:'accepted',decided_at:'2026-11-22T06:00:00Z',outcome_notice:{state:'not_notified',reason:'delivery_failed',outcome:'accepted'}};
+
+test('FF-06-R007: the owner sees, apart from the decision, that the person who asked was not told, and tells them again',async()=>{
+  api.get.mockResolvedValue(reading({closed_requests:[{...decided,can_retry_outcome_notice:true}]}));
+  api.post.mockResolvedValue({data:{outcome_notice:{state:'notified'}}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  const line=await screen.findByTestId('identity-outcome-not-told-r1');
+  expect(line).toHaveTextContent("Tess hasn't been told how this ended. The notice couldn't be sent.");
+  expect(screen.getByTestId('identity-receipt-status-r1')).toHaveTextContent('Accepted');
+  fireEvent.click(screen.getByTestId('identity-outcome-retry-r1'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/horses/h/identity/requests/r1/outcome-notice'));
+  await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
+});
+
+test('FF-06-R007: without the server saying so, no outcome-notice line or retry is offered',async()=>{
+  api.get.mockResolvedValue(reading({closed_requests:[{...decided,can_retry_outcome_notice:false}]}));
+  render(<HorseIdentityEdit horseId='h'/>);
+  await screen.findByTestId('identity-receipt-r1');
+  expect(screen.queryByTestId('identity-outcome-not-told-r1')).toBeNull();
+  expect(screen.queryByTestId('identity-outcome-retry-r1')).toBeNull();
 });
