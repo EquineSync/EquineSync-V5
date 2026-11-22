@@ -560,3 +560,42 @@ def test_whoever_decided_is_offered_the_retry_after_they_no_longer_decide_for_th
     assert "decided_by_user_id" not in closed[0]
     again = client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_admin())
     assert again.status_code == 200 and again.json()["outcome_notice"]["state"] == "notified", again.text
+
+
+def test_a_passport_upload_during_an_identity_change_still_asks_about_its_value(client, isolated_app_database, monkeypatch):
+    """The upload read the horse, and an identity change landed before its request saved. It reads the horse again
+    and asks, so the passport's differing value isn't lost, and the request keeps the version it was checked at."""
+    db = isolated_app_database
+    _seed(db)
+    real = requests.authority.changed
+    landed = []
+
+    def changed_meanwhile(horse, wanted, birth):
+        if not landed:
+            landed.append(True)
+            _an_edit_lands(db)
+        return real(horse, wanted, birth)
+    monkeypatch.setattr(requests.authority, "changed", changed_meanwhile)
+    uploaded = client.post("/api/horses/h_comet/passport", json={"passport_number": "P-1", "microchip_number": "222"},
+                           headers=_admin())
+    assert uploaded.status_code == 200, uploaded.text
+    rows = list(db[requests.COLLECTION].find({"source": "passport"}, {"_id": 0}))
+    assert len(rows) == 1 and rows[0]["updates"] == {"microchip_number": "222"} and rows[0]["base_profile_version"] == 4
+
+
+def test_a_passport_upload_that_keeps_meeting_changes_keeps_the_document_and_says_why(client, isolated_app_database,
+                                                                                      monkeypatch, caplog):
+    import logging
+    db = isolated_app_database
+    _seed(db)
+
+    async def always_changed(*args, **kwargs):
+        raise requests._horse_changed()
+    monkeypatch.setattr(requests, "create", always_changed)
+    with caplog.at_level(logging.WARNING):
+        uploaded = client.post("/api/horses/h_comet/passport", json={"passport_number": "P-1", "microchip_number": "222"},
+                               headers=_admin())
+    assert uploaded.status_code == 200, uploaded.text
+    assert db.horse_passports.find_one({"horse_id": "h_comet"})["microchip_number"] == "222"
+    assert db[requests.COLLECTION].count_documents({}) == 0
+    assert any("passport" in r.getMessage() and "h_comet" in r.getMessage() for r in caplog.records)

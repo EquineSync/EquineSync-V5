@@ -483,11 +483,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
         if not horse or authority.no_owner_on_file(horse) or await authority.standing(db, user, horse, horse.get("barn_id")):
             return
-        try:
-            row = await requests.create(db, user=user, horse=horse, updates={"microchip_number": chip}, now=now, today=_now_utc().date(),
-                                        reason="From the passport document", source="passport")
-        except HTTPException:   # the same value, or already asked: the document stands either way
-            return
+        for _attempt in range(3):
+            try:
+                row = await requests.create(db, user=user, horse=horse, updates={"microchip_number": chip}, now=now,
+                                            today=_now_utc().date(), reason="From the passport document", source="passport")
+                break
+            except HTTPException as exc:
+                if not (isinstance(exc.detail, dict) and exc.detail.get("code") == "horse_changed"):
+                    return   # the same value, or already asked: the document stands either way
+                # FF-06-R007: an identity change landed after the horse was read. Read it again and ask about the value
+                # it has now, so the passport's differing value isn't lost.
+                horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+                if not horse or authority.no_owner_on_file(horse):
+                    return
+        else:
+            import logging
+            logging.getLogger(__name__).warning("passport upload for horse %s: its microchip number was not asked of the "
+                                                "owner, because the horse kept changing", horse_id)
+            return   # the document stands
         await requests.notify_decider(db, row, horse, now=now)   # founder 14b: whether they were told stays on the request
 
     async def _tell_quietly(notice) -> None:
