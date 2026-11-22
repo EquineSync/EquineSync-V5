@@ -248,10 +248,11 @@ class _Adapter(HTTPAdapter):
 
 
 def _abort(watch: _Watch, box: Dict[str, Any]) -> None:
-    """The watchdog, at the deadline: every socket the read connected is shut down. Only when it held none (a test's
-    fake response) is the response's own shut down through urllib3, which keeps the socket's shutdown even once
-    http.client has let the connection go (review at 4c22f533); a held socket is shut under the watch's lock, so never
-    once the read has closed it (review at 0763a87b). Anything read after this is refused."""
+    """The watchdog, at the deadline: every socket the read connected is shut down. Only when it holds none (a test's
+    fake response, or a read that has just ended and closed them) is the response's own shut down through urllib3,
+    which keeps the socket's shutdown even once http.client has let the connection go (review at 4c22f533); a held
+    socket is shut under the watch's lock, so never once the read has closed it (review at 0763a87b). Anything read
+    after this is refused."""
     if watch.fire():
         return
     raw = getattr(box.get("response"), "raw", None)
@@ -312,7 +313,9 @@ def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str
     watchdog.daemon = True
     http = requests.Session()               # its own connections, so the sockets it holds are this read's alone
     # No proxy (its pool would connect unwatched), no netrc (it would replace the token) and no CA bundle from the
-    # environment: a DocuSign read connects itself, to DocuSign (CodeRabbit on #1668).
+    # environment: a DocuSign read connects itself, to DocuSign (CodeRabbit on #1668). The sign-in (in
+    # docusign_envelopes) still takes requests' defaults: were an egress proxy ever required, it would sign in and
+    # then every read here would fail as docusign_unreachable (review at 8a08740d).
     http.trust_env = False
     http.mount("https://", _Adapter())
     http.mount("http://", _Adapter())
@@ -358,18 +361,14 @@ def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str
 async def _within(code: str, call: Any, *args: Any, **kwargs: Any) -> Any:
     """``call`` on DocuSign's own workers, and the check waits for it no longer than the deadline and a margin
     (CodeRabbit on #1668); Transient ``code`` when it is still running then, or ``docusign_busy`` when it never
-    started because every worker was taken (review at 0763a87b): DocuSign was never asked. A read's own watchdog ends
-    its thread at the deadline; what no deadline reaches holds one of DocuSign's workers, never a shared one."""
-    loop = asyncio.get_running_loop()
-    started = threading.Event()
-
-    def run() -> Any:
-        started.set()
-        return call(*args, **kwargs)
+    started because every worker was taken (review at 0763a87b): DocuSign was never asked. That is exact: the call
+    never ran when the wait's timeout could still cancel it (review at 8a08740d). A read's own watchdog ends its
+    thread at the deadline; what no deadline reaches holds one of DocuSign's workers, never a shared one."""
+    future = _READS.submit(call, *args, **kwargs)
     try:
-        return await asyncio.wait_for(loop.run_in_executor(_READS, run), timeout=READ_DEADLINE + WAIT_MARGIN)
+        return await asyncio.wait_for(asyncio.wrap_future(future), timeout=READ_DEADLINE + WAIT_MARGIN)
     except asyncio.TimeoutError:
-        raise Transient(code if started.is_set() else "docusign_busy")
+        raise Transient("docusign_busy" if future.cancelled() else code)
 
 
 async def _fetch_within(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str]] = None,
@@ -402,7 +401,9 @@ async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, st
     provider = storage.get_provider()
     try:
         # Each write within its own deadline, which the claim's length counts (CodeRabbit on #1668). A write still
-        # running after it puts the same bytes at the same key a later check would: the key is their sha256.
+        # running after it cannot be stopped: it lands at the key of the bytes it holds (their sha256), the key a
+        # later check uses only if DocuSign sends the same bytes again; otherwise it is a private copy no record
+        # names, under this request's own prefix. The retry ends its pass at such a copy (review at 8a08740d).
         document_key = await asyncio.wait_for(provider.put_private(
             key_for(DOCUMENT_KIND, row["barn_id"], row["id"], document_sha), document, PDF_TYPE), STORE_DEADLINE)
         certificate_key = await asyncio.wait_for(provider.put_private(
@@ -521,6 +522,8 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             code = "docusign_not_found_account_unknown"
         except Transient as exc:
             code = exc.args[0]
+            if code == "storage_write_timeout" and report is not None:
+                report["store_timed_out"] = True
         except Exception as exc:  # noqa: BLE001 - its text may hold a provider value
             logger.warning("signed copy check for document request %s failed: %s", row["id"], type(exc).__name__)
             code = "unexpected"
@@ -586,4 +589,8 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
         counts["unrecorded"] += bool(report.get("unrecorded"))
         if state in counts:
             counts[state] += 1
+        if report.get("store_timed_out"):
+            # Its write may still hold one of the shared workers the store writes on: the rest wait for the next
+            # pass rather than pile more up (review at 8a08740d).
+            break
     return counts

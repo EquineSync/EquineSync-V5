@@ -1229,7 +1229,7 @@ def test_a_hold_never_takes_away_a_claim_another_deployment_is_using(on_db, monk
 
 def test_what_is_read_once_the_watchdog_fired_is_refused(monkeypatch):
     # Review at 4c22f533: a receive the watchdog wakes may simply end the body early; that is never a whole one.
-    # A response whose connection this module did not open (a proxy's) is shut down through urllib3.
+    # A fake response holds no socket of the watch's, so it is shut down through urllib3.
     import threading
     import time as clock
     woken = threading.Event()
@@ -1254,9 +1254,9 @@ def test_what_is_read_once_the_watchdog_fired_is_refused(monkeypatch):
 
 
 def test_the_watchdog_ends_a_read_on_a_connection_that_closes_after_its_answer(monkeypatch):
-    # Review at 4c22f533: with "Connection: close" http.client lets the connection's socket go, so the watchdog
-    # shuts it down through urllib3. A gzip header whose comment never ends: decoding never yields, read1 never
-    # returns, and only the watchdog can end the read.
+    # Review at 4c22f533: with "Connection: close" http.client lets the connection's socket go; the watchdog
+    # shuts down the duplicate the read's watch holds. A gzip header whose comment never ends: decoding never
+    # yields, read1 never returns, and only the watchdog can end the read.
     import time as clock
     _no_proxies(monkeypatch)
     head = (b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Encoding: gzip\r\n"
@@ -1464,14 +1464,17 @@ def test_a_claim_leaves_room_for_a_whole_check():
     assert copies.CLAIM.total_seconds() - whole >= 60
 
 
-def test_a_store_that_does_not_answer_is_given_up_and_tried_again(on_db, monkeypatch):
-    # CodeRabbit on #1668: each private write has its own deadline, which the claim's length counts.
+@pytest.mark.parametrize("slow", [copies.DOCUMENT_KIND, copies.CERTIFICATE_KIND], ids=["document", "certificate"])
+def test_a_store_that_does_not_answer_is_given_up_and_tried_again(on_db, monkeypatch, slow):
+    # CodeRabbit on #1668: each private write has its own deadline, which the claim's length counts. Either may be
+    # the slow one (review at 8a08740d).
     import time as clock
 
     class Silent(FakeStore):
         async def put_private(self, key, data, content_type):
-            await asyncio.sleep(5)
-            return key
+            if key.split("/")[1] == slow:
+                await asyncio.sleep(5)
+            return await super().put_private(key, data, content_type)
     docusign, _ = wire(monkeypatch, store=Silent())
     monkeypatch.setattr(copies, "STORE_DEADLINE", 0.2)
 
@@ -1487,10 +1490,25 @@ def test_a_store_that_does_not_answer_is_given_up_and_tried_again(on_db, monkeyp
 
 def test_reads_never_go_through_a_proxy(monkeypatch):
     # CodeRabbit on #1668: a proxy's pool would connect unwatched, so a DocuSign read uses none, whatever the
-    # environment says, and its worker ends at the deadline. The proxy here never answers.
+    # environment says, and its worker ends at the deadline. The proxy here never answers and notes any connection.
+    import socket as sockets
+    import threading
     import time as clock
     _no_proxies(monkeypatch)
-    proxy, proxy_base = _trickle_server(b"", _forever(b""), lasts=6)
+    proxy, reached = sockets.socket(), threading.Event()
+    proxy.bind(("127.0.0.1", 0))
+    proxy.listen(1)
+
+    def note():
+        try:
+            conn, _ = proxy.accept()
+        except OSError:
+            return
+        reached.set()
+        clock.sleep(6)
+        conn.close()
+    threading.Thread(target=note, daemon=True).start()
+    proxy_base = f"http://127.0.0.1:{proxy.getsockname()[1]}"
     server, base = _trickle_server(b"HTTP/1.1 200 OK\r\n", _forever(b"X"), lasts=6)     # a header that never ends
     for key in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.setenv(key, proxy_base)
@@ -1503,6 +1521,7 @@ def test_reads_never_go_through_a_proxy(monkeypatch):
         server.close()
         proxy.close()
     assert caught.value.args[0] == "docusign_read_timeout" and clock.monotonic() - started < 3
+    assert not reached.is_set()                                   # nothing went to the proxy
 
 
 def test_a_read_that_never_got_a_worker_is_busy_not_a_docusign_timeout(monkeypatch):
@@ -1552,4 +1571,25 @@ def test_a_check_waits_on_no_shared_worker(on_db, monkeypatch):
             release.set()
             await taken
         assert state == copies.VERIFIED and took < 2 and len(docusign.calls) == 3 and len(store.puts) == 2
+    on_db(scenario)
+
+
+def test_a_retry_pass_ends_at_a_store_that_does_not_answer(on_db, monkeypatch):
+    # Review at 8a08740d: a write still running past its deadline holds one of the shared workers the store writes
+    # on, so a pass stops at the first such copy rather than piling more up; the rest stay due for the next pass.
+    class Silent(FakeStore):
+        async def put_private(self, key, data, content_type):
+            await asyncio.sleep(5)
+            return key
+    wire(monkeypatch, store=Silent())
+    monkeypatch.setattr(copies, "STORE_DEADLINE", 0.2)
+
+    async def scenario(db):
+        first = {"state": "pending", "attempts": 0, "next_at": (NOW - timedelta(minutes=5)).isoformat()}
+        second = {**first, "next_at": (NOW - timedelta(minutes=4)).isoformat()}
+        await db[REQUESTS].insert_many([request_row("req-1", signed_copy=first), request_row("req-2", signed_copy=second)])
+        counts = await copies.retry_due(db, now=NOW)
+        assert (counts["selected"], counts["ran"]) == (2, 1)
+        assert (await stored(db, "req-1"))["signed_copy"]["last_error"] == "storage_write_timeout"
+        assert (await stored(db, "req-2"))["signed_copy"] == second                  # untouched, still due
     on_db(scenario)
