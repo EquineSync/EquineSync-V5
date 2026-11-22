@@ -9,12 +9,16 @@ The provider:
   GET  /service-provider/booking-requests
   POST /service-provider/booking-requests/{request_id}/decline      {reason}
 
-The horse's adult owner side:
-  GET  /directory/providers/{listing_id}/booking                    the form: listing, menu, credentials
-  POST /directory/providers/{listing_id}/booking-requests           optional operation_id
+The horse's owner side, the barn's management, or the horse's trainer (founder B-Q1):
+  GET  /directory/providers/{listing_id}/booking                    the form: listing, menu, credentials, warning
+  POST /directory/providers/{listing_id}/booking-requests           optional operation_id; share_records (owner side)
   GET  /me/booking-requests
   GET  /me/booking-requests/{request_id}
   POST /me/booking-requests/{request_id}/withdraw
+
+The owner side of a horse on a request (founder B-Q2):
+  GET  /booking-requests/{request_id}                               the requester, or the owner side for its horses
+  POST /booking-requests/{request_id}/share                         shares its horses' care records with the provider
 """
 from __future__ import annotations
 
@@ -41,6 +45,7 @@ class RequestIn(BaseModel):
     respond_by: Optional[str] = Field(None, max_length=40)
     note: Optional[str] = Field(None, max_length=10000)
     operation_id: Optional[str] = Field(None, max_length=200)
+    share_records: Any = None   # checked in core: true or false
 
 
 class DeclineIn(BaseModel):
@@ -83,6 +88,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await bk.create(db, user, listing_id, body.model_dump())
         if not row.get("replayed"):   # a retry under the same operation_id was recorded the first time
             await _audit("created", user, request, row)
+            if row.get("shared_horse_ids"):
+                await _audit("shared", user, request, row)
+        return row
+
+    @router.get("/booking-requests/{request_id}", dependencies=gated)
+    async def owner_side_read(request_id: str, user=Depends(get_current_user)):
+        return await bk.get_for_owner_side(db, user, request_id)
+
+    @router.post("/booking-requests/{request_id}/share", dependencies=gated)
+    async def share(request_id: str, request: Request, user=Depends(get_current_user)):
+        row = await bk.share(db, user, request_id)
+        await _audit("shared", user, request, row)
         return row
 
     @router.get("/me/booking-requests", dependencies=gated)

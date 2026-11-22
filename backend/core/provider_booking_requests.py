@@ -18,14 +18,23 @@ the visit) is the second part and is not here.
   be answered. Taking requests changes nothing about search: no field, no order, no boost.
 * **Only a listing search shows.** A request names a listing that search shows right now
   (``provider_directory.shown_listing``, the same rule as ``search``).
-* **Who asks.** The horse's adult owner side: a direct owner or a person on its owner record. Not barn management
-  and not a guardian, until the founder rules otherwise (strict default; B-Q1). A minor never asks.
-* **Professional authority is shown, never implied.** The form shows the provider's credential summary as other
-  parties see it (``provider_credentials.summary_for``). While any credential reads expired, suspended or revoked,
-  no new request is taken (strict default; B-Q3). Nothing here reads as verified or available.
-* **Availability is unknown** until the provider answers, and **nothing is fabricated**: a request creates no grant,
-  visit, visit request, access request or invoice, and the provider's view carries no horse id, barn or account id,
-  only the horse names, the requester's name and what was asked (FF-27-AC009).
+* **Who asks** (founder B-Q1, 22 Nov 2026 10:53:28Z: "the owner side, barn management, and/ or assigned trainer"):
+  the horse's owner side as visit requests read it (``provider_visit_requests._speaks``: a direct owner, a person on
+  its owner record, a minor owner's guardian only while ``guardian_visit_requests`` is on); the barn's management;
+  or the horse's trainer, meaning the horse is in their training program today (``trainer_authority.is_enrolled``),
+  re-checked at send and at every later step. A minor never asks.
+* **Sharing stays the owner side's choice** (founder B-Q2, 10:54:48Z, and the lead's reading pending B-Q2r): the owner
+  side may share the horses' care records with the provider as it sends (``share_records``), one FD-27 provider grant
+  per horse from someone who ``decides_as_owner``; when management or a trainer sends, the owner side is told at once
+  and asked, and nothing is shared until it chooses (``share``). Nobody else shares.
+* **Professional authority is shown, never implied** (founder B-Q3, 10:54:56Z: "yes, with a warning to the owner"):
+  the form shows the provider's credential summary as other parties see it (``provider_credentials.summary_for``);
+  a credential that reads expired, suspended or revoked does not stop a request, but the sender and the owner side
+  see a warning naming it. Nothing here reads as verified or available.
+* **Availability is unknown** until the provider answers, and **nothing is fabricated**: a request creates no visit,
+  visit request, access request or invoice, and no grant unless the owner side chose to share; the provider's view
+  carries no horse id, barn or account id, only the horse names, the requester's name and what was asked
+  (FF-27-AC009).
 * **What the requester sees:** their own request and, of the provider, only what the listing shows: no account or
   record ids (none in menu services or the credential summary either). A provider account that is no longer current
   reads as ``provider_unavailable``, never as the account's state.
@@ -33,13 +42,15 @@ the visit) is the second part and is not here.
   request instead (core/provider_visit_requests.py).
 * **Answers.** The provider declines with a reason the requester reads; the requester withdraws a waiting request;
   a request not answered by its ``respond_by`` reads ``expired``.
-* **Lapse** (FF-27-AC013). A waiting request whose requester no longer stands for every horse on it (a sale, an
-  ownership change, a horse gone from its barn), or whose provider is no longer a current provider account, is
+* **Lapse** (FF-27-AC013). A waiting request whose requester no longer stands for every horse on it as they asked
+  (a sale, an ownership change, no longer the barn's management, the horse no longer in their program, a horse gone
+  from its barn), or whose provider is no longer a current provider account, is
   marked ``lapsed`` the next time either side reads or answers it, once, audited. Its history is kept.
 * **Retry** (FF-27-AC014). An ``operation_id`` returns the request already made under it, if it asked for the same
   thing; a different request under it is refused.
 
-No notice is sent yet: there is no screen to send anyone to (the screens come with the directory's own).
+The one notice so far asks the owner side to choose when someone else sent; it links to the booking screen, which
+comes with the directory's own screens, and the switch stays off until then.
 """
 from __future__ import annotations
 
@@ -56,6 +67,7 @@ from core import provider_credentials as pc
 from core import provider_directory as pd
 from core import provider_features
 from core import provider_service_menu as psm
+from core import provider_visit_requests as vr
 from core import provider_visits as pv
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.care_item_instructions import stopped_as_a_minor
@@ -74,20 +86,21 @@ SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}
 EXPLANATION = ("Sending a request does not book a visit, share your horses or charge anything. Availability is "
                "unknown until the provider answers.")
 NOT_TAKING = "This provider is not taking booking requests."
-ADVERSE_CREDENTIAL = ("This provider can't take booking requests while a credential reads expired, suspended or "
-                      "revoked.")
+OWNER_SIDE, MANAGEMENT, TRAINER = "owner", "management", "trainer"   # requested_as
+ONLY_OWNER_SHARES = "Only the horse's owner side can share its care records."
+BROUGHT_IN_VIA = "booking_request"   # core/provider_brought_in: how the owner side brought the provider in
 ALREADY_WORKS = ("This provider already works with these horses. Send them a visit request instead.")
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,120}$")
 _PROVIDER_FIELDS = {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1, "barn_id": 1, "email": 1,
                     "email_verified": 1}   # provider_grants links a catalogue email only to a proven inbox
-_OWNER_SIDE = ("owner", "record")         # care_item_instructions.OWNER_SIDE_OWNER and OWNER_SIDE_RECORD
 # What the provider may see of a request before any access is shared (FF-27-AC009).
 PROVIDER_KEYS = ("id", "listing_id", "requester_name", "horse_names", "category", "service", "custom_title",
                  "details", "note", "preferred_timing", "respond_by", "availability", "created_at")
 # What the requester sees: their own request, and of the provider only what the listing already shows (no account id).
-REQUESTER_KEYS = ("id", "listing_id", "provider_name", "requester_name", "barn_id", "horse_ids", "horse_names",
-                  "category", "service", "custom_title", "details", "note", "preferred_timing", "respond_by",
-                  "availability", "lapsed_reason", "created_at", "updated_at", "withdrawn_at", "lapsed_at")
+REQUESTER_KEYS = ("id", "listing_id", "provider_name", "requester_name", "requested_as", "barn_id", "horse_ids",
+                  "horse_names", "category", "service", "custom_title", "details", "note", "preferred_timing",
+                  "respond_by", "availability", "credential_warning", "shared_horse_ids", "lapsed_reason",
+                  "created_at", "updated_at", "withdrawn_at", "lapsed_at")
 # A provider account's state is not the requester's to read: search simply stops showing the listing.
 _REQUESTER_LAPSE = {"provider_not_current": "provider_unavailable"}
 _SERVICE_HIDDEN = ("provider_user_id", "seller_id")   # account ids; the listing names the provider
@@ -143,8 +156,23 @@ def public_credentials(summary: Any) -> Any:
     return {**summary, "credentials": items}
 
 
+def credential_warning(summary: Any) -> List[Dict[str, Any]]:
+    """The credentials that read expired, suspended or revoked, named for the warning (founder B-Q3), no record ids."""
+    items = (summary or {}).get("credentials") if isinstance(summary, dict) else None
+    return [{k: i.get(k) for k in ("kind", "credential_label", "jurisdiction", "status")}
+            for i in items or [] if isinstance(i, dict) and i.get("status") in pc.ADVERSE]
+
+
+def _warning_text(warning: List[Dict[str, Any]]) -> str:
+    named = "; ".join(f"{w.get('credential_label') or w.get('kind')} ({w.get('jurisdiction') or 'no jurisdiction'}) "
+                      f"reads {w.get('status')}" for w in warning)
+    return f"Warning: {named}." if named else ""
+
+
 def requester_view(row: Dict[str, Any]) -> Dict[str, Any]:
     out = {k: row.get(k) for k in REQUESTER_KEYS}
+    out["shared_horse_ids"] = list(row.get("shared_horse_ids") or [])
+    out["credential_warning"] = list(row.get("credential_warning") or [])
     out["service"] = public_service(out["service"])
     out["lapsed_reason"] = _REQUESTER_LAPSE.get(out["lapsed_reason"], out["lapsed_reason"])
     out["credentials_at_request"] = public_credentials(row.get("credentials_at_request"))
@@ -157,6 +185,7 @@ def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
     out = {k: row.get(k) for k in PROVIDER_KEYS}
     decision = row.get("decision") if isinstance(row.get("decision"), dict) else None
     return {**out, "horse_count": len(row.get("horse_names") or []), "status": status_of(row),
+            "shared_horse_count": len(row.get("shared_horse_ids") or []),
             "decision": {k: decision.get(k) for k in ("reason", "at")} if decision else None}
 
 
@@ -210,20 +239,98 @@ async def booking_form(db, user, listing_id: str) -> Dict[str, Any]:
     services = [public_service(s) for s in (await psm.public_menu(db, provider_id))["services"]] \
         if psm.enabled() else []
     reason = None if _taking(listing) else "not_taking"
-    if reason is None and credentials.get("adverse"):
-        reason = "credential"
+    warning = credential_warning(credentials)
     return {"listing": pd.public_view(listing), "taking_requests": reason is None, "not_taking_reason": reason,
             "services": services, "custom_request": {"available": True},
-            "credentials": public_credentials(credentials),
+            "credentials": public_credentials(credentials), "credential_warning": warning,
+            "credential_warning_text": _warning_text(warning) or None,
             "availability": UNKNOWN, "explanation": EXPLANATION}
 
 
 # ---- the request ------------------------------------------------------------------------------------------------
 
-async def _owner_side(db, user, horse: Dict[str, Any]) -> bool:
-    from core import care_item_instructions as cii   # at call time: test harnesses stub core modules
-    basis = await cii.owner_side_basis(db, user, horse, horse.get("barn_id") or "", guardian_scope=None)
-    return basis in _OWNER_SIDE
+async def _stands_as(db, user, horses: List[Dict[str, Any]], requested_as: Optional[str]) -> bool:
+    """Whether this person still asks about every one of these horses in the same way (founder B-Q1)."""
+    if not horses or not user.get("id"):
+        return False
+    barn_id = horses[0].get("barn_id")
+    if requested_as == MANAGEMENT:
+        return vr._is_management(user, barn_id)
+    if requested_as == TRAINER:
+        from core import trainer_authority as ta   # at call time: test harnesses stub core modules
+        return all([await ta.is_enrolled(db, barn_id, user["id"], h["id"]) for h in horses])
+    return all([await vr._speaks(db, user, h) for h in horses])
+
+
+async def _standing(db, user, horses: List[Dict[str, Any]]) -> Optional[str]:
+    """How this person may ask about every one of these horses, the owner side first, or None."""
+    for kind in (OWNER_SIDE, MANAGEMENT, TRAINER):
+        if await _stands_as(db, user, horses, kind):
+            return kind
+    return None
+
+
+async def _deciding(db, user, horses: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The horses this person may share access to: they authorise access as the owner side (FD-27; C104)."""
+    from core import horse_ledger_grants as hlg   # at call time: test harnesses stub core modules
+    return [h for h in horses if await hlg.decides_as_owner(db, user, h)]
+
+
+async def _share(db, user, row: Dict[str, Any], horses: List[Dict[str, Any]],
+                 provider: Dict[str, Any]) -> List[str]:
+    """One FD-27 provider grant per horse not shared yet (an existing active grant counts), recorded on the request."""
+    from core import horse_ledger_grants as hlg
+    shared = set(row.get("shared_horse_ids") or [])
+    grant_ids: List[str] = []
+    new_ids: List[str] = []
+    for horse in horses:
+        if horse["id"] in shared:
+            continue
+        existing = await db[hlg.COLLECTION].find_one(
+            {"horse_id": horse["id"], "grantee_user_id": provider["id"], "grant_type": hlg.GRANT_TYPE,
+             "status": hlg.STATUS_ACTIVE}, {"_id": 0, "id": 1})
+        if existing:
+            grant_ids.append(existing["id"])
+        else:
+            doc = await hlg.grant(db, horse=horse, grantor=user, grantor_kind=hlg.grantor_role(user, horse, owner=True),
+                                  category=hlg.CATEGORY_PROVIDER, grantee=provider, grantee_email=None, redactions=[],
+                                  ends_at=None, note=f"Shared with booking request {row['id']}",
+                                  brought_in_via=BROUGHT_IN_VIA)
+            grant_ids.append(doc["id"])
+        new_ids.append(horse["id"])
+    if new_ids:
+        ts = _now().isoformat()
+        await db[COLLECTION].update_one(
+            {"id": row["id"]},
+            {"$addToSet": {"shared_horse_ids": {"$each": new_ids}, "share_grant_ids": {"$each": grant_ids}},
+             "$push": {"shares": {"by_user_id": user.get("id"), "at": ts, "horse_ids": new_ids}},
+             "$set": {"updated_at": ts}})
+    return new_ids
+
+
+async def _ask_owner_side(db, row: Dict[str, Any], horses: List[Dict[str, Any]], sender) -> int:
+    """When management or a trainer sent, each horse's owner side hears at once and is asked to choose (lead's
+    reading of B-Q2, pending B-Q2r). In-app, one notice per person for the horses they decide for."""
+    from core import in_app_notices   # C47: the one in-app notice writer (call time)
+    from core.provider_dormancy import deciders
+    people: Dict[str, List[Dict[str, Any]]] = {}
+    for horse in horses:
+        for uid in await deciders(db, horse):
+            if uid and uid != sender.get("id"):
+                people.setdefault(uid, []).append(horse)
+    warning = _warning_text(row.get("credential_warning") or [])
+    now = _now().isoformat()
+    for uid, theirs in sorted(people.items()):
+        names = ", ".join(h.get("name") or "a horse" for h in theirs)
+        await in_app_notices.insert_one(db, {
+            "id": str(uuid.uuid4()), "user_id": uid, "event_id": row["id"],
+            "event_type": "provider_booking_request.share_asked", "category": "providers",
+            "title": f"{row.get('requester_name') or 'Someone'} asked {row.get('provider_name')} about {names}",
+            "summary": " ".join(x for x in (f"Nothing is shared with {row.get('provider_name')} unless you choose to "
+                                             f"share the care records.", warning) if x),
+            "link": f"/booking-requests/{row['id']}", "link_label": "Open", "task_id": None,
+            "subject_horse_ids": [h["id"] for h in theirs], "occurred_at": now, "read_at": None, "created_at": now})
+    return len(people)
 
 
 def _respond_by(value: Any, now: datetime) -> str:
@@ -304,18 +411,23 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
     if category is not None and category not in CATEGORIES_FOR_LISTING.get(listing.get("category"), ()):
         raise HTTPException(422, "category is not one this provider's listing offers.")
     credentials = await pc.summary_for(db, provider["id"])
-    if credentials.get("adverse"):
-        raise HTTPException(409, ADVERSE_CREDENTIAL)
+    share_records = body.get("share_records")
+    if share_records not in (None, True, False):
+        raise HTTPException(422, "share_records is true or false.")
 
     horses = [await db.horses.find_one({"id": i}, {"_id": 0}) for i in ids]
-    for horse in horses:
-        if not horse or not await _owner_side(db, user, horse):
-            raise HTTPException(404, "Horse not found")
+    if not all(horses):
+        raise HTTPException(404, "Horse not found")
+    requested_as = await _standing(db, user, horses)
+    if not requested_as:
+        raise HTTPException(404, "Horse not found")
     barn_id = horses[0].get("barn_id")
     if len({h.get("barn_id") for h in horses}) != 1:
         raise HTTPException(422, "One request covers horses in one barn.")
     if await stopped_as_a_minor(db, user, barn_id or ""):
-        raise HTTPException(403, "A booking request comes from an adult owner.")
+        raise HTTPException(403, "A booking request comes from an adult.")
+    if share_records and (requested_as != OWNER_SIDE or len(await _deciding(db, user, horses)) != len(horses)):
+        raise HTTPException(403, ONLY_OWNER_SHARES)
     ends = await pv.timing_ends(db, timing, barn_id)
     if ends is not None and ends <= now:
         raise HTTPException(422, "preferred_timing is in the past.")
@@ -347,8 +459,9 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
            "horse_ids": ids, "horse_names": [h.get("name") for h in horses],
            "category": category or listing.get("category"), "service_id": service_id, "service": service,
            "custom_title": custom_title, "details": details, "note": note, "preferred_timing": timing,
-           "respond_by": respond_by, "status": REQUESTED, "availability": UNKNOWN,
-           "credentials_at_request": credentials, "decision": None, "lapsed_reason": None,
+           "respond_by": respond_by, "status": REQUESTED, "availability": UNKNOWN, "requested_as": requested_as,
+           "credentials_at_request": credentials, "credential_warning": credential_warning(credentials),
+           "shared_horse_ids": [], "decision": None, "lapsed_reason": None,
            "operation_id": operation_id, "version": 1, "created_at": ts, "updated_at": ts}
     await ensure_indexes(db)
     try:
@@ -359,7 +472,12 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
         if not earlier:
             raise
         return await replay(earlier)
-    return {**requester_view(row), "replayed": False}
+    if share_records:
+        await _share(db, user, row, horses, provider)
+    elif requested_as != OWNER_SIDE:
+        await _ask_owner_side(db, row, horses, user)
+    stored = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
+    return {**requester_view(stored), "replayed": False}
 
 
 # ---- standing and lapse (FF-27-AC013) -------------------------------------------------------------------------------
@@ -371,14 +489,16 @@ async def _lapse_reason(db, row: Dict[str, Any]) -> Optional[str]:
         if row.get("requester_user_id") else None
     if not requester or not principal_is_current(requester):
         return "requester_not_current"
+    horses = []
     for horse_id in row.get("horse_ids") or []:
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if not horse or horse.get("barn_id") != row.get("barn_id"):
             return "horse_moved"
-        if not await _owner_side(db, requester, horse):
-            return "requester_no_longer_owner_side"
-    if await stopped_as_a_minor(db, requester, row.get("barn_id") or ""):
-        return "requester_no_longer_owner_side"
+        horses.append(horse)
+    if not await _stands_as(db, requester, horses, row.get("requested_as")) \
+            or await stopped_as_a_minor(db, requester, row.get("barn_id") or ""):
+        return "requester_no_longer_owner_side" if row.get("requested_as") in (None, OWNER_SIDE) \
+            else "requester_no_longer_stands"
     return None
 
 
@@ -431,6 +551,52 @@ async def get_mine(db, user, request_id: str) -> Dict[str, Any]:
     if not row:
         raise HTTPException(404, "Booking request not found")
     return requester_view(await _settle(db, row))
+
+
+async def _theirs(db, user, row: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The horses on this request this person is the owner side of, still at the request's barn."""
+    horses = [await db.horses.find_one({"id": i}, {"_id": 0}) for i in row.get("horse_ids") or []]
+    return [h for h in horses if h and h.get("barn_id") == row.get("barn_id") and await vr._speaks(db, user, h)]
+
+
+def _owner_side_view(row: Dict[str, Any], horses: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The request as one owner side sees it: only their own horses on it."""
+    out = requester_view(row)
+    mine = [h["id"] for h in horses]
+    names = dict(zip(row.get("horse_ids") or [], row.get("horse_names") or []))
+    out["horse_ids"], out["horse_names"] = mine, [names.get(i) for i in mine]
+    out["shared_horse_ids"] = [i for i in out["shared_horse_ids"] if i in mine]
+    return out
+
+
+async def get_for_owner_side(db, user, request_id: str) -> Dict[str, Any]:
+    """The requester reads their own request; the owner side of a horse on it reads its own horses' part."""
+    row = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    if row and row.get("requester_user_id") == user.get("id"):
+        return requester_view(await _settle(db, row))
+    theirs = await _theirs(db, user, row) if row else []
+    if not theirs:
+        raise HTTPException(404, "Booking request not found")
+    return _owner_side_view(await _settle(db, row), theirs)
+
+
+async def share(db, user, request_id: str) -> Dict[str, Any]:
+    """The owner side shares its horses' care records with the provider while the request waits (founder B-Q2)."""
+    row = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    theirs = await _theirs(db, user, row) if row else []
+    if not theirs:
+        raise HTTPException(404, "Booking request not found")
+    row = await _settle(db, row)
+    if status_of(row) != REQUESTED:
+        raise HTTPException(409, "This request is no longer waiting for an answer.")
+    deciding = await _deciding(db, user, theirs)
+    if not deciding:
+        raise HTTPException(403, ONLY_OWNER_SHARES)
+    provider = await _current_provider(db, row.get("provider_user_id"))
+    if not provider:
+        raise HTTPException(409, "This request is no longer waiting for an answer.")
+    await _share(db, user, row, deciding, provider)
+    return _owner_side_view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}), theirs)
 
 
 async def decline(db, user, request_id: str, *, reason: Any) -> Dict[str, Any]:

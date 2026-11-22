@@ -16,9 +16,11 @@ BARN, OTHER = "bk-barn", "bk-barn-2"
 VET, FARRIER, VET3, OWNER, OWNER2, MANAGER, ADMIN = (
     "bk-vet", "bk-farrier", "bk-vet3", "bk-owner", "bk-owner-2", "bk-manager", "bk-admin")
 RECORD = "bk-record"   # a person on the horse's owner record, not named on the horse itself
+TRAINER, TRAINER2, OUT_MANAGER = "bk-trainer", "bk-trainer-2", "bk-out-manager"
 ROLES = {VET: ("veterinarian", BARN), FARRIER: ("farrier", BARN), VET3: ("veterinarian", BARN),
          OWNER: ("horse_owner", BARN), OWNER2: ("horse_owner", BARN), MANAGER: ("barn_manager", BARN),
-         ADMIN: ("admin", BARN), RECORD: ("horse_owner", BARN)}
+         ADMIN: ("admin", BARN), RECORD: ("horse_owner", BARN), TRAINER: ("trainer", BARN),
+         TRAINER2: ("trainer", BARN), OUT_MANAGER: ("barn_manager", OTHER)}
 SWITCHES = "directory,directory_bookings,service_menu"
 
 
@@ -58,6 +60,11 @@ def seed(db):
         {"id": "bk-h3", "barn_id": OTHER, "name": "Far", "owner_id": OWNER},
         {"id": "bk-h4", "barn_id": BARN, "name": "Dancer", "owner_id": OWNER2},
         {"id": "bk-h5", "barn_id": BARN, "name": "Echo", "owner_id": "bk-owner-record"}])
+    # The horses in TRAINER's program today (core/trainer_authority.is_enrolled): Bella and Comet.
+    db.training_enrollments.insert_many([
+        {"id": f"bk-ten-{h}", "barn_id": BARN, "horse_id": h, "trainer_user_id": TRAINER, "state": "accepted",
+         "effective_from": "2020-01-01", "effective_to": None, "create_request_id": f"bk-req-{h}"}
+        for h in ("bk-h1", "bk-h2")])
     return db
 
 
@@ -182,6 +189,7 @@ def test_the_booking_form_shows_the_listing_menu_credentials_and_that_nothing_is
     assert form["listing"]["display_name"] == "Bluegrass Equine Vet"
     assert [s["id"] for s in form["services"]] == [sid] and form["custom_request"]["available"] is True
     assert form["credentials"]["credentials"][0]["status"] == "pending" and form["credentials"]["adverse"] is False
+    assert form["credential_warning"] == [] and form["credential_warning_text"] is None   # pending warns of nothing
     assert form["availability"] == "unknown" and "does not book" in form["explanation"]
 
 
@@ -197,7 +205,7 @@ def test_a_request_without_a_grant_stays_pending_with_unknown_availability_and_f
     assert row["status"] == "requested" and row["availability"] == "unknown"
     # Nothing is booked, granted or charged by a request.
     for collection in ("provider_visits", "provider_visit_requests", "horse_provider_assignments",
-                       "horse_ledger_grants", "provider_client_requests", "invoices"):
+                       "horse_access_grants", "provider_client_requests", "invoices"):
         assert db[collection].count_documents({}) == 0, collection
     # The provider sees what was asked, never a horse record, the barn or the requester's account id.
     item = provider_list(client).json()["items"][0]
@@ -254,20 +262,27 @@ def test_the_requester_and_the_form_see_no_provider_account_or_record_ids(client
         assert VET not in str(view)                                          # the provider's account id, anywhere
 
 
-# ---- who may ask (strict default until the founder answers B-Q1) ------------------------------------------------
+# ---- who may ask: founder B-Q1, 22 Nov 2026 10:53:28Z ----------------------------------------------------------
 
-def test_only_the_horses_adult_owner_side_asks(client, isolated_app_database, enabled):
+def test_the_owner_side_the_barns_management_and_the_horses_trainer_ask(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     lid = ready(client)
     assert send(client, lid, OWNER2, horse_ids=["bk-h1"]).status_code == 404       # someone else's horse
-    assert send(client, lid, MANAGER, horse_ids=["bk-h1"]).status_code == 404      # the barn's management
+    assert send(client, lid, OWNER, horse_ids=["bk-h1", "bk-h4"]).status_code == 404   # one of the two isn't theirs
+    assert send(client, lid, OUT_MANAGER, horse_ids=["bk-h1"]).status_code == 404  # another barn's management
+    assert send(client, lid, TRAINER2, horse_ids=["bk-h1"]).status_code == 404     # a trainer here, not its trainer
+    assert send(client, lid, TRAINER, horse_ids=["bk-h1", "bk-h4"]).status_code == 404   # Dancer isn't in the program
     assert send(client, lid, FARRIER, horse_ids=["bk-h1"]).status_code == 403      # a provider
     assert send(client, lid, OWNER, horse_ids=["bk-h1", "bk-h3"]).status_code == 422   # horses in two barns
     assert db.provider_booking_requests.count_documents({}) == 0
-    assert send(client, lid, RECORD, horse_ids=["bk-h5"]).status_code == 201       # a person on the owner record
+    made = {uid: send(client, lid, uid, horse_ids=horses).json() for uid, horses in (
+        (OWNER, ["bk-h1"]), (RECORD, ["bk-h5"]), (MANAGER, ["bk-h1", "bk-h4"]), (TRAINER, ["bk-h1", "bk-h2"]))}
+    assert {uid: row["requested_as"] for uid, row in made.items()} == {
+        OWNER: "owner", RECORD: "owner", MANAGER: "management", TRAINER: "trainer"}
 
 
-def test_a_guardian_does_not_ask_until_the_founder_rules(client, isolated_app_database, enabled, monkeypatch):
+def test_a_guardian_asks_only_while_guardian_visit_requests_are_on(client, isolated_app_database, enabled,
+                                                                    monkeypatch):
     seed(isolated_app_database)
     lid = ready(client)
     from core import care_item_instructions as cii
@@ -326,17 +341,25 @@ def test_an_unpublished_listing_takes_no_requests(client, isolated_app_database,
     {"status": "verified", "expires_at": "2020-01-01T00:00:00+00:00"},   # expired, no grace period
     {"status": "suspended"},
     {"status": "revoked"}])
-def test_an_adverse_credential_stops_new_requests(client, isolated_app_database, enabled, stored):
+def test_an_adverse_credential_is_a_named_warning_not_a_refusal(client, isolated_app_database, enabled, stored):
+    """Founder B-Q3, 22 Nov 2026 10:54:56Z: "B-Q3 yes, with a warning to the owner"."""
     db = seed(isolated_app_database)
     lid = ready(client)
     db.provider_credentials.insert_one({"id": "pcred_a", "provider_user_id": VET, "kind": "veterinary_license",
                                         "credential_label": "DVM", "jurisdiction": "KY", "created_at": later(days=-9),
                                         **stored})
+    state = "expired" if stored.get("expires_at") else stored["status"]
     form = client.get(f"/api/directory/providers/{lid}/booking", headers=h(OWNER)).json()
-    assert form["taking_requests"] is False and form["credentials"]["adverse"] is True
+    assert form["taking_requests"] is True and form["credentials"]["adverse"] is True
+    assert form["credential_warning"] == [{"kind": "veterinary_license", "credential_label": "DVM",
+                                           "jurisdiction": "KY", "status": state}]
+    assert form["credential_warning_text"] == f"Warning: DVM (KY) reads {state}."
     r = send(client, lid)
-    assert r.status_code == 409 and "credential" in r.json()["detail"]
-    assert db.provider_booking_requests.count_documents({}) == 0
+    assert r.status_code == 201 and r.json()["credential_warning"][0]["status"] == state
+    # the owner side hears the same warning when someone else sent
+    send(client, lid, MANAGER, horse_ids=["bk-h1"])
+    told = db.notifications.find_one({"user_id": OWNER, "event_type": "provider_booking_request.share_asked"})
+    assert told and f"Warning: DVM (KY) reads {state}." in told["summary"]
 
 
 def test_a_provider_who_already_has_every_horse_gets_a_visit_request_instead(client, isolated_app_database, enabled):
@@ -533,3 +556,99 @@ def test_a_request_lapses_when_the_provider_is_no_longer_a_current_provider(clie
     db.users.update_one({"id": VET}, {"$set": {"account_status": "deleted"}})
     seen = client.get(f"/api/me/booking-requests/{rid}", headers=h(OWNER)).json()
     assert seen["status"] == "lapsed" and seen["lapsed_reason"] == "provider_unavailable"   # not the account's state
+
+
+# ---- sharing stays the owner side's choice: founder B-Q2, 22 Nov 2026 10:54:48Z ----------------------------------
+
+def _grants(db, horse_id=None):
+    query = {"grantee_user_id": VET, "status": "active", **({"horse_id": horse_id} if horse_id else {})}
+    return list(db.horse_access_grants.find(query, {"_id": 0}))
+
+
+def test_the_owner_side_may_share_the_care_records_as_it_sends(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    r = send(client, lid, horse_ids=["bk-h1", "bk-h2"], share_records=True)
+    assert r.status_code == 201, r.text
+    row = r.json()
+    assert sorted(row["shared_horse_ids"]) == ["bk-h1", "bk-h2"] and row["availability"] == "unknown"
+    assert sorted(g["horse_id"] for g in _grants(db)) == ["bk-h1", "bk-h2"]
+    assert all(g["category"] == "provider" for g in _grants(db))
+    assert provider_list(client).json()["items"][0]["shared_horse_count"] == 2
+    counts = client.get("/api/service-provider/operating-center", headers=h(VET)).json()["counts"]
+    assert counts["shared_horses"] == 2                                          # shared by the owner's choice
+    assert db.provider_visits.count_documents({}) == 0                           # still nothing booked
+    assert db.audit_log.find_one({"action": "provider_booking_request.shared", "resource_id": row["id"]})
+
+
+def test_only_the_owner_side_shares(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    for uid in (MANAGER, TRAINER):
+        refused = send(client, lid, uid, horse_ids=["bk-h1"], share_records=True)
+        assert refused.status_code == 403 and "owner side" in refused.json()["detail"]
+    assert db.provider_booking_requests.count_documents({}) == 0 and _grants(db) == []
+    assert send(client, lid, share_records="yes").status_code == 422
+
+
+def test_when_someone_else_sends_the_owner_side_is_asked_and_nothing_is_shared(client, isolated_app_database,
+                                                                              enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    rid = send(client, lid, MANAGER, horse_ids=["bk-h1", "bk-h4"]).json()["id"]  # Bella (OWNER), Dancer (OWNER2)
+    assert _grants(db) == []
+    asked = {n["user_id"]: n for n in db.notifications.find({"event_type": "provider_booking_request.share_asked"})}
+    assert set(asked) == {OWNER, OWNER2}
+    assert asked[OWNER]["subject_horse_ids"] == ["bk-h1"] and "Bella" in asked[OWNER]["title"]
+    assert "Dancer" not in asked[OWNER]["title"] and asked[OWNER]["link"] == f"/booking-requests/{rid}"
+    # each owner side reads only its own horses on the request
+    seen = client.get(f"/api/booking-requests/{rid}", headers=h(OWNER)).json()
+    assert seen["horse_ids"] == ["bk-h1"] and seen["horse_names"] == ["Bella"] and seen["requested_as"] == "management"
+    assert client.get(f"/api/booking-requests/{rid}", headers=h(RECORD)).status_code == 404
+    assert client.get(f"/api/booking-requests/{rid}", headers=h(MANAGER)).json()["horse_ids"] == ["bk-h1", "bk-h4"]
+    # the owner side shares its own horse, and only it
+    shared = client.post(f"/api/booking-requests/{rid}/share", headers=h(OWNER))
+    assert shared.status_code == 200, shared.text
+    assert shared.json()["shared_horse_ids"] == ["bk-h1"]
+    assert [g["horse_id"] for g in _grants(db)] == ["bk-h1"]
+    again = client.post(f"/api/booking-requests/{rid}/share", headers=h(OWNER))
+    assert again.status_code == 200 and [g["horse_id"] for g in _grants(db)] == ["bk-h1"]   # once
+    assert client.post(f"/api/booking-requests/{rid}/share", headers=h(MANAGER)).status_code == 404
+    assert client.post(f"/api/booking-requests/{rid}/share", headers=h(TRAINER)).status_code == 404
+    assert provider_list(client).json()["items"][0]["shared_horse_count"] == 1
+    assert db.audit_log.count_documents({"action": "provider_booking_request.shared", "resource_id": rid}) == 2
+
+
+def test_the_owner_side_sending_itself_is_not_asked_again(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    send(client, lid, horse_ids=["bk-h1"])
+    assert db.notifications.count_documents({"event_type": "provider_booking_request.share_asked"}) == 0
+
+
+def test_nothing_is_shared_once_the_request_stops_waiting(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    rid = send(client, lid, MANAGER, horse_ids=["bk-h1"]).json()["id"]
+    assert decline(client, rid).status_code == 200
+    assert client.post(f"/api/booking-requests/{rid}/share", headers=h(OWNER)).status_code == 409
+    assert _grants(db) == []
+
+
+def test_a_managers_request_lapses_when_they_no_longer_manage_the_barn(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    rid = send(client, lid, MANAGER, horse_ids=["bk-h1"]).json()["id"]
+    db.users.update_one({"id": MANAGER}, {"$set": {"role": "groom"}})
+    row = client.get(f"/api/me/booking-requests/{rid}", headers=h(MANAGER)).json()
+    assert row["status"] == "lapsed" and row["lapsed_reason"] == "requester_no_longer_stands"
+
+
+def test_a_trainers_request_lapses_when_the_horse_leaves_their_program(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    rid = send(client, lid, TRAINER, horse_ids=["bk-h1"]).json()["id"]
+    db.training_enrollments.update_one({"id": "bk-ten-bk-h1"}, {"$set": {"state": "ended", "ended_from_state": "accepted",
+                                                                          "effective_to": "2021-01-01"}})
+    assert provider_list(client).json()["items"][0]["status"] == "lapsed"
+    assert db.provider_booking_requests.find_one({"id": rid})["lapsed_reason"] == "requester_no_longer_stands"

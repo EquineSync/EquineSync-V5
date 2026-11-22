@@ -158,9 +158,10 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "recipient": ("a provider user in any barn whose published directory listing takes booking requests "
                    "(opted in on their own listing)"),
      "authority": ("FF-27-R009 (PROVIDER_FEATURES=directory_bookings, honoured only with directory; founder 27 Oct "
-                   "2026, build dormant): the horse's adult owner side sends it; provider_grants is read only to "
-                   "tell whether the provider already holds a grant on every horse, when a visit request is used "
-                   "instead; a request never creates access"),
+                   "2026, build dormant): the horse's owner side, the barn's management or the horse's trainer sends "
+                   "it (founder B-Q1); provider_grants is read only to tell whether the provider already holds a grant "
+                   "on every horse, when a visit request is used instead; access comes only from the owner side "
+                   "choosing to share, one FD-27 provider grant per horse (founder B-Q2), never from the request"),
      "fields": ("allowlist: horse names and count, the requester's name, category, the service as offered or a "
                 "custom title, details, note, preferred timing, respond-by and availability; no horse id, barn id "
                 "or account id"),
