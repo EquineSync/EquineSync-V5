@@ -131,10 +131,19 @@ def _session(env: Optional[Mapping[str, str]]) -> Dict[str, str]:
         raise Transient("docusign_sign_in_failed")
 
 
+def _error_code(response: Any) -> str:
+    """DocuSign's error code on a refusal, only to compare: it is never recorded."""
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    return str(body.get("errorCode") or "") if isinstance(body, dict) else ""
+
+
 def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str]] = None, kind: str = "json") -> Any:
     """One GET against the DocuSign account (synchronous: run it in a thread). JSON for ``kind="json"``, else the
-    body's bytes, read no further than just past MAX_BYTES. A 404 means the envelope is not in this account (Mismatch);
-    any other failure is Transient. The response is always closed."""
+    body's bytes, read no further than just past MAX_BYTES. A 404, or DocuSign's 400 ENVELOPE_DOES_NOT_EXIST, means
+    the envelope is not in this account (Mismatch); any other failure is Transient. The response is always closed."""
     import requests
     try:
         response = requests.get(f"{session['base']}{path}", headers={"Authorization": session["auth"]},
@@ -142,7 +151,9 @@ def _fetch(session: Dict[str, str], path: str, *, params: Optional[Dict[str, str
     except requests.RequestException:
         raise Transient("docusign_unreachable")
     try:
-        if response.status_code == 404:
+        missing = response.status_code == 404 or (
+            response.status_code == 400 and _error_code(response) == "ENVELOPE_DOES_NOT_EXIST")
+        if missing:
             raise Mismatch("envelope_not_found" if kind == "json" else f"{kind}_not_found")
         if response.status_code != 200:
             raise Transient("docusign_read_failed")
@@ -195,14 +206,18 @@ async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, st
             "mode": ((row.get("docusign_send") or {}).get("sent") or {}).get("mode") or _mode(env)}
 
 
-async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime) -> str:
-    """Compare-and-set from a state that is not final, so a replay or a slower check never changes a final one."""
+async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime, claim: Optional[str] = None) -> str:
+    """Compare-and-set from a state that is not final, so a replay or a slower check never changes a final one. A
+    try that came to nothing (pending, failed) is written only by the check that still holds the claim; what DocuSign
+    holds (verified, mismatch) is the same for any check."""
     state = fields["state"]
     update: Dict[str, Any] = {FIELD: fields}
     if state == VERIFIED:
         update["provider_completion_evidence"] = EVIDENCE
-    result = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
-        {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}}, {"$set": update})
+    match: Dict[str, Any] = {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}}
+    if state in (PENDING, FAILED) and claim:
+        match[f"{FIELD}.claimed_until"] = claim
+    result = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(match, {"$set": update})
     if not getattr(result, "matched_count", 0):
         current = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": row["id"], "barn_id": row["barn_id"]},
                                                                   {"_id": 0, FIELD: 1}) or {}
@@ -239,11 +254,15 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         attempts = int(signed.get("attempts") or 0) + 1
         # Claim the check: DocuSign's envelope-completed and recipient-completed events arrive together, and the
         # retry may meet a check still running. One check at a time; one that died is taken over after CLAIM.
+        # The tries it read must still be the tries stored: a check that read the row before another moved it on
+        # does not run again before its backoff.
+        claim = (at + CLAIM).isoformat()
         claimed = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
             {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)},
+             f"{FIELD}.attempts": signed["attempts"] if "attempts" in signed else {"$exists": False},
              "$or": [{f"{FIELD}.claimed_until": {"$exists": False}},
                      {f"{FIELD}.claimed_until": {"$lte": at.isoformat()}}]},
-            {"$set": {f"{FIELD}.claimed_until": (at + CLAIM).isoformat()}})
+            {"$set": {f"{FIELD}.claimed_until": claim}})
         if not getattr(claimed, "matched_count", 0):
             return PENDING
         try:
@@ -261,10 +280,10 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
                                           "fetched_at": at.isoformat()}, at)
         if attempts >= MAX_ATTEMPTS:
             return await _write(db, row, {"state": FAILED, "attempts": attempts, "last_error": code,
-                                          "failed_at": at.isoformat()}, at)
+                                          "failed_at": at.isoformat()}, at, claim)
         return await _write(db, row, {"state": PENDING, "attempts": attempts,
                                       "next_at": (at + BACKOFF[attempts - 1]).isoformat(), "last_error": code,
-                                      "last_attempt_at": at.isoformat()}, at)
+                                      "last_attempt_at": at.isoformat()}, at, claim)
     except Exception as exc:  # noqa: BLE001 - never fail the caller; the retry finds a pending copy again
         logger.warning("signed copy check could not be recorded: %s", type(exc).__name__)
         return None
@@ -272,15 +291,14 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
 
 async def mark_pending(db, doc: Dict[str, Any], *, now: Optional[datetime] = None) -> None:
     """A completed event: the copy is to be checked now. Written before the check runs, so the hourly retry finds it
-    if the check never finishes. Once: a later event leaves it as it is."""
+    if the check never finishes. Once: a later event leaves it as it is. A failure here raises, so the webhook fails
+    and DocuSign sends the event again; the resent event marks it (review at 23fae1cd)."""
     if not enabled() or not _checkable(doc):
         return
-    try:
-        await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
-            {"id": doc["id"], "barn_id": doc["barn_id"], FIELD: {"$exists": False}},
-            {"$set": {FIELD: {"state": PENDING, "attempts": 0, "next_at": _now(now).isoformat()}}})
-    except Exception as exc:  # noqa: BLE001 - the status is already applied; the check after the answer still runs
-        logger.warning("signed copy for document request %s not marked pending: %s", doc.get("id"), type(exc).__name__)
+    # Keyed on the state, not the whole record, so a claim left by a check that died never stops a resent event.
+    await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
+        {"id": doc["id"], "barn_id": doc["barn_id"], f"{FIELD}.state": {"$exists": False}},
+        {"$set": {f"{FIELD}.state": PENDING, f"{FIELD}.attempts": 0, f"{FIELD}.next_at": _now(now).isoformat()}})
 
 
 def check_soon(db, doc: Dict[str, Any]) -> None:
@@ -307,5 +325,6 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
         {f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}}, {"_id": 0}
     ).sort(f"{FIELD}.next_at", 1).to_list(limit)
     for row in rows:
-        await fetch_and_verify(db, row, env=env, now=at)
+        # Each check takes its own time (None in production), so a long pass never claims with a time already past.
+        await fetch_and_verify(db, row, env=env, now=now)
     return len(rows)
