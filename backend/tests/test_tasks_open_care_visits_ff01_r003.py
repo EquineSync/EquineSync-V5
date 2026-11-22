@@ -89,6 +89,19 @@ def test_open_only_is_applied_before_the_limit_even_when_closed_visits_alone_wou
     assert set(seen) == {"farrier_overdue_old", "vet_overdue_today", "rehab_upcoming"}
 
 
+def test_categories_are_applied_before_the_limit_even_when_open_routine_work_alone_would_fill_it(client, isolated_app_database):
+    now = datetime.now(timezone.utc)
+    headers = _manager(isolated_app_database)
+    _seed(isolated_app_database, now)
+    # 220 open feed tasks older than every visit: oldest first, they alone would fill a limit of 200, and open_only
+    # keeps them. Only "categories" in the query leaves room for the visits.
+    isolated_app_database.tasks.insert_many([
+        _task(f"feed_open_old_{n}", "feed", now - timedelta(days=30, minutes=n)) for n in range(220)])
+    seen = _read(client, headers, categories="vet,farrier,rehab", open_only="true",
+                 end=_iso(now + timedelta(days=7)), limit=200)
+    assert set(seen) == {"farrier_overdue_old", "vet_overdue_today", "rehab_upcoming"}
+
+
 def test_a_single_category_wins_over_categories(client, isolated_app_database):
     now = datetime.now(timezone.utc)
     headers = _manager(isolated_app_database)
