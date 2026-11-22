@@ -291,6 +291,10 @@ export const SignupError = ({ err, next }) => (err ? (
 
 const STEPS = ["Account", "Profile", "Membership"];
 
+// The cycle a checkout started here bills: the one picked when it can be bought, else the first that can (the plan
+// step disables its button when none can). One rule, read by the request and by the words that state the renewal.
+const checkoutCycle = (plan, cycle) => (isPlanCheckoutable(plan, cycle) ? cycle : firstAvailableCycle(plan) || cycle);
+
 export default function Signup() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -511,10 +515,7 @@ export default function Signup() {
       // fall back to whichever cycle is actually checkoutable. The Step 3 UI
       // already disables the CTA when neither cycle is checkoutable, so by
       // the time we get here at least one is guaranteed.
-      let cycleToUse = signupCycle;
-      if (!isPlanCheckoutable(selectedPlan, cycleToUse)) {
-        cycleToUse = firstAvailableCycle(selectedPlan) || cycleToUse;
-      }
+      const cycleToUse = checkoutCycle(selectedPlan, signupCycle);
       const { data } = await api.post("/subscriptions/checkout", {
         plan_tier_code: tier,
         billing_cycle: cycleToUse,
@@ -1092,10 +1093,11 @@ export default function Signup() {
                   14-day trial ends.
                 </p>
               )}
-              {/* Terms 4.8 (#1594): a paid plan bought here on the web says that it renews and how to cancel. */}
+              {/* Terms 4.8 (#1594): a paid plan bought here on the web says that it renews and how to cancel. The
+                  cycle named is the one the checkout will bill, by the rule launchCheckout sends. */}
               {!nativeShell && selectedPlanForTier && !selectedPlanForTier.contact_sales
                 && ["monthly", "six_month", "annual"].some((c) => (selectedPlanForTier[`${c}_price_cents`] || 0) > 0) && (
-                <PurchaseTerms cycle={effectiveCycle(selectedPlanForTier, signupCycle)} testid="signup-purchase-terms"
+                <PurchaseTerms cycle={checkoutCycle(selectedPlanForTier, signupCycle)} testid="signup-purchase-terms"
                   className="text-white/80 text-[14px] -mt-5 mb-8" linkClassName="underline text-brand-lilac" />
               )}
 
