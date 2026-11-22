@@ -127,3 +127,46 @@ def test_a_save_made_before_the_mark_existed_still_replays_from_its_receipt():
         again = _save(client, job, {"quantity": None}, "receipt-replay")
         assert again.status_code == 200, again.text
     assert len(db["inventory"].rows) == 1
+
+
+def test_a_purchased_quantity_saved_before_the_mark_existed_replays_and_is_not_refused():
+    """A receipt kept before FF-05-R007 may have saved a purchased quantity with no mark. The same request sent again
+    is that save: it is read from its receipt before any refusal, so it is answered as saved, never refused."""
+    import json as _json
+    from routes.ai_assistant import AI_JOB_COLLECTION, OfficialSaveIn, _hash_text
+    db, draft = FakeDb(), _receipt_for_six_bags()
+    with _client(db, draft) as client:
+        job = _job(client)
+        first = _save(client, job, {"quantity": None}, "receipt-six-replay")   # stands in for the earlier server's save
+        assert first.status_code == 200, first.text
+        body = {"expected_output_version": job["output_version"], "idempotency_key": "receipt-six-replay", "lane": "inventory_supply",
+                "items": [{"name": "Pine shavings", "unit": "bags", "review_status": "corrected", "quantity": 6}]}
+        before = OfficialSaveIn(**body).model_dump(exclude={"idempotency_key"})
+        for item in before["items"]:
+            item.pop("current_quantity_verified")   # as the request read before the mark existed
+        stored = db[AI_JOB_COLLECTION].rows[0]
+        stored["save_receipt"]["request_sha256"] = _hash_text(
+            _json.dumps(before, sort_keys=True, separators=(",", ":"), ensure_ascii=False))   # it saved 6, unmarked
+        again = _save(client, job, {"quantity": 6}, "receipt-six-replay")
+        assert again.status_code == 200, again.text
+        unhashed = lambda r: {k: v for k, v in r.json()["save_receipt"].items() if k != "request_sha256"}
+        assert unhashed(again) == unhashed(first) and again.json()["saved_records"] == first.json()["saved_records"]
+    assert len(db["inventory"].rows) == 1
+
+
+def test_the_refusal_names_the_row_when_two_rows_share_a_name():
+    """Two rows may be the same item in two places. The refusal says which row needs the tick, not only the name."""
+    db, draft = FakeDb(), _receipt_for_six_bags()
+    with _client(db, draft) as client:
+        job = _job(client)
+        body = {"expected_output_version": job["output_version"], "idempotency_key": "two-shavings", "lane": "inventory_supply",
+                "items": [{"name": "Pine shavings", "unit": "bags", "review_status": "corrected", "quantity": 2,
+                           "storage_location": "Feed room", "current_quantity_verified": True},
+                          {"name": "Pine shavings", "unit": "bags", "review_status": "corrected", "quantity": 4,
+                           "storage_location": "Hay loft"}]}
+        refused = client.post(f"/api/ai/draft-jobs/{job['id']}/official-save", json=body)
+        assert refused.status_code == 422, refused.text
+        detail = refused.json()["detail"]
+        assert detail["code"] == "current_quantity_unverified" and detail["index"] == 1
+        assert detail["message"].startswith("Item 2 (Pine shavings): tick “I verified this current quantity”")
+    assert len(db["inventory"].rows) == 0

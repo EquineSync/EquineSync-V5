@@ -1738,7 +1738,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                     if item.get("quantity") is not None and not item.get("current_quantity_verified"):
                         raise HTTPException(422, {
                             "code": "current_quantity_unverified", "index": index,
-                            "message": f"{item.get('name') or 'An item'}: tick “I verified this current quantity”, or "
+                            "message": f"Item {index + 1} ({item.get('name')}): tick “I verified this current quantity”, or "
                                        "leave the quantity blank. A receipt, a photo or a walk note is not stock on hand.",
                         })
             source = await db[AI_SOURCE_COLLECTION].find_one(
