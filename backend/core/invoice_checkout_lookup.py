@@ -1,0 +1,220 @@
+"""A barn-invoice checkout whose Stripe reply was lost (FF-33-R001, PR 1).
+
+The checkout route claims the invoice, then asks Stripe for a Checkout Session
+(`routes/billing.py`). When that call raises or answers with no id, the claim
+stays held for good (`core/invoice_financial_commands.py`): the session may or
+may not exist, and if it exists and is later paid, its webhook cannot match an
+attempt that recorded no session.
+
+An operator asks Stripe which session, if any, the attempt made. Stripe is
+read, never written, and no money moves. One session is bound, and only when:
+
+* its metadata names this invoice and the destination account the claim froze;
+* Stripe created it within the attempt's window, from WINDOW_BEFORE before the
+  claim to WINDOW_AFTER after it (the create call runs inside the checkout
+  request; the margin covers clock skew between us and Stripe);
+* no other attempt on this invoice recorded it;
+* it is a payment-mode session for the claimed amount, in USD;
+* it is the only session in the window that the first two rules leave;
+* today's quote for the invoice is still the claim's quote: the same proceeds,
+  amount, fee and pricing version.
+
+Binding records on the invoice what the checkout would have recorded had the
+reply arrived, so the session's own webhooks finish the attempt. Every other
+answer is reported and the invoice stays held. A complete negative answer does
+not release the hold: that waits for a ruling (plan #1670, Q4).
+Behind FINANCE_FEATURES=checkout_lookup.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from core import invoice_financial_commands as commands
+from core import platform_service_fee as psf
+from core.trainer_billing_authority import program_bound
+
+WINDOW_BEFORE = timedelta(minutes=10)
+WINDOW_AFTER = timedelta(hours=1)
+PAGE_SIZE = 100
+MAX_PAGES = 10
+
+BOUND = "bound"
+NOT_FOUND = "not_found"
+MISMATCH = "mismatch"
+AMBIGUOUS = "ambiguous"
+INCOMPLETE = "incomplete"
+QUOTE_CHANGED = "quote_changed"
+
+EVENTS = "barn_invoice_billing_events"
+
+NEXT_STEP = {
+    NOT_FOUND: ("Stripe has no Checkout Session for this attempt in the window read. The invoice stays held; "
+                "releasing it is not available yet."),
+    MISMATCH: ("Stripe has a Checkout Session for this invoice whose amount, currency, mode or recipient differs from "
+               "the attempt. Nothing was bound and the invoice stays held; review the session in Stripe."),
+    AMBIGUOUS: ("Stripe has more than one Checkout Session for this invoice in the attempt's window. Nothing was bound "
+                "and the invoice stays held; review the sessions in Stripe."),
+    INCOMPLETE: ("Stripe listed more sessions in the attempt's window than this lookup reads. Nothing was bound and "
+                 "the invoice stays held."),
+    QUOTE_CHANGED: ("Today's payment quote for this invoice differs from the one the attempt claimed. Nothing was "
+                    "bound and the invoice stays held."),
+}
+
+
+def refusal(invoice: Dict[str, Any]) -> Optional[str]:
+    """Why this invoice has no lost checkout reply to look up, or None."""
+    if program_bound(invoice):
+        return "Trainer program invoices use their own payee adapter; this lookup covers barn invoices."
+    command = invoice.get("financial_command")
+    if not command:
+        return "This invoice is not held by a payment attempt; there is nothing to look up."
+    if command.get("kind") != "checkout":
+        return "This invoice is held by another change, not a checkout; there is nothing to look up."
+    if command.get("session_id") or invoice.get("stripe_checkout_session_id"):
+        return "This checkout already has its Stripe session recorded; its own webhooks finish it."
+    if command.get("state") != "processing":
+        return "This checkout is not waiting on a lost Stripe reply; there is nothing to look up."
+    return None
+
+
+def window(started_at: str) -> Tuple[int, int]:
+    started = datetime.fromisoformat(started_at)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return int((started - WINDOW_BEFORE).timestamp()), int((started + WINDOW_AFTER).timestamp())
+
+
+def plain(obj: Any) -> Dict[str, Any]:
+    if isinstance(obj, dict):
+        return obj
+    if hasattr(obj, "to_dict"):
+        return obj.to_dict()
+    return dict(obj)
+
+
+def list_sessions(client, *, gte: int, lte: int) -> Tuple[List[Dict[str, Any]], bool]:
+    """Every Checkout Session Stripe created in the window, and whether the list
+    was read to its end. Raises what Stripe raises."""
+    params: Dict[str, Any] = {"created": {"gte": gte, "lte": lte}, "limit": PAGE_SIZE}
+    found: List[Dict[str, Any]] = []
+    for _ in range(MAX_PAGES):
+        page = plain(client.v1.checkout.sessions.list(params=params))
+        items = [plain(item) for item in page.get("data") or []]
+        found.extend(items)
+        if not page.get("has_more") or not items:
+            return found, True
+        params = {**params, "starting_after": items[-1].get("id")}
+    return found, False
+
+
+def differs(session: Dict[str, Any], details: Dict[str, Any]) -> List[str]:
+    """What in this session differs from the attempt the claim froze."""
+    meta = session.get("metadata") or {}
+    out = []
+    if session.get("mode") != "payment":
+        out.append("mode")
+    if str(session.get("currency") or "").upper() != str(details.get("currency") or "").upper():
+        out.append("currency")
+    if session.get("amount_total") != details.get("amount_cents"):
+        out.append("amount")
+    if meta.get("barn_connect_account_id") != details.get("destination_account_id"):
+        out.append("destination")
+    return out
+
+
+def shown(session: Dict[str, Any], details: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": session.get("id"), "status": session.get("status"), "payment_status": session.get("payment_status"),
+            "amount_total": session.get("amount_total"), "currency": session.get("currency"),
+            "created": session.get("created"), "expires_at": session.get("expires_at"),
+            "differs": differs(session, details)}
+
+
+def classify(sessions: Iterable[Dict[str, Any]], *, invoice_id: str, details: Dict[str, Any], gte: int, lte: int,
+             recorded_elsewhere: Iterable[str]) -> Tuple[str, Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(verdict, the one session to bind or None, the sessions shown)."""
+    elsewhere = set(recorded_elsewhere)
+    ours = [s for s in sessions
+            if (s.get("metadata") or {}).get("equinesync_invoice_id") == invoice_id
+            and isinstance(s.get("created"), int) and gte <= s["created"] <= lte
+            and s.get("id") not in elsewhere]
+    listed = [shown(s, details) for s in ours]
+    if not ours:
+        return NOT_FOUND, None, listed
+    if len(ours) > 1:
+        return AMBIGUOUS, None, listed
+    if listed[0]["differs"]:
+        return MISMATCH, None, listed
+    return BOUND, ours[0], listed
+
+
+def claimed_quote(projection: Dict[str, Any], details: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Today's quote and its charge on the claimed rail, or None when it is not
+    the claim's quote (proceeds, amount, fee and pricing version)."""
+    pricing = projection.get("quote")
+    if not pricing or details.get("pricing_version") != psf.PRICING_VERSION:
+        return None
+    try:
+        charge = psf.charge_for_rail(pricing, details.get("payment_rail"))
+    except ValueError:
+        return None
+    if (projection.get("remaining_service_amount_cents") != details.get("proceeds_cents")
+            or charge["amount_cents"] != details.get("amount_cents")
+            or charge["application_fee_cents"] != details.get("platform_fee_cents")):
+        return None
+    return {"pricing": pricing, "charge": charge}
+
+
+async def recorded_elsewhere(db, invoice_id: str, command_id: str) -> List[str]:
+    rows = await db[commands.COLLECTION].find(
+        {"invoice_id": invoice_id, "_id": {"$ne": command_id}, "session_id": {"$exists": True}},
+        {"session_id": 1}).to_list(1000)
+    return [r["session_id"] for r in rows if r.get("session_id")]
+
+
+async def bind(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str, Any], action_id: str,
+               now_iso: str) -> bool:
+    """Record the session as the checkout would have, only while the invoice is
+    exactly as read before Stripe was asked. False when it moved."""
+    command = invoice["financial_command"]
+    scope = {"id": invoice["id"], "barn_id": invoice.get("barn_id", "primary"),
+             "financial_command.id": command["id"], "financial_command.state": "processing",
+             "financial_command.session_id": {"$exists": False},
+             "financial_revision": invoice.get("financial_revision"),
+             "stripe_checkout_session_id": None}
+    pending = {**command, "state": "provider_pending", "session_id": session_id, "updated_at": now_iso}
+    changed = await db.invoices.update_one(scope, {"$set": {**record, "financial_command": pending}})
+    if changed.matched_count != 1:
+        return False
+    await db[commands.COLLECTION].update_one(
+        {"_id": command["id"], "state": "processing"},
+        {"$set": {"state": "provider_pending", "session_id": session_id, "updated_at": now_iso,
+                  "bound_by_lookup": action_id}})
+    return True
+
+
+async def events_to_resend(db, session_id: str) -> List[Dict[str, Any]]:
+    """Deliveries for this session that we answered before it was bound."""
+    rows = await db[EVENTS].find({"object_id": session_id, "processing_status": {"$in": ["failed", "processing"]}},
+                                 {"_id": 0, "id": 1, "type": 1, "processing_status": 1}).to_list(50)
+    return [{"id": r.get("id"), "type": r.get("type"), "processing_status": r.get("processing_status")} for r in rows]
+
+
+def bound_next_step(session: Dict[str, Any], resend: List[Dict[str, Any]]) -> str:
+    status = session.get("status")
+    if status == "open":
+        expires = session.get("expires_at")
+        when = (datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%d %b %Y %H:%M UTC")
+                if isinstance(expires, int) else "its expiry time")
+        return ("The session is recorded on the invoice. Its link was never returned to the payer, so it expires "
+                f"unpaid at {when}, and its expiry releases the invoice.")
+    names = ", ".join(r["id"] for r in resend)
+    if names:
+        return (f"Stripe reports this session {status}. Its events reached us before the session was recorded and "
+                f"were not applied; resend them from Stripe to apply them: {names}.")
+    return (f"Stripe reports this session {status}, and no delivery of its events is on record here; "
+            "resend its events from Stripe to apply them.")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()

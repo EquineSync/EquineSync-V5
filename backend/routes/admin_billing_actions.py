@@ -242,6 +242,10 @@ class KycResyncBody(BaseModel):
     reason: str = Field(..., min_length=3, max_length=2000)
 
 
+class CheckoutLookupBody(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=2000)
+
+
 class KycOverrideBody(BaseModel):
     """Place or lift an admin hold. There is deliberately no verb that marks
     an account eligible: the override can only narrow, never widen."""
@@ -1843,6 +1847,88 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         return {"ok": True, "previous_status": before, "status": after, "changed": before != after, "action": entry,
                 "eligibility": target["eligibility_view"]({**row, "payout_eligibility": elig}, now=now_dt)}
+
+    @router.post("/admin/billing/invoices/{invoice_id}/checkout-lookup")
+    async def look_up_lost_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
+                                            user=Depends(get_current_user)):
+        """FF-33-R001: find the Checkout Session of a barn-invoice checkout whose
+        Stripe reply was lost, and bind it when exactly one matches the attempt
+        (rules in core/invoice_checkout_lookup.py), so its own webhooks finish it.
+        Reads Stripe, never writes to it; no money moves. Anything but one match
+        leaves the invoice held. Behind FINANCE_FEATURES=checkout_lookup."""
+        _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
+        if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
+            raise HTTPException(404, "Not found")
+        from core import invoice_checkout_lookup as lookup
+        from core.billing_projection import enrich_invoices
+        from routes.billing import _barn_fee_preview, checkout_session_record
+        invoice = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        refused = lookup.refusal(invoice)
+        if refused:
+            raise HTTPException(409, refused)
+        command = invoice["financial_command"]
+        receipt = await db[lookup.commands.COLLECTION].find_one({"_id": command["id"]})
+        if not receipt or receipt.get("state") != "processing" or receipt.get("invoice_id") != invoice_id:
+            raise HTTPException(409, "This checkout's claim receipt is missing or has moved on; nothing was looked up.")
+        details = receipt.get("details") or {}
+        gte, lte = lookup.window(command["started_at"])
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        try:
+            sessions, complete = await asyncio.to_thread(lookup.list_sessions, client, gte=gte, lte=lte)
+        except stripe.StripeError as exc:
+            logger.warning("invoice checkout lookup: Stripe could not be read (%s)", type(exc).__name__)
+            raise HTTPException(502, "Stripe could not be read; nothing was changed. Try again.")
+        elsewhere = await lookup.recorded_elsewhere(db, invoice_id, command["id"])
+        verdict, session, listed = lookup.classify(sessions, invoice_id=invoice_id, details=details, gte=gte, lte=lte,
+                                                   recorded_elsewhere=elsewhere)
+        if not complete:
+            verdict, session = lookup.INCOMPLETE, None
+        record = None
+        if verdict == lookup.BOUND:
+            projection = (await enrich_invoices(db, [{**invoice, "financial_command": None}]))[0]["financial_projection"]
+            quote = lookup.claimed_quote(projection, details)
+            if quote is None:
+                verdict, session = lookup.QUOTE_CHANGED, None
+            else:
+                record = checkout_session_record(
+                    invoice, session_id=session["id"], connect_account_id=details["destination_account_id"],
+                    fee_view=_barn_fee_preview(invoice, {}, proceeds_cents=details["proceeds_cents"]),
+                    pricing=quote["pricing"], charge=quote["charge"], rail=details["payment_rail"],
+                    is_live=bool(session.get("livemode")))
+        now = lookup.now_iso()
+        action_id = f"billing_action_{uuid.uuid4().hex[:12]}"
+        if record is not None and not await lookup.bind(db, invoice, session_id=session["id"], record=record,
+                                                         action_id=action_id, now_iso=now):
+            raise HTTPException(409, "This invoice changed while Stripe was being read; nothing was bound. "
+                                     "Open it again to see the latest.")
+        resend = await lookup.events_to_resend(db, session["id"]) if record is not None else []
+        entry = {
+            "id": action_id, "action": "invoice.checkout_lookup", "tier": "platform",
+            "invoice_id": invoice_id, "barn_id": invoice.get("barn_id"), "command_id": command["id"],
+            "verdict": verdict, "session_id": session["id"] if record is not None else None,
+            "sessions_seen": [s["id"] for s in listed], "window": {"gte": gte, "lte": lte},
+            "reason": body.reason,
+            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+            "created_at": now,
+        }
+        await db.billing_actions.insert_one(dict(entry))
+        await audit.record(
+            action="admin.billing.invoice.checkout_lookup", user=user, request=request,
+            resource_type="invoice", resource_id=invoice_id, outcome="success", status_code=200,
+            metadata={"verdict": verdict, "command_id": command["id"], "session_id": entry["session_id"],
+                      "sessions_seen": entry["sessions_seen"], "reason": body.reason},
+        )
+        return {
+            "verdict": verdict, "held": record is None, "invoice_id": invoice_id, "command_id": command["id"],
+            "sessions": listed,
+            "bound_session": lookup.shown(session, details) if record is not None else None,
+            "events_to_resend": resend,
+            "next_step": lookup.bound_next_step(session, resend) if record is not None else lookup.NEXT_STEP[verdict],
+            "action": entry,
+        }
 
     @router.post("/admin/billing/barn-credit/applications/{entry_id}/give-back")
     async def give_back_abandoned_barn_credit(entry_id: str, body: BarnCreditGiveBackBody, request: Request,
