@@ -1355,11 +1355,17 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             ]
             # The lead: the count comes from the same query as the list, fence included. One read: the page and the
             # count are branches over the very same matched rows, so a visit closing mid-read can't make them disagree.
-            faceted = await db.tasks.aggregate([{"$match": q}, {"$facet": {"page": page, "count": [{"$count": "n"}]}}]).to_list(1)
-            items = faceted[0]["page"] if faceted else []
-            counted = faceted[0]["count"] if faceted else []
+            # A result document is capped at 16 MiB (notes have no length cap), so the page leaves the pipeline as one
+            # document per task, each carrying the count; an empty page leaves one document with no task.
+            rows = await db.tasks.aggregate([
+                {"$match": q},
+                {"$facet": {"page": page, "count": [{"$count": "n"}]}},
+                {"$project": {"page": 1, "n": {"$ifNull": [{"$arrayElemAt": ["$count.n", 0]}, 0]}}},
+                {"$unwind": {"path": "$page", "preserveNullAndEmptyArrays": True}},
+            ]).to_list(size)
+            items = [row["page"] for row in rows if "page" in row]
             # `status` filters after the limit, so with it a count of the query would not be a count of the list.
-            matching = None if status_ else (counted[0]["n"] if counted else 0)
+            matching = None if status_ else (rows[0]["n"] if rows else 0)
         else:
             items = await db.tasks.find(q, {"_id": 0}).sort("scheduled_at", 1).to_list(min(limit, 1000))
         # lazy status derivation

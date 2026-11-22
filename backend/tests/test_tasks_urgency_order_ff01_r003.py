@@ -149,6 +149,20 @@ def test_a_status_filter_after_the_limit_gives_no_count_and_a_zero_limit_is_not_
     assert body["matching"] == 2 and body["more"] is True
 
 
+def test_a_page_larger_than_one_database_document_still_comes_back(client, isolated_app_database):
+    """CodeRabbit (#1669): a single result document is capped at 16 MiB, and notes have no length cap. 20 visits with
+    about 0.9 MiB of notes each (about 18 MiB in all) must still be read, ranked and counted."""
+    now = datetime.now(timezone.utc)
+    _, headers = _manager(isolated_app_database)
+    notes = "n" * (900 * 1024)
+    isolated_app_database.tasks.insert_many([
+        {**_task(f"heavy_{n:02d}", "vet", now - timedelta(hours=3, minutes=n)), "notes": notes} for n in range(20)])
+    body = _urgent(client, headers, now)
+    assert [t["id"] for t in body["items"]] == [f"heavy_{n:02d}" for n in range(19, -1, -1)]   # overdue, oldest first
+    assert body["matching"] == 20 and body["more"] is False
+    assert all(len(t["notes"]) == len(notes) for t in body["items"])
+
+
 def test_a_barn_with_no_open_visits_says_none_and_counts_none(client, isolated_app_database):
     """One read gives the page and the count; with nothing matched both are empty, never an error or a guess."""
     now = datetime.now(timezone.utc)
