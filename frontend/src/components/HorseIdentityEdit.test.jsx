@@ -216,6 +216,7 @@ test('the profile manager reminds a reachable owner, and the request says when (
 test('a request sent again after a lost answer is the same operation, and a changed request is a new one',async()=>{
   api.get.mockResolvedValue(asking());
   api.post.mockRejectedValueOnce(new Error('Network Error')).mockResolvedValue({data:{notification:{state:'notified'}}});
+  // (a change after a lost answer is a new operation too: the next test)
   render(<HorseIdentityEdit horseId='h'/>);
   fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
   fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Registered name'}});
@@ -265,4 +266,21 @@ test("FF-06-R007: a request whose notice state never came back is not shown as s
   await waitFor(()=>expect(toast.success).toHaveBeenCalled());
   expect(toast.success).not.toHaveBeenCalledWith('Sent to the owner');
   expect(toast.success).toHaveBeenCalledWith('Request saved. The owner has not been notified.');
+});
+
+test('FF-06-R007: changing the request after a lost answer makes it a new operation',async()=>{
+  api.get.mockResolvedValue(asking());
+  api.post.mockRejectedValueOnce(new Error('Network Error')).mockResolvedValue({data:{notification:{state:'notified'}}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
+  fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Registered name'}});
+  fireEvent.click(screen.getByTestId('identity-save'));
+  expect(await screen.findByTestId('identity-error')).toBeInTheDocument();
+  fireEvent.change(screen.getByTestId('identity-name'),{target:{value:'Starlight'}});   // changed before sending again
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  const [first,second]=api.post.mock.calls.map(([,body])=>body.operation_id);
+  expect(first).toBeTruthy();
+  expect(second).toBeTruthy();
+  expect(second).not.toBe(first);
 });

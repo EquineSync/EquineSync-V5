@@ -299,3 +299,15 @@ def test_a_resend_while_the_first_send_may_still_be_telling_tells_nobody_again(c
     assert again.status_code == 200, again.text
     assert _row(db, rid)["notify_attempts"] == 1
     assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
+
+
+def test_the_person_who_asked_never_retries_it_even_after_they_come_to_decide_for_the_horse(client, isolated_app_database, monkeypatch):
+    """The decision's notice is theirs to receive, not to send: once they own the horse they decide others' requests,
+    never re-send their own outcome."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    _break_the_requesters_notice(monkeypatch)
+    assert client.post(f"{URL}/requests/{rid}/decline", json={}, headers=_owner()).status_code == 200
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"owner_id": TRAINER, "primary_owner_id": TRAINER}})   # they own it now
+    assert client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_trainer()).status_code == 403
