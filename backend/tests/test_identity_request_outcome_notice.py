@@ -263,8 +263,9 @@ def test_the_same_request_sent_twice_at_once_is_one_request():
     and answers with it."""
     saved = {"id": "hir_first", "requester_user_id": "t", "operation_id": "op-race", "horse_id": "h", "barn_id": "b",
              "asked_sha256": requests._asked("h", {"breed": "Arabian"}, "Papers"), "status": "pending"}
-    # the replay check, the horse in the save's transaction, the already-asked check, the replay after the clash
-    row = _create(_fake_db([None, {"profile_version": 3}, None, saved]))
+    # the replay check, the replay in the save's transaction, the horse there, the already-asked check, the replay
+    # after the clash
+    row = _create(_fake_db([None, None, {"profile_version": 3}, None, saved]))
     assert row["id"] == "hir_first" and row["replayed"] is True
 
 
@@ -294,7 +295,7 @@ def test_the_person_who_asked_never_retries_it_even_after_they_come_to_decide_fo
     assert client.post(f"{URL}/requests/{rid}/outcome-notice", headers=_trainer()).status_code == 403
 
 
-def _fake_db(reads):
+def _fake_db(reads, saves=False):
     """Collections whose reads answer in turn and whose save meets an earlier one in the unique index, with a client
     whose transaction just runs the save once."""
     reads = iter(reads)
@@ -304,6 +305,8 @@ def _fake_db(reads):
             return next(reads)
 
         async def insert_one(self, *args, **kwargs):
+            if saves:
+                return None
             raise DuplicateKeyError("E11000 duplicate key")
 
         async def update_one(self, *args, **kwargs):
@@ -346,18 +349,65 @@ def _create(db, operation_id="op-race"):
 
 
 def test_a_send_that_finds_its_own_request_already_asked_is_that_request():
-    """Two sends at once: the first saves between the second's replay check and its already-asked check. The second is
-    the same request, not "You already asked"; a different request about the same detail still is."""
+    """Two sends at once: the first saves after the second's replay check. In its transaction the second finds it and
+    is that request, not "You already asked"; a different request about the same detail still is."""
     saved = {"id": "hir_first", "requester_user_id": "t", "operation_id": "op-race", "horse_id": "h", "barn_id": "b",
              "asked_sha256": requests._asked("h", {"breed": "Arabian"}, "Papers"), "status": "pending"}
-    # replay check, the horse in the transaction, already asked, replay again in the transaction
-    row = _create(_fake_db([None, {"profile_version": 3}, {"id": "hir_first"}, saved]))
+    row = _create(_fake_db([None, saved]))   # the replay check, then the replay in the save's transaction
     assert row["id"] == "hir_first" and row["replayed"] is True
     import pytest
     from fastapi import HTTPException
-    with pytest.raises(HTTPException) as refused:
-        _create(_fake_db([None, {"profile_version": 3}, {"id": "hir_other"}, None]))   # another request of theirs
+    with pytest.raises(HTTPException) as refused:   # another request of theirs about the same detail
+        _create(_fake_db([None, None, {"profile_version": 3}, {"id": "hir_other"}]))
     assert refused.value.status_code == 409 and refused.value.detail["code"] == "identity_request_open"
+
+
+def test_a_save_with_no_version_given_is_checked_against_the_horse_it_was_asked_about():
+    """A passport upload asks without a version: the request is checked against the version of the horse it read,
+    so an identity change since then refuses it, as it does a person's request."""
+    import pytest
+    from datetime import date
+    from fastapi import HTTPException
+    horse = {"id": "h", "barn_id": "b", "breed": "Morgan", "owner_id": "o", "profile_version": 3}
+    with pytest.raises(HTTPException) as refused:   # the horse in the save's transaction is at version 4
+        asyncio.run(requests.create(_fake_db([{"profile_version": 4}]), user={"id": "m", "full_name": "M", "role": "barn_manager",
+                                    "barn_id": "b"}, horse=horse, updates={"microchip_number": "985"}, reason="From the passport document",
+                                    now="2026-11-22T06:00:00+00:00", today=date(2026, 11, 22), source="passport"))
+    assert refused.value.status_code == 409 and refused.value.detail["code"] == "horse_changed"
+    # At the version it read, it is saved, and keeps that version.
+    row = asyncio.run(requests.create(_fake_db([{"profile_version": 3}, None], saves=True), user={"id": "m", "full_name": "M",
+                                      "role": "barn_manager", "barn_id": "b"}, horse=horse, updates={"microchip_number": "985"},
+                                      reason="From the passport document", now="2026-11-22T06:00:00+00:00",
+                                      today=date(2026, 11, 22), source="passport"))
+    assert row["base_profile_version"] == 3 and row["source"] == "passport"
+
+
+def test_a_resend_whose_first_send_saved_before_the_horse_changed_is_that_request(client, isolated_app_database, monkeypatch):
+    """Two sends at once, both missing each other at their first check. The first saves, an identity change then moves
+    the version, and the second reaches its save: it is the saved request, not "this horse changed", so the browser
+    keeps the operation it sent."""
+    db = isolated_app_database
+    _seed(db)
+    body = {"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 3, "operation_id": "op-twin"}
+    rid = _rid(client.post(f"{URL}/requests", json=body, headers=_trainer()))   # the first send
+    real_replayed, real_ensure = requests._replayed, requests.ensure_serial
+    missed = []
+
+    async def missed_once(*args, **kwargs):   # the second send's first check ran before the first send had saved
+        if not missed:
+            missed.append(True)
+            return None
+        return await real_replayed(*args, **kwargs)
+
+    async def an_edit_lands_first(db_, horse_id):   # then an identity change commits before the second send saves
+        _an_edit_lands(db)
+        return await real_ensure(db_, horse_id)
+    monkeypatch.setattr(requests, "_replayed", missed_once)
+    monkeypatch.setattr(requests, "ensure_serial", an_edit_lands_first)
+    again = client.post(f"{URL}/requests", json=body, headers=_trainer())
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] == rid
+    assert db[requests.COLLECTION].count_documents({}) == 1
 
 
 def _an_edit_lands(db):

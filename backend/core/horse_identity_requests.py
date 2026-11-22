@@ -186,15 +186,23 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
     note = authority.clean_note(reason)
     if not note:
         raise HTTPException(422, {"code": "identity_reason_required", "message": "Say why the owner should make this change."})
-    expected = base_version if base_version is not None else current_version
+    # The version the request is checked against: what the person read, else what the caller read the horse at (a
+    # passport upload sends neither), so every save compares with the horse as it is saved.
+    expected = base_version if base_version is not None else current_version if current_version is not None \
+        else profile_version(horse)
     await ensure_serial(db, horse["id"])
 
     async def save(session):
-        # The horse as this transaction reads it: a change since the route read it refuses the request.
-        if expected is not None:
-            now_at = await db.horses.find_one({"id": horse["id"]}, {"_id": 0, VERSION_FIELD: 1}, session=session)
-            if profile_version(now_at) != expected:
-                raise _horse_changed()
+        # Sent twice at once, the other send may have saved this very request since the check above: it is that
+        # request, whatever has changed on the horse since.
+        if operation_id:
+            prior = await _replayed(db, user, horse, operation_id, asked, session=session)
+            if prior:
+                return prior
+        # The horse as this transaction reads it: a change since the caller read it refuses the request.
+        now_at = await db.horses.find_one({"id": horse["id"]}, {"_id": 0, VERSION_FIELD: 1}, session=session)
+        if profile_version(now_at) != expected:
+            raise _horse_changed()
         wanted, birth = authority.clean_updates(updates, today=today)
         changes, also = authority.changed(horse, wanted, birth)
         if not changes:
@@ -204,10 +212,6 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
                                               "requester_user_id": user.get("id"), "fields": {"$in": fields}},
                                              {"_id": 0, "id": 1}, session=session)
         if mine:
-            # Two sends at once: the other may have saved this very request since the replay check above.
-            prior = await _replayed(db, user, horse, operation_id, asked, session=session) if operation_id else None
-            if prior:
-                return prior
             raise HTTPException(409, {"code": "identity_request_open", "message": "You already asked about this. Withdraw "
                                                                                   "that request to change it."})
         row = {"id": f"hir_{uuid.uuid4().hex[:24]}", "barn_id": horse.get("barn_id"), "horse_id": horse["id"],
