@@ -120,12 +120,12 @@ def test_withholding_who_owns_the_horse_also_withholds_in_what_capacity_it_was_s
     assert sg.authorization_view(hlg.redact_horse({"emergency_vet_authorization": row}, ["owner_identity"]))["set"] is True
 
 
-def test_a_managed_note_restating_the_same_owner_preserves_the_current_record():
-    from core import emergency_vet_record as record
-    horse = {"owner_id": "owner", "emergency_vet_authorization": {**BODY, "updated_at": "2000-01-01T00:00:00Z"}}
-    updates = record.transfer_updates(horse, "owner", "restated", "2001-01-01T00:00:00Z")
-    horse.update(updates, ownership_transfer_last_id="restated", ownership_transfer_last_at="2001-01-01T00:00:00Z")
-    assert sg.authorization_view(horse)["authorized"] is True
+def test_a_managed_note_restating_the_same_owner_preserves_the_current_record(client, world):
+    _set(client, world)
+    note = client.post(f"/api/horses/{world['hid']}/transfer", headers=world["mgr"],
+                       json={"transfer_status": "completed", "to_owner_id": world["owner_id"], "reason": "Same owner"})
+    assert note.status_code == 200, note.text
+    assert _read(client, world)["authorized"] is True
 
 
 def test_existing_sold_horse_is_sanitized_for_generic_reads_and_editor_reviews():
