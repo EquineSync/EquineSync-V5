@@ -1356,7 +1356,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             # The lead: the count comes from the same query as the list, fence included. One read: the page and the
             # count are branches over the very same matched rows, so a visit closing mid-read can't make them disagree.
             # A result document is capped at 16 MiB (notes have no length cap), so the page leaves the pipeline as one
-            # document per task, each carrying the count; an empty page leaves one document with no task.
+            # document per task, each carrying the count; an empty page leaves one document with no task. The $facet
+            # itself is still held in memory under mongod's own ceiling (about 100 MiB by default), so a page of up to
+            # 1000 rows averaging over 100 KiB each would still fail.
             rows = await db.tasks.aggregate([
                 {"$match": q},
                 {"$facet": {"page": page, "count": [{"$count": "n"}]}},
