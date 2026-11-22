@@ -10,6 +10,7 @@ import { activeBarn, api, sessionIdentity, subscribeAuthorityChanges, tokens } f
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
+import { keepSearchForReturn, noteSearchLocation, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
@@ -32,6 +33,19 @@ const searchAuthoritySnapshot = () => {
       activeBarn.get() || identity?.barnId || null,
       sessionIdentity.version(), sessionIdentity.credentialsCurrent(), Boolean(tokens.getAccess()),
     ]);
+  } catch {
+    return null;
+  }
+};
+
+// FF-01-R004: results name the context they come from: the barn the person is working in.
+const activeContextName = (user) => {
+  try {
+    const barns = Array.isArray(user?.barns) ? user.barns : [];
+    const chosen = activeBarn.get();
+    const current = barns.find((barn) => barn?.barn_id && barn.barn_id === chosen)
+      || barns.find((barn) => barn?.active) || barns.find((barn) => barn?.home);
+    return current?.name || user?.barn_name || null;
   } catch {
     return null;
   }
@@ -100,11 +114,12 @@ export default function AppShell() {
   }, [desktop]);
   const [searchValue, setSearchValue] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchState, setSearchState] = useState({ query: "", generation: 0, loading: false, error: false, records: [] });
+  const [searchState, setSearchState] = useState({ query: "", generation: 0, loading: false, error: false, failedAll: false, records: [] });
   const searchGeneration = useRef(0);
   const { user, loading } = useAuth();
   const navigate = useNavigate();
   const searchBoxRef = useRef(null);
+  const searchInputRef = useRef(null);
   const [authorityRevision, setAuthorityRevision] = useState(0);
   const authority = searchAuthoritySnapshot();
   const observedAuthority = useRef(authority);
@@ -125,6 +140,8 @@ export default function AppShell() {
       observedAuthority.current = next;
       // Fence even A -> B -> A inside one event, before React schedules a render.
       searchGeneration.current += 1;
+      // A query kept for the return survives a re-confirmation of the same session, never a change of it.
+      recheckSearchForReturn();
       const update = () => setAuthorityRevision(value => value + 1);
       if (synchronous && searchBoxRef.current?.querySelector("#global-search-results")) flushSync(update);
       else update();
@@ -154,7 +171,8 @@ export default function AppShell() {
     const query = normalize(searchValue.trim());
     const generation = ++searchGeneration.current;
     if (query.length < MIN_SEARCH_LENGTH || !canSearchEntities) {
-      setSearchState({ query, generation, contextKey, loading: false, error: query.length >= MIN_SEARCH_LENGTH, records: [] });
+      const refused = query.length >= MIN_SEARCH_LENGTH;
+      setSearchState({ query, generation, contextKey, loading: false, error: refused, failedAll: refused, records: [] });
       return undefined;
     }
 
@@ -167,7 +185,7 @@ export default function AppShell() {
       observeAuthority.current(next);
       return false;
     };
-    setSearchState({ query, generation, contextKey, loading: true, error: false, records: [] });
+    setSearchState({ query, generation, contextKey, loading: true, error: false, failedAll: false, records: [] });
 
     const timer = window.setTimeout(async () => {
       if (!current()) return;
@@ -204,6 +222,8 @@ export default function AppShell() {
         contextKey,
         loading: false,
         error: hasFailure,
+        // AC004: with no record source answering, the search failed; it never reads as "no matches".
+        failedAll: settled.every((result) => result.status === "rejected"),
         records: availableRecords.slice(0, MAX_ENTITY_RESULTS),
       });
     }, 180);
@@ -218,15 +238,17 @@ export default function AppShell() {
   const showSearchPanel = searchOpen && searchQuery.length >= MIN_SEARCH_LENGTH;
   const currentSearchState = searchState.query === normalize(searchQuery)
     && searchState.generation === searchGeneration.current && searchState.contextKey === contextKey
-    ? searchState : { loading: canSearchEntities, error: !canSearchEntities, records: [] };
+    ? searchState : { loading: canSearchEntities, error: !canSearchEntities, failedAll: !canSearchEntities, records: [] };
   const combinedResults = [...navResults, ...currentSearchState.records];
+  const contextName = activeContextName(user);
 
   const changeSearch = (value) => {
     // Invalidate before effects run, including A -> B -> A and same-query reopen.
     const generation = ++searchGeneration.current;
     const query = normalize(value.trim());
+    const refused = query.length >= MIN_SEARCH_LENGTH && !canSearchEntities;
     setSearchState({ query, generation, contextKey, loading: query.length >= MIN_SEARCH_LENGTH && canSearchEntities,
-      error: query.length >= MIN_SEARCH_LENGTH && !canSearchEntities, records: [] });
+      error: refused, failedAll: refused, records: [] });
     setSearchValue(value);
   };
 
@@ -241,9 +263,25 @@ export default function AppShell() {
       const next = searchAuthoritySnapshot();
       if (result.authority !== next) { observeAuthority.current(next); return; }
     }
+    // Keep the query for the return to this exact history entry, under this person and barn only.
+    keepSearchForReturn({ entryKey: location.key, query: searchValue, user });
     navigate(result.to);
     closeSearch();
   };
+
+  // FF-01-R004 (AC004): back on the page a result was opened from, the query and its results return, once the
+  // session has been confirmed again. A different person, barn or session in between finds the search empty (A2).
+  useEffect(() => {
+    noteSearchLocation(location.key);
+    if (!canSearchEntities) return;
+    const kept = takeSearchForReturn({ entryKey: location.key, user });
+    if (!kept) return;
+    changeSearch(kept);
+    setSearchOpen(true);
+    searchInputRef.current?.focus();
+    // Runs when the history entry changes or the confirmed session arrives; the kept record carries the rest.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key, canSearchEntities]);
 
   const handleSearchKeyDown = (event) => {
     if (event.key === "Escape") {
@@ -290,6 +328,7 @@ export default function AppShell() {
           <div className="relative flex items-center gap-3 flex-1 min-w-0 max-w-xl" ref={searchBoxRef}>
             <Search strokeWidth={1.5} className="w-4 h-4 text-equine-inkMuted" />
             <input
+              ref={searchInputRef}
               value={searchValue}
               onChange={(event) => {
                 changeSearch(event.target.value);
@@ -310,10 +349,17 @@ export default function AppShell() {
                 data-testid="global-search-results"
                 className="absolute left-0 right-0 top-full mt-3 rounded-lg border border-equine-graphite/70 bg-equine-black/95 shadow-2xl overflow-hidden z-50"
               >
+                {contextName && (
+                  <div data-testid="global-search-context" className="px-4 pt-3 text-[12px] text-equine-inkMuted">
+                    Searching in {contextName}
+                  </div>
+                )}
                 {currentSearchState.error && (
                   <div data-testid="global-search-unavailable" role="status" className="flex items-start gap-2 px-4 py-3 text-[13px] text-equine-clay">
                     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-                    <span>Some records could not be searched. Try again for missing records.</span>
+                    <span>{currentSearchState.failedAll
+                      ? "Could not search horses, owners or riders. Try again."
+                      : "Some records could not be searched. Try again for missing records."}</span>
                   </div>
                 )}
                 {currentSearchState.loading && combinedResults.length === 0 ? (

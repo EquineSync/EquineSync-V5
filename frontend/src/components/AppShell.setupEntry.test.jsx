@@ -68,7 +68,7 @@ async function searchSetupWithRejectedEntities() {
   // Async act settles the real mocked rejections and Promise.allSettled state update.
   await act(async () => { jest.advanceTimersByTime(1); });
   expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent(
-    "Some records could not be searched. Try again for missing records.");
+    "Could not search horses, owners or riders. Try again.");
   expect(searchRequests()).toEqual([["/horses"], ["/owners"], ["/riders"]]);
 }
 
