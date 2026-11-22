@@ -562,6 +562,8 @@ async def _view(db, user, stay_id: str) -> Dict[str, Any]:
         {"at": c["at"], "previous": {k: c["previous"].get(k) for k in ("actual_at", "local_date", "location")}}
         for c in corrections]
     view["can_correct"] = MANAGEMENT in roles and bool(case.get(case["kind"])) and case["status"] != CANCELLED
+    if links_enabled() and case["kind"] == DEPARTURE:
+        view["can_owner_cancel"] = MANAGEMENT not in roles and _owner_may_cancel(case, horse, user, roles)
     return view
 
 
@@ -773,8 +775,11 @@ async def finish(db, user, stay_id: str, *, request_id: str, version: int, outco
     if _logged(case, request_id, outcome, user):
         return await _view(db, user, stay_id)
     noun = case["kind"]  # "arrival" or "departure", which is also the event's field
-    owner_cancel = outcome == "cancelled" and MANAGEMENT not in roles and _owner_may_cancel(case, user, roles)
+    owner_cancel = outcome == "cancelled" and MANAGEMENT not in roles and _owner_may_cancel(case, horse, user, roles)
     if MANAGEMENT not in roles and not owner_cancel:
+        if links_enabled() and case["kind"] == DEPARTURE:
+            raise HTTPException(403, "Only barn management can close a departure; the owner can cancel a service "
+                                     "ending someone else opened, until it is recorded.")
         raise HTTPException(403, f"Only barn management can close a {noun}.")
     if case["status"] != OPEN:
         raise HTTPException(409, f"This {noun} is already {case['status']}.")
@@ -803,19 +808,28 @@ async def finish(db, user, stay_id: str, *, request_id: str, version: int, outco
     if owner_cancel:   # the professional who opened it is told (lead, 22 Nov 2026)
         await notify(db, case, horse, event_key="cancelled_by_owner",
                      title=f"The owner cancelled the service ending for {horse.get('name') or 'a horse'}",
-                     roles_wanted={TRAINER}, actor=user, only={case.get("created_by_user_id")},
+                     roles_wanted=set(ROLES), actor=user, only={case.get("created_by_user_id")},
                      visible_to={OWNER, MANAGEMENT, TRAINER})
     return await _view(db, user, stay_id)
 
 
-def _owner_may_cancel(case: Dict[str, Any], user, roles: Set[str]) -> bool:
+def _opened_side(case: Dict[str, Any], horse: Dict[str, Any]) -> str:
+    """Which side opened the case: recorded at creation, or for an older case, whether its opener owns the horse."""
+    if case.get("opened_as"):
+        return case["opened_as"]
+    return OWNER if case.get("created_by_user_id") in owner_ids(horse) else "other"
+
+
+def _owner_may_cancel(case: Dict[str, Any], horse: Dict[str, Any], user, roles: Set[str]) -> bool:
     """FF-46-R007, lead ruling 22 Nov 2026 (option a), behind service_ending_links: the owner side may cancel an open
     service ending it did not open, while no departure is recorded, so an owner is never left unable to plan their
     own horse's departure. Everything already worked stays on the record, with who cancelled and when. Once the
-    departure is recorded it is management's call, as before."""
+    departure is recorded it is management's call, as before. "It did not open": a case the owner side opened (any
+    co-owner) is not the owner side's to cancel (HLC review, 22 Nov 2026)."""
     return (links_enabled() and OWNER in _acts(roles) and case["kind"] == DEPARTURE
             and case.get("departure_type") == SERVICE_ENDING and case["status"] == OPEN and not case.get("departure")
-            and bool(user.get("id")) and case.get("created_by_user_id") != user.get("id"))
+            and bool(user.get("id")) and case.get("created_by_user_id") != user.get("id")
+            and _opened_side(case, horse) != OWNER)
 
 
 # ---- departures (FF-12 R005 to R007) -------------------------------------------
@@ -878,6 +892,8 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         "status": OPEN, "version": 1, "created_at": now, "created_by_user_id": user.get("id"),
         "create_request_id": request_id, **plan, "transfer_id": transfer_id, "move_id": (leaving or {}).get("id"),
         **({"engagement": link} if link else {}),
+        # the side that opened it, read by the owner side's cancel: the owner side first, then management, else trainer
+        "opened_as": OWNER if OWNER in _acts(roles) else MANAGEMENT if MANAGEMENT in roles else TRAINER,
         "items": _departure_items(plan["departure_type"]), "departure": None, "obligations": [],
         "request_log": [{"request_id": request_id, "op": "create", "by_user_id": user.get("id"), "at": now}],
     }

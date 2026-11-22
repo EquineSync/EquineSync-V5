@@ -487,3 +487,61 @@ def test_last_week_work_on_a_service_ending_is_follow_up_when_the_service_ended(
         assert late.json()["detail"] == ("Last-week work still open when the service ended is now follow-up. "
                                          "Update the follow-up instead.")
     _run(check, monkeypatch)
+
+
+def test_the_opener_is_told_whatever_their_role_and_no_one_else(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        stay = (await _plan(as_user, uid="mgr", **_ending())).json()              # management opened it
+        mine = (await as_user("olive").get(f"/api/horse-stays/{stay['id']}")).json()
+        assert mine["can_owner_cancel"] is True
+        done = await _cancel(as_user, stay, "olive")
+        assert done.status_code == 200, done.text
+        told = await db.notifications.find({"event_id": stay["id"], "event_type": "horse_stay.cancelled_by_owner"},
+                                           {"_id": 0}).to_list(None)
+        assert [n["user_id"] for n in told] == ["mgr"]                             # not the barn owner, groom or trainer
+    _run(check, monkeypatch)
+
+
+def test_a_co_owner_does_not_cancel_what_another_co_owner_opened(monkeypatch):
+    cobi = {"id": "cobi", "role": "horse_owner", "barn_id": "barn-b", "email": "cobi@x.test", "full_name": "Cobi"}
+    monkeypatch.setitem(USERS, "cobi", cobi)
+
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await db.users.insert_one(dict(cobi))
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"secondary_owner_ids": ["cobi"]}})
+        stay = (await _plan(as_user, uid="cobi", **_ending())).json()
+        stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
+        assert stored["opened_as"] == "owner"
+        assert (await as_user("olive").get(f"/api/horse-stays/{stay['id']}")).json()["can_owner_cancel"] is False
+        refused = await _cancel(as_user, stay, "olive")
+        assert refused.status_code == 403 and "someone else opened" in refused.json()["detail"]
+        # an older case, opened before the side was recorded, reads the same from its opener owning the horse
+        await db[hs.COLLECTION].update_one({"id": stay["id"]}, {"$unset": {"opened_as": ""}})
+        assert (await _cancel(as_user, stay, "olive", rid="fin-000171")).status_code == 403
+    _run(check, monkeypatch)
+
+
+def test_a_minor_owner_who_acts_on_nothing_does_not_cancel(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        stay = await _trainer_ending(as_user, db)
+
+        async def never(_db, user, _horse):
+            return user.get("id") != "olive"
+        monkeypatch.setattr("core.leasee_grants.may_write_as_owner", never)
+        view = (await as_user("olive").get(f"/api/horse-stays/{stay['id']}")).json()
+        assert view["can_owner_cancel"] is False
+        assert (await _cancel(as_user, stay, "olive")).status_code == 403
+    _run(check, monkeypatch)
+
+
+def test_the_flag_is_not_shown_while_the_switch_is_off(monkeypatch):
+    async def check(as_user, db):
+        stay = (await _plan(as_user, uid="mgr", **_ending())).json()
+        view = (await as_user("olive").get(f"/api/horse-stays/{stay['id']}")).json()
+        assert "can_owner_cancel" not in view
+        refused = await _cancel(as_user, stay, "olive")
+        assert refused.json()["detail"] == "Only barn management can close a departure."
+    _run(check, monkeypatch)
