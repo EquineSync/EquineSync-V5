@@ -135,7 +135,7 @@ def _error_code(response: Any) -> str:
     """DocuSign's error code on a refusal, only to compare: it is never recorded."""
     try:
         body = response.json()
-    except ValueError:
+    except Exception:  # noqa: BLE001 - an unreadable refusal is only "not this code"
         return ""
     return str(body.get("errorCode") or "") if isinstance(body, dict) else ""
 

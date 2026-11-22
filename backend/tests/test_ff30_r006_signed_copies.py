@@ -685,17 +685,40 @@ def test_a_sign_in_that_fails_is_tried_again(monkeypatch):
 
 # ---------- review at 23fae1cd ----------
 
-@pytest.mark.parametrize("body,raised", [({"errorCode": "ENVELOPE_DOES_NOT_EXIST"}, copies.Mismatch),
-                                         ({"errorCode": "INVALID_REQUEST_PARAMETER"}, copies.Transient),
-                                         (None, copies.Transient)], ids=["not-in-account", "other-400", "no-body"])
-def test_fetch_docusigns_400_for_an_unknown_envelope_is_a_mismatch(monkeypatch, body, raised):
+@pytest.mark.parametrize("kind,body,raised,code", [
+    ("json", {"errorCode": "ENVELOPE_DOES_NOT_EXIST"}, copies.Mismatch, "envelope_not_found"),
+    ("document", {"errorCode": "ENVELOPE_DOES_NOT_EXIST"}, copies.Mismatch, "document_not_found"),
+    ("json", {"errorCode": "INVALID_REQUEST_PARAMETER"}, copies.Transient, "docusign_read_failed"),
+    ("json", None, copies.Transient, "docusign_read_failed")],
+    ids=["not-in-account", "document-not-in-account", "other-400", "no-body"])
+def test_fetch_docusigns_400_for_an_unknown_envelope_is_a_mismatch(monkeypatch, kind, body, raised, code):
     r = Response(status=400, body=body, bad_json=body is None)
     _get(monkeypatch, r)
     with pytest.raises(raised) as caught:
-        copies._fetch(SESSION, "/envelopes/e")
-    if raised is copies.Mismatch:
-        assert caught.value.args[0] == "envelope_not_found"
-    assert r.closed
+        copies._fetch(SESSION, "/envelopes/e", kind=kind)
+    assert caught.value.args[0] == code and r.closed
+
+
+def test_marking_a_copy_pending_raises_when_it_cannot_be_written():
+    # Review at 06257c6d: the webhook must fail so DocuSign sends the event again; a swallowed failure answers 200.
+    import os
+
+    class Broken:
+        def __getitem__(self, name):
+            return self
+
+        async def update_one(self, *a, **k):
+            raise RuntimeError("database down")
+    old = os.environ.get("COMMS_FEATURES")
+    os.environ["COMMS_FEATURES"] = ON
+    try:
+        with pytest.raises(RuntimeError):
+            asyncio.run(copies.mark_pending(Broken(), request_row(), now=NOW))
+    finally:
+        if old is None:
+            os.environ.pop("COMMS_FEATURES", None)
+        else:
+            os.environ["COMMS_FEATURES"] = old
 
 
 def test_a_docusign_time_with_seven_fraction_digits_is_read(on_db, monkeypatch):
