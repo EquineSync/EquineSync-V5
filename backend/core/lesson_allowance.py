@@ -333,7 +333,8 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
         if version is None:
             continue
         beneficiary = version.get("beneficiary")
-        if (not isinstance(beneficiary, dict) or beneficiary.get("kind") not in {"rider", "student", "horse"}
+        if (not isinstance(beneficiary, dict) or not isinstance(beneficiary.get("kind"), str)
+                or beneficiary["kind"] not in {"rider", "student", "horse"}
                 or not isinstance(beneficiary.get("id"), str) or not beneficiary["id"]):  # a legacy row is a review
             return REVIEW
         if beneficiary["kind"] not in COUNTED_KINDS or (beneficiary["kind"], beneficiary["id"]) not in subjects:
@@ -363,6 +364,17 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     return Decision("use" if used < count else "none_left", agreement=row, version=version, count_version=counted,
                     start=start, end=end, day=day, segment_start=segment_start, zone=getattr(zone, "key", str(zone)),
                     count=count, used=used)
+
+
+async def prepare_collection(db) -> None:
+    """Make the collection ahead of a transaction that may write a use, where none exists yet (two first writes in
+    transactions can race on making it). Best-effort: it is normally there from startup, and a transaction that finds
+    it missing still makes it, so a failed check refuses nothing. Only called with the switch on."""
+    from pymongo.errors import CollectionInvalid, PyMongoError
+    try:
+        await db.create_collection(COLLECTION, check_exists=False)
+    except (CollectionInvalid, PyMongoError):
+        pass
 
 
 async def ensure_indexes(db) -> None:

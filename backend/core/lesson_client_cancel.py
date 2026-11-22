@@ -40,6 +40,10 @@ def is_late(start: datetime, now: datetime) -> bool:
     return start - now < LATE_NOTICE
 
 
+class _TurnedLate(Exception):
+    """An ordinary (early) cancel found the lesson inside the late window before writing anything (FF-14-R002)."""
+
+
 def _refused(code: str, message: str) -> HTTPException:
     return HTTPException(409, {"code": code, "message": message})
 
@@ -83,10 +87,12 @@ async def _close_waiting_move(db, barn_id: Optional[str], lesson_id: str) -> Non
         logger.exception("closing the move waiting on cancelled lesson %s failed; the cancel stands", lesson_id)
 
 
-async def _apply_cancel(db, row, user, op, request, *, session=None, group=None, fenced=False):
+async def _apply_cancel(db, row, user, op, request, *, session=None, group=None, fenced=False, early_only=False):
     """``group``: the group-lesson checks and the family authority fence, on by default in a transaction (the group
     path). ``fenced``: the caller holds the trainer's coverage transaction (FF-14-R002), so a late cancel may use an
-    agreement's allowance unit; its family checks are those of today's ordinary cancel."""
+    agreement's allowance unit; its family checks are those of today's ordinary cancel. ``early_only``: today's
+    ordinary path for a cancel that was early when asked; if it is late by now, nothing is written and _TurnedLate
+    hands it to the fenced path."""
     from core import audit, lesson_allowance as allowance, lesson_group_vacancies as vacancies, lesson_notices
     from core import lesson_group_bookings as groups, lesson_op_identity as op_identity, lesson_openings as lo
     from core.finance_editor_commands import assert_source_record, proven_update
@@ -129,6 +135,8 @@ async def _apply_cancel(db, row, user, op, request, *, session=None, group=None,
     if group:
         grace = bool(row.get("group_waitlist_entry_id")) and moment <= start - vacancies.CUTOFF
         late = late and other is None and not grace
+    if early_only and late:
+        raise _TurnedLate()
     now = moment.isoformat()
     sets: Dict[str, Any] = {"status": "cancelled", "cancelled": True, "cancelled_at": now, "cancelled_by_user_id": user["id"],
                             "cancel_reason": REASON, "cancel_late": late, "cancel_request": op_identity.stamp(op, user) or None,
@@ -178,8 +186,9 @@ def _trainer(row: Dict[str, Any]) -> Optional[str]:
 
 
 async def _counted_cancel(db, user, row, op, request) -> None:
-    """FF-14-R002: with allowance_counting on, the cancel runs in the trainer's coverage transaction (the fence completion
-    and every agreement writer increment), so a late cancel's use is counted against the uses already recorded."""
+    """FF-14-R002: with allowance_counting on, a cancel that may be late runs in the trainer's coverage transaction (the
+    fence completion and every agreement writer increment), so a late cancel's use is counted against the uses already
+    recorded."""
     from core import lesson_allowance as allowance, lesson_coverage_safety as coverage
     trainer = _trainer(row)
 
@@ -191,6 +200,7 @@ async def _counted_cancel(db, user, row, op, request) -> None:
         await _apply_cancel(db, fresh, user, op, request, session=session, group=False, fenced=True)
     # Families read these refusals: the coverage machinery's own wording (completion, undo) never reaches them.
     try:
+        await allowance.prepare_collection(db)  # best-effort
         await coverage.transaction(db, user, trainer, apply)
     except HTTPException as error:
         if error.status_code == 503:
@@ -213,7 +223,16 @@ async def cancel(db, user, lesson_id: str, body: Any, request: Any, *, operation
             await _apply_cancel(db, fresh, user, op, request, session=session)
         await vacancies.transaction(db, apply)
     elif allowance.counts(row) and _trainer(row):
-        await _counted_cancel(db, user, row, op, request)
+        # FF-14-R002: only a late cancel can use a unit. One early when asked keeps today's ordinary path; one late by
+        # its write goes to the fenced path, as does one late (or with an unreadable start) when asked.
+        start = await _start(db, row)
+        if start is not None and not is_late(start, datetime.now(timezone.utc)):
+            try:
+                await _apply_cancel(db, row, user, op, request, early_only=True)
+            except _TurnedLate:
+                await _counted_cancel(db, user, row, op, request)
+        else:
+            await _counted_cancel(db, user, row, op, request)
     else:
         await _apply_cancel(db, row, user, op, request)
     await _close_waiting_move(db, row["barn_id"], lesson_id)

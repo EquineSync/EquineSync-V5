@@ -34,9 +34,7 @@ async def transaction(db, user, trainer_id, callback, *, completion_id=None):
     barn_id=resolve_barn_id(user)
     key=f'{barn_id}:{trainer_id}'
     try:
-        # lesson_allowance_uses (FF-14-R002): a completion or a counted late cancel writes its use in this transaction.
-        for name in (FENCES, 'lessons', 'lesson_training_events', 'trainer_package_purchases', 'trainer_billing_agreements',
-                     'lesson_allowance_uses'):
+        for name in (FENCES, 'lessons', 'lesson_training_events', 'trainer_package_purchases', 'trainer_billing_agreements'):
             try: await db.create_collection(name, check_exists=False)
             except CollectionInvalid: pass
             except OperationFailure as error:

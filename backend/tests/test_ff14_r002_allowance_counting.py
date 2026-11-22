@@ -628,13 +628,15 @@ def test_a_group_lesson_stays_as_today_in_round_one(ctx, with_package):
     assert c.db[USES].count_documents({}) == 0
 
 
-def test_a_beneficiary_id_that_is_not_text_needs_review(ctx, monkeypatch):
-    """A stored id that isn't a string (a legacy row) is a review, not an error: completion is refused, and a family's
-    late cancel is recorded and marked for review."""
+@pytest.mark.parametrize("field", ["id", "kind"])
+def test_a_beneficiary_id_that_is_not_text_needs_review(ctx, monkeypatch, field):
+    """A stored id or kind that isn't a string (a legacy row) is a review, not an error: completion is refused, and a
+    family's late cancel is recorded and marked for review."""
     from core import lesson_allowance
     c = ctx
     agreement_id = c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
-    c.db.trainer_billing_agreements.update_one({"id": agreement_id}, {"$set": {"versions.0.beneficiary.id": [c.rider]}})
+    value = [c.rider] if field == "id" else ["rider"]
+    c.db.trainer_billing_agreements.update_one({"id": agreement_id}, {"$set": {f"versions.0.beneficiary.{field}": value}})
     lesson = c.lesson("2026-03-02T10:00:00-06:00")
     assert refused(c.complete(lesson), "lesson_coverage_review_required")["message"] == lesson_allowance.REVIEW_MESSAGE
     monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
@@ -713,14 +715,27 @@ def _count_fence_tries(monkeypatch):
     (CodeRabbit's note on #1642)."""
     from motor.motor_asyncio import AsyncIOMotorCollection
     original = AsyncIOMotorCollection.update_one
-    tries = []
+    tries, watch = [], {}
 
     async def counting(self, query, change, *args, **kwargs):
         if self.name == "lesson_coverage_revisions" and "$inc" in change and kwargs.get("session") is not None:
             tries.append(time.monotonic())
+            if "after" in watch and len(tries) > watch["after"]:
+                watch["reached"].set()  # an attempt after the first transaction's own: the rival's
         return await original(self, query, change, *args, **kwargs)
     monkeypatch.setattr(AsyncIOMotorCollection, "update_one", counting)
-    return tries
+    return tries, watch
+
+
+async def _rival_reaches_the_fence(watch, tries, rival):
+    """Start the rival and wait (at most 15 s) for its first attempt on the fence this transaction holds."""
+    watch.update(after=len(tries), reached=asyncio.Event())
+    task = asyncio.get_running_loop().create_task(rival())
+    try:
+        await asyncio.wait_for(watch["reached"].wait(), timeout=15)
+    except asyncio.TimeoutError:
+        pass
+    return task, watch["reached"].is_set()
 
 
 def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
@@ -734,7 +749,7 @@ def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
     first, rival = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T10:00:00-06:00")
     original = lesson_allowance.open_uses
     results, tasks, started, held = [], [], [], []
-    fence_tries = _count_fence_tries(monkeypatch)
+    fence_tries, watch = _count_fence_tries(monkeypatch)
 
     async def rival_completion():
         started.append(True)
@@ -746,11 +761,10 @@ def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
     async def counted_then_rival(*args, **kwargs):
         count = await original(*args, **kwargs)
         if not tasks:
-            ours = len(fence_tries)  # this transaction's own attempt is already counted
-            tasks.append(asyncio.get_running_loop().create_task(rival_completion()))
-            await asyncio.sleep(1.0)  # far longer than a completion takes: the rival runs while this one is open
+            task, reached = await _rival_reaches_the_fence(watch, fence_tries, rival_completion)
+            tasks.append(task)
             # The rival tried the fence while this transaction held it, and couldn't finish before this one commits.
-            held.append((len(fence_tries) > ours, not results))
+            held.append((reached, not results))
         return count
     monkeypatch.setattr(lesson_allowance, "open_uses", counted_then_rival)
     ok(c.complete(first))
@@ -835,6 +849,75 @@ def test_only_a_late_cancels_use_is_returned_by_the_trainer(ctx, monkeypatch):
     assert c.db[USES].find_one({"id": use_id})["state"] == "returned"
 
 
+def test_an_early_family_cancel_keeps_todays_path_with_the_switch_on(ctx, monkeypatch):
+    """CodeRabbit on #1642: a cancel that isn't late uses no allowance, so it keeps today's ordinary path, outside the
+    coverage transaction and its audit write."""
+    from core import lesson_coverage_safety
+
+    async def no_transaction(*args, **kwargs):
+        raise AssertionError("an early cancel took the coverage transaction")
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    early = c.lesson(_soon(72))
+    monkeypatch.setattr(lesson_coverage_safety, "transaction", no_transaction)
+    assert ok(_family_cancel(c, early))["late"] is False
+    assert state(c, early) is None and c.db[USES].count_documents({}) == 0
+
+
+def test_a_cancel_that_turns_late_before_its_write_takes_the_fenced_path(ctx, monkeypatch):
+    """Early when asked, late at the write: the ordinary path writes nothing and hands the cancel to the fenced path,
+    which counts it as a late cancel."""
+    from core import lesson_client_cancel
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(72))
+    answers = iter([False])
+    monkeypatch.setattr(lesson_client_cancel, "is_late", lambda start, now: next(answers, True))
+    assert ok(_family_cancel(c, lesson))["late"] is True
+    assert state(c, lesson) == "used" and one_use(c, lesson)["kind"] == "late_cancel"
+
+
+@pytest.mark.parametrize("features", ["lessons", "allowance_counting"])
+def test_switch_off_no_request_creates_the_allowance_collection(ctx, monkeypatch, features):
+    """CodeRabbit on #1642: with the switch off, completion and undo make no call for the allowance collection."""
+    from motor.motor_asyncio import AsyncIOMotorDatabase
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", features)
+    c.agreement(count=1, period="weekly")
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    made = []
+    original = AsyncIOMotorDatabase.create_collection
+
+    async def recording(self, name, *args, **kwargs):
+        made.append(name)
+        return await original(self, name, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorDatabase, "create_collection", recording)
+    ok(c.complete(lesson))
+    ok(c.call("POST", f"/lessons/{lesson}/reopen", {}))
+    assert made and USES not in made
+
+
+def test_a_failed_collection_check_does_not_refuse_a_counted_completion(ctx, monkeypatch):
+    """With the switch on, the collection is made ahead where a use may be written, best-effort: the collection is
+    already there from startup, so a failed check refuses nothing."""
+    from motor.motor_asyncio import AsyncIOMotorDatabase
+    from pymongo.errors import OperationFailure
+    c = ctx
+    c.agreement(count=1, period="weekly")
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    original = AsyncIOMotorDatabase.create_collection
+
+    async def failing(self, name, *args, **kwargs):
+        if name == USES:
+            raise OperationFailure("Synthetic collection check failure", code=8000)
+        return await original(self, name, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorDatabase, "create_collection", failing)
+    ok(c.complete(lesson))
+    assert state(c, lesson) == "used"
+
+
 def test_a_late_cancel_with_a_substitute_trainer_needs_review(ctx, monkeypatch):
     """CodeRabbit on #1642: a lesson another trainer has taken isn't the original trainer's agreement's to count, so a
     late cancel of it is marked for review and uses nothing (completion already refuses substituted parties)."""
@@ -874,7 +957,7 @@ def test_a_late_cancel_racing_a_completion_for_the_last_unit_uses_it_once(ctx, m
     completed, cancelled = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson(_soon(2))
     original = lesson_allowance.open_uses
     results, tasks, started, held = [], [], [], []
-    fence_tries = _count_fence_tries(monkeypatch)
+    fence_tries, watch = _count_fence_tries(monkeypatch)
 
     async def rival_cancel():
         started.append(True)
@@ -887,10 +970,9 @@ def test_a_late_cancel_racing_a_completion_for_the_last_unit_uses_it_once(ctx, m
     async def counted_then_rival(*args, **kwargs):
         count = await original(*args, **kwargs)
         if not tasks:
-            ours = len(fence_tries)  # this transaction's own attempt is already counted
-            tasks.append(asyncio.get_running_loop().create_task(rival_cancel()))
-            await asyncio.sleep(1.0)
-            held.append((len(fence_tries) > ours, not results))
+            task, reached = await _rival_reaches_the_fence(watch, fence_tries, rival_cancel)
+            tasks.append(task)
+            held.append((reached, not results))
         return count
     monkeypatch.setattr(lesson_allowance, "open_uses", counted_then_rival)
     ok(c.complete(completed))
