@@ -5052,6 +5052,44 @@ def test_a_key_stripe_refuses_is_logged_as_an_error(monkeypatch, caplog):
         assert [record.levelname for record in caplog.records] == [level]
 
 
+def test_a_refused_key_on_a_disputed_payment_is_logged_under_one_code_with_the_dispute_and_the_intent(monkeypatch, caplog):
+    """Lead, 22 Nov 2026. CodeRabbit asked for a refused key to be retried; it stays acknowledged (Stripe would resend
+    every such event for days, which can disable the endpoint). A dispute on a fee whose Checkout webhook was lost is
+    then acknowledged without its fee record, so the log line is the way back: one fixed code to search for, with the
+    dispute and the payment intent, so the record can be entered by hand once the key works. A failure that is not a
+    refused key stays a warning and does not carry the code."""
+    import logging
+
+    import stripe
+    from routes import subscriptions_webhook_handlers as handlers
+
+    assert handlers.DISPUTE_FEE_LOOKUP_AUTH_REFUSED == "dispute_fee_lookup_auth_refused"
+    dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 5000, "status": "needs_response"}
+    event = {"id": "evt_dispute", "type": "charge.dispute.created", "created": 1790000100, "data": {"object": dispute}}
+    for refusal, coded in ((stripe.error.AuthenticationError("revoked"), True),
+                           (stripe.error.PermissionError("restricted"), True), (ValueError("no key"), False)):
+        db, process_event = _fee_event_db(monkeypatch)
+
+        def refused(pi_id):
+            raise refusal
+
+        monkeypatch.setattr(handlers, "_read_fee_payment_intent", refused)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=handlers.logger.name):
+            status, _ = asyncio.run(process_event(db, event))
+        # Acknowledged, and nothing of the fee is recorded: that is the gap the line is there to close by hand.
+        assert status == 200 and db.subscription_payment_ledger.rows == []
+        lines = [record.getMessage() for record in caplog.records if record.name == handlers.logger.name]
+        said = [line for line in lines if "dispute_fee_lookup_auth_refused" in line]
+        if not coded:
+            assert said == []
+            continue
+        assert len(said) == 1
+        assert said[0].startswith("dispute_fee_lookup_auth_refused: ")
+        assert "dispute=dp_fee" in said[0] and "payment_intent=pi_fee" in said[0]
+        assert [record.levelname for record in caplog.records if "dispute_fee_lookup_auth_refused" in record.getMessage()] == ["ERROR"]
+
+
 def _two_customers(fail_delete=False):
     """Stripe as two tabs meet it: each create waits for the other, so both are in flight before either stamps."""
     import threading
