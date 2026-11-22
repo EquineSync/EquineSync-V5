@@ -167,6 +167,8 @@ class Acceptance:
         self.db = db
         self.invite_id: Optional[str] = None
         self.claim_id: Optional[str] = None
+        self._deadline: Optional[datetime] = None
+        self._seen_expires_at: Optional[str] = None
         self._granting = False
         self._finished = False
 
@@ -174,6 +176,8 @@ class Acceptance:
         """Claim the pending ``invite`` for this request, on the link that was read, or answer as a revoked
         invitation does. Returns the invitation as claimed, which is what accept checks and grants."""
         now, claim_id = _now(), uuid4().hex
+        # Known before the write is sent, so a write that lands without its acknowledgement is still given back.
+        self.invite_id, self.claim_id = invite["id"], claim_id
         row = await self.db.invites.find_one_and_update(
             {"id": invite["id"], "token_hash": invite.get("token_hash"), "status": PENDING},
             {"$set": {"status": ACCEPTING,
@@ -181,14 +185,24 @@ class Acceptance:
             projection={"_id": 0}, return_document=ReturnDocument.AFTER,
         )
         if row is None:
+            self.claim_id = None   # nothing was claimed, so there is nothing to give back
             raise HTTPException(410, NO_LONGER_VALID)
-        self.invite_id, self.claim_id = invite["id"], claim_id
+        self._seen_expires_at = row.get("expires_at")
+        try:
+            deadline = datetime.fromisoformat(row["expires_at"])
+            self._deadline = deadline if deadline.tzinfo else deadline.replace(tzinfo=timezone.utc)
+        except (KeyError, TypeError, ValueError):
+            self._deadline = None
         return row
 
     async def granting(self, user_id: str) -> None:
         """Called just before each write that grants access (a new account, then the membership), for the account
         being accepted. Records it on the claim and renews the claim; if the claim is no longer this request's,
-        nothing more is written."""
+        nothing more is written. Before the first of them the deadline is judged again: an invitation that expired
+        while it was being checked is expired, with nothing written; once writing has begun, the acceptance completes."""
+        if not self._granting and self._deadline is not None and _now() > self._deadline:
+            await expire(self.db, self.invite_id, self._seen_expires_at, self.claim_id)
+            raise HTTPException(410, "Invitation expired")
         self._granting = True   # from here an unfinished claim is settled on what exists, even if this is unconfirmed
         result = await self.db.invites.update_one(self.held(), {"$set": {
             f"{CLAIM_FIELD}.granted": True, f"{CLAIM_FIELD}.user_id": user_id,

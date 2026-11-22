@@ -699,6 +699,56 @@ def test_a_cancelled_acceptance_still_gives_its_claim_back(client, isolated_app_
     assert stored["status"] == "pending" and invite_acceptance.CLAIM_FIELD not in stored
 
 
+def test_a_deadline_that_passes_before_the_first_grant_write_writes_nothing(client, isolated_app_database, monkeypatch):
+    """The deadline is judged again just before the first write that grants access: a request whose invitation
+    expired while it was being checked writes nothing and expires the invitation. (Once it has begun writing, it
+    completes as one acceptance.)"""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    original, reads = invite_acceptance._now, []
+
+    def clock():   # the claim reads the real time; every later read is after the invitation's deadline
+        reads.append(1)
+        return original() if len(reads) == 1 else original() + timedelta(days=30)
+
+    monkeypatch.setattr(invite_acceptance, "_now", clock)
+    answer = _accept(client, token)
+
+    assert answer.status_code == 410 and answer.json()["detail"] == "Invitation expired", answer.text
+    stored = db.invites.find_one({"id": invite_id})
+    assert stored["status"] == "expired" and invite_acceptance.CLAIM_FIELD not in stored
+    _granted_nothing(db, invite_id)
+
+
+def test_a_claim_whose_acknowledgement_was_lost_is_given_back(client, isolated_app_database, monkeypatch):
+    """The claim's write landed but its answer never came back: the request still knows which claim it tried, so on
+    its way out it gives that claim back rather than leaving the invitation held."""
+    import core.db
+
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    real = core.db.db.invites
+
+    class Invites:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        async def find_one_and_update(self, *args, **kwargs):
+            await real.find_one_and_update(*args, **kwargs)
+            raise RuntimeError("acknowledgement lost")
+
+    monkeypatch.setitem(core.db.db.__dict__, "invites", Invites())
+    with pytest.raises(RuntimeError):
+        _accept(client, token)
+    monkeypatch.delitem(core.db.db.__dict__, "invites")
+
+    stored = db.invites.find_one({"id": invite_id})
+    assert stored["status"] == "pending" and invite_acceptance.CLAIM_FIELD not in stored
+    _granted_nothing(db, invite_id)
+
+
 def test_an_attempt_whose_claim_was_taken_before_it_granted_writes_nothing(client, isolated_app_database, monkeypatch):
     """The claim is checked again as granting begins: an attempt whose claim another attempt took over (here, while
     it reads the birthdate switch, after its claim and before the new account) writes no account."""
@@ -746,9 +796,10 @@ def test_the_claim_is_renewed_as_granting_begins(client, isolated_app_database, 
     monkeypatch.setattr(provider_client_requests, "attach_pending_requests", look)
     assert _accept(client, token).status_code == 200
     claim = seen[0]
-    # Clock reads: 1 the claim, 2 granting before the new account, 3 granting before the membership.
+    # Clock reads: 1 the claim, 2 the deadline check before the first grant, 3 granting before the new account,
+    # 4 granting before the membership.
     renewed = invite_acceptance._as_utc(claim["until"])
-    expected = start + timedelta(minutes=3, seconds=invite_acceptance.CLAIM_SECONDS)
+    expected = start + timedelta(minutes=4, seconds=invite_acceptance.CLAIM_SECONDS)
     assert abs((renewed - expected).total_seconds()) < 0.01   # BSON keeps milliseconds
 
 
@@ -869,4 +920,30 @@ def test_the_editors_revoke_says_an_acceptance_holds_the_invitation(_require_mon
                 await source(c, "workspace_invite_action", user["barn_id"]), request="workspace-request-r001b"))
             assert invite_acceptance.BEING_ACCEPTED in refused.text, refused.text
             assert (await db.invites.find_one({"id": target}))["status"] == "accepting"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_editor_settles_a_lapsed_claim_when_it_loads_its_invitations(_require_mongo):
+    """The people screen's editor reads its own source, not the barn's list. Loading it settles a claim a stopped
+    process left, as the list does, so the barn can revoke straight away."""
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    from test_workspace_editor_commands import command, source
+
+    async def check(db):
+        user = actor()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, user)), base_url="http://test") as c:
+            made = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": "lapsed-r001@example.com", "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-r001c"))
+            assert made.status_code == 200, made.text
+            target = made.json()["result"]["id"]
+            now = datetime.now(timezone.utc)
+            await db.invites.update_one({"id": target}, {"$set": {"status": "accepting", "accept_claim": {
+                "id": "stopped", "at": now, "until": now - timedelta(seconds=1)}}})
+            revoked = await c.post("/editor-commands/workspace_invite_action/revoke", json=command(
+                "workspace_invite_action", user["barn_id"], {"target_id": target},
+                await source(c, "workspace_invite_action", user["barn_id"]), request="workspace-request-r001d"))
+            assert revoked.status_code == 200 and revoked.json()["state"] == "completed", revoked.text
+            assert (await db.invites.find_one({"id": target}))["status"] == "revoked"
     run_db(check)

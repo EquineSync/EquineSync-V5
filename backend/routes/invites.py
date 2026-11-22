@@ -654,6 +654,7 @@ def build_router(
                 response.headers["Cache-Control"] = "no-store"
                 context = {"adapter": adapter, "subject_id": subject_id, "record_id": None, "source_version": workspace.SOURCE_VERSION}
                 await workspace.authorize(db,user,context)
+                await invite_acceptance.release_lapsed(db, barn_filter(user))   # FF-04-R001: as the barn's list does
                 rows=await workspace.invitation_source(db,user)
                 result={"source_version":commands.version(rows)}
                 if review:result['review']=[{'label':'invitation','values':{k:row[k] for k in ('id','email','full_name','role','status','created_at','updated_at') if k in row}} for row in rows]
