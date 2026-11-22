@@ -1736,9 +1736,12 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             if observed:
                 for index, item in enumerate(items):
                     if item.get("quantity") is not None and not item.get("current_quantity_verified"):
+                        # The request's place for the row, and its storage place: the browser leaves rejected cards
+                        # out, so two rows of one name are told apart by where they are kept.
+                        where = ", ".join(v for v in (item.get("name"), item.get("storage_location")) if v)
                         raise HTTPException(422, {
                             "code": "current_quantity_unverified", "index": index,
-                            "message": f"Item {index + 1} ({item.get('name')}): tick “I verified this current quantity”, or "
+                            "message": f"Item {index + 1} ({where}): tick “I verified this current quantity”, or "
                                        "leave the quantity blank. A receipt, a photo or a walk note is not stock on hand.",
                         })
             source = await db[AI_SOURCE_COLLECTION].find_one(

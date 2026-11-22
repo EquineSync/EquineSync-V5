@@ -137,7 +137,9 @@ def test_a_purchased_quantity_saved_before_the_mark_existed_replays_and_is_not_r
     db, draft = FakeDb(), _receipt_for_six_bags()
     with _client(db, draft) as client:
         job = _job(client)
-        first = _save(client, job, {"quantity": None}, "receipt-six-replay")   # stands in for the earlier server's save
+        # Stands in for the earlier server's save of 6 bags: saved here as counted, then its receipt is given the hash
+        # the earlier server kept for the same request with no mark.
+        first = _save(client, job, {"quantity": 6, "current_quantity_verified": True}, "receipt-six-replay")
         assert first.status_code == 200, first.text
         body = {"expected_output_version": job["output_version"], "idempotency_key": "receipt-six-replay", "lane": "inventory_supply",
                 "items": [{"name": "Pine shavings", "unit": "bags", "review_status": "corrected", "quantity": 6}]}
@@ -168,5 +170,7 @@ def test_the_refusal_names_the_row_when_two_rows_share_a_name():
         assert refused.status_code == 422, refused.text
         detail = refused.json()["detail"]
         assert detail["code"] == "current_quantity_unverified" and detail["index"] == 1
-        assert detail["message"].startswith("Item 2 (Pine shavings): tick “I verified this current quantity”")
+        # The browser leaves rejected cards out of the request, so where the row's place is the request's, its storage
+        # place says which of the two it is.
+        assert detail["message"].startswith("Item 2 (Pine shavings, Hay loft): tick “I verified this current quantity”")
     assert len(db["inventory"].rows) == 0
