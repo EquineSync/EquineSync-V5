@@ -43,6 +43,7 @@ No notice is sent yet: there is no screen to send anyone to (the screens come wi
 """
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -59,6 +60,8 @@ from core import provider_visits as pv
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.care_item_instructions import stopped_as_a_minor
 from core.provider_access import is_provider_user, provider_grants
+
+logger = logging.getLogger(__name__)
 
 FEATURE = "directory_bookings"
 COLLECTION = "provider_booking_requests"
@@ -393,11 +396,18 @@ async def _settle(db, row: Dict[str, Any]) -> Dict[str, Any]:
          "$inc": {"version": 1}})
     fresh = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
     if done.modified_count == 1:
+        # A lapse is a time-driven state change, not a person's decision; its evidence (status, lapsed_reason,
+        # lapsed_at) is on the row from the fenced update above, so the audit row stays fail-open and never undoes
+        # or hides it (lead, 22 Nov 2026; as provider_visit_requests._close_if_lapsed).
         from core import audit   # at call time: test harnesses stub core modules
-        await audit.record(action="provider_booking_request.lapsed", user=SYSTEM_ACTOR, barn_id=row.get("barn_id"),
-                           resource_type="provider_booking_request", resource_id=row["id"],
-                           metadata={"reason": reason, "provider_user_id": row.get("provider_user_id"),
-                                     "requester_user_id": row.get("requester_user_id")})
+        try:
+            await audit.record(action="provider_booking_request.lapsed", user=SYSTEM_ACTOR,
+                               barn_id=row.get("barn_id"), resource_type="provider_booking_request",
+                               resource_id=row["id"],
+                               metadata={"reason": reason, "provider_user_id": row.get("provider_user_id"),
+                                         "requester_user_id": row.get("requester_user_id")})
+        except Exception:  # noqa: BLE001 - the lapse stands
+            logger.exception("lapse audit for booking request %s was not written", row["id"])
     return fresh or row
 
 

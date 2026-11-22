@@ -484,6 +484,22 @@ def test_a_request_lapses_when_the_requester_no_longer_owns_a_horse_on_it(client
     assert db.audit_log.count_documents({"action": "provider_booking_request.lapsed", "resource_id": rid}) == 1
 
 
+def test_a_lapse_stands_when_its_audit_row_cannot_be_written(client, isolated_app_database, enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    lid = ready(client)
+    rid = send(client, lid).json()["id"]
+    db.horses.update_one({"id": "bk-h1"}, {"$set": {"owner_id": OWNER2}})        # sold
+    from core import audit
+
+    async def broken(**_kw):
+        raise RuntimeError("audit store unavailable")
+    monkeypatch.setattr(audit, "record", broken)
+    r = provider_list(client)
+    assert r.status_code == 200 and r.json()["items"][0]["status"] == "lapsed"
+    row = db.provider_booking_requests.find_one({"id": rid})
+    assert row["status"] == "lapsed" and row["lapsed_reason"] == "requester_no_longer_owner_side" and row["lapsed_at"]
+
+
 def test_a_former_owner_cannot_withdraw_a_request_that_has_lapsed(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     lid = ready(client)
