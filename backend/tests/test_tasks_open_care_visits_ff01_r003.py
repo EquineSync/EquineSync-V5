@@ -46,6 +46,9 @@ def _seed(db, now):
         _task("vet_done", "vet", now - timedelta(days=1), status="completed"),
         _task("vet_cancelled", "vet", now + timedelta(days=1), status="cancelled"),
         _task("farrier_far_future", "farrier", now + timedelta(days=20)),
+        # Open routine work inside the card's window: only "categories" keeps these out of a care-visit read.
+        _task("feed_open_soon", "feed", now + timedelta(hours=3)),            # open, upcoming
+        _task("turnout_overdue", "turnout", now - timedelta(hours=6)),        # open, overdue
     ]
     db.tasks.insert_many(rows)
 
@@ -103,4 +106,5 @@ def test_categories_and_open_only_change_nothing_for_existing_callers(client, is
     assert set(seen) == {"vet_overdue_today", "vet_done", "vet_cancelled"}
     # open_only alone keeps every open task, any category.
     seen = _read(client, headers, open_only="true", limit=50)
-    assert set(seen) == {"farrier_overdue_old", "vet_overdue_today", "rehab_upcoming", "farrier_far_future"}
+    assert set(seen) == {"farrier_overdue_old", "vet_overdue_today", "rehab_upcoming", "farrier_far_future",
+                         "feed_open_soon", "turnout_overdue"}
