@@ -23,6 +23,7 @@ export const NOT_NOTIFIED_WHY = {
   owner_inactive: "The owner's EquineSync account isn't active. Ask the barn to reach them, then try again.",
   no_decider: "Nobody who can decide this can be reached yet: there's no owner EquineSync can reach and nobody at the barn who can decide. Ask the barn, then try again.",
   delivery_failed: "The notice couldn't be sent. Try again.",
+  never_kept: "We couldn't confirm the owner was told. Try again.",
 };
 export function NotNotified({ row, onRetry, busy }) {
   const n = row?.notification;

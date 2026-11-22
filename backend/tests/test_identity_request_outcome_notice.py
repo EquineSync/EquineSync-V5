@@ -786,16 +786,93 @@ def test_a_request_is_never_saved_on_a_profile_merged_before_or_while_it_saves(c
     assert db[requests.COLLECTION].count_documents({}) == 0
 
 
-def test_a_merge_bumps_the_merged_profiles_serial(client, isolated_app_database):
-    """So a request saving on that profile at the same time meets the merge and is read again (above)."""
-    db = isolated_app_database
-    _seed(db)
+def _twin(db):
     db.horses.insert_one({"id": "h_twin", "barn_id": BARN, "name": "Comet", "status": "active", "breed": "Morgan",
                           "owner_id": OWNER, "primary_owner_id": OWNER, "profile_version": 1})
+
+
+def _serial(db):
+    return (db[requests.SERIALS].find_one({"_id": "h_comet"}) or {}).get("n", 0)
+
+
+def test_a_profile_with_a_change_request_waiting_is_not_merged_away_until_it_is_closed(client, isolated_app_database):
+    """A request waiting on the profile a merge would take away could never be decided or withdrawn there, so the merge
+    waits for it (founder C81: an open process on the duplicate holds the merge). The merge's own transaction refuses,
+    after meeting any request saving at the same time on the profile's serial: its bump is rolled back with it."""
+    db = isolated_app_database
+    _seed(db)
+    _twin(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    before = _serial(db)
+    held = client.post("/api/horses/h_twin/merge", json={"source_horse_id": "h_comet", "reason": "Entered twice"},
+                       headers=_admin())
+    assert held.status_code == 409, held.text
+    assert held.json()["detail"]["code"] == "horse_merge_identity_request_open"
+    assert db.horses.find_one({"id": "h_comet"}).get("lifecycle_state") != "merged"
+    assert _serial(db) == before   # bumped inside the merge's transaction, so undone with it
+    assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200
+    before = _serial(db)
     merged = client.post("/api/horses/h_twin/merge", json={"source_horse_id": "h_comet", "reason": "Entered twice"},
                          headers=_admin())
     assert merged.status_code == 200, merged.text
-    assert db[requests.SERIALS].find_one({"_id": "h_comet"})["n"] == 1
+    assert db.horses.find_one({"id": "h_comet"})["lifecycle_state"] == "merged"
+    assert _serial(db) == before + 1   # so a request saving at the same time meets the merge and is read again
+
+
+def test_a_passport_upload_whose_request_meets_a_database_error_still_answers_that_the_document_stands(
+        client, isolated_app_database, monkeypatch):
+    from pymongo.errors import PyMongoError
+    db = isolated_app_database
+    _seed(db)
+
+    async def stepped_down(*args, **kwargs):
+        raise PyMongoError("primary stepped down")
+    monkeypatch.setattr(requests, "ensure_serial", stepped_down)
+    uploaded = client.post("/api/horses/h_comet/passport", json={"passport_number": "P-9", "microchip_number": "222"},
+                           headers=_admin())
+    assert uploaded.status_code == 200, uploaded.text
+    assert db.horse_passports.find_one({"horse_id": "h_comet"})["passport_number"] == "P-9"
+    assert uploaded.json()["identity_request"] == {"state": "not_asked", "reason": "not_saved"}
+
+
+def test_a_slower_failed_notice_to_the_decider_never_says_an_owner_who_was_told_was_not():
+    """The first send's notice to the owner is slow; a retry tells them; then the first send fails. They were told, and
+    the request keeps saying so."""
+    kept = {"id": "hir_2", "status": "pending", "notification": {"state": "notified", "at": "2026-11-22T10:00:01+00:00"}}
+    reads = []
+
+    class Requests:
+        async def find_one(self, flt, projection=None, **kwargs):
+            reads.append(flt)
+            return {"status": "pending"} if len(reads) == 1 else dict(kept)   # the first send read before the retry
+
+        async def update_one(self, flt, change, **kwargs):
+            guard = flt.get("notification.state")
+            ok = flt.get("id") == kept["id"] and not (guard and kept["notification"]["state"] == guard.get("$ne"))
+            if ok:
+                kept.update(change.get("$set", {}))
+
+            class Result:
+                matched_count = int(ok)
+                modified_count = int(ok)
+            return Result()
+
+    class Db(dict):
+        def __getitem__(self, name):
+            return Requests()
+
+    async def slow_then_failed(*args, **kwargs):
+        raise RuntimeError("notice store unavailable")
+    real = requests.tell_the_decider
+    requests.tell_the_decider = slow_then_failed
+    try:
+        row = {"id": "hir_2", "barn_id": BARN, "requester_user_id": TRAINER, "fields": ["breed"]}
+        state = asyncio.run(requests.notify_decider(Db(), row, {"id": "h_comet", "name": "Comet", "barn_id": BARN},
+                                                    now="2026-11-22T10:00:05+00:00"))
+    finally:
+        requests.tell_the_decider = real
+    assert kept["notification"]["state"] == "notified"
+    assert state["state"] == "notified"
 
 
 def test_a_slower_failed_outcome_notice_never_says_someone_who_was_told_was_not():

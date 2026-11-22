@@ -513,6 +513,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 horse = await db.horses.find_one(horse_read_filter(user, unmerged), {"_id": 0})
                 if not horse or authority.no_owner_on_file(horse):
                     return   # merged or gone meanwhile, or no owner on file now: nothing to ask
+            except Exception:  # noqa: BLE001 - the document is recorded; a database error asking about its value says so
+                import logging
+                logging.getLogger(__name__).exception("passport upload for horse %s: its microchip number could not be "
+                                                      "asked of the owner", horse_id)
+                return {"state": "not_asked", "reason": "not_saved"}
         else:
             import logging
             logging.getLogger(__name__).warning("passport upload for horse %s: its microchip number was not asked of the "
@@ -1118,9 +1123,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if not marked.matched_count:
                 raise HTTPException(409, "That horse was already merged")
             if identity_authority.enabled():
-                # FF-06-R007: a change request saving on the merged profile at the same time meets the merge here, is
-                # read again, and is refused: none is kept where nobody could decide or withdraw it.
+                # FF-06-R007: the merge and a change request saving on this profile both write its serial, so the later
+                # of the two is read again. A request committed first is found here and holds the merge (founder C81:
+                # an open process on the duplicate holds it); a merge committed first refuses the request. Either
+                # way, none is left waiting where nobody could decide or withdraw it.
                 await identity_requests.bump_serial(db, source["id"], session)
+                if await db[identity_requests.COLLECTION].find_one(
+                        {"horse_id": source["id"], "barn_id": source.get("barn_id"), "status": identity_requests.PENDING},
+                        {"_id": 1}, session=session):
+                    raise HTTPException(409, {"code": "horse_merge_identity_request_open",
+                                              "message": "This profile has a change request waiting for the owner. Keep "
+                                                         "that profile instead, or have the request decided or withdrawn "
+                                                         "first."})
             applied = {**merge, **({"owner_copied": copied} if copied else {}), **({"ownership_stamp_carried": stamp} if stamp else {}), **fence}
             await db.horse_merges.insert_one(dict(applied), session=session)
             await db.horse_lifecycle_events.insert_one({**event, "payload": applied}, session=session)

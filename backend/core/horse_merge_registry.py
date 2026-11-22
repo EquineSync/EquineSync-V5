@@ -119,6 +119,9 @@ HOLDS: Dict[str, Dict] = {
     "horse_provider_assignments": {"message": "A provider holds a grant on this profile", "open": {"status": "active"}},
     "custodian_removal_requests": {"message": "A custodian's removal is open on this profile", "open": {"status": {"$in": ["pending_owner_approval", "blocked_account_standing", "approving"]}}},
     "safety_stops": {"message": "A safety stop is active on this profile", "field": "subject_id", "open": {"status": {"$in": ["active", "hard_stop"]}}},
+    # FF-06-R007: a request waiting on the duplicate could never be decided or withdrawn once it is merged away. The
+    # merge's own transaction refuses it too (routes/horses.merge_horse), after meeting a save on the horse's serial.
+    "horse_identity_requests": {"message": "This profile has a change request waiting for the owner", "open": {"status": "pending"}},
 }
 # Held on both profiles, a person has to end one: a clinical or training call.
 ACTIVE_ON_BOTH: Dict[str, Tuple[str, Dict]] = {

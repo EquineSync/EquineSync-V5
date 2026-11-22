@@ -243,8 +243,9 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
         if exc.has_error_label("UnknownTransactionCommitResult"):
             # The driver's own retries ended without knowing whether the commit landed: read the request back. Saved,
             # it is the saved request, told as any other; not there (or not readable), the person sends it again.
-            try:
-                saved = await db[COLLECTION].find_one({"id": rid}, {"_id": 0})
+            try:   # majority: never a write that could still be rolled back
+                saved = await db[COLLECTION].with_options(read_concern=ReadConcern("majority")).find_one({"id": rid},
+                                                                                                          {"_id": 0})
             except PyMongoError:
                 saved = None
             if saved:
@@ -480,9 +481,15 @@ async def notify_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now:
     except Exception:  # noqa: BLE001 - the request is saved; the person is told it wasn't sent
         log.exception("horse identity request notice failed")
         state = {"state": NOT_NOTIFIED, "reason": DELIVERY_FAILED, "at": now}
+    keep = {"id": row["id"], "status": PENDING}
+    if state["state"] != NOTIFIED:   # an owner told stays told: a slower send that failed never says otherwise
+        keep["notification.state"] = {"$ne": NOTIFIED}
     try:
-        await db[COLLECTION].update_one({"id": row["id"], "status": PENDING},
-                                        {"$set": {"notification": state}, "$inc": {"notify_attempts": 1}})
+        written = await db[COLLECTION].update_one(keep, {"$set": {"notification": state}, "$inc": {"notify_attempts": 1}})
+        if state["state"] != NOTIFIED and not getattr(written, "matched_count", 1):
+            kept = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "notification": 1})
+            if ((kept or {}).get("notification") or {}).get("state") == NOTIFIED:
+                return kept["notification"]
     except Exception:  # noqa: BLE001 - the answer still says what happened; the next read shows the last state kept
         log.exception("horse identity request notice state not kept")
     return state
