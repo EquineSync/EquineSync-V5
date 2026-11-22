@@ -26,6 +26,10 @@ owner does not work with yet, and hands off to it:
   fenced write that marks it planned, and a plan that lost a race to another copies the visit's time again. An
   accepted request whose visit the provider cancelled before the request read as planned lapses ``visit_cancelled``;
   a retry never links a cancelled visit.
+* **The request follows its visit** (lead, 22 Nov 2026, as a group visit request does): when the provider cancels
+  or moves the visit through Providers' visit routes, ``visit_changed`` closes an accepted request
+  (``visit_cancelled``), marks a planned one ``visit_status: cancelled`` or copies the visit's new time, and tells the
+  requester.
 * An accepted request is answered: its ``respond_by`` no longer expires it. The requester may withdraw it until the
   visit is planned; the provider does not decline it any more.
 
@@ -114,13 +118,13 @@ _PROVIDER_FIELDS = {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1, "b
 # What the provider may see of a request before any access is shared (FF-27-AC009).
 PROVIDER_KEYS = ("id", "listing_id", "requester_name", "horse_names", "category", "service", "custom_title",
                  "details", "note", "preferred_timing", "respond_by", "availability", "accepted_timing", "share_by",
-                 "visit_id", "created_at")
+                 "visit_id", "visit_status", "created_at")
 # What the requester sees: their own request, and of the provider only what the listing already shows (no account id).
 REQUESTER_KEYS = ("id", "listing_id", "provider_name", "requester_name", "requested_as", "barn_id", "horse_ids",
                   "horse_names", "category", "service", "custom_title", "details", "note", "preferred_timing",
                   "respond_by", "availability", "credential_warning", "shared_horse_ids", "accepted_timing",
-                  "share_by", "visit_id", "lapsed_reason", "created_at", "updated_at", "withdrawn_at", "lapsed_at",
-                  "accepted_at", "planned_at")
+                  "share_by", "visit_id", "visit_status", "visit_cancelled_at", "lapsed_reason", "created_at",
+                  "updated_at", "withdrawn_at", "lapsed_at", "accepted_at", "planned_at")
 # A provider account's state is not the requester's to read: search simply stops showing the listing.
 _REQUESTER_LAPSE = {"provider_not_current": "provider_unavailable"}
 _SERVICE_HIDDEN = ("provider_user_id", "seller_id")   # account ids; the listing names the provider
@@ -692,15 +696,17 @@ def _label(row: Dict[str, Any]) -> str:
 
 
 async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str, summary: str, link: str,
-                  horse_ids: List[str]) -> None:
+                  horse_ids: List[str], *, event_id: Optional[str] = None) -> bool:
     from core import in_app_notices   # C47: the one in-app notice writer (call time)
-    if await db.notifications.find_one({"user_id": user_id, "event_id": row["id"], "event_type": event}, {"_id": 1}):
-        return   # once per person, request and event: a retry never repeats it
+    eid = event_id or row["id"]
+    if await db.notifications.find_one({"user_id": user_id, "event_id": eid, "event_type": event}, {"_id": 1}):
+        return False   # once per person, request and event: a retry never repeats it
     now = _now().isoformat()
     await in_app_notices.insert_one(db, {
-        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": event,
+        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": eid, "event_type": event,
         "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
         "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now})
+    return True
 
 
 async def _ask_to_share_on_accept(db, row: Dict[str, Any]) -> int:
@@ -770,7 +776,7 @@ async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, An
     moved = await db[COLLECTION].update_one(   # the request records the time its visit is planned at
         {"id": row["id"], "status": ACCEPTED},
         {"$set": {"status": PLANNED, "visit_id": visit["id"], "accepted_timing": visit.get("timing"),
-                  "planned_at": ts, "updated_at": ts},
+                  "visit_status": "planned", "planned_at": ts, "updated_at": ts},
          "$inc": {"version": 1}})
     fresh = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
     if moved.matched_count != 1:
@@ -782,14 +788,27 @@ async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, An
     return fresh
 
 
-async def _keep_visit_time(db, row: Dict[str, Any]) -> Dict[str, Any]:
-    """Another plan finished first, and this one may have moved the visit since: the request copies the visit's
-    time again, so a planned request always reads the time its visit is at."""
+KEEP_TIME_TRIES = 5
+
+
+async def _visit_timing(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     visit = await db[pv.COLLECTION].find_one(
         {"id": row.get("visit_id"), "provider_user_id": row.get("provider_user_id")}, {"_id": 0, "timing": 1})
-    if visit and visit.get("timing") != row.get("accepted_timing"):
-        await db[COLLECTION].update_one({"id": row["id"], "status": PLANNED, "visit_id": row.get("visit_id")},
-                                        {"$set": {"accepted_timing": visit["timing"]}})
+    return visit.get("timing") if visit else None
+
+
+async def _keep_visit_time(db, row: Dict[str, Any]) -> Dict[str, Any]:
+    """Another plan finished first, and this one may have moved the visit since: the request copies the visit's
+    time again, so a planned request always reads the time its visit is at. Each copy applies only while the request
+    still holds the time this copy read, and is checked again after, so overlapping copies can't leave an older
+    time behind."""
+    for _ in range(KEEP_TIME_TRIES):
+        timing = await _visit_timing(db, row)
+        if timing is None or timing == row.get("accepted_timing"):
+            return row
+        await db[COLLECTION].update_one({"id": row["id"], "status": PLANNED, "visit_id": row.get("visit_id"),
+                                         "accepted_timing": row.get("accepted_timing")},
+                                        {"$set": {"accepted_timing": timing}})
         row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
     return row
 
@@ -799,6 +818,60 @@ async def _tell_planned(db, row: Dict[str, Any]) -> None:
     await _notify(db, row["requester_user_id"], row, "provider_booking_request.planned",
                   f"{row.get('provider_name')} planned the visit", f"{_label(row)} is planned.",
                   f"/me/booking-requests/{row['id']}", list(row.get("horse_ids") or []))
+
+
+# What the requester hears when the provider changes the visit (event key, title, summary).
+VISIT_EVENTS = {
+    "cancelled": ("provider_booking_request.visit_cancelled", "{provider} cancelled the visit",
+                  "{label} won't go ahead. Send a new request to book again."),
+    "rescheduled": ("provider_booking_request.visit_moved", "{provider} moved the visit",
+                    "{label} has a new time. Open the request to see it."),
+}
+
+
+async def visit_changed(db, visit: Dict[str, Any], event: str) -> int:
+    """After the provider cancels or reschedules a visit (routes/provider_visits.py), the booking request it was
+    planned for follows it and the requester is told, as a group visit's owner side is
+    (provider_visit_requests.visit_changed; lead, 22 Nov 2026). The visit names its request through the operation id
+    ``booking-<id>``, read with the visit's own provider, since operation ids are unique per provider only. Never
+    raises: the provider's change is saved. Returns how many were told."""
+    op = visit.get("operation_id")
+    if not enabled() or event not in VISIT_EVENTS or not isinstance(op, str) or not op.startswith("booking-"):
+        return 0
+    try:
+        row = await db[COLLECTION].find_one({"id": op[len("booking-"):],
+                                             "provider_user_id": visit.get("provider_user_id")}, {"_id": 0})
+        if not row:
+            return 0
+        if event == "cancelled" and row.get("status") == ACCEPTED:
+            # Cancelled before the request read as planned (an interrupted plan, or one finishing now): it closes,
+            # and a plan still finishing finds it closed. If that plan finished first, the settle reads it planned.
+            row = await _settle(db, row)
+            if row.get("status") == LAPSED and row.get("lapsed_reason") == "visit_cancelled":
+                return await _tell_visit(db, row, event, visit)
+        if row.get("status") != PLANNED or row.get("visit_id") != visit.get("id"):
+            return 0
+        if event == "cancelled":
+            ts = _now().isoformat()
+            await db[COLLECTION].update_one({"id": row["id"], "status": PLANNED, "visit_id": visit["id"]},
+                                            {"$set": {"visit_status": "cancelled", "visit_cancelled_at": ts,
+                                                      "updated_at": ts}})
+        else:
+            row = await _keep_visit_time(db, row)
+        return await _tell_visit(db, row, event, visit)
+    except Exception:  # noqa: BLE001 - the provider's change stands; the request catches up on the next change
+        logger.exception("booking request for visit %s did not follow its %s", visit.get("id"), event)
+        return 0
+
+
+async def _tell_visit(db, row: Dict[str, Any], event: str, visit: Dict[str, Any]) -> int:
+    """One notice per requester, request, change and visit revision: a replay writes nothing new."""
+    kind, title, summary = VISIT_EVENTS[event]
+    words = {"provider": row.get("provider_name") or "Your provider", "label": _label(row)}
+    told = await _notify(db, row["requester_user_id"], row, kind, title.format(**words), summary.format(**words),
+                         f"/me/booking-requests/{row['id']}", list(row.get("horse_ids") or []),
+                         event_id=f"{row['id']}:{event}:{visit.get('revision', 0)}")
+    return 1 if told else 0
 
 
 async def _own_request(db, user, request_id: str) -> Dict[str, Any]:

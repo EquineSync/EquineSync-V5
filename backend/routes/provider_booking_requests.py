@@ -24,10 +24,12 @@ The owner side of a horse on a request (founder B-Q2):
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from pymongo.errors import DuplicateKeyError
 
 from core import audit
 from core import provider_booking_requests as bk
@@ -58,6 +60,9 @@ class DeclineIn(BaseModel):
 
 class AcceptIn(BaseModel):
     timing: Optional[Dict[str, Any]] = None
+
+
+logger = logging.getLogger(__name__)
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -136,18 +141,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return row
 
     async def _record_once(step: str, user, request: Request, stored: Dict[str, Any], **entry: Any) -> None:
-        """Write one progress audit row at most once. The step is claimed on the booking row first, atomically, so
-        concurrent retries can't both write it; a write that fails gives the claim back, so a later retry writes it.
+        """Write one progress audit row at most once. The row's id is stable for the request and the step, so the
+        store itself refuses a second one, from a retry or from one running now. Nothing is written before the row,
+        so a write that fails or stops part way leaves nothing that keeps a later retry from writing it.
         ``stored`` is the caller's own request (``_record_progress`` reads it scoped to them)."""
-        claim = {"id": stored["id"]}
-        claimed = await db[bk.COLLECTION].update_one({**claim, f"audited.{step}": {"$ne": True}},
-                                                     {"$set": {f"audited.{step}": True}})
-        if claimed.modified_count != 1:
-            return   # written already, or another retry is writing it now
         try:
-            await audit.record_required(user=user, request=request, barn_id=stored.get("barn_id"), **entry)
-        except audit.AuditUnavailable:   # the accept or plan stands (fail-open, as before); a retry writes the row
-            await db[bk.COLLECTION].update_one(claim, {"$unset": {f"audited.{step}": ""}})
+            row = audit.build_entry(user=user, request=request, barn_id=stored.get("barn_id"), **entry)
+            await db.audit_log.insert_one({**row, "_id": f"provider_booking_request:{stored['id']}:{step}"})
+        except DuplicateKeyError:
+            return   # written already
+        except Exception:  # noqa: BLE001 - the accept or plan stands (fail-open, as before); a retry writes the row
+            logger.exception("booking request %s: the %s audit row was not written", stored.get("id"), step)
 
     async def _record_progress(user, request: Request, request_id: str) -> None:
         """Audit what the caller's own request has reached, each step once: a retry that recovers an interrupted accept

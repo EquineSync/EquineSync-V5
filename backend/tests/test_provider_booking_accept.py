@@ -534,7 +534,6 @@ def test_another_providers_visit_under_the_same_operation_closes_nothing(client,
 def _lose_progress_audits(db, rid):
     row = db.provider_booking_requests.find_one({"id": rid})
     db.audit_log.delete_many({"resource_id": {"$in": [rid, row.get("visit_id")]}})
-    db.provider_booking_requests.update_one({"id": rid}, {"$unset": {"audited": ""}})   # as if never recorded
     return row
 
 
@@ -577,15 +576,15 @@ def test_an_audit_row_that_failed_to_write_is_written_by_the_next_retry(client, 
     db = seed(isolated_app_database)
     premium(db)
     from core import audit
-    real = audit.record_required
+    real = audit.build_entry
     failed = []
 
-    async def flaky(**kwargs):
+    def flaky(**kwargs):   # the write stops before its row is stored
         if kwargs.get("action") == "provider_booking_request.accepted" and not failed:
             failed.append(1)
-            raise audit.AuditUnavailable(kwargs["action"])
-        return await real(**kwargs)
-    monkeypatch.setattr(audit, "record_required", flaky)
+            raise RuntimeError("the audit store went away")
+        return real(**kwargs)
+    monkeypatch.setattr(audit, "build_entry", flaky)
     lid = ready(client)
     rid = send(client, lid, share_records=True).json()["id"]
     first = accept(client, rid)
@@ -595,3 +594,149 @@ def test_an_audit_row_that_failed_to_write_is_written_by_the_next_retry(client, 
     accept(client, rid)
     accept(client, rid)
     assert _progress_counts(db, rid, vid) == [1, 1, 1]
+
+
+
+@pytest.mark.parametrize("meanwhile", ["a newer copy lands", "a stale copy lands"])
+def test_overlapping_time_copies_leave_the_visits_time(client, isolated_app_database, enabled, monkeypatch, meanwhile):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    from core import provider_booking_requests as bk
+    from core import provider_visits as pv
+    real_plan, real_timing = pv.plan, bk._visit_timing
+    other, newer, stale = ({"mode": "day", "day": _day(n)} for n in (5, 11, 3))
+
+    async def other_plan_first(mdb, user, **kwargs):   # another plan finished first: this one loses the race
+        monkeypatch.setattr(pv, "plan", real_plan)
+        visit, _ = await real_plan(mdb, user, **{**kwargs, "timing": other})
+        await mdb.provider_booking_requests.update_one(
+            {"id": rid}, {"$set": {"status": "planned", "visit_id": visit["id"], "accepted_timing": other}})
+        return await real_plan(mdb, user, **kwargs)
+
+    async def raced(mdb, row):   # this copy read the visit; before it writes, another copy lands
+        monkeypatch.setattr(bk, "_visit_timing", real_timing)
+        seen = await real_timing(mdb, row)
+        if meanwhile == "a newer copy lands":    # a third plan moved the visit and copied its new time
+            await mdb.provider_visits.update_one({"id": row["visit_id"]}, {"$set": {"timing": newer}})
+            await mdb.provider_booking_requests.update_one({"id": rid}, {"$set": {"accepted_timing": newer}})
+        else:                                    # a slower copy wrote the time it read earlier
+            await mdb.provider_booking_requests.update_one({"id": rid}, {"$set": {"accepted_timing": stale}})
+        return seen
+    monkeypatch.setattr(pv, "plan", other_plan_first)
+    monkeypatch.setattr(bk, "_visit_timing", raced)
+    r = _plan_at(client, rid, _day(8))
+    assert r.status_code == 200, r.text
+    row = db.provider_booking_requests.find_one({"id": rid})
+    linked = db.provider_visits.find_one({"id": row["visit_id"]})
+    assert row["status"] == "planned" and len(visits(db)) == 1
+    assert row["accepted_timing"] == linked["timing"], (row["accepted_timing"], linked["timing"])
+
+
+# ---- the request follows its visit (lead, 22 Nov 2026: as visit requests do) -----------------------------------
+
+def _cancel_visit(client, vid, db, uid=VET):
+    rev = db.provider_visits.find_one({"id": vid})["revision"]
+    return client.post(f"/api/service-provider/visits/{vid}/cancel", headers=h(uid),
+                       json={"reason": "Called away.", "expected_revision": rev})
+
+
+def _move_visit(client, vid, db, day, uid=VET):
+    rev = db.provider_visits.find_one({"id": vid})["revision"]
+    return client.post(f"/api/service-provider/visits/{vid}/reschedule", headers=h(uid),
+                       json={"timing": {"mode": "day", "day": day}, "reason": "Clashes.", "expected_revision": rev})
+
+
+def _told(db, event, uid=OWNER):
+    return db.notifications.count_documents({"user_id": uid, "event_type": f"provider_booking_request.{event}"})
+
+
+def _interrupted_plan(client, db, monkeypatch, rid):
+    """A plan that wrote its visit and stopped before the request read as planned."""
+    from core import provider_visits as pv
+    real = pv.plan
+
+    async def stops(*args, **kwargs):
+        monkeypatch.setattr(pv, "plan", real)
+        await real(*args, **kwargs)
+        raise pv.HTTPException(503, "Stopped.")
+    monkeypatch.setattr(pv, "plan", stops)
+    assert plan(client, rid).status_code == 503
+    visit = db.provider_visits.find_one({"operation_id": f"booking-{rid}"})
+    assert visit and db.provider_booking_requests.find_one({"id": rid})["status"] == "accepted"
+    return visit["id"]
+
+
+def test_a_planned_requests_cancelled_visit_shows_and_the_requester_is_told(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    vid = accept(client, rid).json()["visit_id"]
+    assert _cancel_visit(client, vid, db).status_code == 200
+    row = db.provider_booking_requests.find_one({"id": rid})
+    assert row["status"] == "planned" and row["visit_status"] == "cancelled" and row["visit_id"] == vid
+    seen = next(i for i in mine(client).json()["items"] if i["id"] == rid)
+    assert seen["status"] == "planned" and seen["visit_status"] == "cancelled"
+    assert next(i for i in provider_list(client).json()["items"] if i["id"] == rid)["visit_status"] == "cancelled"
+    assert _told(db, "visit_cancelled") == 1
+    told = db.notifications.find_one({"user_id": OWNER, "event_type": "provider_booking_request.visit_cancelled"})
+    assert told["link"] == f"/me/booking-requests/{rid}"
+    assert accept(client, rid).status_code == 200 and _told(db, "visit_cancelled") == 1   # a replay repeats nothing
+
+
+def test_a_moved_visit_moves_its_planned_request_and_the_requester_is_told_each_time(client, isolated_app_database,
+                                                                                    enabled):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    vid = accept(client, rid).json()["visit_id"]
+    for n, day in enumerate((_day(10), _day(12)), start=1):
+        assert _move_visit(client, vid, db, day).status_code == 200
+        row = db.provider_booking_requests.find_one({"id": rid})
+        assert row["accepted_timing"] == db.provider_visits.find_one({"id": vid})["timing"] == {"mode": "day",
+                                                                                                "day": day}
+        assert _told(db, "visit_moved") == n
+    assert next(i for i in mine(client).json()["items"] if i["id"] == rid)["accepted_timing"]["day"] == _day(12)
+
+
+@pytest.mark.parametrize("bookings", ["on", "off"])
+def test_cancelling_an_interrupted_plans_visit_closes_the_accepted_request_at_once(client, isolated_app_database,
+                                                                                  enabled, monkeypatch, bookings):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    vid = _interrupted_plan(client, db, monkeypatch, rid)
+    if bookings == "off":                                                         # bookings off: the visit is its own
+        monkeypatch.setenv("PROVIDER_FEATURES", "directory,provider_visits")
+    assert _cancel_visit(client, vid, db).status_code == 200
+    row = db.provider_booking_requests.find_one({"id": rid})                       # no read in between
+    if bookings == "off":
+        assert row["status"] == "accepted" and _told(db, "visit_cancelled") == 0
+        return
+    assert row["status"] == "lapsed" and row["lapsed_reason"] == "visit_cancelled" and not row.get("visit_id")
+    assert _told(db, "visit_cancelled") == 1
+
+
+def test_a_cancel_landing_while_the_plan_finishes_closes_the_request(client, isolated_app_database, enabled,
+                                                                      monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    vid = _stray(db, rid, day=_day(2))                                            # passes the planned check below
+    from core import provider_booking_requests as bk
+    from core import provider_visits as pv
+    real = pv.reschedule
+
+    async def cancelled_after_the_check(mdb, user, visit_id, **kwargs):
+        moved = await real(mdb, user, visit_id, **kwargs)
+        # The provider cancels now, through the visits route's own steps, before the request reads as planned.
+        cancelled = await pv.cancel(mdb, user, visit_id, reason="Called away.", expected_revision=moved["revision"])
+        await bk.visit_changed(mdb, cancelled, "cancelled")
+        return moved                                                              # what the plan saw: planned
+    monkeypatch.setattr(pv, "reschedule", cancelled_after_the_check)
+    assert _plan_at(client, rid, _day(6)).status_code == 409
+    row = db.provider_booking_requests.find_one({"id": rid})
+    assert row["status"] == "lapsed" and row["lapsed_reason"] == "visit_cancelled" and not row.get("visit_id")
+    assert db.provider_visits.find_one({"id": vid})["status"] == "cancelled" and _told(db, "visit_cancelled") == 1
