@@ -1849,6 +1849,38 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"ok": True, "previous_status": before, "status": after, "changed": before != after, "action": entry,
                 "eligibility": target["eligibility_view"]({**row, "payout_eligibility": elig}, now=now_dt)}
 
+    async def _finish_lookup_record(invoice: Dict[str, Any], lookup_id: str, *, body: CheckoutLookupBody,
+                                    request: Request, user: Dict[str, Any]) -> Dict[str, Any]:
+        """An earlier lookup bound this invoice's session, then failed before its record was complete (its
+        outcome row reads "uncertain"). Finish that record: the claim receipt and the billing-actions row,
+        under this request's own fail-closed audit. Stripe is not asked; nothing new is bound."""
+        command = invoice["financial_command"]
+        session_id = command["session_id"]
+        now = lookup.now_iso()
+        async with audit.required_action(
+            action=lookup.COMPLETION_AUDIT_ACTION, user=user, request=request, resource_type="invoice",
+            resource_id=invoice["id"],
+            metadata={"completes_lookup": lookup_id, "command_id": command["id"], "session_id": session_id,
+                      "reason": body.reason},
+        ) as act:
+            act.effect_started()
+            receipt_updated = await lookup.finish_receipt(db, command["id"], session_id=session_id,
+                                                          lookup_id=lookup_id, now_iso=now)
+            resend = await lookup.events_to_resend(db, session_id)
+            entry = lookup.ledger_entry(
+                lookup_id=lookup_id, invoice=invoice, command_id=command["id"], verdict=lookup.BOUND,
+                session_id=session_id, sessions_seen=[session_id], window=None, receipt_updated=receipt_updated,
+                reason=body.reason, user=user, now=now, completed_by=act.action_id)
+            entry = await lookup.write_ledger(db, entry)
+            act.note(completes_lookup=lookup_id, session_id=session_id, billing_action_id=entry["id"],
+                     receipt_updated=receipt_updated)
+        return {
+            "verdict": lookup.BOUND, "bound": True, "completes_lookup": lookup_id, "invoice_id": invoice["id"],
+            "command_id": command["id"], "sessions": [], "bound_session": {"id": session_id},
+            "events_to_resend": resend, "next_step": lookup.finished_next_step(lookup_id, session_id, resend),
+            "action": entry,
+        }
+
     @router.post("/admin/billing/invoices/{invoice_id}/checkout-lookup")
     async def look_up_lost_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
                                             user=Depends(get_current_user)):
@@ -1866,6 +1898,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         invoice = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
         if not invoice:
             raise HTTPException(404, "Invoice not found")
+        unfinished = await lookup.unfinished_bind(db, invoice)
+        if unfinished:
+            return await _finish_lookup_record(invoice, unfinished, body=body, request=request, user=user)
         refused = lookup.refusal(invoice)
         if refused:
             raise HTTPException(409, refused)
@@ -1902,41 +1937,49 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     pricing=quote["pricing"], charge=quote["charge"], rail=details["payment_rail"],
                     is_live=bool(session.get("livemode")))
         now = lookup.now_iso()
-        action_id = f"billing_action_{uuid.uuid4().hex[:12]}"
-        receipt_updated = None
-        if record is not None:
-            bound, receipt_updated = await lookup.bind(db, invoice, session_id=session["id"], record=record,
-                                                       action_id=action_id, now_iso=now)
-            if not bound:
-                raise HTTPException(409, "This invoice changed while Stripe was being read; nothing was bound. "
-                                         "Open it again to see the latest.")
-            if not receipt_updated:
-                logger.warning("invoice checkout lookup: invoice %s bound to %s but its claim receipt %s had moved on",
-                               invoice_id, session["id"], command["id"])
-        resend = await lookup.events_to_resend(db, session["id"]) if record is not None else []
-        entry = {
-            "id": action_id, "action": "invoice.checkout_lookup", "tier": "platform",
-            "invoice_id": invoice_id, "barn_id": invoice.get("barn_id"), "command_id": command["id"],
-            "verdict": verdict, "session_id": session["id"] if record is not None else None,
-            "sessions_seen": [s["id"] for s in listed], "window": {"gte": gte, "lte": lte},
-            "receipt_updated": receipt_updated, "reason": body.reason,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(dict(entry))
-        await audit.record(
-            action="admin.billing.invoice.checkout_lookup", user=user, request=request,
-            resource_type="invoice", resource_id=invoice_id, outcome="success", status_code=200,
-            metadata={"verdict": verdict, "command_id": command["id"], "session_id": entry["session_id"],
-                      "sessions_seen": entry["sessions_seen"], "reason": body.reason},
-        )
+        candidate = session["id"] if record is not None else None
+        before = {"command_state": command.get("state"), "session_id": None}
+        bound, receipt_updated, resend, entry = False, None, [], None
+        # Stripe has been read; from here the lookup is audited fail-closed: a durable intent row
+        # before the bind, and an outcome row after it ("uncertain" if anything fails once the bind
+        # may have been written). The intent's id is the lookup's identity, stamped on the bind.
+        async with audit.required_action(
+            action=lookup.AUDIT_ACTION, user=user, request=request, resource_type="invoice", resource_id=invoice_id,
+            metadata={"command_id": command["id"], "verdict": verdict, "session_id": candidate,
+                      "sessions_seen": [s["id"] for s in listed], "window": {"gte": gte, "lte": lte},
+                      "reason": body.reason, "before": before},
+        ) as act:
+            if record is not None:
+                act.effect_started()  # the bind below is a local write of the attempt's state
+                bound, receipt_updated = await lookup.bind(db, invoice, session_id=candidate, record=record,
+                                                           action_id=act.action_id, now_iso=now)
+                if not bound:
+                    act.outcome_override, act.status_override = "refused", 409
+                    act.note(verdict=verdict, result="changed_during_read", before=before, after=before)
+            if record is None or bound:
+                if bound and not receipt_updated:
+                    logger.warning("invoice checkout lookup: invoice %s bound to %s but its claim receipt %s had "
+                                   "moved on", invoice_id, candidate, command["id"])
+                resend = await lookup.events_to_resend(db, candidate) if bound else []
+                entry = lookup.ledger_entry(
+                    lookup_id=act.action_id, invoice=invoice, command_id=command["id"], verdict=verdict,
+                    session_id=candidate if bound else None, sessions_seen=[s["id"] for s in listed],
+                    window={"gte": gte, "lte": lte}, receipt_updated=receipt_updated, reason=body.reason, user=user,
+                    now=now)
+                entry = await lookup.write_ledger(db, entry)
+                after = {"command_state": "provider_pending", "session_id": candidate} if bound else before
+                act.note(verdict=verdict, session_id=entry["session_id"], receipt_updated=receipt_updated,
+                         billing_action_id=entry["id"], before=before, after=after)
+        if record is not None and not bound:
+            raise HTTPException(409, "This invoice changed while Stripe was being read; nothing was bound. "
+                                     "Open it again to see the latest.")
         return {
-            "verdict": verdict, "bound": record is not None, "invoice_id": invoice_id, "command_id": command["id"],
+            "verdict": verdict, "bound": bound, "invoice_id": invoice_id, "command_id": command["id"],
             "sessions": listed,
-            "bound_session": lookup.shown(session, details) if record is not None else None,
+            "bound_session": lookup.shown(session, details) if bound else None,
             "events_to_resend": resend,
             "next_step": (lookup.bound_next_step(session, resend, receipt_updated=bool(receipt_updated),
-                                                 now=datetime.now(timezone.utc)) if record is not None
+                                                 now=datetime.now(timezone.utc)) if bound
                           else lookup.next_step(verdict, projection)),
             "action": entry,
         }
