@@ -209,7 +209,9 @@ def test_historical_same_owner_notes_preserve_the_record_across_reads(client, wo
     if origin != "legacy":
         db.horses.update_one({"id": hid}, {"$set": {"emergency_vet_authorization.owner_period": bound}})
     for role in ("owner", "mgr", "prov"):
-        assert _read(client, world, world[role])["max_amount"] == 500, role
+        view = _read(client, world, world[role])
+        assert view["set"] is True and view["authorized"] is True, role
+        assert view["max_amount"] == 500, role
     assert client.get(f"/api/horses/{hid}", headers=world["owner"]).json()["emergency_vet_authorization"]["authorized"]
     review = client.get("/api/editor-sources/care_editor_emergency",
                         params={"subject_id": hid, "review": True}, headers=world["owner"])
@@ -260,3 +262,49 @@ def test_a_new_sale_records_the_end_of_a_proven_historical_instruction(client, w
     horse = db.horses.find_one({"id": hid})
     assert horse["emergency_vet_owner_change"]["ended_record"] is True
     assert horse["emergency_vet_authorization"] is None
+
+
+@pytest.mark.parametrize("write_mode", ["ordinary", "with-request-id"])
+def test_horse_edit_returns_only_the_current_emergency_record(client, world, historical_note, write_mode):
+    db, hid = world["db"], world["hid"]
+    db.horses.update_one({"id": hid}, {"$set": {"emergency_vet_authorization.owner_period": [None, None]}})
+
+    def edit(before, after):
+        body = {"training_goals": after}
+        if write_mode == "with-request-id":
+            body.update({"base": {"training_goals": before}, "request_id": "profile-care-" + after})
+        response = client.patch(f"/api/horses/{hid}", headers=world["mgr"], json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["training_goals"] == after
+        return response.json()
+
+    first = edit(None, "first")
+    assert first["emergency_vet_authorization"]["authorized"] is True
+    assert first["emergency_vet_authorization"]["max_amount"] == 500
+    # A synthetic historical sale predates the current reader's ownership. An ordinary profile edit
+    # must give the same effective instruction as the dedicated card and the general horse read.
+    db.horse_transfers.update_one({"id": historical_note["id"]}, {"$set": {"from_owner_id": "previous-owner"}})
+    db.horses.update_one({"id": hid}, {"$set": {"emergency_vet_owner_change": {
+        "transfer_id": historical_note["id"], "at": historical_note["created_at"], "ended_record": True}}})
+    second = edit("first", "second")
+    assert not second.get("emergency_vet_authorization")
+    assert "emergency_vet_owner_change" not in second
+    assert _read(client, world, world["mgr"]).get("state") == "lapsed"
+    assert second.get("emergency_vet_authorization") == client.get(
+        f"/api/horses/{hid}", headers=world["mgr"]).json().get("emergency_vet_authorization")
+    assert "owner_period" not in first["emergency_vet_authorization"]
+    if write_mode == "with-request-id":
+        replayed = edit("first", "second")
+        assert not replayed.get("emergency_vet_authorization")
+        assert "emergency_vet_owner_change" not in replayed
+
+
+def test_edit_keeps_an_empty_response_if_the_horse_is_gone_at_the_final_read(client, world, monkeypatch):
+    from core import care_ledger_turnout
+
+    async def remove_before_read(db, horse_id, existing, updates):
+        await db.horses.delete_one({"id": horse_id, "barn_id": world["bid"]})
+
+    monkeypatch.setattr(care_ledger_turnout, "horse_record_written", remove_before_read)
+    response = client.patch(f"/api/horses/{world['hid']}", headers=world["mgr"], json={"training_goals": "first"})
+    assert response.status_code == 200 and response.json() is None

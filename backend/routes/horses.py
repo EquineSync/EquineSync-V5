@@ -220,10 +220,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await db.horse_lifecycle_events.insert_one(event, **({"session": session} if session else {}))
         return event
 
+    async def _horse_response(row):
+        if row is None:   # A concurrent removal can leave nothing to return after a profile edit.
+            return None
+        resolved = await emergency_vet_record.resolve_historical_notes(db, row)
+        return emergency_vet_record.for_horse_response(resolved)
+
     async def _for_reader(user, rows):
         """FD-2026-10-02-43 item 7: staff and the horse's own people get the
         record; a fellow barn member gets what its owner chose to share."""
-        rows = [emergency_vet_record.for_horse_response(await emergency_vet_record.resolve_historical_notes(db, row)) for row in rows]
+        rows = [await _horse_response(row) for row in rows]
         if barn_scope.is_barn_staff(user):
             return rows
         own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
@@ -468,7 +474,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await turnout_approvals.send_owner_notices(db)
         from core import care_ledger_turnout  # C72: a changed stall or group clears its "Care Ledger had" note
         await care_ledger_turnout.horse_record_written(db, horse_id, {**existing, **(base or {})}, updates)
-        return await db.horses.find_one(scope, {"_id": 0})
+        updated = await db.horses.find_one(scope, {"_id": 0})
+        return await _horse_response(updated)
 
     async def _passport_values_to_owner(user, horse_id: str, passport: Dict[str, Any], now: str) -> None:
         """Lead's ruling, 4 Nov: management's passport upload records the document as ever, and an identity value on it
