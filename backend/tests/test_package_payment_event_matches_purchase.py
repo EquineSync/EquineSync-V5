@@ -339,6 +339,21 @@ def test_an_authorisation_that_loses_to_the_settlement_does_not_set_it_back(worl
     assert loser["processing_status"] == "ignored" and loser["summary"] == f"authorisation_after_outcome {row['id']}"
 
 
+def test_an_authorisation_that_loses_to_another_delivery_of_it_keeps_the_first_authorisation(world, monkeypatch):
+    """Two deliveries of the authorisation both read the purchase before either writes. The first write
+    stands: its time and its PaymentIntent are kept, and the loser answers that the purchase is awaiting
+    settlement (it is not an event after the outcome)."""
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    race = _deliver_first(db, monkeypatch, _event(row, payment_status="unpaid", payment_intent="pi_first"),
+                          when=lambda sets: sets.get("settlement_status") == "processing")
+    loser = _post(db, _event(row, payment_status="unpaid", payment_intent="pi_loser"))
+    assert race["delivered"] and race["ledger_row"]["summary"] == f"purchase_awaiting_settlement {row['id']}"
+    assert loser["processing_status"] == "ok" and loser["summary"] == f"purchase_awaiting_settlement {row['id']}"
+    assert row["authorized_at"] == race["row"]["authorized_at"] and row["stripe_payment_intent_id"] == "pi_first"
+    assert row["status"] == "pending" and row["settlement_status"] == "processing"
+
+
 def test_a_failure_that_loses_to_another_delivery_of_it_tells_the_buyer_once(world, monkeypatch):
     db, _ = world
     row = _bought(db, monkeypatch, rail="bank_transfer")
