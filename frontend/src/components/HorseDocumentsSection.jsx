@@ -79,7 +79,9 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const [askNote, setAskNote] = useState("");
   const [askDue, setAskDue] = useState("");
 
-  const scope=useOperationalContext(()=>{setData(null);setFile(null);setBusy(false);setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setAskNote("");setAskDue("");setRemoving(null);setRemovingBusy(false);});
+  // Every open question that names a document: closed when the documents can no longer be shown.
+  const closeOpen=useCallback(()=>{setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setRemoving(null);setRemovingBusy(false);},[]);
+  const scope=useOperationalContext(()=>{setData(null);setError(null);setFile(null);setBusy(false);closeOpen();setAskNote("");setAskDue("");});
   const files=usePrivateAttachments({adapter:"document_editor_upload",subjectId:horseId,sourceVersion:"everyday-editor:v1",enabled:Boolean(data?.can_upload)});
   const {expiry,certificate_job_id,...plainForm}=form;   // "expiry" goes only where review is on and it is stated: elsewhere it is refused, and a blank one would mark the form edited
   // A correction keeps the document's kind, whatever the form last held (the server refuses any other).
@@ -102,22 +104,25 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   },[data,captureScope,scopedRequestConfig]);
   const offered=typedNames.filter(row=>row.job_id!==form.certificate_job_id&&(!correcting||CERTIFICATE_DOCUMENT_KIND[row.certificate_type]===correcting.kind));
   const pickTypedName=row=>setForm(value=>({...value,kind:CERTIFICATE_DOCUMENT_KIND[row.certificate_type]||value.kind,issuer:row.veterinarian_name,certificate_job_id:row.job_id}));
-  // FF-01-R006: `error` is why the last read didn't answer ("failed" or "refused"). A 404 still hides the section (the
-  // viewer may not see this horse); a refusal takes the rows away; a failure keeps rows only if they are this horse's.
-  const shownFor = useRef(null);
+  // FF-01-R006: `error` is why the last read didn't answer ("failed" or "refused"). Only the latest read counts. A 404
+  // still hides the section (the viewer may not see this horse). A refusal takes the rows away and closes every open
+  // question that names a document. A failure keeps the rows, marked stale. One horse per workspace (its key names the
+  // horse), so another horse's rows are never shown here.
+  const latest = useRef(0);
   const load = useCallback(() => {
     if (!horseId) return;
+    const seq = ++latest.current;
     const current=captureScope();
+    const mine = () => current() && seq === latest.current;
     api.get(`/horses/${horseId}/documents`,scopedRequestConfig)
-      .then((r) => { if(current()){shownFor.current=horseId;setData(r.data);setError(null);} })
+      .then((r) => { if(mine()){setData(r.data);setError(null);} })
       .catch((e) => {
-        if(!current())return;
-        if (e?.response?.status === 404) { shownFor.current=null; setData(null); setError(null); return; }
-        const kind = failureKind(e);
-        if (kind === "refused" || shownFor.current !== horseId) { shownFor.current=null; setData(null); }
-        setError(kind);
+        if(!mine())return;
+        const kind = e?.response?.status === 404 ? "hidden" : failureKind(e);
+        if (kind !== "failed") { setData(null); closeOpen(); }
+        setError(kind === "hidden" ? null : kind);
       });
-  }, [horseId,scopedRequestConfig,captureScope]);
+  }, [horseId,scopedRequestConfig,captureScope,closeOpen]);
 
   useEffect(() => { load(); }, [load]);
   // A link to this section (the document review queue's) lands on it once it has loaded.

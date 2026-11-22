@@ -2,7 +2,7 @@
 // what its read did: still loading, refused, failed (with Try again), or answered with nothing. A failed read never
 // reads as empty, and a refused refresh takes away rows the person may no longer see.
 import React from "react";
-import { act, render, screen, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ServiceProviderDashboard from "./ServiceProviderDashboard";
 import routes from "../../pages/__fixtures__/provider_visit_routes.json";
@@ -12,7 +12,7 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("../../lib/api", () => ({ ...jest.requireActual("../../lib/api"), api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() } }));
 jest.mock("../../components/ProviderSuccessionPanel", () => () => null);
 jest.mock("../../components/ConnectStatusPanel", () => () => null);
-jest.mock("../../components/HorseDocumentsSection", () => () => null);
+jest.mock("../../components/HorseDocumentsSection", () => ({ horseId }) => require("react").createElement("div", { "data-testid": "horse-documents-stub" }, horseId));
 jest.mock("./ProviderCredentialsCard", () => () => null);
 jest.mock("../../components/onboarding/OperationalRecoveryStatus", () => () => null);
 jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, busy: false, draftId: "d", sync: async () => true, clearDisplay: () => {}, preserve: async () => null, remove: async () => {} }) }));
@@ -33,18 +33,18 @@ const FAMILIES = [{ key: "visits", label: "Visits", description: "Visit history"
 // The four lists that share one read helper: where each reads, what it says when the read answers with nothing, the
 // editor whose success reloads it, and one row it can show.
 const LISTS = [
-  { name: "documents", url: "/service-provider/documents", testid: "provider-documents-list", what: "Your documents", empty: /^No documents yet\./,
-    nothing: { items: [] }, adapter: "provider_document_editor",
+  { name: "documents", url: "/service-provider/documents", testid: "provider-documents-list", what: "Provider documents", empty: /^No documents yet\./,
+    nothing: { items: [] }, adapter: "provider_document_editor", form: "provider-document-form",
     some: { items: [{ id: "d1", title: "Lameness exam", filename: "exam.pdf", horse_name: "Juniper", kind: "vet_report", status: "uploaded", uploaded_at: "2026-11-01" }] },
     row: "provider-document-d1" },
   { name: "client requests", url: "/service-provider/client-requests", testid: "provider-clients-list", what: "Client requests", empty: /^No client requests yet\.$/,
-    nothing: [], adapter: "provider_client_editor", some: [{ id: "r1", owner_email: "olive@example.com", status: "pending", horse_ids: [] }],
+    nothing: [], adapter: "provider_client_editor", form: "provider-client-request-form", some: [{ id: "r1", owner_email: "olive@example.com", status: "pending", horse_ids: [] }],
     row: "provider-client-request-r1" },
   { name: "care schedules", url: "/service-provider/care-schedules", testid: "provider-care-schedules-list", what: "Care schedules", empty: /^No schedules yet\.$/,
-    nothing: [], adapter: "provider_reminder_editor", some: [{ id: "s1", horse_name: "Juniper", label: "Farrier", interval_days: 42, next_due_date: "2026-12-01" }],
+    nothing: [], adapter: "provider_reminder_editor", form: "provider-care-schedule-form", some: [{ id: "s1", horse_name: "Juniper", label: "Farrier", interval_days: 42, next_due_date: "2026-12-01" }],
     row: "provider-care-schedule-s1" },
   { name: "messages", url: "/service-provider/messages", testid: "provider-messages-list", what: "Messages", empty: /^No messages yet\.$/,
-    nothing: { items: [] }, adapter: "provider_message_editor",
+    nothing: { items: [] }, adapter: "provider_message_editor", form: "provider-message-form",
     some: { items: [{ id: "m1", subject: "Hoof check", body: "Looks good", horse_name: "Juniper", to_name: "Olive", created_at: "2026-11-01" }] },
     row: "provider-message-m1" },
 ];
@@ -52,6 +52,7 @@ const LISTS = [
 const failed = () => Promise.reject(Object.assign(new Error("Request failed with status code 500"), { response: { status: 500, data: { detail: "boom" } } }));
 const refused = () => Promise.reject(Object.assign(new Error("Request failed with status code 403"), { response: { status: 403, data: { detail: "premium_required" } } }));
 const never = () => new Promise(() => {});
+const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 let answers;   // url -> list of answers, used in order; the last one repeats
 const serve = (url) => {
   const queue = answers[url];
@@ -78,15 +79,31 @@ describe.each(LISTS)("$name", (list) => {
     fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(list.empty)).toBeInTheDocument();
     expect(screen.queryByTestId(`${list.testid}-read-failed`)).toBeNull();
+    expect(screen.queryByTestId(`${list.testid}-read-stale`)).toBeNull();   // a good answer clears the failure
   });
 
-  test("a refused read is named, with no Try again and no empty line", async () => {
+  test("a refused read is named, with no Try again, no empty line and no form to create with", async () => {
     answers[list.url] = [refused];
     show();
     const problem = await screen.findByTestId(`${list.testid}-read-refused`, {}, { timeout: 5000 });
     expect(problem).toHaveTextContent(`${list.what} aren't available to you.`);
     expect(within(problem).queryByRole("button")).toBeNull();
     expect(screen.queryByText(list.empty)).toBeNull();
+    expect(screen.queryByTestId(list.form)).toBeNull();   // the server refuses the create the same way
+  });
+
+  test("a newer refusal wins over an older answer that lands after it", async () => {
+    const older = deferred(), newer = deferred();
+    answers[list.url] = [failed, () => older.promise, () => newer.promise];
+    show();
+    const problem = await screen.findByTestId(`${list.testid}-read-failed`, {}, { timeout: 5000 });
+    fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+    fireEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+    await act(async () => { newer.reject({ response: { status: 403 } }); });
+    expect(await screen.findByTestId(`${list.testid}-read-refused`)).toBeInTheDocument();
+    await act(async () => { older.resolve({ data: list.some }); });
+    expect(screen.getByTestId(`${list.testid}-read-refused`)).toBeInTheDocument();
+    expect(screen.queryByTestId(list.row)).toBeNull();
   });
 
   test("while the read is in flight it says loading, not empty", async () => {
@@ -97,7 +114,7 @@ describe.each(LISTS)("$name", (list) => {
   });
 
   test("a failed refresh keeps the rows and says they may be out of date; a refused one takes them away", async () => {
-    answers[list.url] = [list.some, failed, refused];
+    answers[list.url] = [list.some, failed, refused, failed];
     show();
     expect(await screen.findByTestId(list.row, {}, { timeout: 5000 })).toBeInTheDocument();
     await act(async () => { mockEditors[list.adapter].onSuccess({}); });
@@ -107,6 +124,12 @@ describe.each(LISTS)("$name", (list) => {
     expect(await screen.findByTestId(`${list.testid}-read-refused`)).toBeInTheDocument();
     expect(screen.queryByTestId(list.row)).toBeNull();
     expect(screen.queryByTestId(`${list.testid}-read-stale`)).toBeNull();
+    // After a refusal nothing is known, so a later failure is a failed read: never stale, never empty.
+    await act(async () => { mockEditors[list.adapter].onSuccess({}); });
+    expect(await screen.findByTestId(`${list.testid}-read-failed`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`${list.testid}-read-stale`)).toBeNull();
+    expect(screen.queryByText(list.empty)).toBeNull();
+    expect(screen.queryByTestId(list.row)).toBeNull();
   });
 });
 
@@ -162,11 +185,37 @@ describe("message recipients", () => {
     expect(screen.getByTestId("provider-message-send")).toBeEnabled();
   });
 
+  test("after a horse change, Send waits for that horse's recipients", async () => {
+    answers["/service-provider/operating-center"] = [{ ...center, shared_horses: [{ id: "h1", name: "Juniper" }, { id: "h2", name: "Pepper" }] }];
+    answers["/service-provider/messages/recipients"] = [{ recipients: [{ user_id: "o1", name: "Olive", relation: "owner" }] }, never];
+    show();
+    await pickHorse();
+    await screen.findByRole("option", { name: "Olive · owner" });
+    fireEvent.change(screen.getByTestId("provider-message-to"), { target: { value: "o1" } });
+    expect(screen.getByTestId("provider-message-send")).toBeEnabled();
+    fireEvent.change(screen.getByTestId("provider-message-horse"), { target: { value: "h2" } });
+    expect(await screen.findByRole("option", { name: "Loading recipients…" })).toBeInTheDocument();
+    expect(screen.getByTestId("provider-message-send")).toBeDisabled();   // never Olive, about Pepper
+  });
+
   test("a horse with nobody to write to says so", async () => {
     answers["/service-provider/messages/recipients"] = [{ recipients: [] }];
     show();
     await pickHorse();
     await screen.findByText("Nobody can receive messages about this horse");
     expect(placeholder()).toHaveTextContent("Nobody can receive messages about this horse");
+  });
+});
+
+describe("horse certificates", () => {
+  test("a horse that drops out after a refresh no longer has its documents shown", async () => {
+    const two = { ...center, shared_horses: [{ id: "h1", name: "Juniper" }, { id: "h2", name: "Pepper" }] };
+    answers["/service-provider/operating-center"] = [two, { ...center, shared_horses: [{ id: "h1", name: "Juniper" }] }];
+    show();
+    fireEvent.change(await screen.findByTestId("provider-horse-certificates-horse", {}, { timeout: 5000 }), { target: { value: "h2" } });
+    expect(screen.getByTestId("horse-documents-stub")).toHaveTextContent("h2");
+    fireEvent.click(screen.getAllByRole("button", { name: /Refresh/ })[0]);   // Pepper's grant has ended
+    await waitFor(() => expect(screen.getByTestId("horse-documents-stub")).toHaveTextContent("h1"));
+    expect(screen.getByTestId("provider-horse-certificates-horse")).toHaveValue("h1");
   });
 });

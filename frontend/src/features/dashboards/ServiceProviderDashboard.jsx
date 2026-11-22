@@ -283,11 +283,13 @@ export const ProviderReportsCard = ({ state }) => {
   const {capture,requestConfig}=useOperationalContext(()=>{setFamilies([]);setFamiliesRead("loading");});
 
   useEffect(() => {
+    let live=true;   // only the latest attempt's answer counts
     const current=capture();
     setFamiliesRead("loading");
     api.get("/service-provider/reports",requestConfig)
-      .then((r) => {if(current()){setFamilies(r.data?.items || []);setFamiliesRead("answered");}})
-      .catch((err) => {if(current()){setFamilies([]);setFamiliesRead(failureKind(err));}});
+      .then((r) => {if(live&&current()){setFamilies(r.data?.items || []);setFamiliesRead("answered");}})
+      .catch((err) => {if(live&&current()){setFamilies([]);setFamiliesRead(failureKind(err));}});
+    return () => { live=false; };
   }, [capture,requestConfig,familiesAttempt]);
 
   const exportFamily = async (family, format) => {
@@ -400,10 +402,13 @@ const REQUEST_TONE = { pending: "warning", approved: "success", declined: "neutr
 
 // FF-01-R006: a list says what its read did. `answered` is true only once the server answered, so the empty line never
 // stands in for a failed or pending read. A failed refresh keeps the last rows (marked stale); a refusal takes them away.
+// Only the latest read counts (`latest`), so an older answer can't undo a newer refusal. Losing the capability, or a
+// context lock, forgets everything shown.
 function useProviderRows(granted,url,select=value=>value){
- const [items,setItems]=useState([]),[answered,setAnswered]=useState(false),[failed,setFailed]=useState(null);
- const scope=useOperationalContext(()=>{setItems([]);setAnswered(false);setFailed(null);});const {capture,requestConfig}=scope;const selector=useRef(select);selector.current=select;
- const load=useCallback(async()=>{if(!granted)return;const current=capture();try{const {data}=await api.get(url,requestConfig);if(current()){setItems(selector.current(data));setAnswered(true);setFailed(null);}}catch(err){if(!current())return;const kind=failureKind(err);setFailed(kind);if(kind==="refused"){setItems([]);setAnswered(false);}}},[granted,url,capture,requestConfig]);
+ const [items,setItems]=useState([]),[answered,setAnswered]=useState(false),[failed,setFailed]=useState(null);const latest=useRef(0);
+ const forget=useCallback(()=>{latest.current+=1;setItems([]);setAnswered(false);setFailed(null);},[]);
+ const scope=useOperationalContext(forget);const {capture,requestConfig}=scope;const selector=useRef(select);selector.current=select;
+ const load=useCallback(async()=>{if(!granted){forget();return;}const seq=++latest.current;const current=capture();const mine=()=>current()&&seq===latest.current;try{const {data}=await api.get(url,requestConfig);if(mine()){setItems(selector.current(data));setAnswered(true);setFailed(null);}}catch(err){if(!mine())return;const kind=failureKind(err);setFailed(kind);if(kind==="refused"){setItems([]);setAnswered(false);}}},[granted,url,capture,requestConfig,forget]);
  useEffect(()=>{load();},[load]);return {items,answered,failed,load,scope};
 }
 const ProviderClientsCard = ({ state }) => {
@@ -443,12 +448,13 @@ const ProviderClientsCard = ({ state }) => {
       )}
       {granted && (
         <>
+          {rows.failed !== "refused" && <>{/* the server refuses the create as it refused the list */}
           <p className="text-[12.5px] text-equine-inkMuted mb-3">Add a client by the email they use on EquineSync. They choose which horses to share with you; nothing is shared until they approve.</p>
           <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-client-request-form">
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Client's email" className="input-luxe" data-testid="provider-client-request-email" />
             <input value={message} onChange={(e) => setMessage(e.target.value)} placeholder="A note they will see (optional)" className="input-luxe" data-testid="provider-client-request-message" />
             <div><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-client-request-send">{busy ? "Sending" : "Send request"}</button></div>
-          </form></fieldset>
+          </form></fieldset></>}
           {notice && <div className="text-[12.5px] text-equine-clay mb-3" role="status" data-testid="provider-client-request-notice">{notice}</div>}
           <ReadRows answered={rows.answered} failed={rows.failed} what="Client requests" testid="provider-clients-list" onRetry={load} isEmpty={items.length === 0}
             empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-clients-empty">No client requests yet.</div>}>
@@ -526,6 +532,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
       )}
       {granted && (
         <>
+          {rows.failed !== "refused" && <>{/* the server refuses the create as it refused the list */}
           <p className="text-[12.5px] text-equine-inkMuted mb-3">Keep a schedule for each horse you look after. The owner is reminded under your name seven days before the due date and on the day; they can mute your reminders, which never changes what you can see.</p>
           <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-care-schedule-form">
             <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-care-schedule-horse">
@@ -538,7 +545,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
             <input type="number" min="1" max="730" value={interval} onChange={(e) => setInterval(e.target.value)} placeholder="Every N days" className="input-luxe" data-testid="provider-care-schedule-interval" />
             <input type="date" value={lastDate} onChange={(e) => setLastDate(e.target.value)} className="input-luxe" aria-label="Last service date" data-testid="provider-care-schedule-last" />
             <div className="md:col-span-4"><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-care-schedule-save">{busy ? "Saving" : "Save schedule"}</button></div>
-          </form></fieldset>
+          </form></fieldset></>}
           <ReadRows answered={rows.answered} failed={rows.failed} what="Care schedules" testid="provider-care-schedules-list" onRetry={load} isEmpty={active.length === 0}
             empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-care-schedules-empty">No schedules yet.</div>}>
             <div className="space-y-2" data-testid="provider-care-schedules">
@@ -601,6 +608,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
       )}
       {granted && (
         <>
+          {rows.failed !== "refused" && <>{/* the server refuses the send as it refused the list */}
           <p className="text-[12.5px] text-equine-inkMuted mb-3">Write about a horse you hold a grant for, to its owner, trainer or the barn's admin and managers. Messages are delivered in EquineSync; email or text delivery is enabled by EquineSync separately.</p>
           <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={send} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-message-form">
             <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-message-horse">
@@ -613,8 +621,8 @@ const ProviderMessagesCard = ({ state, horses }) => {
             {(recipientRead==="failed"||recipientRead==="refused")&&<div className="md:col-span-2"><ReadProblem kind={recipientRead} what="Recipients" testid="provider-message-recipients" onRetry={()=>setRecipientAttempt(n=>n+1)} /></div>}
             <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" className="input-luxe md:col-span-2" data-testid="provider-message-subject" />
             <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message" rows={3} className="input-luxe md:col-span-2" data-testid="provider-message-body" />
-            <div><button type="submit" disabled={editor.disabled||!toUserId} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
-          </form></fieldset>
+            <div><button type="submit" disabled={editor.disabled||recipientRead!=="answered"||!recipients.some(p=>p.user_id===toUserId)} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
+          </form></fieldset></>}
           <ReadRows answered={rows.answered} failed={rows.failed} what="Messages" testid="provider-messages-list" onRetry={load} isEmpty={items.length === 0}
             empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-messages-empty">No messages yet.</div>}>
             <ul className="space-y-2" data-testid="provider-messages-list">
@@ -637,8 +645,10 @@ const ProviderMessagesCard = ({ state, horses }) => {
 // horse's own documents. Not a Premium capability; grant-scoped by the API.
 const HorseCertificatesCard = ({ horses }) => {
   const recovery=useInputRecovery();
-  const [horseId, setHorseId] = useState(horses[0]?.id || "");
-  useEffect(() => { if (!horseId && horses[0]?.id) setHorseId(horses[0].id); }, [horses, horseId]);
+  const [chosen, setHorseId] = useState(horses[0]?.id || "");
+  // FF-01-R006: a horse that drops out of the shared list (its grant ended) is never shown: the first one left is.
+  const horseId = horses.some((h) => h.id === chosen) ? chosen : (horses[0]?.id || "");
+  useEffect(() => { if (horseId !== chosen) setHorseId(horseId); }, [horseId, chosen]);
   if (horses.length === 0) return null;
   return (
     <Card hover={false} className="mb-10" data-testid="provider-horse-certificates">
@@ -714,6 +724,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
       )}
       {granted && (
         <>
+          {rows.failed !== "refused" && <>{/* the server refuses the upload as it refused the list */}
           <OperationalRecoveryStatus editor={editor}/>{(editor.sourceError||files.error)&&<p role="alert">{editor.sourceError||files.error}</p>}<fieldset disabled={editor.disabled}><form onSubmit={upload} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-document-form">
             <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-document-horse">
               <option value="">Horse</option>
@@ -730,9 +741,9 @@ const ProviderDocumentsCard = ({ state, horses }) => {
               </button>
             </div>
             <p id="provider-document-file-hint" className="md:col-span-4 text-[11px] text-equine-inkMuted" data-testid="provider-document-file-hint">{documentUploadHint}</p>
-          </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}
+          </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}</>}
           <div ref={documentsRef} tabIndex={-1} role="group" aria-label="Your documents" data-testid="provider-document-card-list">
-          <ReadRows answered={rows.answered} failed={rows.failed} what="Your documents" testid="provider-documents-list" onRetry={load} isEmpty={items.length === 0}
+          <ReadRows answered={rows.answered} failed={rows.failed} what="Provider documents" testid="provider-documents-list" onRetry={load} isEmpty={items.length === 0}
             empty={<div className="text-[13px] text-equine-inkMuted">No documents yet. {documentUploadHint}, on the horses you hold grants for.</div>}>
             <div className="space-y-2">
               {items.map((doc) => (
