@@ -913,3 +913,30 @@ def test_a_slower_failed_outcome_notice_never_says_someone_who_was_told_was_not(
         requests._tell = real
     assert kept["outcome_notice"]["state"] == "notified"
     assert state["state"] == "notified"
+
+
+def test_a_passport_upload_whose_retry_meets_a_database_error_still_answers_that_the_document_stands(
+        client, isolated_app_database, monkeypatch):
+    """The first try met an identity change, and reading the horse again failed (a primary stepping down): the passport
+    is recorded already, so the upload says the number wasn't sent, never a 500."""
+    db = isolated_app_database
+    _seed(db)
+    calls = []
+
+    async def changed(*args, **kwargs):
+        calls.append(True)
+        raise requests._horse_changed()
+    monkeypatch.setattr(requests, "create", changed)
+    import routes.horses as horses_routes
+    real = horses_routes.horse_read_filter
+
+    def fails_on_the_retry(user, query):
+        if calls:
+            raise RuntimeError("primary stepped down")
+        return real(user, query)
+    monkeypatch.setattr(horses_routes, "horse_read_filter", fails_on_the_retry)
+    uploaded = client.post("/api/horses/h_comet/passport", json={"passport_number": "P-7", "microchip_number": "222"},
+                           headers=_admin())
+    assert uploaded.status_code == 200, uploaded.text
+    assert db.horse_passports.find_one({"horse_id": "h_comet"})["passport_number"] == "P-7"
+    assert uploaded.json()["identity_request"] == {"state": "not_asked", "reason": "not_saved"}

@@ -492,37 +492,41 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         chip = (passport.get("microchip_number") or "").strip()
         if not authority.enabled() or not chip:
             return
-        # Never a merged profile: a request there could not be decided or withdrawn (routes/horses._identity_reader).
-        unmerged = {"id": horse_id, "lifecycle_state": {"$ne": "merged"}}
-        horse = await db.horses.find_one(horse_read_filter(user, unmerged), {"_id": 0})
-        if not horse or authority.no_owner_on_file(horse) or await authority.standing(db, user, horse, horse.get("barn_id")):
-            return
-        for _attempt in range(3):
-            try:
-                row = await requests.create(db, user=user, horse=horse, updates={"microchip_number": chip}, now=now,
-                                            today=_now_utc().date(), reason="From the passport document", source="passport")
-                break
-            except HTTPException as exc:
-                code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
-                if code in ("identity_request_retry", "identity_request_unknown"):   # not saved, or not known to be
-                    return {"state": "not_asked", "reason": "not_saved" if code == "identity_request_retry" else "unknown"}
-                if code != "horse_changed":
-                    return   # the same value, or already asked: the document stands either way
-                # FF-06-R007: an identity change landed after the horse was read. Read it again and ask about the value
-                # it has now, so the passport's differing value isn't lost.
-                horse = await db.horses.find_one(horse_read_filter(user, unmerged), {"_id": 0})
-                if not horse or authority.no_owner_on_file(horse):
-                    return   # merged or gone meanwhile, or no owner on file now: nothing to ask
-            except Exception:  # noqa: BLE001 - the document is recorded; a database error asking about its value says so
+        try:
+            # Never a merged profile: a request there could not be decided or withdrawn (routes/horses._identity_reader).
+            unmerged = {"id": horse_id, "lifecycle_state": {"$ne": "merged"}}
+            horse = await db.horses.find_one(horse_read_filter(user, unmerged), {"_id": 0})
+            if not horse or authority.no_owner_on_file(horse) \
+                    or await authority.standing(db, user, horse, horse.get("barn_id")):
+                return
+            for _attempt in range(3):
+                try:
+                    row = await requests.create(db, user=user, horse=horse, updates={"microchip_number": chip},
+                                                now=now, today=_now_utc().date(), reason="From the passport document",
+                                                source="passport")
+                    break
+                except HTTPException as exc:
+                    code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+                    if code in ("identity_request_retry", "identity_request_unknown"):   # not saved, or not known to be
+                        return {"state": "not_asked",
+                                "reason": "not_saved" if code == "identity_request_retry" else "unknown"}
+                    if code != "horse_changed":
+                        return   # the same value, or already asked: the document stands either way
+                    # FF-06-R007: an identity change landed after the horse was read. Read it again and ask about the value
+                    # it has now, so the passport's differing value isn't lost.
+                    horse = await db.horses.find_one(horse_read_filter(user, unmerged), {"_id": 0})
+                    if not horse or authority.no_owner_on_file(horse):
+                        return   # merged or gone meanwhile, or no owner on file now: nothing to ask
+            else:
                 import logging
-                logging.getLogger(__name__).exception("passport upload for horse %s: its microchip number could not be "
-                                                      "asked of the owner", horse_id)
-                return {"state": "not_asked", "reason": "not_saved"}
-        else:
+                logging.getLogger(__name__).warning("passport upload for horse %s: its microchip number was not asked "
+                                                    "of the owner, because the horse kept changing", horse_id)
+                return {"state": "not_asked", "reason": "horse_changed"}   # the document stands; the uploader is told to ask
+        except Exception:  # noqa: BLE001 - the document is recorded; a database error asking about its value says so
             import logging
-            logging.getLogger(__name__).warning("passport upload for horse %s: its microchip number was not asked of the "
-                                                "owner, because the horse kept changing", horse_id)
-            return {"state": "not_asked", "reason": "horse_changed"}   # the document stands; the uploader is told to ask
+            logging.getLogger(__name__).exception("passport upload for horse %s: its microchip number could not be asked "
+                                                  "of the owner", horse_id)
+            return {"state": "not_asked", "reason": "not_saved"}
         await requests.notify_decider(db, row, horse, now=now)   # founder 14b: whether they were told stays on the request
 
     async def _tell_quietly(notice) -> None:
