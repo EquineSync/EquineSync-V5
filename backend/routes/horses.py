@@ -1017,14 +1017,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             copied = owners_to_copy(current_target, current_source or source) if moving else {}   # founder C99; undo reads what came across
             # F5a-1: with the records moving, the kept horse takes the newer ownership stamp, so rows from before the
             # merged profile's sale stay fenced from its new owner (the lead, 17 Nov 2026).
-            from core.horse_owner_needed import merge_fence_marker, owners_named, stamp_to_carry
+            from core.horse_owner_needed import merge_fence_marker, stamp_to_carry
             stamp = stamp_to_carry(current_target, current_source or source) if moving else {}
             fence = merge_fence_marker(current_target, current_source or source) if moving else {}
             # The before-sale fence follows the newer profile, but the kept owner's instruction
-            # stays in its own care period. The guard above already verified owner equivalence,
-            # including an account and its linked owner record. Require both sides to name owners.
+            # stays in its own care period only if the actual owners match. A billing contact
+            # may satisfy the general profile-merge guard but cannot carry authority for care.
             care = {}
-            if stamp and owners_named(current_target) and owners_named(current_source or source):
+            if stamp and await emergency_vet_record.same_owners_for_care(db, current_target, current_source or source, session=session):
                 proven = await emergency_vet_record.resolve_historical_notes(db, current_target, session=session)
                 care[emergency_vet_record.CHANGE] = emergency_vet_record.through_transfer(
                     proven, stamp.get("ownership_transfer_last_id"), stamp.get("ownership_transfer_last_at"))
@@ -1238,7 +1238,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                  "Check the horse's owner, then record the transfer again if it still applies."})
 
         async def apply(session):
-            written = await db.horses.update_one({"$and": [scope, as_read]}, horse_write, session=session)
+            after = horse_write["$set"]
+            care = await emergency_vet_record.transfer_updates_for(db, before, after, row["id"], row["created_at"], session=session)
+            written = await db.horses.update_one({"$and": [scope, as_read]},
+                                                 {**horse_write, "$set": {**after, **care}}, session=session)
             if written.matched_count != 1:
                 raise changed
             await db.horse_transfers.insert_one(row, session=session)
@@ -1364,8 +1367,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             # An owner record is no user, so it leaves the two user-only fields empty.
             horse_updates.update({"owner_id": to_owner_id, "primary_owner_id": to_owner_id, "secondary_owner_ids": [],
                                   "pending_owner_id": None, "ownership_transfer_last_id": transfer["id"],
-                                  "ownership_transfer_last_at": now,
-                                  **await emergency_vet_record.transfer_updates_for(db, before, to_owner_id, transfer["id"], now)})
+                                  "ownership_transfer_last_at": now})
             if await db.users.find_one({"id": to_owner_id}, {"_id": 0, "id": 1}):
                 horse_updates.update({"owner_user_id": to_owner_id, "owner_user_ids": [to_owner_id]})
             else:

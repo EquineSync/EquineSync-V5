@@ -51,7 +51,8 @@ def through_transfer(horse, transfer_id, at):
 
 
 def _same_owner_note(note, owner):
-    # A historical from_owner_id alone could conceal a removed co-owner.
+    # A historical from_owner_id alone could conceal a removed co-owner. Current contact links
+    # cannot prove two differently named references represented the same person at that earlier time.
     return (note.get("from_owner_id") == owner and note.get("to_owner_id") == owner
             and note.get("from_owner_people") == [owner])
 
@@ -153,18 +154,72 @@ async def resolve_historical_notes(db, horse, *, session=None):
                               "through_transfer": {"transfer_id": stamp_id, "at": stamp_at}}}
 
 
-async def transfer_updates_for(db, horse, new_owner_id, transfer_id, at, *, session=None):
-    proven = await resolve_historical_notes(db, horse, session=session)
-    return transfer_updates(proven, new_owner_id, transfer_id, at)
+async def same_owners_for_care(db, first, second, *, session=None):
+    """Compare the named owners at this operation. Today's contacts cannot prove a historical sale."""
+    from core.horse_owner_needed import owners_named
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, RECORD_PEOPLE_FIELDS, record_people
+    from pymongo.errors import PyMongoError
+
+    for horse in (first, second):
+        if any(horse.get(f) is not None and not isinstance(horse[f], str) for f in OWNER_FIELDS):
+            return False
+        for field in OWNER_LIST_FIELDS:
+            values = horse.get(field)
+            if values is not None and (not isinstance(values, list) or any(not isinstance(v, str) or not v for v in values)):
+                return False
+    before, after = owners_named(first), owners_named(second)
+    if not before or not after:
+        return False
+
+    def namespaces(horse):
+        users = {uid for uid in (horse.get("owner_user_id"), *(horse.get("owner_user_ids") or [])) if uid}
+        mixed = {uid for uid in (horse.get("owner_id"), horse.get("primary_owner_id"),
+                                 *(horse.get("secondary_owner_ids") or [])) if uid}
+        return users, mixed
+
+    first_users, first_mixed = namespaces(first)
+    second_users, second_mixed = namespaces(second)
+    if first_users == second_users and first_mixed == second_mixed:
+        return True   # exactly the same references in the same namespaces
+    if before != after and before <= first_users and after <= second_users:
+        return False   # unequal explicitly named account sets
+    if not first.get(RECORD) and CHANGE not in first:
+        return before == after   # no instruction or care period to preserve across different references
+    named = before | after
+    options = {"session": session} if session is not None else {}
+    fields = {"_id": 0, "id": 1, **{f: 1 for f in RECORD_PEOPLE_FIELDS}}
+    try:
+        # A horse keeps its named owner record when it moves barns. The transfer already
+        # checked each newly chosen record's barn; resolve existing references by their IDs.
+        records = await db.owners.find({"id": {"$in": sorted(named)}}, fields, **options).to_list(len(named) + 1)
+        if not records:
+            return before == after  # direct account IDs
+        contacts = {}
+        for row in records:
+            people = record_people(row, require_valid=True)
+            if row["id"] in contacts or len(people) != 1:
+                return False
+            contacts[row["id"]] = next(iter(people))
+        # A typed user field cannot be interpreted as naming a contact instead.
+        if (first_users | second_users) & set(contacts):
+            return False
+        principals = {contacts.get(ref, ref) for ref in named}
+        # Check for a real, unambiguous person behind every reference. This is stronger than
+        # the notification helper, which is allowed to ignore an unreachable co-owner.
+        keys = principals | set(contacts)
+        rows = await db.users.find({"id": {"$in": sorted(keys)}}, {"_id": 0, "id": 1}, **options).to_list(len(keys) + 1)
+        found = [row["id"] for row in rows]
+        if len(found) != len(set(found)) or set(found) != principals or set(contacts) & set(found):
+            return False
+    except PyMongoError:
+        return False
+    return {contacts.get(ref, ref) for ref in before} == {contacts.get(ref, ref) for ref in after}
 
 
-def transfer_updates(horse, new_owner_id, transfer_id, at):
-    """Include these fields in the same transaction as the ownership write."""
-    from core.horse_transfer_continuity import owner_ids
-
-    if set(owner_ids(horse)) == {new_owner_id}:
-        # A management note may restate the same ownership. Keep the actual
-        # ownership boundary even though this note receives a new transfer ID.
+async def transfer_updates_for(db, horse, next_owners, transfer_id, at, *, session=None):
+    """Include these care fields in the same transaction as the ownership write."""
+    horse = await resolve_historical_notes(db, horse, session=session)
+    if await same_owners_for_care(db, horse, next_owners, session=session):
         return {CHANGE: through_transfer(horse, transfer_id, at)}
     active, _ = current_record(horse)
     return {RECORD: None, CHANGE: {"transfer_id": transfer_id, "at": at, "ended_record": bool(active)}}

@@ -205,10 +205,10 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
         continuity["completed_at"] = now
     ownership = {"owner_id": new_owner, "primary_owner_id": new_owner, "owner_user_id": new_owner,
                  "secondary_owner_ids": [], "owner_user_ids": [new_owner],
-                 "ownership_transfer_last_id": tid, "ownership_transfer_last_at": now,
-                 **await emergency_vet_record.transfer_updates_for(db, horse, new_owner, tid, now)}
+                 "ownership_transfer_last_id": tid, "ownership_transfer_last_at": now}
 
     async def apply(session):
+        care = await emergency_vet_record.transfer_updates_for(db, horse, ownership, tid, now, session=session)
         claimed = await db[REQUESTS].update_one(
             {"id": tid, "to_owner_user_id": new_owner, "status": transfer.get("status"),
              "updated_at": transfer.get("updated_at"), "continuity": {"$exists": False}},
@@ -222,7 +222,7 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
         await db[ARCHIVES].insert_one({"_id": archive_id, "id": archive_id, "transfer_id": tid,
                                        "horse_id": horse["id"], "policy_version": policy_version,
                                        "created_at": now, "snapshot": snapshot}, session=session)
-        moved = await db.horses.update_one(_horse_guard(horse), {"$set": ownership}, session=session)
+        moved = await db.horses.update_one(_horse_guard(horse), {"$set": {**ownership, **care}}, session=session)
         if moved.matched_count != 1:
             raise _changed("The horse's record changed while you were accepting. Review it again.")
         from core.horse_scope import take_off_the_list

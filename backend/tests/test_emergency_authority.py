@@ -246,6 +246,11 @@ def test_inconclusive_historical_ownership_keeps_the_legacy_record_lapsed(client
         "transfer_id": "verified-sale", "at": "2024-01-02T00:00:00Z", "ended_record": True}}})
     assert _read(client, world).get("state") == "lapsed"
     db.horses.update_one({"id": hid}, {"$unset": {"emergency_vet_owner_change": ""}})
+    # Today's contact link cannot establish what an older, differently named transfer actually did.
+    historical_contact = hid + "-historical-owner"
+    db.owners.insert_one({"id": historical_contact, "barn_id": world["bid"], "user_id": owner})
+    db.horse_transfers.update_one(note, {"$set": {"from_owner_id": historical_contact}})
+    assert _read(client, world).get("state") == "lapsed"
     db.horse_transfers.update_one(note, {"$unset": {"from_owner_id": ""}})
     assert _read(client, world).get("state") == "lapsed"
     db.horse_transfers.delete_one(note)
@@ -297,6 +302,11 @@ def test_horse_edit_returns_only_the_current_emergency_record(client, world, his
         replayed = edit("first", "second")
         assert not replayed.get("emergency_vet_authorization")
         assert "emergency_vet_owner_change" not in replayed
+        initial = client.patch(f"/api/horses/{hid}", headers=world["mgr"], json={
+            "training_goals": "first", "base": {"training_goals": None}, "request_id": "profile-care-first"})
+        assert initial.status_code == 200 and initial.json()["training_goals"] == "second"
+        assert not initial.json().get("emergency_vet_authorization")
+        assert "emergency_vet_owner_change" not in initial.json()
 
 
 def test_edit_keeps_an_empty_response_if_the_horse_is_gone_at_the_final_read(client, world, monkeypatch):
@@ -308,3 +318,56 @@ def test_edit_keeps_an_empty_response_if_the_horse_is_gone_at_the_final_read(cli
     monkeypatch.setattr(care_ledger_turnout, "horse_record_written", remove_before_read)
     response = client.patch(f"/api/horses/{world['hid']}", headers=world["mgr"], json={"training_goals": "first"})
     assert response.status_code == 200 and response.json() is None
+
+
+@pytest.mark.parametrize("shape,keep", [
+    ("record-to-user", True), ("user-to-record", True), ("mixed", True), ("two-records", True), ("moved-contact", True),
+    ("billing-only", False), ("unlinked", False), ("co-owner", False), ("unknown-co-owner", False),
+    ("different-user", False), ("contact-with-unknown-person", False), ("colliding-id", False), ("wrong-field", False),
+    ("malformed-contact", False), ("list-in-scalar", False), ("scalar-in-list", False), ("new-colliding-contact-field", False),
+])
+def test_a_transfer_preserves_only_the_same_verified_owner_through_record_aliases(client, world, shape, keep):
+    db, hid, user = world["db"], world["hid"], world["owner_id"]
+    other = db.users.find_one({"barn_id": world["bid"], "role": "horse_owner", "id": {"$ne": user}})["id"]
+    _set(client, world)
+    contact, second = hid + "-owner", hid + "-second"
+    links = {"user_id": user}
+    if shape == "billing-only":
+        links = {"account_user_id": user, "payer_user_id": user}
+    if shape == "unlinked":
+        links = {}
+    if shape == "list-in-scalar":
+        links = {"user_id": [user]}
+    if shape == "scalar-in-list":
+        links = {"user_ids": user}
+    if shape == "malformed-contact":
+        links = {"user_ids": [user, 7]}
+    if shape == "contact-with-unknown-person":
+        links = {"user_ids": [user, "unresolved"]}
+    original_barn = "previous-barn" if shape == "moved-contact" else world["bid"]
+    db.owners.insert_many([{"id": contact, "barn_id": original_barn, **links},
+                           {"id": second, "barn_id": world["bid"], "linked_user_id": user}])
+    if shape == "colliding-id":
+        db.users.insert_one({"id": contact, "email": hid + "@example.invalid", "barn_id": world["bid"]})
+    source = user if shape == "user-to-record" else contact
+    target = second if shape in ("user-to-record", "two-records") else (other if shape == "different-user" else user)
+    previous = {"owner_id": source, "primary_owner_id": source}
+    if shape == "mixed":
+        previous.update({"owner_user_id": user, "owner_user_ids": [user]})
+    if shape == "wrong-field":
+        previous.update({"owner_id": user, "primary_owner_id": user, "owner_user_id": contact})
+    if shape in ("co-owner", "unknown-co-owner"):
+        previous["secondary_owner_ids"] = [other if shape == "co-owner" else "unresolved"]
+    if shape == "new-colliding-contact-field":
+        db.owners.insert_one({"id": user, "barn_id": world["bid"], "user_id": other})
+        previous = {"owner_user_id": user, "owner_user_ids": [user]}
+        db.horses.update_one({"id": hid}, {"$unset": {"owner_id": "", "primary_owner_id": ""}})
+    db.horses.update_one({"id": hid}, {"$set": previous})
+    result = client.post(f"/api/horses/{hid}/transfer", headers=world["mgr"],
+                         json={"transfer_status": "completed", "to_owner_id": target, "reason": "Owner record"})
+    assert result.status_code == 200, result.text
+    view = _read(client, world, world["mgr"])
+    if keep:
+        assert view["set"] and view["authorized"] and view["max_amount"] == 500
+    else:
+        assert view.get("state") == "lapsed" and not view["authorized"]

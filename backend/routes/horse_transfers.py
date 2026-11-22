@@ -784,13 +784,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         as_read = {**continuity._horse_guard(horse), "ownership_transfer_last_id": horse.get("ownership_transfer_last_id")}
 
         async def apply(session):
+            care = await emergency_vet_record.transfer_updates_for(
+                db, horse, horse_updates, transfer_id, horse_updates["ownership_transfer_last_at"], session=session)
             claimed = await db[TRANSFER_REQUEST_COLLECTION].update_one(
                 {"id": transfer_id, "to_owner_user_id": transfer.get("to_owner_user_id"),
                  "status": {"$in": ["pending_acceptance", "barn_approved"]}}, accepted_row, session=session)
             if claimed.matched_count == 0:
                 raise ready
             await db[TRANSFER_ARCHIVE_COLLECTION].insert_one(archive, session=session)
-            moved = await db.horses.update_one(as_read, {"$set": horse_updates}, session=session)
+            moved = await db.horses.update_one(as_read, {"$set": {**horse_updates, **care}}, session=session)
             if moved.matched_count != 1:
                 raise changed
 
@@ -852,7 +854,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "owner_user_ids": [transfer.get("to_owner_user_id")],
             "ownership_transfer_last_id": transfer_id,
             "ownership_transfer_last_at": now,
-            **await emergency_vet_record.transfer_updates_for(db, horse, transfer["to_owner_user_id"], transfer_id, now),
         }
         # The barn the horse is at now, which a facility move since the transfer began may have changed.
         here = horse.get("barn_id")
