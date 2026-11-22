@@ -396,6 +396,14 @@ def test_switch_on_issue_login_claims_the_profile_on_the_age_it_read(client, iso
     _seed(db, client)
     _profiles(db)
     db.student_profiles.update_one({"id": "stu_nobody"}, {"$set": {"birthdate": "2011-01-01", "minor_status": "minor_13_to_17"}})
+    db.guardian_links.insert_one({"id": "claim-guardian", "barn_id": BARN, "student_profile_id": "stu_nobody",
+                                  "guardian_user_id": "c47_parent", "status": "active", "authority_scopes": ["ACCOUNT_CREATION"]})
+    db.guardian_workflow_consents.insert_one({"id": "claim-consent", "barn_id": BARN, "student_profile_id": "stu_nobody",
+        "guardian_user_id": "c47_parent", "workflow": "account_creation", "scope_reference": "ref-1",
+        "policy_version": "v1", "status": "granted"})
+    signed = client.post("/api/student-profiles/stu_nobody/account-agreements/claim-consent", headers=_h("c47_parent"),
+                         json={"accept_terms": True, "accept_privacy": True})
+    assert signed.status_code == 200, signed.text
     from routes import student_guardians as sg
     real = sg.account_creation_decision
 
@@ -403,11 +411,7 @@ def test_switch_on_issue_login_claims_the_profile_on_the_age_it_read(client, iso
         db.student_profiles.update_one({"id": "stu_nobody"}, {"$set": {"minor_status": MINOR_STATUS_UNDER_13}})
         return real(status)
 
-    async def consent_ok(**_kw):
-        return {"decision": "allow"}
-
     monkeypatch.setattr(sg, "account_creation_decision", recorded_meanwhile)
-    monkeypatch.setattr(sg, "_guard_student_workflow", consent_ok)
     resp = client.post("/api/student-profiles/stu_nobody/issue-login", headers=_h("c47_trainer"), json={
         "email": "teen@example.com", "password": "longenough1", "scope_reference": "ref-1"})
     assert resp.status_code == 409 and resp.json()["detail"] == "This rider's record changed. Review it and try again."
