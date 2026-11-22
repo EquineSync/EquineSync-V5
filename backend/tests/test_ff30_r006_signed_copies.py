@@ -1109,7 +1109,9 @@ def _trickle_server(head, pieces, every=0.05, lasts=4):
 
 
 def _no_proxies(monkeypatch):
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+    # NO_PROXY too: one naming 127.0.0.1 would let the proxy test pass with proxies on (CodeRabbit on #1668).
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy",
+                "NO_PROXY", "no_proxy"):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -1526,3 +1528,28 @@ def test_a_read_that_never_got_a_worker_is_busy_not_a_docusign_timeout(monkeypat
     finally:
         release.set()
         one.shutdown(wait=True)
+
+
+def test_a_check_waits_on_no_shared_worker(on_db, monkeypatch):
+    # CodeRabbit on #1668: each PDF is read, checked and hashed on the read's own worker, so a check whose shared
+    # workers (asyncio.to_thread's) are all taken still finishes well within its claim, asking DocuSign once.
+    import threading
+    import time as clock
+    from concurrent.futures import ThreadPoolExecutor
+    docusign, store = wire(monkeypatch)
+    release = threading.Event()
+
+    async def scenario(db):
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        taken = loop.run_in_executor(None, release.wait, 5)          # the one shared worker is now taken
+        await db[REQUESTS].insert_one(request_row())
+        started = clock.monotonic()
+        try:
+            state = await copies.fetch_and_verify(db, request_row(), now=NOW)
+            took = clock.monotonic() - started
+        finally:
+            release.set()
+            await taken
+        assert state == copies.VERIFIED and took < 2 and len(docusign.calls) == 3 and len(store.puts) == 2
+    on_db(scenario)

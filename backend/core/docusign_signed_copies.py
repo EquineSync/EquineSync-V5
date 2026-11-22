@@ -377,6 +377,14 @@ async def _fetch_within(session: Dict[str, str], path: str, *, params: Optional[
     return await _within("docusign_read_timeout", _fetch, session, path, params=params, kind=kind)
 
 
+def _read_pdf(session: Dict[str, str], path: str, params: Optional[Dict[str, str]], kind: str) -> Any:
+    """A PDF from DocuSign, checked, and its sha256, all on the read's own worker and within its bound, so no step of
+    a check waits on a worker the rest of the backend shares (CodeRabbit on #1668)."""
+    data = _fetch(session, path, params=params, kind=kind)
+    check_pdf(data, kind)
+    return data, hashlib.sha256(data).hexdigest()
+
+
 async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, str]]) -> Dict[str, Any]:
     import storage
     envelope_id = row["provider_envelope_id"]
@@ -385,13 +393,12 @@ async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, st
     if not isinstance(envelope, dict):
         raise Transient("docusign_read_failed")
     checked = check_envelope(row, envelope)
-    document = await _fetch_within(session, f"/envelopes/{envelope_id}/documents/combined",
-                                   params={"certificate": "false"}, kind="document")
-    check_pdf(document, "document")
-    certificate = await _fetch_within(session, f"/envelopes/{envelope_id}/documents/certificate", kind="certificate")
-    check_pdf(certificate, "certificate")
-    document_sha = await asyncio.to_thread(lambda: hashlib.sha256(document).hexdigest())
-    certificate_sha = await asyncio.to_thread(lambda: hashlib.sha256(certificate).hexdigest())
+    document, document_sha = await _within("docusign_read_timeout", _read_pdf, session,
+                                           f"/envelopes/{envelope_id}/documents/combined", {"certificate": "false"},
+                                           "document")
+    certificate, certificate_sha = await _within("docusign_read_timeout", _read_pdf, session,
+                                                 f"/envelopes/{envelope_id}/documents/certificate", None,
+                                                 "certificate")
     provider = storage.get_provider()
     try:
         # Each write within its own deadline, which the claim's length counts (CodeRabbit on #1668). A write still
