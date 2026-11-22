@@ -15,7 +15,7 @@ import pytest
 
 from core import hlc_features
 from core import horse_stays as hs
-from tests.test_horse_stays import _items, _plan, _run
+from tests.test_horse_stays import USERS, _items, _plan, _run
 
 def _links_on(monkeypatch):
     monkeypatch.setenv(hlc_features.ENV_VAR, "arrivals,service_ending_links")
@@ -384,4 +384,90 @@ def test_a_corrected_service_ending_is_named_as_one(monkeypatch):
         assert fixed.status_code == 200, fixed.text
         stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
         assert any(n["title"] == "Service-ending record corrected for Bella" for n in stored["notices"])
+    _run(check, monkeypatch)
+
+
+# ---- the owner side's cancel (lead ruling, 22 Nov 2026, option a) ------------------------------------------------
+
+async def _trainer_ending(as_user, db, rid="plan-00151"):
+    await _seed_engagements(db)
+    made = await _plan(as_user, uid="tb", rid=rid, **_ending(engagement={"kind": "training_enrollment", "id": "ten-tb"}))
+    assert made.status_code == 200, made.text
+    stay = made.json()
+    worked = await as_user("tb").post(f"/api/horse-stays/{stay['id']}/items/training_handoff", json={
+        "request_id": "item-00152", "rev": 0, "status": "done"})
+    assert worked.status_code == 200, worked.text
+    return worked.json()
+
+
+def _cancel(as_user, stay, uid, rid="fin-000153", reason="Training continues after all"):
+    return as_user(uid).post(f"/api/horse-stays/{stay['id']}/finish", json={
+        "request_id": rid, "version": stay["version"], "outcome": "cancelled", "reason": reason})
+
+
+def test_the_owner_cancels_a_trainers_service_ending_keeping_the_record_and_telling_the_trainer(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        stay = await _trainer_ending(as_user, db)
+        done = await _cancel(as_user, stay, "olive")
+        assert done.status_code == 200, done.text
+        assert done.json()["status"] == "cancelled"
+        stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
+        handoff = next(i for i in stored["items"] if i["key"] == "training_handoff")
+        assert handoff["status"] == "done" and handoff["rev"] == 1                 # what was worked stays
+        assert stored["closed_by_user_id"] == "olive" and stored["closed_at"] and stored["close_reason"]
+        told = await db.notifications.find({"event_id": stay["id"], "event_type": "horse_stay.cancelled_by_owner"},
+                                           {"_id": 0}).to_list(None)
+        assert [n["user_id"] for n in told] == ["tb"]
+        assert told[0]["title"].endswith("The owner cancelled the service ending for Bella")
+        # the owner can then plan their horse's departure
+        assert (await _plan(as_user, uid="olive", rid="plan-00154")).status_code == 200
+    _run(check, monkeypatch)
+
+
+def test_only_this_horses_owner_side_cancels_and_only_before_the_departure_is_recorded(monkeypatch):
+    owen = {"id": "owen", "role": "horse_owner", "barn_id": "barn-b", "email": "owen@x.test", "full_name": "Owen"}
+    monkeypatch.setitem(USERS, "owen", owen)                                       # an owner at this barn, of no horse here
+
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        await db.users.insert_one(dict(owen))
+        stay = await _trainer_ending(as_user, db)
+        assert (await _cancel(as_user, stay, "owen")).status_code == 404           # an owner, but not of this horse
+        assert (await _cancel(as_user, stay, "groom")).status_code == 403
+        assert (await _cancel(as_user, stay, "tb")).status_code == 403
+        recorded = (await as_user("groom").post(f"/api/horse-stays/{stay['id']}/departure", json={
+            "request_id": "dep-000155", "actual_at": "2026-11-20T15:00:00Z"})).json()
+        assert (await _cancel(as_user, recorded, "olive", rid="fin-000156")).status_code == 403
+        stored = await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0})
+        assert stored["status"] == "open"
+    _run(check, monkeypatch)
+
+
+def test_with_the_switch_off_nothing_changes_for_the_owner(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        stay = await _trainer_ending(as_user, db)
+        monkeypatch.setenv(hlc_features.ENV_VAR, "arrivals")
+        assert (await _cancel(as_user, stay, "olive")).status_code == 403
+        own = (await _plan(as_user, uid="olive", rid="plan-00157", horse_id="h-2")).json()   # their own, another horse
+        assert (await as_user("olive").post(f"/api/horse-stays/{own['id']}/finish", json={
+            "request_id": "fin-000158", "version": own["version"], "outcome": "cancelled",
+            "reason": "x"})).status_code == 403                                    # owners never cancelled before
+    _run(check, monkeypatch)
+
+
+def test_an_owner_does_not_cancel_a_service_ending_they_opened(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        stay = (await _plan(as_user, uid="olive", **_ending())).json()
+        assert (await _cancel(as_user, stay, "olive")).status_code == 403          # management's call, as today
+    _run(check, monkeypatch)
+
+
+def test_an_owner_does_not_cancel_a_physical_departure_management_planned(monkeypatch):
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        stay = (await _plan(as_user, uid="mgr")).json()                            # physical, planned by management
+        assert (await _cancel(as_user, stay, "olive")).status_code == 403
     _run(check, monkeypatch)

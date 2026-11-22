@@ -761,7 +761,8 @@ async def finish(db, user, stay_id: str, *, request_id: str, version: int, outco
     if _logged(case, request_id, outcome, user):
         return await _view(db, user, stay_id)
     noun = case["kind"]  # "arrival" or "departure", which is also the event's field
-    if MANAGEMENT not in roles:
+    owner_cancel = outcome == "cancelled" and MANAGEMENT not in roles and _owner_may_cancel(case, user, roles)
+    if MANAGEMENT not in roles and not owner_cancel:
         raise HTTPException(403, f"Only barn management can close a {noun}.")
     if case["status"] != OPEN:
         raise HTTPException(409, f"This {noun} is already {case['status']}.")
@@ -787,7 +788,22 @@ async def finish(db, user, stay_id: str, *, request_id: str, version: int, outco
     if result.matched_count != 1:
         return await _refused(db, user, stay_id, request_id, outcome, _changed(
             "stay_changed", f"This {noun} changed since you opened it. Review it again."))
+    if owner_cancel:   # the professional who opened it is told (lead, 22 Nov 2026)
+        await notify(db, case, horse, event_key="cancelled_by_owner",
+                     title=f"The owner cancelled the service ending for {horse.get('name') or 'a horse'}",
+                     roles_wanted={TRAINER}, actor=user, only={case.get("created_by_user_id")},
+                     visible_to={OWNER, MANAGEMENT, TRAINER})
     return await _view(db, user, stay_id)
+
+
+def _owner_may_cancel(case: Dict[str, Any], user, roles: Set[str]) -> bool:
+    """FF-46-R007, lead ruling 22 Nov 2026 (option a), behind service_ending_links: the owner side may cancel an open
+    service ending it did not open, while no departure is recorded, so an owner is never left unable to plan their
+    own horse's departure. Everything already worked stays on the record, with who cancelled and when. Once the
+    departure is recorded it is management's call, as before."""
+    return (links_enabled() and OWNER in _acts(roles) and case["kind"] == DEPARTURE
+            and case.get("departure_type") == SERVICE_ENDING and case["status"] == OPEN and not case.get("departure")
+            and bool(user.get("id")) and case.get("created_by_user_id") != user.get("id"))
 
 
 # ---- departures (FF-12 R005 to R007) -------------------------------------------
@@ -1062,12 +1078,14 @@ def _notice_id(case_id: str, event_key: str, uid: str) -> str:
 
 
 async def notify(db, case: Dict[str, Any], horse: Dict[str, Any], *, event_key: str, title: str,
-                 roles_wanted: Set[str], actor, visible_to: Optional[Iterable[str]] = None) -> None:
+                 roles_wanted: Set[str], actor, visible_to: Optional[Iterable[str]] = None,
+                 only: Optional[Set[Any]] = None) -> None:
     """One in-app notice per person, however many roles they hold, and the
     same event never twice. The case records the notice as pending before
     sending, so a crash leaves a visible pending notice, not a silent gap.
     Nothing here can fail the change it describes: it has already happened.
-    ``visible_to`` limits who sees this notice's title in the case's record."""
+    ``visible_to`` limits who sees this notice's title in the case's record.
+    ``only`` limits it further to these people, among those the roles reach now."""
     now = _iso()
     entry = {"event_key": event_key, "title": title[:200], "at": now, "outcome": "pending", "notice_ids": [],
              "visible_to": sorted(visible_to or roles_wanted)}
@@ -1080,7 +1098,8 @@ async def notify(db, case: Dict[str, Any], horse: Dict[str, Any], *, event_key: 
         log.exception("recording notice %s for %s failed", event_key, case.get("id"))
         return
     try:
-        recipients = [uid for uid in await _current_people(db, case, horse, roles_wanted) if uid != actor.get("id")]
+        recipients = [uid for uid in await _current_people(db, case, horse, roles_wanted)
+                      if uid != actor.get("id") and (only is None or uid in only)]
         ids = [_notice_id(case["id"], event_key, uid) for uid in recipients]
         await db[COLLECTION].update_one({"id": case["id"], "notices.event_key": event_key},
                                         {"$set": {"notices.$.notice_ids": ids}})
