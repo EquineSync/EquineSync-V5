@@ -26,29 +26,51 @@ STRANGER = {"id": "stranger-1", "role": "rider", "barn_id": BARN, "minor_status"
 ELSEWHERE = {"id": "manager-x", "role": "barn_manager", "barn_id": "barn-other"}
 
 
+GROOM = {"id": "groom-1", "role": "groom", "barn_id": BARN}
+LEGACY_TRAINER = {"id": "trainer-legacy", "role": "trainer", "barn_id": BARN}
+# The horses this rider's saved ride may go to, of everything _seed stores at the barn (RH-1, the recommendation).
+ALLOWED = {"h_mine", "h_rider", "h_lesson", "h_sub_in", "h_swapped", "h_ridden"}
+
+
 async def _seed(h):
     entries._indexed = False
     await h.db.users.insert_many([dict(OWNER), dict(MANAGER), dict(TRAINER), dict(OTHER_TRAINER), dict(STRANGER),
-                                  dict(ELSEWHERE)])
+                                  dict(ELSEWHERE), dict(GROOM), dict(LEGACY_TRAINER)])
+    horse = lambda hid, name, **kw: {"id": hid, "barn_id": BARN, "name": name, "owner_user_id": OWNER["id"], **kw}  # noqa: E731
     await h.db.horses.insert_many([
-        {"id": "h_mine", "barn_id": BARN, "name": "Juniper", "owner_user_id": ADULT["id"], "trainer_id": TRAINER["id"]},
-        {"id": "h_rider", "barn_id": BARN, "name": "Copper", "owner_user_id": OWNER["id"], "rider_user_id": ADULT["id"]},
-        {"id": "h_lesson", "barn_id": BARN, "name": "Maple", "owner_user_id": OWNER["id"]},
-        {"id": "h_other_day", "barn_id": BARN, "name": "Willow", "owner_user_id": OWNER["id"]},
-        {"id": "h_cancelled", "barn_id": BARN, "name": "Hazel", "owner_user_id": OWNER["id"]},
-        {"id": "h_not_mine", "barn_id": BARN, "name": "Secret Name", "owner_user_id": OWNER["id"]},
+        horse("h_mine", "Juniper", owner_user_id=ADULT["id"], trainer_id=TRAINER["id"],
+              trainer_user_id=LEGACY_TRAINER["id"]),
+        horse("h_rider", "Copper", rider_user_id=ADULT["id"]),
+        horse("h_lesson", "Maple"), horse("h_other_day", "Willow"), horse("h_cancelled", "Hazel"),
+        horse("h_sub_out", "Birch"), horse("h_sub_in", "Cedar"), horse("h_booked", "Aspen"), horse("h_swapped", "Rowan"),
+        horse("h_ridden", "Elm"), horse("h_deleted", "Fir"), horse("h_no_show", "Larch"), horse("h_late", "Poplar"),
+        horse("h_payer", "Spruce"), horse("h_not_mine", "Secret Name"),
+        horse("h_merged", "Juniper", owner_user_id=ADULT["id"], lifecycle_state="merged", merged_into_horse_id="h_mine"),
         {"id": "h_away", "barn_id": "barn-other", "name": "Faraway", "owner_user_id": ADULT["id"]},
     ])
-    await h.db.riders.insert_one({"id": "rider_rec_1", "barn_id": BARN, "account_user_id": ADULT["id"],
-                                  "name": "Synthetic Rider"})
+    # The rider's own record, through their own student profile; another adult the rider only pays for.
+    await h.db.student_profiles.insert_many([{"id": "sp_self", "barn_id": BARN, "linked_user_id": ADULT["id"]},
+                                             {"id": "sp_paid", "barn_id": BARN, "linked_user_id": "someone-else"}])
+    await h.db.riders.insert_many([
+        {"id": "rider_rec_1", "barn_id": BARN, "student_profile_id": "sp_self", "name": "Synthetic Rider"},
+        {"id": "rider_paid", "barn_id": BARN, "student_profile_id": "sp_paid", "account_user_id": ADULT["id"],
+         "name": "Synthetic Paid-For Rider"},
+        {"id": "rider_other", "barn_id": BARN, "name": "Synthetic Other Rider"}])
+    day = "2026-10-26T09:30:00-04:00"   # the ride is 14:00Z on 26 Oct: 10:00 in the barn's default zone (EDT)
+    lesson = lambda lid, rider, hid, **kw: {"id": lid, "barn_id": BARN, "rider_id": rider, "horse_id": hid,  # noqa: E731
+                                            "start_time": day, "status": "scheduled", **kw}
     await h.db.lessons.insert_many([
-        # The ride is 14:00Z on 26 Oct: 10:00 in the barn's default zone (America/New_York, EDT).
-        {"id": "les_1", "barn_id": BARN, "rider_id": "rider_rec_1", "horse_id": "h_lesson",
-         "start_time": "2026-10-26T09:30:00-04:00", "status": "scheduled"},
-        {"id": "les_2", "barn_id": BARN, "rider_id": "rider_rec_1", "horse_id": "h_other_day",
-         "start_time": "2026-10-27T09:30:00-04:00", "status": "scheduled"},
-        {"id": "les_3", "barn_id": BARN, "rider_id": "rider_rec_1", "horse_id": "h_cancelled",
-         "start_time": "2026-10-26T15:00:00", "status": "cancelled"},
+        lesson("les_1", "rider_rec_1", "h_lesson"),
+        lesson("les_2", "rider_rec_1", "h_other_day", start_time="2026-10-27T09:30:00-04:00"),
+        lesson("les_3", "rider_rec_1", "h_cancelled", start_time="2026-10-26T15:00:00", status="cancelled"),
+        lesson("les_4", "rider_rec_1", "h_sub_out", substitute_rider_id="rider_other"),       # another rode in their place
+        lesson("les_5", "rider_other", "h_sub_in", substitute_rider_id="rider_rec_1"),        # they rode in another's place
+        lesson("les_6", "rider_rec_1", "h_booked", substitute_horse_id="h_swapped"),          # another horse substituted in
+        lesson("les_7", "rider_rec_1", "h_lesson", actual_horse_id="h_ridden", start_time="2026-10-26T14:30:00Z"),
+        lesson("les_8", "rider_rec_1", "h_deleted", deleted_at="2026-10-25T00:00:00+00:00"),
+        lesson("les_9", "rider_rec_1", "h_no_show", attendance="no_show"),
+        lesson("les_10", "rider_rec_1", "h_late", attendance="late_cancel"),
+        lesson("les_11", "rider_paid", "h_payer"),                                            # the rider only pays for it
     ])
 
 
@@ -96,13 +118,13 @@ def test_a_saved_ride_adds_only_its_day_and_length_and_nothing_else():
                 assert body["entry"]["ride_date"] == "2026-10-26" and body["entry"]["duration_seconds"] == 3600  # start to stop
                 [row] = await h.db[entries.COLLECTION].find({}, {"_id": 0}).to_list(5)
                 assert set(row) == {"id", "barn_id", "horse_id", "rider_user_id", "session_id", "ride_date",
-                                    "duration_seconds", "added_at", "request_id", "removed_at"}
+                                    "duration_seconds", "added_at", "request_ids", "removed_at"}
                 text = repr(row)
                 for reading in ("heart_rate", "active_energy", "confidence", "apple_watch", "values", "kcal"):
                     assert reading not in text, reading
                 # Never a training session, never a lesson (founder TQ1).
                 assert await h.db.training.count_documents({}) == 0
-                assert await h.db.lessons.count_documents({}) == 3
+                assert await h.db.lessons.count_documents({}) == 11
     run(go())
 
 
@@ -136,27 +158,64 @@ def test_only_a_saved_ride_can_be_added():
     run(go())
 
 
-@pytest.mark.parametrize("horse,allowed", [
-    ("h_mine", True), ("h_rider", True), ("h_lesson", True),
-    ("h_other_day", False), ("h_cancelled", False), ("h_not_mine", False), ("h_away", False), ("h_missing", False),
-])
-def test_which_horses_a_ride_may_be_added_to(horse, allowed):
+@pytest.mark.parametrize("horse", ["h_mine", "h_rider", "h_lesson", "h_sub_in", "h_swapped", "h_ridden", "h_other_day",
+                                   "h_cancelled", "h_sub_out", "h_booked", "h_deleted", "h_no_show", "h_late", "h_payer",
+                                   "h_not_mine", "h_merged", "h_away", "h_missing"])
+def test_which_horses_a_ride_may_be_added_to(horse):
+    """RH-1 (open; the recommendation): the rider's own horses, or the horse they actually rode in a lesson that day
+    (substitutions followed, not cancelled, deleted, a no-show or a late cancel). Never a horse they only pay for a
+    rider on, a merged profile, or one in another barn. A refused horse is answered alike, naming nothing."""
     async def go():
         with patch.dict("os.environ", ON):
             async with Harness() as h:
                 await _seed(h)
                 sid = await _saved(h)
                 r = await _add(h, sid, horse)
-                if allowed:
+                if horse in ALLOWED:
                     assert r.status_code == 200, r.text
                 else:
-                    assert r.status_code == 404
+                    assert r.status_code == 404, r.text
                     assert r.json()["detail"]["code"] == "rider_health_horse_unavailable"
-                    assert "Secret" not in r.text and "Faraway" not in r.text
+                    assert "Secret" not in r.text and "Faraway" not in r.text and "Spruce" not in r.text
                     assert await h.db[entries.COLLECTION].count_documents({}) == 0
                 choices = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-entry-horses")).json()["horses"]
-                assert (horse in {c["id"] for c in choices}) is allowed
-                assert [c["name"] for c in choices] == ["Copper", "Juniper", "Maple"]
+                assert {c["id"] for c in choices} == ALLOWED
+    run(go())
+
+
+def test_the_barn_the_request_is_in_decides_not_the_home_barn():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                sid = await _saved(h)
+                h.actor = {**ADULT, "barn_id": "barn-other", "home_barn_id": BARN}   # as get_current_user applies it
+                away = await _add(h, sid, "h_away")
+                assert away.status_code == 200, away.text
+                [row] = await h.db[entries.COLLECTION].find({}, {"_id": 0}).to_list(5)
+                assert row["barn_id"] == "barn-other"
+                assert (await _add(h, sid, "h_mine")).status_code == 404, "a home-barn horse is not in this barn"
+    run(go())
+
+
+def test_the_ride_day_and_a_lessons_day_are_the_barns_not_utcs():
+    """Near midnight: 14:00Z on 26 Oct is 04:00 on 27 Oct at a barn on UTC+14."""
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                await h.db.barns.insert_one({"id": BARN, "timezone": "Pacific/Kiritimati"})
+                await h.db.lessons.delete_many({})
+                await h.db.lessons.insert_many([
+                    {"id": "les_k1", "barn_id": BARN, "rider_id": "rider_rec_1", "horse_id": "h_lesson",
+                     "start_time": "2026-10-27T03:30:00+14:00", "status": "scheduled"},      # 13:30Z on the 26th
+                    {"id": "les_k2", "barn_id": BARN, "rider_id": "rider_rec_1", "horse_id": "h_other_day",
+                     "start_time": "2026-10-26T15:00:00", "status": "scheduled"}])           # barn-local 26th
+                sid = await _saved(h)
+                r = await _add(h, sid, "h_lesson")
+                assert r.status_code == 200, r.text
+                assert r.json()["entry"]["ride_date"] == "2026-10-27"
+                assert (await _add(h, sid, "h_other_day")).status_code == 404
     run(go())
 
 
@@ -217,7 +276,8 @@ def test_the_horse_log_shows_entries_to_its_readers_only():
                 sid = await _saved(h)
                 await _add(h, sid, "h_mine")
                 await _add(h, sid, "h_rider")
-                for reader, horse in ((MANAGER, "h_mine"), (TRAINER, "h_mine"), (ADULT, "h_mine"), (OWNER, "h_rider")):
+                for reader, horse in ((MANAGER, "h_mine"), (GROOM, "h_mine"), (TRAINER, "h_mine"),
+                                      (LEGACY_TRAINER, "h_mine"), (ADULT, "h_mine"), (OWNER, "h_rider")):
                     await _as(h, reader)
                     r = await h.http.get(f"/api/rider-health/horses/{horse}/ride-entries")
                     assert r.status_code == 200, (reader["id"], horse, r.text)
@@ -290,6 +350,110 @@ def test_account_deletion_removes_the_riders_entries_and_the_export_carries_them
                 assert exported["ride_entries"][0]["horse_id"] == "h_mine"
                 await rh.purge_for_account(h.db, ADULT["id"], at="2026-10-30T00:00:00+00:00")
                 assert await h.db[entries.COLLECTION].count_documents({"rider_user_id": ADULT["id"]}) == 0
+    run(go())
+
+
+def test_a_deleted_riders_entries_leave_the_horse_log_while_their_removal_is_pending():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                sid = await _saved(h)
+                await _add(h, sid, "h_mine")
+                await h.db.users.update_one({"id": ADULT["id"]}, {"$set": {"account_status": "deleted"}})
+                await _as(h, MANAGER)
+                assert (await h.http.get("/api/rider-health/horses/h_mine/ride-entries")).json()["entries"] == []
+    run(go())
+
+
+def test_adding_again_after_saving_the_ride_again_brings_the_entry_up_to_date():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                sid = await _saved(h)
+                first = (await _add(h, sid, "h_mine")).json()["entry"]
+                assert first["duration_seconds"] == 3600
+                await h.http.post(f"/api/rider-health/sessions/{sid}/corrections", json={
+                    "request_id": "correction_0002", "target": "session", "segment_id": None,
+                    "started_at": START, "ended_at": "2026-10-26T14:56:00+00:00", "reason": "Stopped late"})
+                draft = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]
+                await h.http.post(f"/api/rider-health/sessions/{sid}/ride-draft/confirm",
+                                  json={"request_id": uuid.uuid4().hex, "version": draft["version"]})
+                again = (await _add(h, sid, "h_mine")).json()["entry"]
+                assert again["id"] == first["id"] and again["duration_seconds"] == 3360
+                assert await h.db[entries.COLLECTION].count_documents({}) == 1
+    run(go())
+
+
+def test_a_ride_whose_save_is_still_being_checked_cannot_be_added_yet():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                sid = await _saved(h)
+                await h.db[rh.SESSIONS].update_one({"id": sid}, {"$set": {"confirmed_ride.consent_checked": False}})
+                r = await _add(h, sid, "h_mine")
+                assert r.status_code == 409 and r.json()["detail"]["code"] == "rider_health_ride_saving"
+                assert await h.db[entries.COLLECTION].count_documents({}) == 0
+    run(go())
+
+
+def test_every_request_id_that_reached_an_entry_replays_as_it_answered_and_is_audited_once():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                sid = await _saved(h)
+                first = await _add(h, sid, "h_mine", "entry_req_0101")
+                second = await _add(h, sid, "h_mine", "entry_req_0102")   # the once-per-ride branch
+                assert second.json()["entry"]["id"] == first.json()["entry"]["id"]
+                await h.grant("workout", action="revoke", version=None)
+                replay = await _add(h, sid, "h_mine", "entry_req_0102")
+                assert replay.status_code == 200 and replay.json()["entry"]["id"] == first.json()["entry"]["id"]
+                adds = await h.db.audit_log.count_documents({"action": "rider_health.ride_entry.add"})
+                assert adds in (0, 2), "audit is fail-open; when written, the replay adds none"
+    run(go())
+
+
+def test_the_hourly_purge_retry_removes_a_deleted_accounts_entries_and_asks_about_holds_for_them():
+    async def go():
+        from datetime import datetime, timezone
+
+        from core import account_lifecycle as lifecycle
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                sid = await _saved(h)
+                await _add(h, sid, "h_mine")
+                await h.db[rh.SESSIONS].delete_many({})
+                await h.db[rh.SAMPLES].delete_many({})
+                await h.db.users.update_one({"id": ADULT["id"]}, {"$set": {"account_status": "deleted"}})
+                asked = []
+
+                async def holds(db, row, *, collections):
+                    asked.append(list(collections))
+                    return []
+                with patch.object(lifecycle, "_all_active_holds", return_value=[{"id": "hold_x"}]), \
+                        patch.object(lifecycle, "deletion_holds", side_effect=holds):
+                    counts = await lifecycle.retry_rider_health_purges(h.db, now=datetime(2026, 11, 1, tzinfo=timezone.utc))
+                assert counts["due"] == 1, counts
+                assert any(entries.COLLECTION in names for names in asked)
+                assert await h.db[entries.COLLECTION].count_documents({}) == 0
+    run(go())
+
+
+def test_a_capped_export_says_it_is_not_complete():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                await _seed(h)
+                sid = await _saved(h)
+                await _add(h, sid, "h_mine")
+                await _add(h, sid, "h_rider")
+                with patch.object(entries, "EXPORT_LIMIT", 1):
+                    out = await rh.export_for_account(h.db, ADULT["id"])
+                assert len(out["ride_entries"]) == 1 and out["complete"] is False
     run(go())
 
 

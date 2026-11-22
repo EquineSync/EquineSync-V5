@@ -811,7 +811,8 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
     """Finish deleting the rider-health sessions and readings of deleted accounts (FF-48-R005).
 
     Selected: a deleted account whose deletion recorded the rider_health step
-    as incomplete, or that still holds rider-health sessions or samples,
+    as incomplete, or that still holds rider-health sessions or samples, or
+    training-log ride entries (FF-48-R005 PR D),
     whose last failed try is at least RIDER_HEALTH_PURGE_GAP old, and that has
     not been given up on. Each account is tried on its own, in id order, at
     most RIDER_HEALTH_PURGE_BATCH per pass. A failed try is counted on the

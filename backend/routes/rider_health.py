@@ -257,13 +257,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/sessions/{session_id}/ride-entry-horses")
     async def ride_entry_horses(session_id: str, user=Depends(get_current_user)):
         me = await person(user)
-        return {"horses": await entries.choices(db, me, session_id)}
+        # The request's user is in the active barn (get_current_user); the fresh row is the home one.
+        return {"horses": await entries.choices(db, user, me, session_id)}
 
     @router.post("/sessions/{session_id}/ride-entries")
     async def add_ride_entry(session_id: str, body: RideEntryIn, request: Request, user=Depends(get_current_user)):
         me = await person(user)
-        result = await entries.add(db, me, session_id, horse_id=body.horse_id, request_id=body.request_id)
-        await note("rider_health.ride_entry.add", user, request, result["entry"]["id"], {"horse_id": body.horse_id})
+        result = await entries.add(db, user, me, session_id, horse_id=body.horse_id, request_id=body.request_id)
+        if result.pop("new"):
+            await note("rider_health.ride_entry.add", user, request, result["entry"]["id"], {"horse_id": body.horse_id})
         return result
 
     @router.get("/ride-entries")
@@ -275,7 +277,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def remove_ride_entry(entry_id: str, request: Request, user=Depends(get_current_user)):
         me = await own(user)  # taking one's own entry off always works, whatever the account's age or status
         result = await entries.remove(db, me, entry_id)
-        await note("rider_health.ride_entry.remove", user, request, entry_id, {})
+        if result.pop("new"):
+            await note("rider_health.ride_entry.remove", user, request, entry_id, {})
         return result
 
     @router.get("/horses/{horse_id}/ride-entries")

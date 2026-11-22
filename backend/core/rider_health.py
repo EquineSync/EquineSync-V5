@@ -943,7 +943,8 @@ async def export_for_account(db, user_id: str) -> Optional[Dict[str, Any]]:
         out[name] = rows
     # PR D: the rider's training-log entries, removed ones included, kept even after their rides are deleted (RH-2).
     from core import rider_ride_entries
-    out["ride_entries"] = await rider_ride_entries.export_for_account(db, user_id)
+    out["ride_entries"], every_entry = await rider_ride_entries.export_for_account(db, user_id)
+    complete = complete and every_entry
     if not any(out.values()):
         return None
     out["complete"] = complete  # false means the export was capped; support can export the rest
