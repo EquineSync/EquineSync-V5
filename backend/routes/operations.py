@@ -1666,10 +1666,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if coverage.package_hold(purchase):
                     coverage.reject(user,lesson_id,"lesson_package_review_required","Completion not recorded — package status needs review.")
             # FF-14-R002: with allowance_counting on, rider and student agreements are counted, not refused.
-            counted = allowance.counted_kinds(existing)
-            if purchase and await coverage.needs_review(db, user, existing, session, counted=counted):
+            if purchase and await coverage.needs_review(db, user, existing, session, decided=allowance.decided_kinds(existing)):
                 coverage.reject(user, lesson_id, "lesson_coverage_review_required", coverage.MESSAGE)
-            decision = await allowance.decide(db, user, existing, session) if counted else None
+            decision = await allowance.decide(db, user, existing, session) if allowance.counts(existing) else None
             if decision is not None and decision.state == "review":
                 coverage.reject(user, lesson_id, allowance.REVIEW_CODE, allowance.REVIEW_MESSAGE)
             if not allowance.package_used(decision):

@@ -83,9 +83,9 @@ async def purchase_for(db,user,lesson,session=None):
     usable=[row for row in rows if package_terms.usable_for(row,lesson.get('start_time'))]
     return min(usable,key=package_terms.selection_key) if usable else None
 
-async def needs_review(db,user,lesson,session=None,*,counted=frozenset()):
-    """Potential coverage only; never units, weekly remaining or eligibility. ``counted``: the beneficiary kinds
-    core.lesson_allowance counts for this lesson (FF-14-R002, switch on); those it decides, every other check stands."""
+async def needs_review(db,user,lesson,session=None,*,decided=frozenset()):
+    """Potential coverage only; never units, weekly remaining or eligibility. ``decided``: the beneficiary kinds
+    core.lesson_allowance decides for this lesson (FF-14-R002, switch on); every other check stands."""
     trainer=lesson.get('trainer_id') or lesson.get('trainer_user_id')
     rider=await db.riders.find_one(barn_filter(user,{'id':lesson.get('rider_id')}),{'_id':0},session=session)
     if not rider: return True
@@ -126,7 +126,7 @@ async def needs_review(db,user,lesson,session=None,*,counted=frozenset()):
         beneficiary=latest.get('beneficiary')
         if not isinstance(beneficiary,dict) or beneficiary.get('kind') not in {'rider','student','horse'} or not beneficiary.get('id'): return True
         if (beneficiary['kind'],beneficiary['id']) not in subjects: continue
-        if beneficiary['kind'] in counted: continue
+        if beneficiary['kind'] in decided: continue
         prog=next((p for p in programs if p['id']==row.get('program_id')),None)
         if not prog or prog.get('status')!='active' or row.get('trainer_user_id')!=trainer: return True
         if (not latest.get('source_hash') or latest.get('accepted_source_hash')!=latest.get('source_hash')
@@ -205,14 +205,13 @@ async def status(db,user,lesson):
         return _safety_hold(unavailable=True)
     try:
         from core import lesson_allowance as allowance
-        counted=allowance.counted_kinds(lesson)
         purchase=await purchase_for(db,user,lesson)
         if purchase:
             if not protocol_ready(): return protocol_review()
             if package_hold(purchase):
                 return {'code':'lesson_package_review_required','message':'Completion not recorded — package status needs review.','effect':'not_recorded'}
-            if await needs_review(db,user,lesson,counted=counted): return review()
-        if counted and (await allowance.decide(db,user,lesson)).state=='review': return allowance.review()
+            if await needs_review(db,user,lesson,decided=allowance.decided_kinds(lesson)): return review()
+        if allowance.counts(lesson) and (await allowance.decide(db,user,lesson)).state=='review': return allowance.review()
     except PyMongoError:
         return {'code':'lesson_coverage_status_unavailable','message':'Coverage status is unavailable. Refresh status before recording completion.','effect':'not_recorded'}
     return None

@@ -7,9 +7,13 @@ Founder rulings (verbatim):
 - EX5 "EX5 yes, as a completed lesson, but trainer may select for credits to be returned (this applies for any late
   cancel credit)." (21 Nov 2026 20:39:35Z)
 
-AQ1-AQ6 are open with the founder; these tests pin the defaults the note recommends. The lead's rulings (21 Nov): a
-period's count comes from the version in force at its start, and each lesson is judged by the version in force on its
-own date; a horse beneficiary stays exactly as today until AQ7 is answered.
+The founder's answers to AQ1-AQ7 (22 Nov 2026, relayed by the lead) are quoted in core/lesson_allowance where each is
+built: AQ1 "AQ1 no, it counts when completed", AQ2 "AQ2 yes, and the trainer can return it", AQ3 "AQ3 Monday, and the
+calendar month", AQ4 "if an agreement begins mid way through the month, the partial month is pro-rated", AQ7 "Lessons
+refer to rider and training sessions refer to horse only training". The lead's rulings: a period's count comes from
+the version in force at its start, and each lesson is judged by the version in force on its own date (21 Nov); AQ4
+pro-rates the first period by days left, rounding down until rounding is answered (22 Nov); a horse agreement's
+refusal stands as today while that is with the lead.
 
 Real app and a MongoDB replica set (completion runs in a snapshot transaction). Lessons sit on fixed past dates inside
 agreements on fixed dates, so nothing here reads today's date, except the late-cancel tests: a cancel must come before
@@ -230,14 +234,57 @@ def test_a_contract_term_is_one_period_and_nothing_counts_outside_it(ctx):
     assert {(u["period_start"], u["period_end"]) for u in c.uses()} == {("2026-02-01", "2026-04-30")}
 
 
-def test_a_first_partial_week_gets_its_full_count(ctx):
-    """AQ4: an agreement starting on a Thursday still has two lessons that week."""
-    c = ctx
-    c.agreement(count=2, period="weekly", start="2026-03-05")
-    lessons = [c.lesson(f"2026-03-{day:02d}T10:00:00-06:00") for day in (5, 6, 7)]
+def _counts(c, lessons):
     for lesson in lessons:
         ok(c.complete(lesson))
-    assert [state(c, lesson) for lesson in lessons] == ["used", "used", "none_left"]
+    return [state(c, lesson) for lesson in lessons]
+
+
+def test_an_agreement_starting_on_the_periods_first_day_gets_the_full_count(ctx):
+    c = ctx
+    c.agreement(count=2, period="monthly", start="2026-03-01")
+    assert _counts(c, [c.lesson(f"2026-03-{day:02d}T10:00:00-06:00") for day in (1, 2, 3)]) == ["used", "used", "none_left"]
+
+
+def test_a_first_partial_month_is_pro_rated(ctx):
+    """AQ4 "if an agreement begins mid way through the month, the partial month is pro-rated" (22 Nov 00:41:09Z). The
+    lead's example: 4 a month from 16 Nov gives 4 x 15/30 = 2. December has the full 4."""
+    c = ctx
+    c.agreement(count=4, period="monthly", start="2025-11-16", through="2026-12-31")
+    november = [c.lesson(f"2025-11-{day:02d}T10:00:00-06:00") for day in (16, 17, 18)]
+    assert _counts(c, november) == ["used", "used", "none_left"]
+    assert one_use(c, november[0])["count"] == 2
+    december = [c.lesson(f"2025-12-{day:02d}T10:00:00-06:00") for day in (1, 2, 3, 4, 5)]
+    assert _counts(c, december) == ["used", "used", "used", "used", "none_left"]
+    assert one_use(c, december[0])["count"] == 4
+
+
+def test_a_first_partial_week_is_pro_rated_over_seven_days(ctx):
+    """Two a week from Thursday 5 March: Thursday to Sunday is 4 of 7 days, 2 x 4/7 rounded down is 1."""
+    c = ctx
+    c.agreement(count=2, period="weekly", start="2026-03-05")
+    assert _counts(c, [c.lesson(f"2026-03-{day:02d}T10:00:00-06:00") for day in (5, 6)]) == ["used", "none_left"]
+    assert _counts(c, [c.lesson(f"2026-03-{day:02d}T10:00:00-05:00") for day in (9, 10, 11)]) == ["used", "used", "none_left"]
+
+
+def test_an_agreement_starting_on_the_periods_last_day_gets_that_days_share(ctx):
+    """Seven a week from Sunday 8 March: 1 of 7 days, so one lesson that Sunday."""
+    c = ctx
+    c.agreement(count=7, period="weekly", start="2026-03-08")
+    assert _counts(c, [c.lesson("2026-03-08T09:00:00-05:00"), c.lesson("2026-03-08T15:00:00-05:00")]) == ["used", "none_left"]
+
+
+def test_a_share_that_rounds_to_nothing_leaves_none_and_the_package_credit_is_used(ctx):
+    """Four a month from 31 March: 4 x 1/31 rounds down to 0 (rounding is open with the founder; round down for now).
+    Nothing is left, so the lesson falls through to the package credit, as with no unit left."""
+    c = ctx
+    c.agreement(count=4, period="monthly", start="2026-03-31")
+    purchase = c.package(credits=4)
+    lesson = c.lesson("2026-03-31T10:00:00-05:00")
+    ok(c.complete(lesson))
+    assert state(c, lesson) == "none_left" and c.stored(lesson)["package_credit_purchase_id"] == purchase
+    assert c.db.trainer_package_purchases.find_one({"id": purchase})["lesson_credits_remaining"] == 3
+    assert c.db[USES].count_documents({}) == 0
 
 
 def test_a_period_counts_from_the_version_in_force_at_its_start(ctx):
@@ -306,7 +353,8 @@ def test_a_unit_left_covers_the_lesson_before_a_package_credit(ctx):
 
 @pytest.mark.parametrize("with_package", [True, False])
 def test_a_horse_agreement_stays_exactly_as_today_with_the_switch_on(ctx, with_package):
-    """The lead, 21 Nov: until AQ7 is answered, a horse beneficiary isn't counted and needs_review's refusal stands."""
+    """AQ7: a lesson never counts against a horse agreement. The lead's standing ruling keeps needs_review's refusal for
+    it (core.lesson_allowance.HORSE_AGREEMENTS_HOLD_LESSONS) while lifting it is with the lead."""
     c = ctx
     horse = c.key + "-horse"
     c.db.horses.insert_one({"id": horse, "barn_id": c.barn, "name": "Synthetic horse", "status": "active"})
@@ -529,5 +577,12 @@ def test_the_period_count_version_and_a_first_partial_period():
     from core import lesson_allowance as allowance
     v1 = {"version": 1, "status": "accepted", "effective_from": "2026-01-01", "effective_through": None}
     v2 = {"version": 2, "status": "accepted", "effective_from": "2026-03-04", "effective_through": None}
-    assert allowance.count_version([v1, v2], date(2026, 3, 2), date(2026, 3, 5))["version"] == 1
-    assert allowance.count_version([v2], date(2026, 3, 2), date(2026, 3, 5))["version"] == 2  # AQ4: full count
+    monday, thursday, sunday = date(2026, 3, 2), date(2026, 3, 5), date(2026, 3, 8)
+    version, first = allowance.count_version([v1, v2], monday, thursday)
+    assert (version["version"], first) == (1, monday)  # in force at the period's start: no pro-rating
+    version, first = allowance.count_version([v2], monday, thursday)
+    assert (version["version"], first) == (2, date(2026, 3, 4))  # began inside it
+    assert allowance.first_period_count(4, date(2025, 11, 16), date(2025, 11, 1), date(2025, 11, 30)) == 2
+    assert allowance.first_period_count(2, date(2026, 3, 4), monday, sunday) == 1  # 2 x 5/7 rounded down
+    assert allowance.first_period_count(7, monday, monday, sunday) == 7
+    assert allowance.round_share(20, 7) == 2 and allowance.round_share(6, 7) == 0
