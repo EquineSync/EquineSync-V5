@@ -3108,6 +3108,73 @@ def test_two_ended_debts_hold_one_barn_and_it_lifts_only_when_both_are_paid(monk
     _scenario(check, monkeypatch)
 
 
+async def _an_unpaid_plan_at_final_notice_then_a_new_plan(w, stripe):
+    """As ``_an_old_debt_then_a_new_plan`` with the old plan not cancelled, but further behind: past due for 31 days
+    (the engine at day 31, what the tick does then: final notice) before Stripe marks it unpaid. A plan is then
+    bought again on the same account, which stays at final notice."""
+    from core import dunning
+    params_old, old = await _bought(w, stripe)
+    await w.subscription_event("customer.subscription.updated", params_old, old, "past_due")
+    stripe.invoices[f"in_{old}"] = {"id": f"in_{old}", "subscription": old, "customer": params_old["customer"],
+                                    "status": "open", "amount_remaining": 6999}
+    started = datetime.fromisoformat((await _row(w, old))["dunning_started_at"])
+    await dunning.sync_dunning_state(w.db, subscription_id=old, status="past_due", now=started + timedelta(days=31))
+    await w.subscription_event("customer.subscription.updated", params_old, old, "unpaid")
+    params_new, live = await _bought(w, stripe)
+    assert await _stage(w, w.workspace) == ("final_notice", False)
+    return params_old, old, params_new, live
+
+
+def test_paying_the_plan_that_holds_the_barn_leaves_the_barn_at_its_own_plans_stage(monkeypatch):
+    """Final independent review, 22 Nov 2026 (blocking). The plan left unpaid on the person's own account holds the
+    barn at final notice. The barn's own plan then falls behind too, at warning; the barn shows the higher stage.
+    The unpaid plan is paid. The barn is not lifted (its own plan owes), and it must not keep the paid plan's
+    stage: no later sync of its own plan at an unchanged stage would correct it. It shows its own plan's stage,
+    and lifts when that plan is paid."""
+    async def check(w):
+        stripe = _billing_world(w, monkeypatch)
+        params_old, old, params_new, live = await _an_unpaid_plan_at_final_notice_then_a_new_plan(w, stripe)
+        barn_id = await w.create_barn()
+        assert await _stage(w, barn_id) == ("final_notice", False)
+        await w.subscription_event("customer.subscription.updated", params_new, live, "past_due")
+        assert ((await _row(w, live))["dunning_stage"], await _stage(w, barn_id)) == ("warning", ("final_notice", False))
+        await w.subscription_event("customer.subscription.updated", params_old, old, "active")       # paid at last
+        assert (await _row(w, old))["dunning_stage"] == "none"
+        assert await _stage(w, barn_id) == ("warning", False)
+        await w.subscription_event("customer.subscription.updated", params_new, live, "active")
+        assert await _stage(w, barn_id) == ("none", False)
+    _scenario(check, monkeypatch)
+
+
+def test_a_lift_overtaken_by_the_barns_own_plan_falling_behind_is_not_made(monkeypatch):
+    """Final independent review, 22 Nov 2026. Two subscriptions now write one barn: the plan that holds it from the
+    person's own account, and the barn's own plan. The held plan is paid; its recovery finds nothing else owed.
+    Before its lift is written, the barn's own plan falls behind and stamps the barn. The lift is written only on
+    the barn as it was read: it must not clear a stage another plan has just set, which that plan's later syncs at
+    an unchanged stage would never put back."""
+    from core import dunning
+
+    async def check(w):
+        stripe = _billing_world(w, monkeypatch)
+        params_old, old, params_new, live = await _an_old_debt_then_a_new_plan(w, stripe, cancelled=False)
+        barn_id = await w.create_barn()
+        real, overtaken = dunning._barn_now_paid, []
+
+        async def the_barns_plan_falls_behind_meanwhile(*args, **kwargs):
+            paid = await real(*args, **kwargs)
+            if paid and not overtaken:
+                overtaken.append(True)
+                await w.subscription_event("customer.subscription.updated", params_new, live, "past_due")
+                assert await _stage(w, barn_id) == ("warning", False)        # the barn's own plan's stamp
+            return paid
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(dunning, "_barn_now_paid", the_barns_plan_falls_behind_meanwhile)
+            await w.subscription_event("customer.subscription.updated", params_old, old, "active")
+        assert overtaken
+        assert ((await _row(w, live))["dunning_stage"], await _stage(w, barn_id)) == ("warning", ("warning", False))
+    _scenario(check, monkeypatch)
+
+
 def test_a_recovery_finished_by_a_redelivery_does_not_lift_a_barn_whose_own_plan_fell_behind(monkeypatch):
     """The plan left unpaid on the person's own account holds the barn. The barn's own plan then falls behind too.
     The unpaid plan is paid; the lift of the barn fails and Stripe redelivers. The redelivery finishes that
@@ -3118,10 +3185,10 @@ def test_a_recovery_finished_by_a_redelivery_does_not_lift_a_barn_whose_own_plan
 
     async def check(w):
         stripe = _billing_world(w, monkeypatch)
-        params_old, old, params_new, live = await _an_old_debt_then_a_new_plan(w, stripe, cancelled=False)
+        params_old, old, params_new, live = await _an_unpaid_plan_at_final_notice_then_a_new_plan(w, stripe)
         barn_id = await w.create_barn()
         await w.subscription_event("customer.subscription.updated", params_new, live, "past_due")
-        assert await _stage(w, barn_id) == ("warning", False)
+        assert await _stage(w, barn_id) == ("final_notice", False)    # the older debt's stage, the higher of the two
         real, failed = dunning._barn_now_paid, []
 
         async def fails_once(*args, **kwargs):
@@ -3138,7 +3205,8 @@ def test_a_recovery_finished_by_a_redelivery_does_not_lift_a_barn_whose_own_plan
                 await w.event("customer.subscription.updated", paid, event_id="evt_old_paid_once")
             code, _ = await w.event("customer.subscription.updated", paid, event_id="evt_old_paid_once")
         assert code == 200 and failed
-        assert await _stage(w, barn_id) == ("warning", False)         # its own plan is still past due
+        # Not lifted: its own plan is past due. And not left at the paid plan's stage: it shows its own plan's.
+        assert await _stage(w, barn_id) == ("warning", False)
         assert not (await _row(w, old)).get(dunning.HOLDS_BARN_FIELD)
         await w.subscription_event("customer.subscription.updated", params_new, live, "active")
         assert await _stage(w, barn_id) == ("none", False)
