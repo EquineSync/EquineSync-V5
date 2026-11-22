@@ -495,6 +495,8 @@ def test_an_owner_reads_the_reviewed_update_and_none_of_its_staff_fields(c47):
 
 
 def test_a_guardian_and_a_minor_owner_read_the_same_copy():
+    """The same reviewed update on a minor's horse: the minor owner reads the owner's copy, and the guardian reads
+    it with the child named, in the list and alone."""
     async def check(db, as_):
         stored = await _reviewed(as_, "h1")
         mine = await as_("kid").get(f"/api/owner-updates/{stored['id']}")
