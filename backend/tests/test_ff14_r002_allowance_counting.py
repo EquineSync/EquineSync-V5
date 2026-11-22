@@ -223,13 +223,20 @@ def test_weeks_run_monday_to_sunday_and_months_by_the_calendar_on_the_barns_cloc
     assert got == periods
 
 
-def test_a_contract_term_is_one_period_and_nothing_counts_outside_it(ctx):
+def test_a_contract_term_is_one_period_and_nothing_counts_outside_it(ctx, monkeypatch):
+    """A contract term is its own period, so it is never pro-rated, and its days are never walked (a term can run for
+    decades)."""
+    from core import lesson_allowance
     c = ctx
     c.agreement(count=2, period="contract_term", start="2026-02-01", through="2026-04-30")
+    walked = []
+    original = lesson_allowance.days_in_force
+    monkeypatch.setattr(lesson_allowance, "days_in_force", lambda *args: walked.append(args) or original(*args))
     lessons = [c.lesson(at) for at in ("2026-02-10T10:00:00-06:00", "2026-03-10T10:00:00-05:00",
                                        "2026-04-10T10:00:00-05:00", "2026-05-01T10:00:00-05:00")]
     for lesson in lessons:
         ok(c.complete(lesson))
+    assert walked == []
     assert [state(c, lesson) for lesson in lessons] == ["used", "used", "none_left", None]
     assert {(u["period_start"], u["period_end"]) for u in c.uses()} == {("2026-02-01", "2026-04-30")}
 
@@ -327,6 +334,33 @@ def test_a_period_counts_from_the_version_in_force_at_its_start(ctx):
     assert (one_use(c, next_monday)["version"], one_use(c, next_monday)["count"]) == (2, 1)
 
 
+@pytest.mark.parametrize("before,after", [(("monthly", 8), ("weekly", 2)), (("not_included", 0), ("weekly", 2))])
+def test_a_version_changing_the_allowance_period_inside_a_period_needs_review(ctx, before, after):
+    """Not ruled yet (with the lead): a version whose allowance period differs from the version in force at the
+    period's start can't take that version's count, so the lesson is refused for review until the next period."""
+    from core import lesson_allowance
+    c = ctx
+    agreement_id = c.agreement(count=before[1], period=before[0])
+    c.amend(agreement_id, "2026-03-04", allowance_period=after[0], allowance_count=after[1])
+    thursday, next_monday = c.lesson("2026-03-05T10:00:00-06:00"), c.lesson("2026-03-09T10:00:00-05:00")
+    assert refused(c.complete(thursday), "lesson_coverage_review_required")["message"] == lesson_allowance.REVIEW_MESSAGE
+    assert not c.stored(thursday).get("completed")
+    ok(c.complete(next_monday))  # version 2 is in force at this week's start
+    assert state(c, next_monday) == "used" and one_use(c, next_monday)["count"] == 2
+
+
+def test_reopen_after_the_switch_is_turned_off_still_returns_the_unit(ctx, monkeypatch):
+    c = ctx
+    c.agreement(count=1, period="weekly")
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    ok(c.complete(lesson))
+    used_id = c.stored(lesson)["allowance_use_id"]
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons")
+    ok(c.call("POST", f"/lessons/{lesson}/reopen", {}))
+    assert c.db[USES].find_one({"id": used_id})["state"] == "returned"
+    assert (c.stored(lesson).get("allowance_use_id"), c.stored(lesson).get("allowance_state")) == (None, None)
+
+
 def test_reopen_returns_the_unit_and_the_record_keeps_the_returned_use(ctx):
     c = ctx
     c.agreement(count=1, period="weekly")
@@ -411,6 +445,18 @@ def test_switch_on_a_rider_agreement_still_counts_beside_a_horse_agreement(ctx):
     assert (state(c, first), state(c, second)) == ("used", "none_left")
     assert one_use(c, first)["beneficiary"] == {"kind": "rider", "id": c.rider}
     assert c.db.trainer_package_purchases.find_one({"id": purchase})["lesson_credits_remaining"] == 3
+
+
+def test_switch_on_a_horse_agreement_is_out_of_a_group_lessons_coverage_too(ctx):
+    """The horse ruling is for every lesson: a group lesson on that horse completes on its package credit. (A rider
+    agreement still leaves a group lesson as today: test_a_group_lesson_stays_as_today_in_round_one.)"""
+    c = ctx
+    horse = _horse(c)
+    purchase = c.package()
+    lesson = c.lesson("2026-03-02T10:00:00-06:00", horse_id=horse)
+    c.db.lessons.update_one({"id": lesson}, {"$set": {"group_opening_id": c.key + "-opening", "group_date": "2026-03-02"}})
+    ok(c.complete(lesson))
+    assert c.stored(lesson)["package_credit_purchase_id"] == purchase and c.db[USES].count_documents({}) == 0
 
 
 @pytest.mark.parametrize("features", ["lessons", "allowance_counting"])
@@ -604,8 +650,49 @@ def test_only_a_late_cancels_use_is_returned_by_the_trainer(ctx, monkeypatch):
     ok(_family_cancel(c, late))
     assert c.call("POST", f"/lessons/{late}/allowance-return", body(), role="rider").status_code == 403
     monkeypatch.setenv("TRAINING_FEATURES", "lessons,lesson_notices,client_cancel")
-    assert c.call("POST", f"/lessons/{late}/allowance-return", body()).status_code == 404
-    assert one_use(c, late)["state"] == "used"
+    assert c.call("POST", f"/lessons/{booked}/allowance-return", body()).status_code == 404  # off: as if no route
+    use_id = one_use(c, late)["id"]
+    ok(c.call("POST", f"/lessons/{late}/allowance-return", body()))  # a use written while on can still be returned
+    assert c.db[USES].find_one({"id": use_id})["state"] == "returned"
+
+
+def test_a_late_cancel_racing_a_completion_for_the_last_unit_uses_it_once(ctx, monkeypatch):
+    """The family's late cancel takes the trainer's coverage fence too: started while a completion holds the last
+    unit open, it waits, counts again and finds none left."""
+    import httpx
+    import server
+    from core import lesson_allowance
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=1, period="contract_term", start="2026-01-01", through="2099-12-31")
+    completed, cancelled = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson(_soon(2))
+    original = lesson_allowance.open_uses
+    results, tasks, started, held = [], [], [], []
+
+    async def rival_cancel():
+        started.append(True)
+        transport = httpx.ASGITransport(app=server.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(f"/api/my-lessons/{cancelled}/cancel", json={"request_id": "race-" + uuid4().hex},
+                                         headers=c.headers["rider"])
+            results.append((response.status_code, response.text))
+
+    async def counted_then_rival(*args, **kwargs):
+        count = await original(*args, **kwargs)
+        if not tasks:
+            tasks.append(asyncio.get_running_loop().create_task(rival_cancel()))
+            await asyncio.sleep(1.0)
+            held.append((bool(started), not results))
+        return count
+    monkeypatch.setattr(lesson_allowance, "open_uses", counted_then_rival)
+    ok(c.complete(completed))
+    assert held == [(True, True)]
+    deadline = time.monotonic() + 60
+    while not results and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert results and results[0][0] == 200, results
+    assert (state(c, completed), state(c, cancelled)) == ("used", "none_left")
+    assert c.stored(cancelled)["cancel_late"] is True and len(c.uses(state="used")) == 1
 
 
 # ---------------- the period rules on their own (no database) ----------------

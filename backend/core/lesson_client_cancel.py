@@ -84,8 +84,9 @@ async def _close_waiting_move(db, barn_id: Optional[str], lesson_id: str) -> Non
 
 
 async def _apply_cancel(db, row, user, op, request, *, session=None, group=None, fenced=False):
-    """``group``: the group-lesson checks, on by default in a transaction (the group path). ``fenced``: the caller holds
-    the trainer's coverage transaction (FF-14-R002), so a late cancel may use an agreement's allowance unit."""
+    """``group``: the group-lesson checks and the family authority fence, on by default in a transaction (the group
+    path). ``fenced``: the caller holds the trainer's coverage transaction (FF-14-R002), so a late cancel may use an
+    agreement's allowance unit; its family checks are those of today's ordinary cancel."""
     from core import audit, lesson_allowance as allowance, lesson_group_vacancies as vacancies, lesson_notices
     from core import lesson_group_bookings as groups, lesson_op_identity as op_identity, lesson_openings as lo
     from core.finance_editor_commands import assert_source_record, proven_update
@@ -93,7 +94,7 @@ async def _apply_cancel(db, row, user, op, request, *, session=None, group=None,
     group = session is not None if group is None else group
     lesson_id = row["id"]
     assert_source_record("lessons", row)
-    if session is not None:
+    if group:
         await groups._family_authority(db, user, row["rider_id"], session)
     cancelled = bool(row.get("cancelled") or row.get("status") == "cancelled")
     if op_identity.replayed(row, "cancel", op, user, outcome_holds=cancelled):
@@ -186,12 +187,15 @@ async def _counted_cancel(db, user, row, op, request) -> None:
                 or not allowance.counts(fresh)):
             raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
         await _apply_cancel(db, fresh, user, op, request, session=session, group=False, fenced=True)
-    await allowance.ensure(db)
+    # Families read these refusals: the coverage machinery's own wording (completion, undo) never reaches them.
     try:
+        await allowance.ensure(db)
         await coverage.transaction(db, user, trainer, apply)
     except HTTPException as error:
         if error.status_code == 503:
             raise HTTPException(503, "Cancellation could not be confirmed. Refresh the lesson before trying again.") from None
+        if isinstance(error.detail, dict) and error.detail.get("code") == allowance.REVIEW_CODE:
+            raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.") from None
         raise
 
 

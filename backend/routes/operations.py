@@ -2054,14 +2054,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def return_lesson_allowance(lesson_id: str, body: LessonAllowanceReturnIn, request: Request, user=Depends(get_current_user)):
         """FF-14-R002, EX5 ("trainer may select for credits to be returned (this applies for any late cancel credit)",
         21 Nov 2026 20:39:35Z): return the allowance unit a family's late cancel used, in the trainer's coverage
-        transaction. A completed lesson's unit is returned by undoing the completion. Behind allowance_counting; no
-        screen reaches this yet (round 3)."""
+        transaction. A completed lesson's unit is returned by undoing the completion. Behind allowance_counting, except
+        that a unit used while it was on can still be returned after (as reopen returns one). No screen reaches this
+        yet (round 3)."""
         from core import lesson_allowance as allowance
         from core import lesson_coverage_safety as coverage
         from core.finance_editor_commands import assert_source_record
-        if not allowance.on():
-            raise HTTPException(404, "Not found")
         initial = await db.lessons.find_one(await _session_scope(user, lesson_id), {"_id": 0})
+        if not allowance.on() and not (initial or {}).get("allowance_use_id"):
+            raise HTTPException(404, "Not found")
         if not initial:
             raise HTTPException(404, "Lesson not found")
         trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")

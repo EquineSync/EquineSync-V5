@@ -106,6 +106,13 @@ def count_version(accepted: List[Dict[str, Any]], start: date, day: date) -> Opt
     return None
 
 
+# Not ruled yet (asked of the lead, 22 Nov 2026): a version whose allowance period (weekly, monthly, a term, or none
+# included) differs from the version in force at the period's start can't take that version's count. Until ruled,
+# such a lesson needs review: completion is refused and a late cancel is marked, until the next period starts.
+def same_allowance_period(counted: Dict[str, Any], version: Dict[str, Any]) -> bool:
+    return counted.get("allowance_period") == version.get("allowance_period")
+
+
 def days_in_force(accepted: List[Dict[str, Any]], start: date, end: date) -> int:
     """The days of a period, both ends included, on which some version is in force."""
     from core.trainer_billing_authority import version_at
@@ -313,9 +320,10 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     start, end = period_bounds(version["allowance_period"], day, version)
     counted = count_version(accepted, start, day)
     count = _count(counted)
-    if count is None:
+    if count is None or not same_allowance_period(counted, version):
         return REVIEW
-    if end is not None:  # a whole period keeps its count; an agreement's first or last one is pro-rated (AQ4, AQ4b)
+    if version["allowance_period"] != "contract_term":  # a term is its own period: never pro-rated, never walked
+        # A whole period keeps its count; an agreement's first or last one is pro-rated (AQ4, AQ4b).
         count = prorated_count(count, days_in_force(accepted, start, end), (end - start).days + 1, counted)
     used = await open_uses(db, user, row["id"], version["allowance_period"], start, end, session)
     return Decision("use" if used < count else "none_left", agreement=row, version=version, count_version=counted,
