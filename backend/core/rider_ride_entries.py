@@ -89,9 +89,16 @@ async def _own_rider_ids(db, person: Dict[str, Any], barn_id: str) -> List[str]:
     return [r["id"] for r in rows if r.get("id")]
 
 
-# A lesson the rider didn't ride: cancelled, deleted, a no-show or a late cancel (attendance is the trainer's record).
+# A lesson the rider didn't ride: cancelled, deleted, a no-show or a late cancel. Attendance and the horse actually
+# ridden are read for the lesson's current start only (core/lesson_outcome): a move doesn't clear the stored fields.
 NOT_RIDDEN_STATUS = ("cancelled", "canceled", "late_cancelled")
 NOT_RIDDEN_ATTENDANCE = ("no_show", "late_cancel")
+
+
+def _current_actuals(row: Dict[str, Any]) -> Dict[str, Any]:
+    current = [e for e in row.get("actuals_history") or []
+               if isinstance(e, dict) and e.get("lesson_start_time") == row.get("start_time")]
+    return current[-1] if current else {}
 
 
 async def may_add_to(db, actor: Dict[str, Any], person: Dict[str, Any], barn_id: str, ride_date: str) -> List[str]:
@@ -112,14 +119,17 @@ async def may_add_to(db, actor: Dict[str, Any], person: Dict[str, Any], barn_id:
         lessons = await db.lessons.find(
             {"barn_id": barn_id, "deleted_at": {"$exists": False},
              "$or": [{"rider_id": {"$in": sorted(riders)}}, {"substitute_rider_id": {"$in": sorted(riders)}}],
-             "status": {"$nin": list(NOT_RIDDEN_STATUS)}, "attendance": {"$nin": list(NOT_RIDDEN_ATTENDANCE)},
+             "status": {"$nin": list(NOT_RIDDEN_STATUS)},
              "start_time": {"$gte": (day - timedelta(days=2)).isoformat(), "$lt": (day + timedelta(days=3)).isoformat()}},
             {"_id": 0, "rider_id": 1, "substitute_rider_id": 1, "horse_id": 1, "substitute_horse_id": 1,
-             "actual_horse_id": 1, "start_time": 1}).to_list(500)
+             "actuals_history": 1, "start_time": 1}).to_list(500)
+        from core import lesson_outcome
         for row in lessons:
             if (row.get("substitute_rider_id") or row.get("rider_id")) not in riders:
                 continue   # a substitute rode it in this rider's place
-            horse = row.get("actual_horse_id") or row.get("substitute_horse_id") or row.get("horse_id")
+            if lesson_outcome.attendance(row) in NOT_RIDDEN_ATTENDANCE:
+                continue
+            horse = _current_actuals(row).get("actual_horse_id") or row.get("substitute_horse_id") or row.get("horse_id")
             if horse and _local_day(row.get("start_time"), tz) == day:
                 ids.add(horse)
     if not ids:
@@ -150,8 +160,9 @@ async def _saved_ride(db, person: Dict[str, Any], session_id: str) -> Dict[str, 
     if saved.get("status") != "confirmed_by_rider" or not values.get("started_at") or values.get("duration_seconds") is None:
         _fail("rider_health_ride_not_saved", "Save the ride first. Only a saved ride's date and length can be added.")
     if saved.get("consent_checked") is False:
-        # Its consent recheck hasn't finished (core/rider_health.confirm_ride): it may yet be taken back.
-        _fail("rider_health_ride_saving", "The ride is still being saved. Try again in a moment.")
+        # Its consent recheck hasn't finished (core/rider_health.confirm_ride): it may yet be taken back, and only
+        # saving it again finishes a recheck that stopped.
+        _fail("rider_health_ride_saving", "This ride's save hasn't finished. Save the ride again, then add it.")
     return {"session_id": session_id, "started_at": values["started_at"], "duration_seconds": int(values["duration_seconds"])}
 
 
@@ -197,15 +208,35 @@ async def add(db, actor: Dict[str, Any], person: Dict[str, Any], session_id: str
     try:
         await db[COLLECTION].insert_one(dict(row))
     except DuplicateKeyError:
-        # Already on this horse from this ride: up to date with the ride as saved now, back if it was removed, and this
-        # request id kept so a replay answers the same.
-        changed = await db[COLLECTION].find_one_and_update(
-            once, {"$set": {**current, "updated_at": now}, "$addToSet": {"request_ids": request_id}},
-            projection={"_id": 0}, return_document=True)
+        # The same request id reached an entry meanwhile (a concurrent request): it answers as that entry does.
+        taken = await _by_request(db, person["id"], request_id, session_id, horse_id)
+        if taken:
+            return taken
+        # Already on this horse from this ride: up to date with the ride as saved now (its barn too), back if it was
+        # removed, and this request id kept so a replay answers the same.
+        try:
+            changed = await db[COLLECTION].find_one_and_update(
+                once, {"$set": {**current, "barn_id": barn_id, "updated_at": now}, "$addToSet": {"request_ids": request_id}},
+                projection={"_id": 0}, return_document=True)
+        except DuplicateKeyError:
+            changed = None
         if not changed:
+            taken = await _by_request(db, person["id"], request_id, session_id, horse_id)
+            if taken:
+                return taken
             raise
         row = changed
     return {"entry": _project(row, OWN_FIELDS), "label": LABEL, "new": True}
+
+
+async def _by_request(db, rider_user_id: str, request_id: str, session_id: str, horse_id: str) -> Optional[Dict[str, Any]]:
+    """The entry this request id already reached, as a replay answers it; a conflict if it was another ride or horse."""
+    row = await db[COLLECTION].find_one({"rider_user_id": rider_user_id, "request_ids": request_id}, {"_id": 0})
+    if not row:
+        return None
+    if (row.get("session_id"), row.get("horse_id")) != (session_id, horse_id):
+        _fail("rider_health_request_conflict", "This request id was used for a different entry.")
+    return {"entry": _project(row, OWN_FIELDS), "label": LABEL, "new": False}
 
 
 async def remove(db, own: Dict[str, Any], entry_id: str) -> Dict[str, Any]:
@@ -248,14 +279,16 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str) -> List[Dict[str, A
     horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
     if not horse or not await may_read_horse_log(db, user, horse):
         _fail("rider_health_horse_unavailable", "Horse not found.", 404)
-    rows = await db[COLLECTION].find({"barn_id": horse.get("barn_id"), "horse_id": horse_id, "removed_at": None},
-                                     {"_id": 0}).sort("ride_date", -1).to_list(200)
+    where = {"barn_id": horse.get("barn_id"), "horse_id": horse_id, "removed_at": None}
     # A deleted account's entries are on their way out (the purge, its retry, or a legal hold keeping them): no one
-    # reads them on the horse's log meanwhile.
-    riders = sorted({r["rider_user_id"] for r in rows})
-    gone = {u["id"] for u in await db.users.find({"id": {"$in": riders}, "account_status": "deleted"},
-                                                 {"_id": 0, "id": 1}).to_list(len(riders) or 1)} if riders else set()
-    return [_project(r) for r in rows if r["rider_user_id"] not in gone]
+    # reads them on the horse's log meanwhile. Left out in the query, so they never take a place in the list.
+    riders = await db[COLLECTION].distinct("rider_user_id", where)
+    gone = [u["id"] for u in await db.users.find({"id": {"$in": riders}, "account_status": "deleted"},
+                                                 {"_id": 0, "id": 1}).to_list(len(riders))] if riders else []
+    if gone:
+        where["rider_user_id"] = {"$nin": gone}
+    rows = await db[COLLECTION].find(where, {"_id": 0}).sort("ride_date", -1).to_list(200)
+    return [_project(r) for r in rows]
 
 
 async def after_rides_deleted(db, user_id: str, session_ids: Optional[List[str]]) -> int:
