@@ -12,6 +12,12 @@ function scrollerOf(el) {
   return null;
 }
 
+// How far the section's scroll container (or the window) is scrolled.
+function offsetOf(el) {
+  const scroller = scrollerOf(el);
+  return scroller ? scroller.scrollTop : (window.scrollY || 0);
+}
+
 // Where the section sits in the page's content, whatever is scrolled into view: it moves only when content above it
 // grows or shrinks, never because someone scrolled (a wheel, a screen reader, a scrollbar).
 function placeOf(el) {
@@ -34,11 +40,13 @@ export default function useHashLanding(ready, ids, { settleMs = 3000, stepMs = 1
     if (!ready || !id || !known.split(" ").includes(id)) return undefined;
     const section = () => document.getElementById(id);
     let settled = null;
+    let scrolled = null;
     const land = () => {
       const el = section();
       if (!el?.scrollIntoView) return;
       el.scrollIntoView({ block: "start" });
       settled = placeOf(el);
+      scrolled = offsetOf(el);
     };
     land();
     let timer = null;
@@ -52,6 +60,8 @@ export default function useHashLanding(ready, ids, { settleMs = 3000, stepMs = 1
       if (Date.now() - started >= settleMs) { stop(); return; }
       const el = section();
       if (!el) return;
+      // A scroll this hook didn't make (one that sends no input events, a screen reader's say) ends the hold too.
+      if (scrolled !== null && Math.abs(offsetOf(el) - scrolled) > 2) { stop(); return; }
       const place = placeOf(el);
       if (settled === null || (typeof place === "number" && Math.abs(place - settled) > 2)) land();
     }, stepMs);

@@ -76,3 +76,19 @@ test("a grantee's view has no passport record line and undated profile values sa
   expect(screen.queryByTestId("horse-passport-record")).toBeNull();
   expect(screen.queryByTestId("horse-passport-life")).toBeNull();
 });
+
+test("while it tries again there is no passport on screen, so the page is told so until the answer comes", async () => {
+  api.get.mockReset();
+  let answer;
+  api.get.mockRejectedValueOnce({ response: { status: 500 } })
+    .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+  const onShown = jest.fn();
+  render(<HorsePassportView horseId="h1" onShown={onShown} />);
+  await screen.findByTestId("horse-passport-failed");
+  expect(onShown).toHaveBeenLastCalledWith(true);
+  fireEvent.click(screen.getByTestId("horse-passport-retry"));
+  await waitFor(() => expect(onShown).toHaveBeenLastCalledWith(false));
+  answer({ data: { purpose: "owner_view", generated_at: "2026-11-01", notice: "n", fields: { name: field({ value: "Bella", state: "known" }) } } });
+  await screen.findByTestId("horse-passport-field-name");
+  expect(onShown).toHaveBeenLastCalledWith(true);
+});

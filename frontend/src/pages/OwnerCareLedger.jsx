@@ -209,6 +209,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const [requestNotice, setRequestNotice] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const readEpoch = useRef(0);
+  const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
 
   const read=useCareRead(()=>{setData(null);setDrawerOpen(false);setTransferOpen(false);},horseId);
   const refetch = useCallback(() => {
@@ -221,7 +222,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       })
       .catch((e) => {
         if (epoch !== readEpoch.current) return;
-        setData(null); setDrawerOpen(false); setTransferOpen(false);
+        setData(null); setDrawerOpen(false); setTransferOpen(false); setPassportShown(false);
         // FF-06-R009: a read that failed is not a horse that isn't theirs. A refusal (or an answer that isn't for this
         // horse, or a changed account) says unavailable; a server error or no answer says it could not be loaded.
         setErr(readFailed(e) ? "This horse's care could not be loaded. Try again in a moment."
@@ -241,7 +242,6 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   useEffect(() => { if (data && new URLSearchParams(location.search).get("careDraft") === "transfer") setTransferOpen(true); }, [data, location.search]);
   // FF-06-R009: a link to this page's care history or passport lands on it, and stays there while panels above load.
   // A passport link waits until there is a passport on the page, so it never lands on an empty place.
-  const [passportShown, setPassportShown] = useState(false);
   useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown), ["care-history", "passport"]);
   // As BackLink does: through history when the origin is entries back, so no new entry offers a way "back" here.
   const backThroughHistory = (event) => {

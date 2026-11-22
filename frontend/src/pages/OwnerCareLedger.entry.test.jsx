@@ -132,3 +132,23 @@ test("a deep link to the passport lands there once it is shown, and never on an 
   await act(async () => { await Promise.resolve(); });
   expect(scrolledTo).not.toContain("passport");
 });
+
+test("after a failed refresh a passport link waits for the new passport, not the one that was on screen", async () => {
+  passport = () => Promise.resolve({ data: PASSPORT });
+  app("/owner/horses/Juniper#passport");
+  await screen.findByTestId("horse-passport-view");
+  await waitFor(() => expect(scrolledTo).toContain("passport"));
+  let again;
+  summary = () => Promise.reject({ response: { status: 503 } });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByRole("alert");
+  scrolledTo = [];
+  summary = () => Promise.resolve({ data: SUMMARY });
+  passport = () => new Promise((resolve) => { again = resolve; });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("Warmblood");
+  await act(async () => { await Promise.resolve(); });
+  expect(scrolledTo).not.toContain("passport");   // the old passport is gone; the new one hasn't answered
+  await act(async () => { again({ data: PASSPORT }); });
+  await waitFor(() => expect(scrolledTo).toContain("passport"));
+});

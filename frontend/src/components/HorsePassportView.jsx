@@ -31,6 +31,7 @@ export default function HorsePassportView({ horseId, purpose = "owner_view", onS
     let active = true;
     setData(null);
     setFailed(false);
+    shown.current?.(false);   // nothing is on screen until this read answers
     api.get(`/horses/${horseId}/passport`, { params: { purpose } })
       .then((r) => {
         if (!active) return;

@@ -58,6 +58,9 @@ test("a scroll that sends no input events (a screen reader's, say) is not pulled
   top = -800;   // the page moved, the section didn't move within it
   act(() => { jest.advanceTimersByTime(600); });
   expect(scrolls).toBe(1);
+  top = -500;   // then a panel above grows: the person scrolled away, so they stay where they are
+  act(() => { jest.advanceTimersByTime(600); });
+  expect(scrolls).toBe(1);
   Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
 });
 
