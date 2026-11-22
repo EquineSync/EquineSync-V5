@@ -876,3 +876,47 @@ describe("a paid Stripe plan in force", () => {
     expect(screen.queryByTestId("subscription-plan-in-force-note")).not.toBeInTheDocument();
   });
 });
+
+// Terms 4.8 (#1594, founder's L15, 19 Nov 2026): the card that sells a plan says it renews and how to cancel, beside
+// each button and before it is pressed. The words about today's charge stay as they were, in their own element.
+describe("a plan chosen at sign-up says that it renews and how to cancel", () => {
+  const awaiting = (tier, trialDays) => ({ barn_id: "acct_owner_x", subscription: null,
+    account: { ...OWN, plan_awaiting_payment: tier, awaiting_trial_days: trialDays } });
+  const twoCycles = (path) => Promise.resolve({ data: path === "/billing/plans"
+    ? [{ tier_code: "trainer_no_lesson", name: "Trainer - No Lesson Program", monthly_price_cents: 2900, annual_price_cents: 29000, has_monthly: true, has_annual: true }]
+    : path === "/subscriptions/me" ? awaiting("trainer_no_lesson", 14) : { plan_tier_code: "free", usage: {}, limits: {} } });
+
+  test("each cycle's button has its own renewal words and the way to cancel", async () => {
+    mockUser = person("trainer");
+    api.get.mockImplementation(twoCycles);
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-terms-monthly").textContent).toBe(
+      "This plan renews automatically every month until you cancel. Cancel any time with Manage in Stripe on this page. How cancelling works");
+    expect(screen.getByTestId("subscription-own-pay-terms-annual").textContent).toBe(
+      "This plan renews automatically every year until you cancel. Cancel any time with Manage in Stripe on this page. How cancelling works");
+    const links = screen.getAllByRole("link", { name: "How cancelling works" });
+    expect(links).toHaveLength(2);
+    links.forEach((link) => expect(link).toHaveAttribute("href", "/terms#payments"));
+    // What today costs is still said, unchanged, beside it.
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
+      .toBe("14-day free trial, then $29 / mo. You are not charged today.");
+  });
+
+  test("with no trial the plan is charged today and still says it renews", async () => {
+    mockUser = person("service_provider");
+    serve({ mine: awaiting("service_provider_premium", 0) });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-terms-monthly")).toHaveTextContent(
+      "This plan renews automatically every month until you cancel.");
+  });
+
+  test("inside the app the store's own sheet states its terms, so the card adds none", async () => {
+    mockNative = true;
+    mockUser = person("trainer");
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-store-btn")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-own-pay-terms-monthly")).toBeNull();
+    expect(screen.queryByRole("link", { name: "How cancelling works" })).toBeNull();
+  });
+});

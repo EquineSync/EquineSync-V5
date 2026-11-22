@@ -52,3 +52,18 @@ test("an account that is not asked to pay sees neither note", async () => {
   expect(screen.queryByTestId("subscription-leave-note")).toBeNull();
   expect(screen.queryByTestId("subscription-barn-plan-note")).toBeNull();
 });
+
+// Terms 4.8 (#1594, founder's L15, 19 Nov 2026): the plan list says that a plan renews and how to cancel, above the
+// cards, before any of them is chosen. Each card has its own cycles, so the words name no one cycle.
+test("the plan list says a plan renews and how to cancel, above the plans", async () => {
+  mockUser = manager({});
+  render(view());
+  await screen.findByTestId("subscription-plan-grid");
+  const terms = screen.getByTestId("subscription-plan-grid-terms");
+  expect(terms.textContent).toBe(
+    "A plan renews automatically each billing period until you cancel. Cancel any time with Manage in Stripe on this page. How cancelling works");
+  expect(screen.getByRole("link", { name: "How cancelling works" })).toHaveAttribute("href", "/terms#payments");
+  // Above the cards: it is read before a plan is chosen.
+  const grid = screen.getByTestId("subscription-plan-grid");
+  expect(terms.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
