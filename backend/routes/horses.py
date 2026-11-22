@@ -503,7 +503,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                             today=_now_utc().date(), reason="From the passport document", source="passport")
                 break
             except HTTPException as exc:
-                if not (isinstance(exc.detail, dict) and exc.detail.get("code") == "horse_changed"):
+                code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+                if code in ("identity_request_retry", "identity_request_unknown"):   # not saved, or not known to be
+                    return {"state": "not_asked", "reason": "not_saved" if code == "identity_request_retry" else "unknown"}
+                if code != "horse_changed":
                     return   # the same value, or already asked: the document stands either way
                 # FF-06-R007: an identity change landed after the horse was read. Read it again and ask about the value
                 # it has now, so the passport's differing value isn't lost.
@@ -514,7 +517,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             import logging
             logging.getLogger(__name__).warning("passport upload for horse %s: its microchip number was not asked of the "
                                                 "owner, because the horse kept changing", horse_id)
-            return {"state": "not_asked", "reason": "horse_changed"}   # the document stands; saving it again asks again
+            return {"state": "not_asked", "reason": "horse_changed"}   # the document stands; the uploader is told to ask
         await requests.notify_decider(db, row, horse, now=now)   # founder 14b: whether they were told stays on the request
 
     async def _tell_quietly(notice) -> None:
@@ -1072,6 +1075,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                  "event_type": "horse.merge_applied", "payload": merge, "actor_user_id": user.get("id"),
                  "created_at": now}
         await _ensure_merge_index()
+        from core import horse_identity_authority as identity_authority, horse_identity_requests as identity_requests
+        if identity_authority.enabled():
+            await identity_requests.ensure_serial(db, source["id"])   # outside the transaction, so it only updates it
 
         # FF-06-R005: the merge row, the source marked merged and the event commit together or not at all, and
         # both horses are fenced: the target is the one the editor reviewed, the source still a live profile.
@@ -1111,6 +1117,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 session=session)
             if not marked.matched_count:
                 raise HTTPException(409, "That horse was already merged")
+            if identity_authority.enabled():
+                # FF-06-R007: a change request saving on the merged profile at the same time meets the merge here, is
+                # read again, and is refused: none is kept where nobody could decide or withdraw it.
+                await identity_requests.bump_serial(db, source["id"], session)
             applied = {**merge, **({"owner_copied": copied} if copied else {}), **({"ownership_stamp_carried": stamp} if stamp else {}), **fence}
             await db.horse_merges.insert_one(dict(applied), session=session)
             await db.horse_lifecycle_events.insert_one({**event, "payload": applied}, session=session)

@@ -367,6 +367,6 @@ test("FF-06-R007: a passport whose microchip number couldn't be asked of the own
   await userEvent.click(await screen.findByTestId("horse-passport-edit"));
   await userEvent.type(screen.getByTestId("horse-passport-input-microchip_number"), "1");
   await userEvent.click(screen.getByTestId("horse-passport-save"));
-  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner, because the horse changed while it was saved. Save the passport again to send it."));
+  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the owner."));
   expect(toast.success).not.toHaveBeenCalledWith("Passport recorded");
 });

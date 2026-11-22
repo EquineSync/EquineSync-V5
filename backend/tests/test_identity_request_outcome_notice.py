@@ -489,7 +489,10 @@ def test_a_save_that_stops_before_it_commits_leaves_no_request(client, isolated_
     monkeypatch.setattr(requests, "bump_serial", real)
     again = client.post(f"{URL}/requests", json=body, headers=_trainer())
     assert again.status_code == 200, again.text
-    assert db[requests.COLLECTION].count_documents({}) == 1 and "replayed" not in again.json()
+    assert db[requests.COLLECTION].count_documents({}) == 1
+    # A fresh save, not a replay of one kept: it tells the owner, once (a replay inside the grace tells nobody).
+    assert again.json()["notification"]["state"] == "notified"
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
 
 
 def test_a_request_saved_while_an_edit_is_committing_goes_stale_when_the_edit_lands(client, isolated_app_database, monkeypatch):
@@ -629,7 +632,7 @@ def test_a_passport_upload_that_keeps_meeting_changes_keeps_the_document_and_say
     assert db.horse_passports.find_one({"horse_id": "h_comet"})["microchip_number"] == "222"
     assert db[requests.COLLECTION].count_documents({}) == 0
     assert any("passport" in r.getMessage() and "h_comet" in r.getMessage() for r in caplog.records)
-    # The person uploading is told, so they can save it again to send it.
+    # The person uploading is told, so they can ask the owner themselves.
     assert uploaded.json()["identity_request"] == {"state": "not_asked", "reason": "horse_changed"}
 
 
@@ -664,3 +667,172 @@ def test_a_passport_upload_whose_horse_is_merged_meanwhile_asks_nothing_on_the_m
     assert uploaded.status_code == 200, uploaded.text
     assert db[requests.COLLECTION].count_documents({}) == 0
     assert len(tries) == 1
+
+
+def test_a_request_whose_commit_answer_was_lost_is_read_back_and_told_if_it_saved(client, isolated_app_database,
+                                                                                monkeypatch):
+    """The commit's answer was lost (UnknownTransactionCommitResult, after the driver's own retries). The request is
+    read back by its own id: saved, it is the saved request and the owner is told, as for any other; not saved, the
+    person is asked to send it again."""
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    from pymongo.errors import PyMongoError
+    db = isolated_app_database
+    _seed(db)
+    real = AsyncIOMotorClientSession.with_transaction
+    lost = PyMongoError("connection closed during commit", error_labels=["UnknownTransactionCommitResult"])
+
+    async def committed_answer_lost(self, callback, **kwargs):
+        await real(self, callback, **kwargs)
+        raise lost
+    monkeypatch.setattr(AsyncIOMotorClientSession, "with_transaction", committed_answer_lost)
+    sent = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 3},
+                       headers=_trainer())
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["notification"]["state"] == "notified"
+    assert db[requests.COLLECTION].count_documents({}) == 1
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
+
+    async def never_committed(self, callback, **kwargs):
+        raise lost
+    monkeypatch.setattr(AsyncIOMotorClientSession, "with_transaction", never_committed)
+    unsure = client.post(f"{URL}/requests", json={"updates": {"age": 12}, "reason": "Papers", "base_version": 3},
+                         headers=_trainer())
+    assert unsure.status_code == 409 and unsure.json()["detail"]["code"] == "identity_request_unknown", unsure.text
+    assert db[requests.COLLECTION].count_documents({}) == 1
+
+
+def test_a_request_whose_notice_state_was_never_kept_reads_as_not_told_and_can_be_tried_again(client, isolated_app_database,
+                                                                                             monkeypatch):
+    """The request saved, and its notice to the owner never kept whether they were told (a restart, a lost write). Once
+    the first send has had time, it reads as not told wherever its requester sees it, with the retry, which reuses the
+    saved request."""
+    db = isolated_app_database
+    _seed(db)
+    real = requests.notify_decider
+
+    async def never_kept(db_, row, horse, *, now):
+        return {}
+    monkeypatch.setattr(requests, "notify_decider", never_kept)
+    rid = _rid(client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "Papers"},
+                           headers=_trainer()))
+    monkeypatch.setattr(requests, "notify_decider", real)
+    assert client.get(f"{URL}/authority", headers=_trainer()).json()["requests"][0]["notification"] is None   # may still be telling
+    made = _row(db, rid)["created_at"]
+    from datetime import datetime, timedelta
+    earlier = (datetime.fromisoformat(made.replace("Z", "+00:00")) - timedelta(minutes=1)).isoformat()
+    db[requests.COLLECTION].update_one({"id": rid}, {"$set": {"created_at": earlier}})   # a minute has passed
+    not_told = {"state": "not_notified", "reason": "never_kept"}
+    assert client.get(f"{URL}/authority", headers=_trainer()).json()["requests"][0]["notification"] == not_told
+    mine = client.get("/api/me/identity-requests", headers=_trainer()).json()["items"]
+    assert [row["notification"] for row in mine if row["id"] == rid] == [not_told]
+    retried = client.post(f"{URL}/requests/{rid}/notify", headers=_trainer())
+    assert retried.status_code == 200 and retried.json()["notification"]["state"] == "notified", retried.text
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
+
+
+def test_a_passport_upload_whose_request_was_not_saved_or_may_not_have_been_says_so(client, isolated_app_database,
+                                                                                    monkeypatch):
+    """The upload's request to the owner was refused as not saved, or its save's answer was lost: the document stands,
+    and the uploader is told the number wasn't sent, never only "Passport recorded"."""
+    from fastapi import HTTPException
+    db = isolated_app_database
+    _seed(db)
+    for number, (code, reason) in enumerate((("identity_request_retry", "not_saved"), ("identity_request_unknown", "unknown"))):
+        async def refused(*args, code=code, **kwargs):
+            raise HTTPException(409, {"code": code, "message": "The request was not saved."})
+        monkeypatch.setattr(requests, "create", refused)
+        uploaded = client.post("/api/horses/h_comet/passport",
+                               json={"passport_number": f"P-{number}", "microchip_number": "222"}, headers=_admin())
+        assert uploaded.status_code == 200, uploaded.text
+        assert db.horse_passports.find_one({"horse_id": "h_comet"})["passport_number"] == f"P-{number}"
+        assert uploaded.json()["identity_request"] == {"state": "not_asked", "reason": reason}
+
+
+def _a_merge_lands(db):
+    """What a merge commits on the profile it merges away, as routes/horses.merge_horse does: merged, and its serial."""
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"lifecycle_state": "merged", "merged_into_horse_id": "h_twin"}})
+    db[requests.SERIALS].update_one({"_id": "h_comet"}, {"$inc": {"n": 1}}, upsert=True)
+
+
+def test_a_request_is_never_saved_on_a_profile_merged_before_or_while_it_saves(client, isolated_app_database, monkeypatch):
+    """A merge commits after the route read the horse, or while the save's transaction is open. A request on the
+    merged profile could never be decided or withdrawn there, so it is refused as changed and nothing is kept."""
+    db = isolated_app_database
+    _seed(db)
+    real_ensure, real_changed = requests.ensure_serial, requests.authority.changed
+
+    async def merged_before_the_save(db_, horse_id):
+        db.horses.update_one({"id": "h_comet"}, {"$set": {"lifecycle_state": "merged", "merged_into_horse_id": "h_twin"}})
+        return await real_ensure(db_, horse_id)
+    monkeypatch.setattr(requests, "ensure_serial", merged_before_the_save)
+    before = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 3},
+                         headers=_trainer())
+    assert before.status_code == 409 and before.json()["detail"]["code"] == "horse_changed", before.text
+    assert db[requests.COLLECTION].count_documents({}) == 0
+
+    monkeypatch.setattr(requests, "ensure_serial", real_ensure)
+    db.horses.update_one({"id": "h_comet"}, {"$unset": {"lifecycle_state": "", "merged_into_horse_id": ""}})
+    landed = []
+
+    def merged_meanwhile(horse, wanted, birth):   # after the save read the horse, before it commits
+        if not landed:
+            landed.append(True)
+            _a_merge_lands(db)
+        return real_changed(horse, wanted, birth)
+    monkeypatch.setattr(requests.authority, "changed", merged_meanwhile)
+    during = client.post(f"{URL}/requests", json={"updates": {"breed": "Arabian"}, "reason": "Papers", "base_version": 3},
+                         headers=_trainer())
+    assert during.status_code == 409 and during.json()["detail"]["code"] == "horse_changed", during.text
+    assert db[requests.COLLECTION].count_documents({}) == 0
+
+
+def test_a_merge_bumps_the_merged_profiles_serial(client, isolated_app_database):
+    """So a request saving on that profile at the same time meets the merge and is read again (above)."""
+    db = isolated_app_database
+    _seed(db)
+    db.horses.insert_one({"id": "h_twin", "barn_id": BARN, "name": "Comet", "status": "active", "breed": "Morgan",
+                          "owner_id": OWNER, "primary_owner_id": OWNER, "profile_version": 1})
+    merged = client.post("/api/horses/h_twin/merge", json={"source_horse_id": "h_comet", "reason": "Entered twice"},
+                         headers=_admin())
+    assert merged.status_code == 200, merged.text
+    assert db[requests.SERIALS].find_one({"_id": "h_comet"})["n"] == 1
+
+
+def test_a_slower_failed_outcome_notice_never_says_someone_who_was_told_was_not():
+    """Two sends of the decision's notice overlap: a retry tells the person, then the first send fails. They were told,
+    and the request keeps saying so."""
+    kept = {"id": "hir_1", "outcome_notice": {"state": "notified", "at": "2026-11-22T10:00:00+00:00", "outcome": "declined"}}
+
+    class Requests:
+        async def update_one(self, flt, change, **kwargs):
+            ok = all(kept.get(k) == v for k, v in flt.items() if not k.startswith("outcome_notice"))
+            guard = flt.get("outcome_notice.state")
+            if guard is not None and kept["outcome_notice"]["state"] == guard.get("$ne"):
+                ok = False
+            if ok:
+                kept.update(change.get("$set", {}))
+
+            class Result:
+                matched_count = int(ok)
+                modified_count = int(ok)
+            return Result()
+
+        async def find_one(self, flt, projection=None, **kwargs):
+            return dict(kept) if kept["id"] == flt.get("id") else None
+
+    class Db(dict):
+        def __getitem__(self, name):
+            return Requests()
+
+    async def failing_tell(*args, **kwargs):
+        raise RuntimeError("notice store unavailable")
+    real = requests._tell
+    requests._tell = failing_tell
+    try:
+        row = {"id": "hir_1", "barn_id": BARN, "requester_user_id": TRAINER, "fields": ["breed"]}
+        state = asyncio.run(requests.tell_the_requester(Db(), row, {"id": "h_comet", "name": "Comet"}, outcome="declined",
+                                                        now="2026-11-22T10:00:05+00:00"))
+    finally:
+        requests._tell = real
+    assert kept["outcome_notice"]["state"] == "notified"
+    assert state["state"] == "notified"

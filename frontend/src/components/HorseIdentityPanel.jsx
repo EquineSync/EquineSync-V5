@@ -82,7 +82,7 @@ const IdentityCard = ({ horse, fields }) => (
   </Card>
 );
 
-const PASSPORT_NOT_ASKED = "Passport recorded. Its microchip number wasn't sent to the owner, because the horse changed while it was saved. Save the passport again to send it.";
+const PASSPORT_NOT_ASKED = "Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the owner.";
 
 function PassportCard({ horseId, passport, onSaved, disabled }) {
   const [editing, setEditing] = useState(false);
