@@ -1642,6 +1642,44 @@ async def _barn_now_paid(db, barn_id: Optional[str], sub: Dict[str, Any], subscr
     return bool(barn_id) and await _bills_barn(db, sub) and not await _still_owed_elsewhere(db, barn_id, subscription_id)
 
 
+async def _lift_on_recovery(db, barn_id: Optional[str], sub: Dict[str, Any], subscription_id: str, *,
+                            own: bool) -> bool:
+    """What a plan that has just been paid writes to the account it stamps. True when nothing else is owed there:
+    the account is lifted, or has no row to lift.
+
+    Lifted only as it was read (the compare-and-set ``_stamp_barn`` uses). Since a debt left on a person's own
+    account can hold the barn they created, two subscriptions write one barn: this plan's recovery can find nothing
+    owed, and the barn's own plan fall behind and stamp the barn before the lift is written. An unconditional lift
+    then cleared that stamp, and that plan's later syncs at an unchanged stage never put it back (final independent
+    review, 22 Nov 2026). When the barn changed, it is read and judged again. And what is owed is asked once more
+    after the lift is written: a stamp that wrote the values the barn already showed (the other plan at the same
+    stage) leaves the mirrors as they were read, and only the rows show that something is owed now.
+
+    Not lifted because something else is owed: if that is the plan the barn points at, past due, and nothing but it,
+    the barn shows that plan's own stage (``_put_back_holders_stage``, as ``_relift_barn`` does when an ended debt
+    is settled). Otherwise the barn kept this plan's stage, which may be the higher one, with nothing to lower it
+    until the other plan's stage next changed (the same review, blocking). Only for a plan that bills the account
+    (``own``): a personal plan attached to a facility writes nothing there."""
+    for _ in range(BARN_STAMP_ATTEMPTS):
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1,
+                                                         **{key: 1 for key in _BARN_MIRRORS}}) if barn_id else None
+        if not await _barn_now_paid(db, barn_id, sub, subscription_id):
+            pointer = (barn or {}).get("subscription_id")
+            if own and pointer and pointer != subscription_id and not await _still_owed_elsewhere(db, barn_id, pointer):
+                await _put_back_holders_stage(db, barn_id, pointer)
+            return False
+        if barn is None:
+            return True
+        as_read = {key: (barn[key] if key in barn else {"$exists": False}) for key in _BARN_MIRRORS}
+        lifted = await db.barns.update_one({"id": barn_id, **as_read}, {"$set": {
+            "dunning_restricted": False, "dunning_read_only": False, "dunning_stage": STAGE_NONE}})
+        if lifted.matched_count and await _barn_now_paid(db, barn_id, sub, subscription_id):
+            return True
+    logger.error("dunning: barn %s could not be lifted after subscription %s was paid, in %d attempts; another writer "
+                 "changed it each time", barn_id, subscription_id, BARN_STAMP_ATTEMPTS)
+    return False
+
+
 async def _lift_read_only(db, sub: Dict[str, Any], subscription_id: str, barn_id: Optional[str], *,
                           paid: bool = False) -> bool:
     """FF-35-R006: clear read-only when the subscription that set it ended, or a new active one holds the
@@ -1720,10 +1758,7 @@ async def sync_dunning_state(
             # barn it held did not finish, so the event came again. The row names the barn until that lift is made
             # (independent review of round five: cleared with the stage, the redelivery lifted the person's own
             # account and the barn stayed held). Lifted now by recovery's rule, and the hold ends.
-            if await _barn_now_paid(db, barn_id, sub, subscription_id):
-                await db.barns.update_one(
-                    {"id": barn_id},
-                    {"$set": {"dunning_restricted": False, "dunning_read_only": False, "dunning_stage": STAGE_NONE}})
+            if await _lift_on_recovery(db, barn_id, sub, subscription_id, own=await _bills_barn(db, sub)):
                 await db.subscriptions.update_one({"stripe_subscription_id": subscription_id},
                                                   {"$addToSet": {"pending_emails": "dunning_restored"}})
             await _end_hold(db, sub, subscription_id)
@@ -1754,13 +1789,8 @@ async def sync_dunning_state(
             }},
         )
         own = await _bills_barn(db, sub)
-        cleared = await _barn_now_paid(db, barn_id, sub, subscription_id)
-        if cleared:
-            # Only the barn's own plan lifts its restriction, and not while another of its debts stands.
-            await db.barns.update_one(
-                {"id": barn_id},
-                {"$set": {"dunning_restricted": False, "dunning_read_only": False, "dunning_stage": STAGE_NONE}},
-            )
+        # Only the barn's own plan lifts its restriction, and not while another of its debts stands.
+        cleared = await _lift_on_recovery(db, barn_id, sub, subscription_id, own=own)
         if cleared or not own:
             # "You're all set": a personal plan always; the barn's own plan only when no old debt keeps the
             # barn restricted.
@@ -1887,9 +1917,7 @@ async def sync_dunning_state(
             # Recovered between the check above and the stamp: the same case, a moment later. Recovery's own
             # lift ran before this stamp and was overwritten by it, so it is made again, by recovery's rule.
             latest = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0}) or sub
-            if await _barn_now_paid(db, barn_id, latest, subscription_id):
-                await db.barns.update_one({"id": barn_id}, {"$set": {
-                    "dunning_restricted": False, "dunning_read_only": False, "dunning_stage": STAGE_NONE}})
+            await _lift_on_recovery(db, barn_id, latest, subscription_id, own=True)
             return {"changed": True, "old_stage": old_stage, "new_stage": STAGE_NONE}
 
     if new_stage != old_stage:
