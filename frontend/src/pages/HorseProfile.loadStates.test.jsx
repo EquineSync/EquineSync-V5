@@ -212,6 +212,45 @@ test("FF-06-R009: a tab is part of the address, so a link can open it and Back k
   expect(screen.getByTestId("where")).toBeEmptyDOMElement();
 });
 
+test("FF-06-R009: a link to a tab this person can't open says so over the overview, with a way to the overview", async () => {
+  mockUser = { id: "g-1", role: "groom", barn_id: "barn-a" };
+  serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=identity");
+  const notice = await screen.findByTestId("horse-tab-unavailable");
+  expect(notice).toHaveTextContent("That part of this horse's page isn't available to you.");
+  expect(screen.getByTestId("stub-stall-rest")).toBeInTheDocument();   // the overview, which they may see
+  expect(screen.queryByTestId("tab-identity")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("horse-tab-unavailable-overview"));
+  expect(screen.getByTestId("where")).toBeEmptyDOMElement();
+  expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+});
+
+test("FF-06-R009: a link to a tab that doesn't exist says so too", async () => {
+  serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=nonsense");
+  expect(await screen.findByTestId("horse-tab-unavailable")).toBeInTheDocument();
+});
+
+test("FF-06-R009: a trainer's Identity link waits for the server's answer before saying anything", async () => {
+  mockUser = { id: "t-1", role: "trainer", barn_id: "barn-a" };
+  let answer;
+  serve({ "/horses/h-1/identity/authority": () => new Promise((resolve) => { answer = resolve; }),
+          "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=identity");
+  await screen.findByText("Bella");
+  expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+  await act(async () => { answer({ data: { authority: {} } }); });
+  expect(await screen.findByTestId("tab-identity")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+});
+
+test("FF-06-R009: a trainer the server doesn't offer Identity to is told the tab isn't available", async () => {
+  mockUser = { id: "t-1", role: "trainer", barn_id: "barn-a" };
+  serve({ "/horses/h-1/identity/authority": notFound, "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=identity");
+  expect(await screen.findByTestId("horse-tab-unavailable")).toBeInTheDocument();
+});
+
 test("FF-07-R009: management reaches the horse's transfers from its page", async () => {
   serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
   mountAt("/horses/h-1?tab=owner");

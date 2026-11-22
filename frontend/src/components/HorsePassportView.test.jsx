@@ -1,7 +1,7 @@
 // FF-06-R004: the passport card shows each field as known or unknown, marks a
 // disputed one with its reason, and hides itself when the read is refused.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
@@ -36,6 +36,36 @@ test("a refused or switched-off read shows nothing", async () => {
   const { container } = render(<HorsePassportView horseId="h1" purpose="grant_review" />);
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(container).toBeEmptyDOMElement();
+});
+
+// FF-06-R009: a read that failed is not a passport that isn't there. It says so, shows no record contents, and
+// trying again reads once more; a refusal or a switched-off read (404) still shows nothing.
+test.each([
+  ["a server error", { response: { status: 500 } }],
+  ["no answer at all", new Error("Network Error")],
+])("%s says the passport could not be loaded, and Try again reads it again", async (_name, failure) => {
+  api.get.mockReset();
+  api.get.mockRejectedValueOnce(failure).mockResolvedValueOnce({ data: {
+    purpose: "owner_view", generated_at: "2026-11-01", notice: "n", fields: { name: field({ value: "Bella", state: "known" }) } } });
+  const onShown = jest.fn();
+  render(<HorsePassportView horseId="h1" onShown={onShown} />);
+  const failed = await screen.findByTestId("horse-passport-failed");
+  expect(failed).toHaveTextContent("The passport could not be loaded.");
+  expect(failed).not.toHaveTextContent("Bella");
+  expect(onShown).toHaveBeenLastCalledWith(true);
+  fireEvent.click(screen.getByTestId("horse-passport-retry"));
+  expect(await screen.findByTestId("horse-passport-field-name")).toHaveTextContent("Bella");
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+test("it tells the page whether there is a passport section to link to", async () => {
+  api.get.mockReset();
+  api.get.mockRejectedValue({ response: { status: 404 } });
+  const onShown = jest.fn();
+  render(<HorsePassportView horseId="h1" onShown={onShown} />);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  await waitFor(() => expect(onShown).toHaveBeenLastCalledWith(false));
+  expect(onShown).not.toHaveBeenCalledWith(true);
 });
 
 test("a grantee's view has no passport record line and undated profile values say so", async () => {
