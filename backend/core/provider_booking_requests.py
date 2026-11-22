@@ -850,8 +850,9 @@ async def visit_changed(db, visit: Dict[str, Any], event: str) -> int:
             # Cancelled before the request read as planned (an interrupted plan, or one finishing now): it closes,
             # and a plan still finishing finds it closed. If that plan finished first, the settle reads it planned.
             row = await _settle(db, row)
-            if row.get("status") == LAPSED and row.get("lapsed_reason") == "visit_cancelled":
-                return await _tell_visit(db, row, event, visit)
+        if event == "cancelled" and row.get("status") == LAPSED and row.get("lapsed_reason") == "visit_cancelled":
+            # Closed by this cancel: here, or by a read that settled it first. Told once per cancel either way.
+            return await _tell_visit(db, row, event, visit)
         if row.get("status") != PLANNED or row.get("visit_id") != visit.get("id"):
             return 0
         if event == "cancelled":

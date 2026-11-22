@@ -797,3 +797,23 @@ def test_a_planned_replay_takes_the_time_an_interrupted_plan_moved_its_visit_to(
     assert r.status_code == 200, r.text
     assert r.json()["accepted_timing"] == moved
     assert db.provider_booking_requests.find_one({"id": rid})["accepted_timing"] == moved
+
+
+def test_a_read_that_closed_the_request_before_the_cancel_hook_still_leaves_the_requester_told(
+        client, isolated_app_database, enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    vid = _interrupted_plan(client, db, monkeypatch, rid)
+    from core import provider_booking_requests as bk
+    real = bk.visit_changed
+
+    async def read_first(mdb, visit, event):   # a read settles the request between the cancel and the hook's lookup
+        stored = await mdb.provider_booking_requests.find_one({"id": rid}, {"_id": 0})
+        assert (await bk._settle(mdb, stored))["status"] == "lapsed"
+        return await real(mdb, visit, event)
+    monkeypatch.setattr(bk, "visit_changed", read_first)
+    assert _cancel_visit(client, vid, db).status_code == 200
+    row = db.provider_booking_requests.find_one({"id": rid})
+    assert row["status"] == "lapsed" and row["lapsed_reason"] == "visit_cancelled"
+    assert _told(db, "visit_cancelled") == 1
