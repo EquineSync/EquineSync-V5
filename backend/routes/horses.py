@@ -492,7 +492,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         chip = (passport.get("microchip_number") or "").strip()
         if not authority.enabled() or not chip:
             return
-        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+        # Never a merged profile: a request there could not be decided or withdrawn (routes/horses._identity_reader).
+        unmerged = {"id": horse_id, "lifecycle_state": {"$ne": "merged"}}
+        horse = await db.horses.find_one(horse_read_filter(user, unmerged), {"_id": 0})
         if not horse or authority.no_owner_on_file(horse) or await authority.standing(db, user, horse, horse.get("barn_id")):
             return
         for _attempt in range(3):
@@ -505,9 +507,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                     return   # the same value, or already asked: the document stands either way
                 # FF-06-R007: an identity change landed after the horse was read. Read it again and ask about the value
                 # it has now, so the passport's differing value isn't lost.
-                horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+                horse = await db.horses.find_one(horse_read_filter(user, unmerged), {"_id": 0})
                 if not horse or authority.no_owner_on_file(horse):
-                    return
+                    return   # merged or gone meanwhile, or no owner on file now: nothing to ask
         else:
             import logging
             logging.getLogger(__name__).warning("passport upload for horse %s: its microchip number was not asked of the "

@@ -612,3 +612,26 @@ def test_the_passport_editor_says_when_its_value_could_not_be_asked_and_otherwis
     assert ack == {"id": "p1", "identity_request": not_asked}
     validate_projection(ack)   # an acknowledgement carries no private input
     assert passport_acknowledgement({"id": "p1", "microchip_number": "222"}) == {"id": "p1"}
+
+
+def test_a_passport_upload_whose_horse_is_merged_meanwhile_asks_nothing_on_the_merged_profile(client, isolated_app_database,
+                                                                                            monkeypatch):
+    """The first try met an identity change, and a merge committed before the retry read the horse again. A request on
+    the merged profile could never be decided or withdrawn there, so none is made; the document stands."""
+    db = isolated_app_database
+    _seed(db)
+    real = requests.create
+    tries = []
+
+    async def changed_then_merged(*args, **kwargs):
+        tries.append(True)
+        if len(tries) == 1:
+            db.horses.update_one({"id": "h_comet"}, {"$set": {"lifecycle_state": "merged", "merged_into": "h_other"}})
+            raise requests._horse_changed()
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(requests, "create", changed_then_merged)
+    uploaded = client.post("/api/horses/h_comet/passport", json={"passport_number": "P-1", "microchip_number": "222"},
+                           headers=_admin())
+    assert uploaded.status_code == 200, uploaded.text
+    assert db[requests.COLLECTION].count_documents({}) == 0
+    assert len(tries) == 1
