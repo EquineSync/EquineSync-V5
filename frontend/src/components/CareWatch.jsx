@@ -31,7 +31,9 @@ export default function CareWatch({ recoveryMissId }) {
   useEffect(()=>setAckFor(recoveryMissId || null),[recoveryMissId]);
 
   // FF-01-R006 (lead, 22 Nov 2026): a read that fails is said, never shown as an empty list.
-  // - Only the server's refusal (403 "Staff only"; these routes never answer 404) leaves the card out.
+  // - Only the server's refusal leaves the card out: any 403 ("Staff only", or the barn's own access gates). These
+  //   routes never answer 404.
+  // - Each read gives up after 15 s, so a hung connection ends in the failure line, not "Checking…" for ever.
   // - A failed refresh keeps the last rows shown, marked as possibly out of date: hiding horses on stall rest is the
   //   unsafe direction. An answer that is not a list is a failed read.
   // - Only the latest read of each list counts; answers from before a context lock, or an unmount, are ignored.
@@ -41,26 +43,30 @@ export default function CareWatch({ recoveryMissId }) {
   const [settled, setSettled] = useState(NONE);   // the list's first read has answered, one way or another
   const [slow, setSlow] = useState(false);
   const [sealed, setSealed] = useState(false);
+  const [pending, setPending] = useState(NONE);   // a read of the list is out: a retry says "Trying again…"
   const epoch = useRef(0);
   const latest = useRef({ missed: 0, rest: 0 });
-  const read=useCareRead(()=>{epoch.current+=1;setSealed(true);setMisses([]);setOrders([]);setFailed(NONE);setSettled(NONE);setAckFor(null);});
+  const read=useCareRead(()=>{epoch.current+=1;setSealed(true);setMisses([]);setOrders([]);setFailed(NONE);setSettled(NONE);setPending(NONE);setAckFor(null);});
   const load = useCallback(() => {
     const attempt = epoch.current;
     const one = (path, field, set, key) => {
       const seq = ++latest.current[key];
       const mine = () => attempt === epoch.current && seq === latest.current[key];
-      return read(path)
+      setPending((p) => ({ ...p, [key]: true }));
+      return read(path, { timeout: 15000 })
         .then((r) => {
           if (!mine()) return;
           const rows = r.data?.[field];
           if (!Array.isArray(rows)) throw new Error(`${path} did not answer with a list`);
           set(rows); setFailed((f) => ({ ...f, [key]: false })); setSettled((s) => ({ ...s, [key]: true }));
+          setPending((p) => ({ ...p, [key]: false }));
         })
         .catch((err) => {
           if (!mine()) return;
           const refused = err?.response?.status === 403;
           if (refused) set([]);
           setFailed((f) => ({ ...f, [key]: !refused })); setSettled((s) => ({ ...s, [key]: true }));
+          setPending((p) => ({ ...p, [key]: false }));
         });
     };
     return Promise.all([one("/care/missed", "misses", setMisses, "missed"), one("/care/stall-rest", "orders", setOrders, "rest")]);
@@ -81,7 +87,7 @@ export default function CareWatch({ recoveryMissId }) {
         <Card hover={false} data-testid="care-missed-card">
           <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertOctagon className="w-3.5 h-3.5 text-equine-clay" /> Missed care</div>
           <div className="text-[12.5px] text-equine-inkMuted mb-2">Tasks whose window closed without being done. Barn management or a trainer records why and what was done about it.</div>
-          {failed.missed && <ReadFailure testid={misses.length ? "care-missed-stale" : "care-missed-failed"} onRetry={load}>
+          {failed.missed && <ReadFailure testid={misses.length ? "care-missed-stale" : "care-missed-failed"} onRetry={load} retrying={pending.missed}>
             {misses.length ? "Missed care could not be refreshed, so this list may be out of date."
               : "Missed care could not be loaded. Check your connection before assuming nothing was missed."}</ReadFailure>}
           {misses.map((m) => (
@@ -104,7 +110,7 @@ export default function CareWatch({ recoveryMissId }) {
         <Card hover={false} data-testid="care-stall-rest-card">
           <div className="label-eyebrow mb-1 flex items-center gap-2"><BedDouble className="w-3.5 h-3.5 text-equine-lilac" /> On stall rest</div>
           {checking && <div role="status" className="text-[13px] text-equine-inkMuted py-2" data-testid="care-stall-rest-checking">Checking which horses are on stall rest…</div>}
-          {failed.rest && <ReadFailure testid={orders.length ? "care-stall-rest-stale" : "care-stall-rest-failed"} onRetry={load}>
+          {failed.rest && <ReadFailure testid={orders.length ? "care-stall-rest-stale" : "care-stall-rest-failed"} onRetry={load} retrying={pending.rest}>
             {orders.length ? "Stall rest could not be refreshed, so this list may be out of date. Check each horse's page before turnout."
               : "Stall rest could not be loaded. Check each horse's page before turnout; don't assume none is on rest."}</ReadFailure>}
           {orders.map((o) => (
@@ -124,11 +130,14 @@ export default function CareWatch({ recoveryMissId }) {
 }
 
 // The care screens' shape for a read that didn't answer (FF-10-R009): said in words, as an alert, with Try again.
-function ReadFailure({ testid, onRetry, children }) {
+// While a retry is out the words stay (nothing new is known yet) and the button says so and waits.
+function ReadFailure({ testid, onRetry, retrying = false, children }) {
   return (
     <div role="alert" className="text-equine-clay text-[13px] py-2 flex items-center gap-3 flex-wrap" data-testid={testid}>
       <span>{children}</span>
-      <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry}>Try again</button>
+      <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry} disabled={retrying} aria-busy={retrying || undefined}>
+        {retrying ? "Trying again…" : "Try again"}
+      </button>
     </div>
   );
 }

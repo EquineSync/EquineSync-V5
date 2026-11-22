@@ -121,13 +121,53 @@ test("while the first stall-rest read is slow, it says it is checking", async ()
   expect(screen.getByTestId("care-stall-rest-checking")).toHaveAttribute("role", "status");
 });
 
-test("an older answer that lands after a newer one is ignored, in both directions", async () => {
-  const older = hold(), newer = hold();
-  answers["/care/stall-rest"] = [failed, older.next, newer.next];
+test("a slow first read that then answers takes the checking line away", async () => {
+  const empty = hold();
+  answers["/care/stall-rest"] = [empty.next];
+  const { container } = render(<CareWatch />);
+  await screen.findByTestId("care-stall-rest-checking", {}, { timeout: 4000 });
+  await act(async () => { empty.resolve({ data: { orders: [] } }); });
+  expect(container).toBeEmptyDOMElement();   // nobody on rest, now known
+});
+
+test("a slow first read that finds a horse shows the horse, not the checking line", async () => {
+  const some = hold();
+  answers["/care/stall-rest"] = [some.next];
+  render(<CareWatch />);
+  await screen.findByTestId("care-stall-rest-checking", {}, { timeout: 4000 });
+  await act(async () => { some.resolve({ data: { orders: [ORDER] } }); });
+  expect(screen.getByTestId("care-stall-rest-h1")).toBeInTheDocument();
+  expect(screen.queryByTestId("care-stall-rest-checking")).toBeNull();
+});
+
+test("both reads give up after 15 seconds, so a hung connection ends in the failure line", async () => {
+  render(<CareWatch />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(api.get).toHaveBeenCalledWith("/care/stall-rest", expect.objectContaining({ timeout: 15000 }));
+  expect(api.get).toHaveBeenCalledWith("/care/missed", expect.objectContaining({ timeout: 15000 }));
+});
+
+test("while Try again is in flight it says so and can't be pressed twice", async () => {
+  answers["/care/stall-rest"] = [failed, never];
   render(<CareWatch />);
   const problem = await screen.findByTestId("care-stall-rest-failed");
   await userEvent.click(within(problem).getByRole("button", { name: "Try again" }));
-  await userEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+  expect(within(screen.getByTestId("care-stall-rest-failed")).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+});
+
+// Two reads overlap when a retry is still out and an Acknowledge reloads the lists.
+const overlap = async (older, newer) => {
+  answers["/care/missed"] = [{ misses: [MISS] }];
+  answers["/care/stall-rest"] = [failed, older.next, newer.next];
+  render(<CareWatch />);
+  const problem = await screen.findByTestId("care-stall-rest-failed");
+  await userEvent.click(within(problem).getByRole("button", { name: "Try again" }));   // the older read
+  await acknowledge("m1");                                                               // the newer read
+};
+
+test("an older answer that lands after a newer one is ignored, in both directions", async () => {
+  const older = hold(), newer = hold();
+  await overlap(older, newer);
   await act(async () => { newer.resolve({ data: { orders: [ORDER] } }); });
   expect(await screen.findByTestId("care-stall-rest-h1")).toBeInTheDocument();
   await act(async () => { older.resolve({ data: { orders: [] } }); });   // an older "nobody": Comet stays
@@ -137,11 +177,7 @@ test("an older answer that lands after a newer one is ignored, in both direction
 
 test("an older failure that lands after a newer answer marks nothing stale", async () => {
   const older = hold(), newer = hold();
-  answers["/care/stall-rest"] = [failed, older.next, newer.next];
-  render(<CareWatch />);
-  const problem = await screen.findByTestId("care-stall-rest-failed");
-  await userEvent.click(within(problem).getByRole("button", { name: "Try again" }));
-  await userEvent.click(within(problem).getByRole("button", { name: "Try again" }));
+  await overlap(older, newer);
   await act(async () => { newer.resolve({ data: { orders: [ORDER] } }); });
   await act(async () => { older.reject({ response: { status: 500 } }); });
   expect(screen.getByTestId("care-stall-rest-h1")).toBeInTheDocument();
@@ -157,7 +193,7 @@ test("answers from before a context lock are ignored", async () => {
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   act(() => { mockLock(); });
   await act(async () => { missed.reject({ response: { status: 500 } }); rest.resolve({ data: { orders: [ORDER] } }); });
-  await new Promise((resolve) => setTimeout(resolve, 1700));   // past the "checking" delay too
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1700)); });   // past the "checking" delay too
   expect(container).toBeEmptyDOMElement();
 });
 
