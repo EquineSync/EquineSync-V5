@@ -29,7 +29,10 @@ const cedarBarn = { barn_id: "barn-cedar", name: "Cedar Barn", role: "trainer", 
 const oakBarn = { barn_id: "barn-oak", name: "Oak Barn", role: "trainer" };
 const morgan = (barns = [cedarBarn, oakBarn]) => ({ id: "morgan", barn_id: "barn-cedar", barn_name: "Cedar Barn", role: "trainer", barns });
 const Location = () => <output data-testid="location">{useLocation().pathname}</output>;
-const Back = () => { const navigate = useNavigate(); return <button type="button" onClick={() => navigate(-1)}>Test back</button>; };
+const Back = () => { const navigate = useNavigate(); return <>
+  <button type="button" onClick={() => navigate(-1)}>Test back</button>
+  <button type="button" onClick={() => navigate(1)}>Test forward</button>
+</>; };
 const view = () => render(<MemoryRouter initialEntries={["/dashboard/trainer"]}><AppShell /><Location /><Back /></MemoryRouter>);
 const box = () => screen.getByTestId("global-search");
 const type = (text) => { fireEvent.focus(box()); fireEvent.change(box(), { target: { value: text } }); };
@@ -149,5 +152,26 @@ test("A2: a signed-out session before the return gets an empty search", async ()
   await openValencia();
   act(() => tokens.clear());
   back();
+  expect(box()).toHaveValue("");
+});
+
+test("A2: signing out and back in as the same person before the return still gets an empty search", async () => {
+  await openValencia();
+  act(() => tokens.clear());
+  act(() => { tokens.set({ token: "synthetic-access-2", refresh_token: "synthetic-refresh-2" }); sessionIdentity.set(mockAuth.user); });
+  back();
+  expect(box()).toHaveValue("");
+});
+
+test("the kept query comes back once: a later return to the same page finds the search empty", async () => {
+  await openValencia();
+  back();
+  expect(box()).toHaveValue("Valencia");
+  fireEvent.keyDown(box(), { key: "Escape" });
+  expect(box()).toHaveValue("");
+  fireEvent.click(screen.getByRole("button", { name: "Test forward" }));
+  expect(screen.getByTestId("location")).toHaveTextContent("/horses/h-cedar");
+  back();
+  expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/trainer");
   expect(box()).toHaveValue("");
 });

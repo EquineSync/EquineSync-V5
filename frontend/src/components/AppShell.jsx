@@ -10,7 +10,7 @@ import { activeBarn, api, sessionIdentity, subscribeAuthorityChanges, tokens } f
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
-import { keepSearchForReturn, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
+import { keepSearchForReturn, noteSearchLocation, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
@@ -272,6 +272,7 @@ export default function AppShell() {
   // FF-01-R004 (AC004): back on the page a result was opened from, the query and its results return, once the
   // session has been confirmed again. A different person, barn or session in between finds the search empty (A2).
   useEffect(() => {
+    noteSearchLocation(location.key);
     if (!canSearchEntities) return;
     const kept = takeSearchForReturn({ entryKey: location.key, user });
     if (!kept) return;
