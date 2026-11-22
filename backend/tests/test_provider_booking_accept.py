@@ -875,3 +875,96 @@ def test_a_copy_that_stops_after_a_newer_time_landed_leaves_the_newer_time(clien
         _plan_at(client, rid, _day(8))
     row = db.provider_booking_requests.find_one({"id": rid})
     assert row["accepted_timing"] == db.provider_visits.find_one({"id": row["visit_id"]})["timing"] == newer
+
+
+# ---- a cancel whose hook never ran: reads and retries make it up (CodeRabbit round 4) --------------------------
+
+def _hook_never_runs(monkeypatch):
+    """The visit route saved the cancel and stopped (or the hook failed) before visit_changed ran."""
+    from core import provider_booking_requests as bk
+
+    async def stopped(*_args, **_kwargs):
+        return 0
+    monkeypatch.setattr(bk, "visit_changed", stopped)
+
+
+def test_a_planned_requests_cancel_whose_hook_never_ran_shows_on_the_next_read(client, isolated_app_database,
+                                                                                enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    lid = ready(client)
+    rid = send(client, lid, share_records=True).json()["id"]
+    vid = accept(client, rid).json()["visit_id"]
+    _hook_never_runs(monkeypatch)
+    assert _cancel_visit(client, vid, db).status_code == 200
+    assert db.provider_booking_requests.find_one({"id": rid})["visit_status"] == "planned"
+    assert _told(db, "visit_cancelled") == 0
+    seen = next(i for i in mine(client).json()["items"] if i["id"] == rid)
+    assert seen["status"] == "planned" and seen["visit_status"] == "cancelled"
+    assert _told(db, "visit_cancelled") == 1
+    provider_list(client)
+    assert _told(db, "visit_cancelled") == 1                                       # once per cancel
+
+
+def test_an_accepted_requests_cancel_whose_hook_never_ran_is_told_by_the_read_that_closes_it(client,
+                                                                                            isolated_app_database,
+                                                                                            enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    vid = _interrupted_plan(client, db, monkeypatch, rid)
+    _hook_never_runs(monkeypatch)
+    assert _cancel_visit(client, vid, db).status_code == 200
+    assert db.provider_booking_requests.find_one({"id": rid})["status"] == "accepted"
+    seen = next(i for i in mine(client).json()["items"] if i["id"] == rid)
+    assert seen["status"] == "lapsed" and seen["lapsed_reason"] == "visit_cancelled"
+    assert _told(db, "visit_cancelled") == 1
+    db.notifications.delete_many({"event_type": "provider_booking_request.visit_cancelled"})   # a read that stopped
+    mine(client)
+    assert _told(db, "visit_cancelled") == 1                                       # the next read tells, once
+
+
+def test_a_plan_finishing_after_a_cancel_whose_hook_never_ran_shows_the_cancel(client, isolated_app_database, enabled,
+                                                                              monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    vid = _stray(db, rid, day=_day(2))
+    from core import provider_visits as pv
+    real = pv.reschedule
+
+    async def cancelled_after_the_check(mdb, user, visit_id, **kwargs):
+        moved = await real(mdb, user, visit_id, **kwargs)
+        await pv.cancel(mdb, user, visit_id, reason="Called away.", expected_revision=moved["revision"])
+        return moved                                                              # and the route's hook never ran
+    monkeypatch.setattr(pv, "reschedule", cancelled_after_the_check)
+    r = _plan_at(client, rid, _day(6))
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "planned" and r.json()["visit_status"] == "cancelled"
+    row = db.provider_booking_requests.find_one({"id": rid})
+    assert row["visit_id"] == vid and row["visit_status"] == "cancelled"
+    assert _told(db, "visit_cancelled") == 1 and _told(db, "planned") == 0
+
+
+def test_a_finishing_plan_checks_the_stored_request_when_two_other_plans_moved_the_visit(client, isolated_app_database,
+                                                                                        enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    premium(db)
+    rid = _accepted_and_shared(client, db)
+    from core import provider_booking_requests as bk
+    real_timing = bk._visit_timing
+    at_b = {"mode": "day", "day": _day(12)}
+
+    async def b_then_c(mdb, row):   # after this plan finalized: B moves the visit and copies B; C moves it back, stops
+        monkeypatch.setattr(bk, "_visit_timing", real_timing)
+        visit = await mdb.provider_visits.find_one({"id": row["visit_id"]}, {"_id": 0})
+        await mdb.provider_visits.update_one({"id": visit["id"]}, {"$set": {"timing": at_b}})
+        await mdb.provider_booking_requests.update_one({"id": rid}, {"$set": {"accepted_timing": at_b}})
+        await mdb.provider_visits.update_one({"id": visit["id"]}, {"$set": {"timing": visit["timing"]}})
+        return await real_timing(mdb, row)
+    monkeypatch.setattr(bk, "_visit_timing", b_then_c)
+    r = _plan_at(client, rid, _day(8))
+    assert r.status_code == 200, r.text
+    row = db.provider_booking_requests.find_one({"id": rid})
+    assert row["accepted_timing"] == db.provider_visits.find_one({"id": row["visit_id"]})["timing"] == {"mode": "day",
+                                                                                                    "day": _day(8)}

@@ -533,16 +533,37 @@ async def _lapse_reason(db, row: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+async def _booking_visit(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The visit planned for this request, read with the request's own provider (operation ids are unique per provider
+    only)."""
+    return await db[pv.COLLECTION].find_one({"provider_user_id": row.get("provider_user_id"),
+                                             "operation_id": f"booking-{row['id']}"},
+                                            {"_id": 0, "status": 1, "revision": 1})
+
+
 async def _booking_visit_cancelled(db, row: Dict[str, Any]) -> bool:
     """The visit an interrupted plan wrote for this request, cancelled by the provider before the request read as
     planned: the provider backed out, so the request closes rather than waiting on a visit that will not happen."""
-    visit = await db[pv.COLLECTION].find_one({"provider_user_id": row.get("provider_user_id"),
-                                              "operation_id": f"booking-{row['id']}"}, {"_id": 0, "status": 1})
+    visit = await _booking_visit(db, row)
     return bool(visit) and visit.get("status") == "cancelled"
 
 
+async def _tell_cancelled(db, row: Dict[str, Any]) -> None:
+    """The requester hears the provider cancelled the visit, once per cancel, from whichever comes first: the visit
+    route's hook, or a read or retry that finds the request closed or planned by it (a hook that never ran)."""
+    visit = await _booking_visit(db, row)
+    if visit and visit.get("status") == "cancelled":
+        await _tell_visit(db, row, "cancelled", visit)
+
+
 async def _settle(db, row: Dict[str, Any]) -> Dict[str, Any]:
-    """A waiting or accepted request whose standing is gone is marked lapsed, once; nothing else about it changes."""
+    """A waiting or accepted request whose standing is gone is marked lapsed, once; a planned one follows its visit
+    (``_follow_visit``). Nothing else about it changes."""
+    if row.get("status") == PLANNED:
+        return await _follow_visit(db, row)
+    if row.get("status") == LAPSED and row.get("lapsed_reason") == "visit_cancelled":
+        await _tell_cancelled(db, row)   # a read that closed it may have stopped before telling
+        return row
     if status_of(row) not in (REQUESTED, ACCEPTED):
         return row
     reason = await _lapse_reason(db, row)
@@ -569,7 +590,37 @@ async def _settle(db, row: Dict[str, Any]) -> Dict[str, Any]:
                                          "requester_user_id": row.get("requester_user_id")})
         except Exception:  # noqa: BLE001 - the lapse stands
             logger.exception("lapse audit for booking request %s was not written", row["id"])
+        if reason == "visit_cancelled":
+            await _tell_cancelled(db, fresh or row)
+    if (fresh or {}).get("status") == PLANNED:   # planned meanwhile (a plan finished first): it follows its visit
+        return await _follow_visit(db, fresh)
     return fresh or row
+
+
+async def _follow_visit(db, row: Dict[str, Any], *, recheck: bool = False) -> Dict[str, Any]:
+    """A planned request reads what its visit is now. A cancelled visit shows on it (``visit_status: cancelled``) and
+    its requester is told, once; a moved visit gives it the visit's time. Every read and retry runs this, so a cancel or
+    move whose ``visit_changed`` never ran (the route stopped after saving it, or the hook failed) still reaches the
+    request. ``recheck`` (writes and replays) always compares with what the request holds now; a read compares with
+    the row it read."""
+    visit = await db[pv.COLLECTION].find_one(
+        {"id": row.get("visit_id"), "provider_user_id": row.get("provider_user_id")},
+        {"_id": 0, "status": 1, "revision": 1, "timing": 1})
+    if not visit:
+        return row
+    if visit.get("status") != "cancelled":
+        if recheck or visit.get("timing") != row.get("accepted_timing"):
+            return await _keep_visit_time(db, row)
+        return row
+    if row.get("visit_status") != "cancelled":
+        ts = _now().isoformat()
+        await db[COLLECTION].update_one({"id": row["id"], "status": PLANNED, "visit_id": row.get("visit_id"),
+                                         "visit_status": {"$ne": "cancelled"}},
+                                        {"$set": {"visit_status": "cancelled", "visit_cancelled_at": ts,
+                                                  "updated_at": ts}})
+        row = await _stored(db, row["id"]) or row
+    await _tell_visit(db, row, "cancelled", visit)   # once per cancel: made up for here if the hook never ran
+    return row
 
 
 # ---- reading and answering ---------------------------------------------------------------------------------------
@@ -785,8 +836,8 @@ async def _plan(db, provider, row: Dict[str, Any], timing: Optional[Dict[str, An
         if (fresh or {}).get("status") != PLANNED:   # closed meanwhile: the visit just planned is not wanted
             await _cancel_unfinished(db, row)
             raise HTTPException(409, "This request closed before the visit was planned.")
-        return await _keep_visit_time(db, fresh)
-    fresh = await _keep_visit_time(db, fresh)   # another plan may have moved the visit since this one read it
+        return await _follow_visit(db, fresh, recheck=True)
+    fresh = await _follow_visit(db, fresh, recheck=True)   # the visit may have moved, or been cancelled, since
     await _tell_planned(db, fresh)
     return fresh
 
@@ -821,7 +872,10 @@ async def _stored(db, request_id: str) -> Optional[Dict[str, Any]]:
 
 
 async def _tell_planned(db, row: Dict[str, Any]) -> None:
-    """The requester hears the visit is planned (once: a replay sends it only if it never went)."""
+    """The requester hears the visit is planned (once: a replay sends it only if it never went). Not once the visit
+    is cancelled: they hear that instead."""
+    if row.get("visit_status") == "cancelled":
+        return
     await _notify(db, row["requester_user_id"], row, "provider_booking_request.planned",
                   f"{row.get('provider_name')} planned the visit", f"{_label(row)} is planned.",
                   f"/me/booking-requests/{row['id']}", list(row.get("horse_ids") or []))
@@ -850,22 +904,15 @@ async def visit_changed(db, visit: Dict[str, Any], event: str) -> int:
                                              "provider_user_id": visit.get("provider_user_id")}, {"_id": 0})
         if not row:
             return 0
-        if event == "cancelled" and row.get("status") == ACCEPTED:
-            # Cancelled before the request read as planned (an interrupted plan, or one finishing now): it closes,
-            # and a plan still finishing finds it closed. If that plan finished first, the settle reads it planned.
-            row = await _settle(db, row)
-        if event == "cancelled" and row.get("status") == LAPSED and row.get("lapsed_reason") == "visit_cancelled":
-            # Closed by this cancel: here, or by a read that settled it first. Told once per cancel either way.
-            return await _tell_visit(db, row, event, visit)
+        if event == "cancelled":
+            # Through the same settle every read uses: an accepted request closes (a plan still finishing finds it
+            # closed; one that finished first reads planned and follows), a planned one shows the cancel, and the
+            # requester is told once per cancel. A read or retry does the same if this hook never runs.
+            await _settle(db, row)
+            return 1
         if row.get("status") != PLANNED or row.get("visit_id") != visit.get("id"):
             return 0
-        if event == "cancelled":
-            ts = _now().isoformat()
-            await db[COLLECTION].update_one({"id": row["id"], "status": PLANNED, "visit_id": visit["id"]},
-                                            {"$set": {"visit_status": "cancelled", "visit_cancelled_at": ts,
-                                                      "updated_at": ts}})
-        else:
-            row = await _keep_visit_time(db, row)
+        row = await _keep_visit_time(db, row)
         return await _tell_visit(db, row, event, visit)
     except Exception:  # noqa: BLE001 - the provider's change stands; the request catches up on the next change
         logger.exception("booking request for visit %s did not follow its %s", visit.get("id"), event)
@@ -895,7 +942,7 @@ async def accept(db, user, request_id: str, *, timing: Any = None):
     Returns (view, newly accepted); a retry returns what was done."""
     row = await _own_request(db, user, request_id)
     if row.get("status") == PLANNED:
-        row = await _keep_visit_time(db, row)   # a move an interrupted plan made and never copied
+        row = await _follow_visit(db, row, recheck=True)   # a cancel or move whose hook or copy never ran
         await _tell_planned(db, row)   # a notice an interrupted accept never sent
         return provider_view(row), False
     if row.get("status") == ACCEPTED:   # a retry heals an accept that stopped before planning or telling anyone
@@ -958,7 +1005,7 @@ async def plan(db, user, request_id: str, *, timing: Any = None):
     or a new one if that has passed. Returns (view, newly planned)."""
     row = await _own_request(db, user, request_id)
     if row.get("status") == PLANNED:
-        row = await _keep_visit_time(db, row)   # a move an interrupted plan made and never copied
+        row = await _follow_visit(db, row, recheck=True)   # a cancel or move whose hook or copy never ran
         await _tell_planned(db, row)   # a notice an interrupted plan never sent
         return provider_view(row), False
     row = await _settle(db, row)
