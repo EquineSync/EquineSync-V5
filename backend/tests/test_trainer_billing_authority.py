@@ -249,6 +249,22 @@ def test_an_amendment_starting_today_is_accepted_today(monkeypatch):
     asyncio.run(scenario(run, monkeypatch))
 
 
+def test_answering_an_amendment_already_accepted_stays_a_no_op_after_its_start(monkeypatch):
+    # The late-acceptance check runs only on a pending version: repeating an earlier, timely acceptance changes nothing.
+    async def run(c, db, actors, holder):
+        today = date.today()
+        old = await accepted(c, actors, holder)
+        await amendment_proposed_on(c, monkeypatch, old, today)
+        holder['actor'] = actors['payer']
+        assert (await c.post(respond_url(old), json={'version': 2, 'accept': True, 'confirmed': True})).status_code == 200
+        before = await db[tba.AGREEMENTS].find_one({'id': old['agreement_id']}, {'_id': 0})
+        monkeypatch.setattr(tba, 'date', frozen(today + timedelta(days=1)))
+        again = await c.post(respond_url(old), json={'version': 2, 'accept': True, 'confirmed': True})
+        assert again.status_code == 200 and again.json()['status'] == 'accepted', again.text
+        assert await db[tba.AGREEMENTS].find_one({'id': old['agreement_id']}, {'_id': 0}) == before
+    asyncio.run(scenario(run, monkeypatch))
+
+
 def test_a_late_amendment_can_still_be_declined_so_the_trainer_can_propose_again(monkeypatch):
     async def run(c, db, actors, holder):
         today = date.today()
