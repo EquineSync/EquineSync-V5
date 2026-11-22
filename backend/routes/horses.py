@@ -151,7 +151,8 @@ _HORSE_MANAGER_FIELDS = frozenset({"trainer_id", "rider_id", "status", "wellness
 
 def passport_acknowledgement(result: Dict[str, Any]) -> Dict[str, Any]:
     """The passport editor's acknowledgement: the usual fields, and, FF-06-R007, when the passport's identity value
-    couldn't be asked of the owner (``identity_request``: a state and a reason, never the value), so the page says so."""
+    couldn't be asked of the owner, or was asked a moment ago and its notice isn't confirmed yet (``identity_request``: a
+    state, and a reason when not asked; never the value), so the page says so."""
     from core.editor_commands import default_projection
     result = result or {}
     ack = default_projection(result)
@@ -567,12 +568,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                       now: str) -> Optional[Dict[str, Any]]:
         """The uploader's own earlier request about the microchip number is still waiting. For the same number it is
         that request: if its first send never kept whether the owner was told (a lost answer, a restart), they are told
-        now, as a resend is. For another number the owner isn't asked while the first stands, and the uploader is told."""
+        now, as a resend is; within the grace the first send may still be telling, so nothing is sent twice and the
+        uploader is told it isn't confirmed yet. For another number the owner isn't asked while the first stands, and the
+        uploader is told."""
         from core import horse_identity_requests as requests
         if (waiting.get("updates") or {}).get("microchip_number") != chip:
             return {"state": "not_asked", "reason": "request_open"}
-        if requests.notice_never_kept(waiting, now):   # within the grace the first send may still be telling
+        if requests.notice_never_kept(waiting, now):
             await requests.notify_decider(db, waiting, horse, now=now)
+        elif not (waiting.get("notification") or {}).get("state"):
+            return {"state": "unconfirmed"}
         return None
 
     async def _tell_quietly(notice) -> None:

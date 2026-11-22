@@ -1003,7 +1003,8 @@ def test_a_passport_saved_again_tells_the_owner_about_its_request_if_its_first_s
                                                                                          monkeypatch):
     """The first upload saved its request, and its notice never kept whether the owner was told (a lost answer, a
     restart). Saving the passport again finds that request and, once the first send has had time, tells the owner, as a
-    resend does. Within that time the first send may still be telling, so it doesn't; once told, nothing is sent twice."""
+    resend does. Within that time the first send may still be telling, so it doesn't, and the uploader is told it isn't
+    confirmed yet that the owner was told; once told, nothing is sent twice and nothing more is said."""
     db = isolated_app_database
     _seed(db)
     real = requests.notify_decider
@@ -1015,14 +1016,15 @@ def test_a_passport_saved_again_tells_the_owner_about_its_request_if_its_first_s
     monkeypatch.setattr(requests, "notify_decider", real)
     row = db[requests.COLLECTION].find_one({"source": "passport"}, {"_id": 0})
     assert row["updates"] == {"microchip_number": "222"} and not row.get("notification")
-    assert "identity_request" not in _upload(client, "222", "P-2")   # within the grace: the first send may be telling
+    within = _upload(client, "222", "P-2")   # within the grace: the first send may still be telling
+    assert within["identity_request"] == {"state": "unconfirmed"}
     assert _owner_asked(db) == 0 and not _row(db, row["id"]).get("notification")
     from datetime import datetime, timedelta
     earlier = (datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")) - timedelta(minutes=1)).isoformat()
     db[requests.COLLECTION].update_one({"id": row["id"]}, {"$set": {"created_at": earlier}})   # a minute has passed
     assert "identity_request" not in _upload(client, "222", "P-3")
     assert _row(db, row["id"])["notification"]["state"] == "notified" and _owner_asked(db) == 1
-    _upload(client, "222", "P-4")
+    assert "identity_request" not in _upload(client, "222", "P-4")
     assert _owner_asked(db) == 1 and db[requests.COLLECTION].count_documents({}) == 1
 
 

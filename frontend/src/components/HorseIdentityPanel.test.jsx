@@ -371,6 +371,19 @@ test("FF-06-R007: a passport whose microchip number couldn't be asked of the own
   expect(toast.success).not.toHaveBeenCalledWith("Passport recorded");
 });
 
+test("FF-06-R007: a passport saved again while its request's notice is still unconfirmed says so", async () => {
+  const { toast } = require("sonner");
+  toast.success.mockClear(); toast.warning.mockClear();
+  mockLoads(identity());
+  mockCareExecute.mockResolvedValue({ data: { id: "p1", identity_request: { state: "unconfirmed" } } });
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-passport-edit"));
+  await userEvent.type(screen.getByTestId("horse-passport-input-microchip_number"), "2");
+  await userEvent.click(screen.getByTestId("horse-passport-save"));
+  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith("Passport recorded. Its microchip number was sent to the owner a moment ago, and it isn't confirmed yet that they were told. Check the request in a minute, and try again there if it says they weren't."));
+  expect(toast.success).not.toHaveBeenCalledWith("Passport recorded");
+});
+
 test("FF-06-R007: a passport whose microchip number differs from the uploader's waiting request says to withdraw that one first", async () => {
   const { toast } = require("sonner");
   toast.success.mockClear(); toast.warning.mockClear();
