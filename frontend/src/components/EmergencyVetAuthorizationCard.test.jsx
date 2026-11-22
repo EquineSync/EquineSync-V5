@@ -114,11 +114,24 @@ test.each([["guardian", "Set 2026-11-01 by Gail as the owner's guardian"], ["own
   expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
 });
 
-test.each(["lapsed", "set_before_owner_change"])("a sold horse's %s authorization is never offered as current or reused", async state => {
-  api.get.mockResolvedValue({ data: { ...set, state, owner_changed_at: "2026-11-05", preferred_vet: "Former vet", notes: "Private instructions" } });
+test.each([
+  ["a confirmed change of owner", { state: "lapsed", owner_change_confirmed: true }, true],
+  ["a co-owner change or merge without confirmation", { state: "lapsed", owner_change_confirmed: false }, false],
+  ["an inconclusive historical instruction", { state: "lapsed" }, false],
+  ["the older API's stale response", { state: "set_before_owner_change" }, false],
+])("the card explains %s without reusing the ended instruction", async (_case, lapse, confirmed) => {
+  api.get.mockResolvedValue({ data: { ...set, ...lapse, owner_changed_at: "2026-11-05", preferred_vet: "Former vet", notes: "Private instructions" } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
   expect(await screen.findByRole("heading", { name: "Authorization Record" })).toBeInTheDocument();
-  expect(screen.getByTestId("emergency-authorization-summary")).toHaveTextContent(/new owner/i);
+  const summary = screen.getByTestId("emergency-authorization-summary");
+  expect(summary).toHaveTextContent(/reach the current owner before treatment/i);
+  if (confirmed) {
+    expect(summary).toHaveTextContent(/new owner/i);
+    expect(screen.getByTestId("emergency-authorization-stale")).toHaveTextContent("Ownership changed on 2026-11-05");
+  } else {
+    expect(summary).toHaveTextContent(/owner needs to set a fresh authorization/i);
+    expect(screen.queryByText(/new owner|ownership changed|2026-11-05/i)).toBeNull();
+  }
   expect(screen.queryByText(/USD 300|Former vet|Private instructions/)).toBeNull();
   expect(screen.queryByText(/^authorized$/i)).toBeNull();
   expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
@@ -127,7 +140,7 @@ test.each(["lapsed", "set_before_owner_change"])("a sold horse's %s authorizatio
 });
 
 test("a staff reader sees the lapse without a control to replace it", async () => {
-  api.get.mockResolvedValue({ data: { ...set, can_edit: false, set: false, state: "lapsed", owner_changed_at: "2026-11-05" } });
+  api.get.mockResolvedValue({ data: { ...set, can_edit: false, set: false, state: "lapsed", owner_change_confirmed: true, owner_changed_at: "2026-11-05" } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent(/new owner/i);
   expect(screen.queryByTestId("emergency-authorization-edit")).toBeNull();

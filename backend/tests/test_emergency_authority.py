@@ -83,7 +83,7 @@ def test_a_sale_ends_the_old_instruction_in_every_read_shape(client, world, monk
     assert read["state"] == "lapsed"
     assert read["set"] is False and not read["authorized"]
     assert read["max_amount"] is None and read["preferred_vet"] is None
-    assert read["owner_changed_at"] == "2999-01-01T00:00:00+00:00"
+    assert not read.get("owner_change_confirmed") and not read.get("owner_changed_at")
 
 
 def test_setting_it_again_after_the_change_of_owner_is_current(client, world, on):
@@ -138,19 +138,22 @@ def test_existing_sold_horse_is_sanitized_for_generic_reads_and_editor_reviews()
     assert all(item["label"] != "Emergency veterinary authorization" for item in review)
 
 
-def test_sale_between_permission_check_and_save_rejects_previous_owner(client, world, monkeypatch):
+@pytest.mark.parametrize("change", ["sale", "barn-move"])
+def test_sale_between_permission_check_and_save_rejects_previous_owner(client, world, monkeypatch, change):
     from core import care_editor_commands
     original = care_editor_commands.update_one
 
     async def sell_then_save(db, collection, query, updates):
         # A committed ownership write between the owner lookup and the actual save.
-        await db.horses.update_one({"id": world["hid"]}, {"$set": {"owner_id": "new-owner",
-                                   "ownership_transfer_last_id": "sale-1", "ownership_transfer_last_at": "2001-01-01T00:00:00Z"}})
+        changed = {"owner_id": "new-owner", "ownership_transfer_last_id": "sale-1",
+                   "ownership_transfer_last_at": "2001-01-01T00:00:00Z"} if change == "sale" else {"barn_id": "another-barn"}
+        await db.horses.update_one({"id": world["hid"]}, {"$set": changed})
         return await original(db, collection, query, updates)
 
     monkeypatch.setattr(care_editor_commands, "update_one", sell_then_save)
     response = client.put(_url(world), json=BODY, headers=world["owner"])
     assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "This horse's record changed. Reload and try again."
     assert not world["db"].horses.find_one({"id": world["hid"]}).get("emergency_vet_authorization")
 
 
@@ -161,7 +164,9 @@ def test_new_owner_sets_fresh_instructions_after_the_sale_and_the_lapse_stays_re
     sale = client.post(f"/api/horses/{world['hid']}/transfer", headers=world["mgr"],
                        json={"transfer_status": "completed", "to_owner_id": buyer["id"], "reason": "Sold"})
     assert sale.status_code == 200, sale.text
-    assert _read(client, world, world["other"])["state"] == "lapsed"
+    lapsed = _read(client, world, world["other"])
+    assert lapsed["state"] == "lapsed" and lapsed.get("owner_change_confirmed") is True
+    assert lapsed["owner_changed_at"] == sale.json()["created_at"]
     assert client.put(_url(world), json=BODY, headers=world["owner"]).status_code in (403, 404)
     fresh = {**BODY, "max_amount": 800, "conditions": "Call the current owner"}
     put = client.put(_url(world), json=fresh, headers=world["other"])
@@ -263,7 +268,9 @@ def test_a_new_sale_records_the_end_of_a_proven_historical_instruction(client, w
     response = client.post(f"/api/horses/{hid}/transfer", headers=world["mgr"],
                            json={"transfer_status": "completed", "to_owner_id": buyer["id"], "reason": "Sale"})
     assert response.status_code == 200, response.text
-    assert _read(client, world, world["other"]).get("state") == "lapsed"
+    view = _read(client, world, world["other"])
+    assert view.get("state") == "lapsed" and view.get("owner_change_confirmed") is True
+    assert view.get("owner_changed_at") == response.json()["created_at"]
     horse = db.horses.find_one({"id": hid})
     assert horse["emergency_vet_owner_change"]["ended_record"] is True
     assert horse["emergency_vet_authorization"] is None
@@ -371,3 +378,71 @@ def test_a_transfer_preserves_only_the_same_verified_owner_through_record_aliase
         assert view["set"] and view["authorized"] and view["max_amount"] == 500
     else:
         assert view.get("state") == "lapsed" and not view["authorized"]
+        if shape == "different-user":
+            assert view.get("owner_change_confirmed") is True and view.get("owner_changed_at")
+        else:
+            assert not view.get("owner_change_confirmed") and not view.get("owner_changed_at")
+
+
+@pytest.mark.parametrize("shape", ["string", "empty-list", "false"])
+def test_staff_horse_list_survives_a_malformed_legacy_record(client, world, shape):
+    from core.emergency_vet_record import RECORD
+
+    db, hid = world["db"], world["hid"]
+    db.horses.update_one({"id": hid}, {"$set": {RECORD: {"authorized": True, "max_amount": 150}}})
+    bad = {"string": "private legacy text", "empty-list": [], "false": False}[shape]
+    other = hid + "-invalid"
+    db.horses.insert_one({"id": other, "name": "Old profile", "status": "active", "owner_id": world["owner_id"],
+                          "barn_id": world["bid"], RECORD: bad})
+    listing = client.get("/api/horses", headers=world["mgr"])
+    assert listing.status_code == 200, listing.text
+    rows = {row["id"]: row for row in listing.json()}
+    assert rows[hid][RECORD]["max_amount"] == 150
+    assert rows[other][RECORD] is None
+    card = client.get(f"/api/horses/{other}/emergency-authorization", headers=world["mgr"])
+    assert card.status_code == 200, card.text
+    assert card.json().get("state") == "lapsed" and not card.json()["set"]
+    assert not card.json().get("owner_changed_at")
+    assert "private legacy text" not in card.text
+
+
+@pytest.mark.parametrize("resource", ["list", "detail"])
+@pytest.mark.parametrize("history", ["same-owner", "sale"])
+def test_provider_horse_routes_keep_proven_notes_and_hide_seller_instructions(client, world, historical_note, resource, history):
+    from core.emergency_vet_record import CHANGE, RECORD
+
+    db, hid = world["db"], world["hid"]
+    url = "/api/horses" if resource == "list" else f"/api/horses/{hid}"
+    db.horses.update_one({"id": hid}, {"$set": {RECORD + ".owner_period": [None, None]}})
+
+    def get_horse():
+        response = client.get(url, headers=world["prov"])
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return next(row for row in body if row["id"] == hid) if resource == "list" else body
+
+    if history == "sale":
+        db.horse_transfers.update_one({"id": historical_note["id"]}, {"$set": {
+            "from_owner_id": "previous-owner", "from_owner_people": ["previous-owner"]}})
+        row = get_horse()
+        assert not row.get(RECORD), "the provider must not receive the seller's standing instruction"
+    else:
+        row = get_horse()
+        assert row[RECORD] and row[RECORD]["max_amount"] == 500, "the provider sees the verified same-owner instruction"
+        assert "owner_period" not in row[RECORD]
+    assert CHANGE not in row
+
+
+@pytest.mark.parametrize("collision", [False, True], ids=["unlinked-record", "user-and-record-collision"])
+def test_a_fallback_contact_id_cannot_prove_historical_continuity(client, world, historical_note, collision):
+    db, hid = world["db"], world["hid"]
+    ref = hid + "-unresolved"
+    db.owners.insert_one({"id": ref, "barn_id": world["bid"]})
+    if collision:
+        db.users.insert_one({"id": ref, "email": hid + "@example.invalid", "barn_id": world["bid"]})
+    db.horses.update_one({"id": hid}, {"$set": {"owner_id": ref}})
+    db.horse_transfers.update_one({"id": historical_note["id"]}, {"$set": {
+        "from_owner_id": ref, "to_owner_id": ref, "from_owner_people": [ref]}})
+    view = _read(client, world, world["mgr"])
+    assert view.get("state") == "lapsed" and not view["set"]
+    assert not view.get("owner_change_confirmed") and not view.get("owner_changed_at")

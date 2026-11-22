@@ -13,11 +13,19 @@ const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg
 // shape includes the former owner's instructions; discard those before display or editing.
 export const effectiveAuthorization = a => {
   if (!a || !["lapsed", "set_before_owner_change"].includes(a.state)) return a;
-  return { horse_id: a.horse_id, can_edit: a.can_edit, state: "lapsed", set: false, owner_changed_at: a.owner_changed_at };
+  const confirmed = a.state === "lapsed" && a.owner_change_confirmed === true;
+  return {
+    horse_id: a.horse_id, can_edit: a.can_edit, state: "lapsed", set: false,
+    owner_change_confirmed: confirmed, owner_changed_at: confirmed ? a.owner_changed_at : null,
+  };
 };
 
 export const authorizationSummary = (a) => {
-  if (a?.state === "lapsed") return "The new owner must set their own authorization. Reach the current owner before treatment.";
+  if (a?.state === "lapsed") {
+    return a.owner_change_confirmed
+      ? "The new owner must set their own authorization. Reach the current owner before treatment."
+      : "The owner needs to set a fresh authorization. Reach the current owner before treatment.";
+  }
   if (!a || !a.set) return "No emergency authorization on file: reach the owner before the vet treats.";
   if (!a.authorized) return "The owner has not authorized treatment without being reached first.";
   return `Authorized up to ${a.currency || "USD"} ${Number(a.max_amount || 0).toLocaleString()}${a.call_owner_first ? ", try the owner first" : ", no need to reach the owner first"}${a.conditions ? ` · ${a.conditions}` : ""}`;

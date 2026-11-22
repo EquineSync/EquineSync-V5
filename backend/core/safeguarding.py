@@ -293,7 +293,11 @@ def authorization_view(horse: Dict[str, Any]) -> Dict[str, Any]:
     view = {"set": bool(row), **{k: row.get(k) for k in AUTHORIZATION_FIELDS},
             "updated_at": row.get("updated_at"), "updated_by_name": row.get("updated_by_name")}
     if lapsed:
-        return {**view, "state": "lapsed", "owner_changed_at": emergency_vet_record.ownership_period(horse).get("at")}
+        view["state"] = "lapsed"
+        period = emergency_vet_record.ownership_period(horse)
+        if horse.get(emergency_vet_record.RECORD) is None and period.get("ended_record") is True and period.get("owner_change_confirmed") is True:
+            view.update({"owner_change_confirmed": True, "owner_changed_at": period.get("at")})
+        return view
     if emergency_authority_enabled():
         view["set_as"] = row.get("set_as") if row.get("set_as") in SET_AS else None
         view["state"] = "set" if row else "not_set"

@@ -1020,14 +1020,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             from core.horse_owner_needed import merge_fence_marker, stamp_to_carry
             stamp = stamp_to_carry(current_target, current_source or source) if moving else {}
             fence = merge_fence_marker(current_target, current_source or source) if moving else {}
-            # The before-sale fence follows the newer profile, but the kept owner's instruction
-            # stays in its own care period only if the actual owners match. A billing contact
-            # may satisfy the general profile-merge guard but cannot carry authority for care.
-            care = {}
-            if stamp and await emergency_vet_record.same_owners_for_care(db, current_target, current_source or source, session=session):
-                proven = await emergency_vet_record.resolve_historical_notes(db, current_target, session=session)
-                care[emergency_vet_record.CHANGE] = emergency_vet_record.through_transfer(
-                    proven, stamp.get("ownership_transfer_last_id"), stamp.get("ownership_transfer_last_at"))
+            care = await emergency_vet_record.merge_updates_for(db, current_target, current_source or source, stamp,
+                                                                 session=session)
             # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
             # it: one commits, the other retries, reads the target merged and is refused.
             held = await db.horses.update_one(

@@ -162,13 +162,24 @@ describe("FF-41-R002: the care an incident stopped", () => {
   });
 });
 
-test("the incident never shows a former owner's vet or spending limit after a sale", async () => {
+test.each([
+  ["a confirmed change of owner", { state: "lapsed", owner_change_confirmed: true }, true],
+  ["a co-owner change or merge without confirmation", { state: "lapsed", owner_change_confirmed: false }, false],
+  ["an inconclusive historical instruction", { state: "lapsed" }, false],
+  ["the older API's stale response", { state: "set_before_owner_change" }, false],
+])("the incident explains %s without showing the previous instructions", async (_case, lapse, confirmed) => {
   useAuth.mockReturnValue({ user: { role: "barn_manager" } });
   api.get.mockImplementation(async url => ({ data: url.endsWith("/emergency-authorization")
-    ? { set: true, state: "set_before_owner_change", authorized: true, max_amount: 300, preferred_vet: "Seller vet" }
+    ? { set: true, authorized: true, max_amount: 300, preferred_vet: "Seller vet", owner_changed_at: "2026-11-05", ...lapse }
     : detail({ horse_id: "horse-1" }) }));
   render(<IncidentDetail incidentId="i1" />);
-  const line = await screen.findByTestId("incident-vet-authorization");
-  expect(line).toHaveTextContent(/new owner/i);
+  const line = await screen.findByTestId("incident-vet-authorization", {}, { timeout: 5000 });
+  expect(line).toHaveTextContent(/reach the current owner before treatment/i);
+  if (confirmed) {
+    expect(line).toHaveTextContent(/new owner/i);
+  } else {
+    expect(line).toHaveTextContent(/owner needs to set a fresh authorization/i);
+    expect(line).not.toHaveTextContent(/new owner|ownership changed|2026-11-05/i);
+  }
   expect(line).not.toHaveTextContent(/300|Seller vet/);
 });

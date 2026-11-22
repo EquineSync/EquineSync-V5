@@ -14,7 +14,7 @@ from datetime import timedelta
 
 import pytest
 
-from test_merge_same_work import _ended, _merged, _preview, _seed, _soon, _task, _tpl, switched_on  # noqa: F401 (autouse)
+from test_merge_same_work import _ended, _headers, _merged, _preview, _seed, _soon, _task, _tpl, switched_on  # noqa: F401 (autouse)
 
 
 def _pair(db):
@@ -308,7 +308,7 @@ def test_the_kept_horse_takes_the_merged_profiles_newer_ownership_stamp(client, 
     assert "owner_copied" not in merge   # not an owner coming across
 
 
-@pytest.mark.parametrize("duplicate_owner", ["same-owner", "linked-owner-record", "billing-only-record"])
+@pytest.mark.parametrize("duplicate_owner", ["same-owner", "linked-owner-record", "billing-only-record", "unresolved-record-on-both"])
 def test_same_owner_merge_preserves_the_kept_vet_record_and_its_general_sale_fence(client, isolated_app_database, duplicate_owner):
     from core.safeguarding import authorization_view
     db = isolated_app_database
@@ -316,20 +316,115 @@ def test_same_owner_merge_preserves_the_kept_vet_record_and_its_general_sale_fen
     barn_id = db.horses.find_one({"id": "h_main"})["barn_id"]
     db.owners.insert_many([{"id": "linked-owner-record", "barn_id": barn_id, "user_id": "k21_owner"},
                            {"id": "billing-only-record", "barn_id": barn_id, "account_user_id": "k21_owner"}])
-    if duplicate_owner != "same-owner":
+    if duplicate_owner == "unresolved-record-on-both":
+        db.owners.insert_one({"id": duplicate_owner, "barn_id": barn_id})
+        db.horses.update_many({"id": {"$in": ["h_dup", "h_main"]}}, {"$set": {"owner_id": duplicate_owner}})
+    elif duplicate_owner == "linked-owner-record":
+        # The kept profile names the owner's linked record. The duplicate's dated note names
+        # the actual account in its before/after fields and in its captured prior people.
+        db.horses.update_one({"id": "h_main"}, {"$set": {"owner_id": duplicate_owner}})
+    elif duplicate_owner == "billing-only-record":
         db.horses.update_one({"id": "h_dup"}, {"$set": {"owner_id": duplicate_owner}})
     db.horses.update_one({"id": "h_main"}, {"$set": {"emergency_vet_authorization": {
         "owner_period": [None, None], "authorized": True, "max_amount": 275,
         "updated_by_user_id": "k21_owner", "updated_at": "2026-09-01T12:00:00Z"}}})
-    db.horses.update_one({"id": "h_dup"}, {"$set": {"ownership_transfer_last_id": "duplicate-sale",
-                                                      "ownership_transfer_last_at": SALE_AT}})
+    owner_ref = duplicate_owner if duplicate_owner in ("billing-only-record", "unresolved-record-on-both") else "k21_owner"
+    note = _duplicate_note(db, owner_ref)
     assert _merged(client)["state"] == "completed"
     kept = db.horses.find_one({"id": "h_main"})
-    assert kept["ownership_transfer_last_id"] == "duplicate-sale"
-    if duplicate_owner == "billing-only-record":
+    assert kept["ownership_transfer_last_id"] == note["id"]
+    if duplicate_owner in ("billing-only-record", "unresolved-record-on-both"):
         assert authorization_view(kept).get("state") == "lapsed"
     else:
         assert authorization_view(kept)["max_amount"] == 275
+
+
+def _duplicate_note(db, owner):
+    note = {"id": "duplicate-note", "horse_id": "h_dup", "status": "completed", "created_at": SALE_AT,
+            "from_owner_id": owner, "to_owner_id": owner, "from_owner_people": [owner]}
+    db.horse_transfers.insert_one(dict(note))
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"ownership_transfer_last_id": note["id"],
+                                                      "ownership_transfer_last_at": SALE_AT}})
+    return note
+
+
+@pytest.mark.parametrize("history", ["sale-and-return", "missing", "no-stamp", "note-before-instruction"])
+def test_kept_instruction_follows_the_duplicates_recorded_history(client, isolated_app_database, history):
+    from core.emergency_vet_record import RECORD, CHANGE
+    from core.safeguarding import authorization_view
+
+    db = isolated_app_database
+    _seed(db)
+    old = {"authorized": True, "max_amount": 275, "updated_at": "2026-09-01T12:00:00Z"}
+    if history == "note-before-instruction":
+        old["updated_at"] = "2026-10-05T12:00:00Z"
+    db.horses.update_one({"id": "h_main"}, {"$set": {RECORD: old}})
+    if history != "no-stamp":
+        note = _duplicate_note(db, "k21_owner")
+        if history == "missing":
+            db.horse_transfers.delete_one({"id": note["id"]})
+        elif history == "sale-and-return":
+            db.horse_transfers.insert_many([
+                {**note, "id": "sold-away", "created_at": "2026-09-15T12:00:00Z", "to_owner_id": "buyer"},
+                {**note, "id": "returned", "created_at": "2026-09-25T12:00:00Z",
+                 "from_owner_id": "buyer", "from_owner_people": ["buyer"]}])
+    assert _merged(client)["state"] == "completed"
+    kept = db.horses.find_one({"id": "h_main"})
+    if history == "no-stamp":
+        assert kept[RECORD] == old
+        assert CHANGE not in kept
+    elif history == "note-before-instruction":
+        assert kept[RECORD] == old and authorization_view(kept)["set"]
+    else:
+        assert authorization_view(kept).get("state") == "lapsed"
+        assert kept[RECORD] is None and kept[CHANGE]["ended_record"] is True
+        assert not authorization_view(kept).get("owner_change_confirmed")
+        assert not authorization_view(kept).get("owner_changed_at")
+
+
+def test_a_billing_only_merge_then_a_same_owner_note_stays_lapsed_for_all_readers(client, isolated_app_database):
+    from core.emergency_vet_record import RECORD, CHANGE
+    from test_merge_same_work import BARN
+
+    db = isolated_app_database
+    _seed(db)
+    db.owners.insert_one({"id": "payer-contact", "barn_id": BARN, "account_user_id": "k21_owner"})
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"owner_id": "payer-contact"}})
+    db.horses.update_one({"id": "h_main"}, {"$set": {RECORD: {
+        "authorized": True, "notes": "Private seller instruction", "updated_at": "2026-09-01T12:00:00Z"}}})
+    _duplicate_note(db, "payer-contact")
+    provider_id = "k21_provider"
+    db.users.insert_one({"id": provider_id, "email": "provider@example.test", "role": "service_provider",
+                         "barn_id": BARN, "account_status": "active", "role_status": "active"})
+    db.horse_provider_assignments.insert_one({"id": "vet-merge-grant", "horse_id": "h_main", "barn_id": BARN,
+                                             "provider_user_id": provider_id, "status": "active", "category": "farrier"})
+    assert _merged(client)["state"] == "completed"
+    kept = db.horses.find_one({"id": "h_main"})
+    assert kept.get(CHANGE, {}).get("ended_record") is True, "the merge must persist the lapse"
+    assert kept[RECORD] is None
+    note = client.post("/api/horses/h_main/transfer", headers=_headers(),
+                       json={"transfer_status": "completed", "to_owner_id": "k21_owner", "reason": "Same owner"})
+    assert note.status_code == 200, note.text
+    card = client.get("/api/horses/h_main/emergency-authorization", headers=_headers("k21_owner", "horse_owner"))
+    assert card.status_code == 200, card.text
+    assert card.json()["state"] == "lapsed" and not card.json()["set"]
+    assert not card.json().get("owner_change_confirmed") and not card.json().get("owner_changed_at")
+    for headers in (_headers(), _headers(provider_id, "service_provider")):
+        detail = client.get("/api/horses/h_main", headers=headers)
+        listing = client.get("/api/horses", headers=headers)
+        assert detail.status_code == listing.status_code == 200
+        listed = next(row for row in listing.json() if row["id"] == "h_main")
+        for row in (detail.json(), listed):
+            assert not row.get(RECORD) and CHANGE not in row
+    editor = client.get("/api/editor-sources/care_editor_emergency", params={"subject_id": "h_main", "review": True},
+                        headers=_headers("k21_owner", "horse_owner"))
+    assert editor.status_code == 200, editor.text
+    assert all(item["label"] != "Emergency veterinary authorization" for item in editor.json()["review"])
+    fresh = client.put("/api/horses/h_main/emergency-authorization", headers=_headers("k21_owner", "horse_owner"),
+                       json={"authorized": True, "max_amount": 190, "notes": "Current owner's fresh instruction"})
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["set"] is True and fresh.json()["max_amount"] == 190
+    assert not fresh.json().get("owner_changed_at")
 
 
 def test_the_kept_horses_own_newer_stamp_stands(client, isolated_app_database):
