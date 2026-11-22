@@ -39,6 +39,11 @@ beforeEach(() => {
     if (path === "/onboarding/steps") return Promise.resolve({ data: { steps: [] } });
     if (path === "/onboarding/progress") return Promise.resolve({ data: { completed: false, percent: 40, steps: {} } });
     if (path === "/subscriptions/me") return Promise.resolve({ data: {} });
+    // R003-2b: the readiness panel reads each area's own source; here nothing is configured.
+    if (path === "/dashboard/readiness") return Promise.resolve({ data: { as_of: START, areas: {
+      billing: { state: "unavailable", words: "Payout setup not finished", source: "stripe_connect", as_of: START },
+      documents: { state: "unavailable", words: "Not set up", source: "docusign", as_of: START },
+      permissions: { state: "unavailable", words: "Not tracked yet", source: "equinesync", as_of: START } }, counts: {} } });
     throw new Error(`Unexpected GET ${path}`);
   });
 });
@@ -156,6 +161,11 @@ test("Today first: the day's work comes before the setup card, the proof panel a
     if (path === "/onboarding/progress") return Promise.resolve({ data: { completed: false, percent: 40, steps: {},
       owner_needed: [{ horse_id: "h1", name: "Synthetic horse" }] } });
     if (path === "/subscriptions/me") return Promise.resolve({ data: {} });
+    // R003-2b: the readiness panel reads each area's own source; here nothing is configured.
+    if (path === "/dashboard/readiness") return Promise.resolve({ data: { as_of: START, areas: {
+      billing: { state: "unavailable", words: "Payout setup not finished", source: "stripe_connect", as_of: START },
+      documents: { state: "unavailable", words: "Not set up", source: "docusign", as_of: START },
+      permissions: { state: "unavailable", words: "Not tracked yet", source: "equinesync", as_of: START } }, counts: {} } });
     throw new Error(`Unexpected GET ${path}`);
   });
   await show();
