@@ -530,6 +530,20 @@ def test_a_service_ending_re_planned_as_a_departure_is_not_the_owner_sides_to_ca
     _run(check, monkeypatch)
 
 
+def test_a_service_ending_from_before_opened_type_is_not_the_owner_sides_to_cancel(monkeypatch):
+    """A case stored before ``opened_type`` was recorded may have been re-planned into a service ending, so it stays
+    management's to close."""
+    async def check(as_user, db):
+        _links_on(monkeypatch)
+        stay = (await _plan(as_user, uid="mgr", **_ending())).json()
+        await db[hs.COLLECTION].update_one({"id": stay["id"]}, {"$unset": {"opened_type": ""}})   # as stored before
+        url = f"/api/horse-stays/{stay['id']}"
+        assert (await as_user("olive").get(url)).json()["can_owner_cancel"] is False
+        assert (await _cancel(as_user, stay, "olive")).status_code == 403
+        assert (await db[hs.COLLECTION].find_one({"id": stay["id"]}, {"_id": 0}))["status"] == "open"
+    _run(check, monkeypatch)
+
+
 def test_last_week_work_on_a_service_ending_is_follow_up_when_the_service_ended(monkeypatch):
     async def check(as_user, db):
         stay = (await _plan(as_user, **_ending())).json()
