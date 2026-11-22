@@ -27,6 +27,11 @@ def presented_versions() -> Dict[str, str]:
     return {"terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION}
 
 
+def accepted_documents() -> Dict[str, Any]:
+    """The choices made by a synthetic person reviewing both current documents."""
+    return {**presented_versions(), "accept_terms": True, "accept_privacy": True}
+
+
 def signup_fields(role: str = "horse_owner", **profile_overrides: Any) -> Dict[str, Any]:
     """The FD-06 required fields for ``role``; merge into a signup payload."""
     profile = dict(_PROFILES.get(role, {}))

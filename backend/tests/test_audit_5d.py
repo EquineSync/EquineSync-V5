@@ -10,7 +10,7 @@ Seeded rows carry metadata.test_run=RUN so teardown deletes exactly them; all
 the endpoint) and are purged too.
 """
 
-from _signup_fixtures import presented_versions
+from _signup_fixtures import accepted_documents, presented_versions
 import os
 import pathlib
 import time
@@ -52,8 +52,11 @@ def _headers(token):
 STATE = {"emails": set(), "barn_ids": set(), "invite_ids": set(), "start_ts": None, "ts": []}
 
 
-def _login(email, password):
-    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=30)
+def _login(email, password, *, provisioned=False):
+    body = {"email": email, "password": password}
+    if provisioned:
+        body.update(accepted_documents())
+    r = requests.post(f"{API}/auth/login", json=body, timeout=30)
     r.raise_for_status()
     return r.json()
 
@@ -193,7 +196,7 @@ def test_reads_are_barn_scoped_both_directions():
     assert all(it["barn_id"] == "primary" for it in pj["items"])
 
     # barn_b admin sees only its own alpha row (never the 6 primary)
-    badmin = _login(bm_email, PW)
+    badmin = _login(bm_email, PW, provisioned=True)
     br = _get(badmin["token"], action="test5d.alpha")
     bj = br.json()
     assert bj["total"] == 1 and bj["items"][0]["barn_id"] == barn_b

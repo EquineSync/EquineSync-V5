@@ -12,7 +12,7 @@ Guardrails proven: responses/status/messages unchanged; metadata stays minimal
 and non-PII (role only / field names only / reason boolean / numeric amount).
 """
 
-from _signup_fixtures import presented_versions
+from _signup_fixtures import accepted_documents, presented_versions
 import os
 import pathlib
 import time
@@ -98,8 +98,11 @@ def _capture(query, timeout=6.0):
     return None
 
 
-def _login(email, password):
-    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=30)
+def _login(email, password, *, provisioned=False):
+    body = {"email": email, "password": password}
+    if provisioned:
+        body.update(accepted_documents())
+    r = requests.post(f"{API}/auth/login", json=body, timeout=30)
     r.raise_for_status()
     out = r.json()
     _capture({"action": "auth.login.success", "actor_email": email.lower()})
@@ -185,7 +188,7 @@ def test_barn_settings_updated_audited():
     barn_id = cb.json()["barn"]["id"]
     STATE["barn_ids"].add(barn_id)
 
-    barn_admin = _login(admin_email, PW)
+    barn_admin = _login(admin_email, PW, provisioned=True)
     up = requests.put(f"{API}/barn", json={"name": "Renamed Barn", "timezone": "America/Chicago"},
                       headers=_headers(barn_admin["token"]), timeout=30)
     assert up.status_code == 200

@@ -26,6 +26,7 @@ from datetime import datetime, timezone, timedelta
 import pymongo
 import requests
 
+from _signup_fixtures import accepted_documents
 from ._test_creds import ADMIN
 
 PW = "Passw0rd!9"
@@ -65,8 +66,11 @@ def mongo():
     return pymongo.MongoClient(url)[name]
 
 
-def login(email, password):
-    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=30)
+def login(email, password, *, provisioned=False):
+    body = {"email": email, "password": password}
+    if provisioned:
+        body.update(accepted_documents())
+    r = requests.post(f"{API}/auth/login", json=body, timeout=30)
     r.raise_for_status()
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
@@ -214,7 +218,7 @@ def build_world() -> World:
         "admin_password": PW,
     })
     w.barn_b = barn_resp["barn"]["id"]
-    w.h_b = login(w.admin_b_email, PW)
+    w.h_b = login(w.admin_b_email, PW, provisioned=True)
 
     # 2. Barn B admin invites a horse_owner into B (for digest assertions).
     w.owner_b_email = f"barnb_owner_{uuid.uuid4().hex[:10]}@ex.com"
@@ -222,7 +226,7 @@ def build_world() -> World:
                                     "full_name": "Barn B Owner"})
     token = (inv.get("dev_accept_url") or "").split("token=")[-1]
     assert token, f"no dev accept token: {inv}"
-    accept = _post(None_headers(), "/invites/accept", {"token": token, "password": PW})
+    accept = _post(None_headers(), "/invites/accept", {"token": token, "password": PW, **accepted_documents()})
     w.b_owner_user_id = accept["user"]["id"]
     w.h_b_owner = {"Authorization": f"Bearer {accept['token']}"}
 
