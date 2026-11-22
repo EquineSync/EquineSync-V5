@@ -79,6 +79,12 @@ test.each([
   expect(leaveAndReturn(user)).toBeNull();
 });
 
+test("the return refuses an active barn that changed with no signal at all", () => {
+  keep();
+  localStorage.setItem("equine_active_barn", "barn-oak");
+  expect(leaveAndReturn()).toBeNull();
+});
+
 test("the return refuses an unconfirmed session", () => {
   keep();
   sessionIdentity.beginValidation();
