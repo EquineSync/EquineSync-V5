@@ -10,6 +10,7 @@ import { activeBarn, api, sessionIdentity, subscribeAuthorityChanges, tokens } f
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
+import { keepSearchForReturn, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
@@ -119,9 +120,6 @@ export default function AppShell() {
   const navigate = useNavigate();
   const searchBoxRef = useRef(null);
   const searchInputRef = useRef(null);
-  // FF-01-R004: the query kept while a result is open, for the return to the page it was opened from.
-  // It belongs to the person, barn and session it was typed under; any change to those drops it (A2).
-  const searchReturn = useRef(null);
   const [authorityRevision, setAuthorityRevision] = useState(0);
   const authority = searchAuthoritySnapshot();
   const observedAuthority = useRef(authority);
@@ -142,7 +140,8 @@ export default function AppShell() {
       observedAuthority.current = next;
       // Fence even A -> B -> A inside one event, before React schedules a render.
       searchGeneration.current += 1;
-      searchReturn.current = null;
+      // A query kept for the return survives a re-confirmation of the same session, never a change of it.
+      recheckSearchForReturn();
       const update = () => setAuthorityRevision(value => value + 1);
       if (synchronous && searchBoxRef.current?.querySelector("#global-search-results")) flushSync(update);
       else update();
@@ -264,25 +263,24 @@ export default function AppShell() {
       const next = searchAuthoritySnapshot();
       if (result.authority !== next) { observeAuthority.current(next); return; }
     }
-    // Keep the query for the return to this exact history entry, under this person, barn and session only.
-    searchReturn.current = { key: location.key, query: searchValue, contextKey: currentContext.current, authority: searchAuthoritySnapshot() };
+    // Keep the query for the return to this exact history entry, under this person and barn only.
+    keepSearchForReturn({ entryKey: location.key, query: searchValue, user });
     navigate(result.to);
     closeSearch();
   };
 
-  // FF-01-R004 (AC004): back on the page a result was opened from, the query and its results return.
-  // A different person, barn or session in between finds the search empty (A2).
+  // FF-01-R004 (AC004): back on the page a result was opened from, the query and its results return, once the
+  // session has been confirmed again. A different person, barn or session in between finds the search empty (A2).
   useEffect(() => {
-    const kept = searchReturn.current;
-    if (!kept || kept.key !== location.key) return;
-    searchReturn.current = null;
-    if (kept.contextKey !== currentContext.current || kept.authority !== searchAuthoritySnapshot()) return;
-    changeSearch(kept.query);
+    if (!canSearchEntities) return;
+    const kept = takeSearchForReturn({ entryKey: location.key, user });
+    if (!kept) return;
+    changeSearch(kept);
     setSearchOpen(true);
     searchInputRef.current?.focus();
-    // Runs only when the history entry changes; the kept record carries everything else it compares.
+    // Runs when the history entry changes or the confirmed session arrives; the kept record carries the rest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.key]);
+  }, [location.key, canSearchEntities]);
 
   const handleSearchKeyDown = (event) => {
     if (event.key === "Escape") {

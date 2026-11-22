@@ -2,6 +2,8 @@
 // accessible result, then return. Only H-Cedar is returned; query remains Valencia; no Oak match/count; failed
 // fetch says Could not search instead of No results."
 // The query is kept for the return only while the same person, barn and session hold (A2); any change drops it.
+// "Only H-Cedar is returned" is the server's: /horses lists the active barn only (test_4e_isolation_core.py,
+// test_horses_list_isolation_both_directions). The client adds no record and shows no count; see the real-Back file too.
 import React from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -33,7 +35,7 @@ const box = () => screen.getByTestId("global-search");
 const type = (text) => { fireEvent.focus(box()); fireEvent.change(box(), { target: { value: text } }); };
 const tick = async (ms = 180) => { await act(async () => { jest.advanceTimersByTime(ms); }); };
 const back = () => fireEvent.click(screen.getByRole("button", { name: "Test back" }));
-// The server lists only what Morgan may see in the active barn: Cedar's Valencia, never Oak's.
+// The server's list for Morgan in Cedar.
 const cedarHorses = (path) => Promise.resolve({ data: path === "/horses" ? [{ id: "h-cedar", name: "Valencia", breed: "Andalusian" }] : [] });
 
 beforeEach(() => {
@@ -68,7 +70,7 @@ async function openValencia() {
   view(); type("Valencia"); await tick();
   const results = screen.getByTestId("global-search-results");
   expect(screen.getAllByTestId("global-search-result-horse")).toHaveLength(1);
-  expect(results).not.toHaveTextContent("Oak");
+  // No total of any kind is shown.
   expect(results).not.toHaveTextContent(/\d+\s+(results?|matches|horses?)/i);
   fireEvent.click(screen.getByRole("button", { name: /Valencia\s*Andalusian/ }));
   expect(screen.getByTestId("location")).toHaveTextContent("/horses/h-cedar");
@@ -84,7 +86,6 @@ test("AC004: after opening the accessible result, returning keeps the query and 
   expect(screen.getByTestId("global-search-results")).toBeInTheDocument();
   await tick();
   expect(screen.getAllByTestId("global-search-result-horse")).toHaveLength(1);
-  expect(screen.getByTestId("global-search-results")).not.toHaveTextContent("Oak");
   expect(api.get.mock.calls.filter(([path]) => path === "/horses")).toHaveLength(2);
 });
 
