@@ -543,3 +543,77 @@ test('while the draft is still loading, a correction after saving does not read 
   expect(within(ride).getByText('Loading the draft…')).toBeInTheDocument();
   expect(saved).not.toHaveTextContent('The saved ride still has the times from before.');
 });
+
+test('after a correction is saved, the form opens again only once the ride is read back, with the corrected times',async()=>{
+  // CodeRabbit on #1629: a form reopened before the reload would pre-fill the times from before the correction.
+  routes();
+  let releaseReadings;
+  api.post.mockImplementation((url,body)=>{
+    state.session={...state.session,updated_at:'2026-10-27T08:00:01+00:00',
+      corrections:[{id:'rhk_1',target:'session',segment_id:null,reason:body.reason,before:{started_at:T0,ended_at:T1},
+        after:{started_at:body.started_at,ended_at:body.ended_at},created_at:'2026-10-27T08:00:00+00:00'}],
+      effective:{...BASE.effective,started_at:body.started_at,corrected:true}};
+    const base=api.get.getMockImplementation();
+    api.get.mockImplementation((u)=>u==='/rider-health/sessions/rhs_1/readings'
+      ?new Promise(r=>{releaseReadings=()=>{api.get.mockImplementation(base);r(base(u));};}):base(u));
+    return Promise.resolve({data:{session:state.session}});
+  });
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  let form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Start'),{target:{value:local('2026-10-26T13:59:00Z')}});
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Started early'}});
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  const again=within(ride).getByRole('button',{name:'Correct the times'});
+  expect(again).toBeDisabled();                                  // the ride hasn't been read back yet
+  await act(async()=>{releaseReadings(); await Promise.resolve();});
+  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).not.toBeDisabled());
+  fireEvent.click(within(ride).getByRole('button',{name:'Correct the times'}));
+  form=within(ride).getByTestId('rider-health-correct');
+  expect(new Date(within(form).getByLabelText('Start').value).getTime()).toBe(new Date('2026-10-26T13:59:00Z').getTime());
+});
+
+test('each unanswered correction keeps its own request id, whatever is tried in between',async()=>{
+  // CodeRabbit on #1629: correction B must not take correction A's remembered id.
+  routes();
+  api.post.mockRejectedValueOnce({request:{}})                                     // A: no answer
+    .mockRejectedValueOnce(refused(422,'rider_health_correction_out_of_bounds'))   // B: refused
+    .mockResolvedValueOnce({data:{session:BASE}});                                 // A again
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  const why=within(form).getByLabelText('Why');
+  const save=()=>act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  fireEvent.change(why,{target:{value:'Correction A'}}); await save();
+  fireEvent.change(why,{target:{value:'Correction B'}}); await save();
+  fireEvent.change(why,{target:{value:'Correction A'}}); await save();
+  const [a,b,a2]=api.post.mock.calls.map(([,body])=>body);
+  expect(b.request_id).not.toBe(a.request_id);
+  expect(a2).toEqual(a);   // A again: the same request id, so it is never appended twice
+});
+
+test('a correction\'s reload overtaken by a newer one that fails still reads the ride again',async()=>{
+  // CodeRabbit on #1629: an overtaken reload must not count as having refreshed the ride.
+  routes();
+  api.post.mockResolvedValue({data:{session:BASE}});
+  const ride=await openRide();
+  fireEvent.click(await within(ride).findByRole('button',{name:'Correct the times'}));
+  const form=within(ride).getByTestId('rider-health-correct');
+  fireEvent.change(within(form).getByLabelText('Why'),{target:{value:'Late start'}});
+  const base=api.get.getMockImplementation();
+  let releaseFirst;
+  let calls=0;
+  api.get.mockImplementation((u)=>{
+    if(u!=='/rider-health/sessions') return base(u);
+    calls+=1;
+    if(calls===1) return new Promise(r=>{releaseFirst=()=>r(base(u));});   // the correction's reload: held
+    return Promise.reject({response:{status:500}});                          // the newer reload fails
+  });
+  await act(async()=>{fireEvent.click(within(form).getByRole('button',{name:'Save the correction'}));});
+  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn off'})[0]);
+  expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
+  const before=calls_('/rider-health/sessions/rhs_1/readings');
+  await act(async()=>{releaseFirst();});
+  await waitFor(()=>expect(calls_('/rider-health/sessions/rhs_1/readings')).toBeGreaterThan(before));
+});
+function calls_(path){return api.get.mock.calls.filter(([u])=>u===path).length;}

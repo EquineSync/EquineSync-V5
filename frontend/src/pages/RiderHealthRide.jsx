@@ -143,7 +143,9 @@ function CorrectForm({ ride, pending, onSaved, onStale, onUnsure, onCancel }) {
   const [error, setError] = useState(null);
   const first = useRef(null);
   useEffect(() => { first.current?.focus(); }, []);
-  const memory = `correct:${ride.id}`; // {key, id}: a retry of the same correction keeps its request id
+  // Each correction's own request id, by ride and exact change: a retry of that correction keeps it whatever else is
+  // tried in between (CodeRabbit on #1629), and a different correction gets its own.
+  const memory = (key) => `correct:${ride.id}:${key}`;
 
   const choose = (value) => { setTarget(value); setTimes(timesOf(value)); setError(null); };
   const submit = async () => {
@@ -156,13 +158,13 @@ function CorrectForm({ ride, pending, onSaved, onStale, onUnsure, onCancel }) {
     // Times compared as instants: a landed correction pre-fills in the server's spelling ("+00:00"), the browser
     // writes "Z", and a retry of the same change must still find its id.
     const key = JSON.stringify({ ...body, started_at: Date.parse(started), ended_at: Date.parse(ended) });
-    const id = pending.get(memory)?.key === key ? pending.get(memory).id : newRequestId();
-    pending.set(memory, { key, id });
+    const id = pending.get(memory(key)) || newRequestId();
+    pending.set(memory(key), id);
     setBusy(true);
     setError(null);
     try {
       await api.post(`/rider-health/sessions/${encodeURIComponent(ride.id)}/corrections`, { request_id: id, ...body });
-      pending.delete(memory);
+      pending.delete(memory(key));
       onSaved();
     } catch (e) {
       const code = refusalCode(e);
@@ -273,7 +275,7 @@ function Saved({ ride, canSave }) {
  * The draft of one closed ride, with Correct the times and Save. ``ride`` is the readings session
  * (GET /rider-health/sessions/{id}/readings); ``canChange`` says ride sessions are on; ``onChanged`` reloads the ride.
  */
-export function RideDraft({ ride, canChange, onChanged, pending }) {
+export function RideDraft({ ride, canChange, onChanged, pending, loads = 0 }) {
   const [draft, setDraft] = useState(null);
   const [draftError, setDraftError] = useState(false);
   const [tick, setTick] = useState(0);
@@ -287,6 +289,10 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
   const answer = useRef(null);
   const toAnswer = useRef(false);
   const wasCorrecting = useRef(false);
+  // After a saved correction, the form opens again only once the ride has been read back (``loads`` counts the
+  // ride's reads), so it never pre-fills the times from before that correction (CodeRabbit on #1629).
+  const [savedAtLoad, setSavedAtLoad] = useState(null);
+  const readingBack = savedAtLoad !== null && loads <= savedAtLoad;
   // When the form closes, focus goes back to the button that opened it, once it is on screen again (else the section's
   // heading). A refusal that closed it takes focus itself, so it is read out and stays put if the draft read fails.
   useEffect(() => {
@@ -360,7 +366,7 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
                   {saving ? "Saving…" : ride.confirmed_ride ? "Save again" : "Save this ride"}
                 </button>
                 {!correcting && (
-                  <button type="button" ref={opener} className="btn-secondary text-sm" disabled={saving}
+                  <button type="button" ref={opener} className="btn-secondary text-sm" disabled={saving || readingBack}
                     onClick={() => { setCorrecting(true); setNotice(null); }}>Correct the times</button>
                 )}
               </div>
@@ -380,6 +386,8 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
                 onChanged();
               }}
               onSaved={() => {
+                toAnswer.current = true;   // the opener waits for the read-back, so the saved line takes focus
+                setSavedAtLoad(loads);
                 setCorrecting(false);
                 setNotice({ kind: "status",
                             text: "Correction saved. The times your device recorded are kept as they were; the ride now uses yours." });
