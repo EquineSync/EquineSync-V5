@@ -6,6 +6,7 @@ import { activeBarn, api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import ScheduleChangeProposalPanel from "../components/ScheduleChangeProposalPanel";
 import LessonRequestQueue from "../components/LessonRequestQueue";
+import CalendarImport from "../components/CalendarImport";
 import LessonOpeningsEditor from "../components/LessonOpeningsEditor";
 import LessonHorseChoices from "../components/LessonHorseChoices";
 import LessonActuals from "../components/LessonActuals";
@@ -215,6 +216,8 @@ function LessonsWorkspace() {
 
       <LessonRequestQueue riders={riders} horses={horses} onBooked={load} />
       {isTrainer && <LessonHorseChoices riders={riders} horses={horses} />}
+
+      <CalendarImport scope={scope} user={user} staff={staff} riders={riders} horses={horses} onImported={load} />
 
       <LessonOpeningsEditor riders={riders} staff={staff} user={user} />
 

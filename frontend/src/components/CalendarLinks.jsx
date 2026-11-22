@@ -1,0 +1,153 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api, fmtDateTime } from "../lib/api";
+import CalendarImportPreview, { CalendarTrainerSelect, ImportResults, summarizeImport } from "./CalendarImportPreview";
+
+const CONNECTIONS = "/calendar-import/connections";
+const linkPath = id => `${CONNECTIONS}/${encodeURIComponent(id)}`;
+const statusWords = { saved: "Saved", ready: "Last fetch succeeded", unavailable: "Last fetch failed" };
+
+function errorWords(error, action) {
+  const status = error?.response?.status;
+  const code = error?.response?.data?.detail?.code;
+  if (code === "calendar_link_barn_limit") return "This barn has 10 saved calendar connections. Disconnect an unused link or try again later.";
+  if (code === "calendar_link_fetch_limit") return "This connection has reached its hourly fetch limit. Try again later.";
+  if (status === 503) return "Private calendar links are temporarily unavailable. Try again later.";
+  if (status === 429) return "The calendar link limit has been reached. Try again later.";
+  if (status === 403 || status === 404) return "This calendar connection is no longer available to you.";
+  if (code === "calendar_link_unreadable") return "This saved link could not be read. Replace it or disconnect it.";
+  if (action === "commit" && status === 409) return "The calendar or connection changed. Preview again and select the events to import.";
+  if (action === "commit") return "The import could not be confirmed. Check the schedule, then preview again.";
+  if (status === 422 && action === "save") return "Enter a private HTTPS calendar link and choose a current trainer.";
+  if (action === "preview") return "The calendar could not be read. Retry the preview, replace the link, or disconnect it.";
+  if (action === "disconnect") return "The disconnect could not be confirmed. Check the connection and try again.";
+  return "The link could not be saved. Check the calendar address and try again.";
+}
+
+function LinkForm({ replacement = false, trainers, disabled, onSave }) {
+  const input = useRef(null);
+  const [filled, setFilled] = useState(false);
+  const [target, setTarget] = useState("");
+  const save = event => {
+    event.preventDefault();
+    if (!filled || disabled || (trainers && !trainers.some(trainer => trainer.id === target))) return;
+    const url = input.current.value.trim();
+    input.current.value = "";
+    setFilled(false);
+    if (url) onSave(url, target);
+  };
+  return <form onSubmit={save} autoComplete="off" className="mt-3 space-y-2">
+    {trainers && <CalendarTrainerSelect label="Trainer for this calendar" people={trainers} value={target} onChange={setTarget} />}
+    <label className="block text-sm">{replacement ? "Replacement calendar link" : "Private calendar link"}
+      <input className="input mt-1" type="password" ref={input} autoComplete="off" spellCheck={false} autoCapitalize="none"
+        onChange={e => setFilled(Boolean(e.target.value.trim()))} />
+    </label>
+    <button className="btn-secondary" type="submit" disabled={disabled || !filled || (trainers && !trainers.some(person => person.id === target))}>
+      {replacement ? "Save replacement" : "Save link"}
+    </button>
+  </form>;
+}
+
+export default function CalendarLinks({ scope, user, trainers, staff, riders, horses, onImported }) {
+  const { capture, requestConfig } = scope;
+  const [listing, setListing] = useState(null);
+  const [action, setAction] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [notice, setNotice] = useState("");
+  const [outcome, setOutcome] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
+  const generation = useRef(0);
+  const refresh = useCallback(async () => {
+    const current = capture();
+    const turn = ++generation.current;
+    let available = null;
+    try {
+      const { data } = await api.get(CONNECTIONS, requestConfig);
+      if (Array.isArray(data?.connections) && typeof data.can_supply === "boolean") available = data;
+    } catch { /* A disabled or unauthorized importer has no controls. */ }
+    if (current() && generation.current === turn) setListing(available);
+  }, [capture, requestConfig]);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const run = async (kind, call, done) => {
+    const current = capture();
+    if (!current() || sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    setOutcome(null);
+    setPreview(null);
+    setNotice("");
+    try {
+      const { data } = await call();
+      if (current()) done(data);
+    } catch (error) {
+      if (current()) setNotice(errorWords(error, kind));
+    } finally {
+      if (current()) {
+        await refresh();
+        if (current()) { sending.current = false; setBusy(false); }
+      }
+    }
+  };
+  const chooseAction = (kind, id) => { setAction({ kind, id }); setOutcome(null); setPreview(null); setNotice(""); };
+  const save = (url, target, id) => run("save",
+    () => id ? api.put(linkPath(id), { url }, requestConfig)
+      : api.post(CONNECTIONS, { trainer_user_id: target || user.id, url }, requestConfig),
+    () => { setAction(null); setNotice("Calendar link saved."); });
+  const disconnect = id => run("disconnect", () => api.delete(linkPath(id), requestConfig),
+    () => { setAction(null); setNotice("Calendar link disconnected."); });
+  const read = id => run("preview", () => api.post(linkPath(id) + "/preview", {}, requestConfig), data => {
+    setAction(null);
+    if (!Array.isArray(data?.rows) || typeof data.receipt !== "string" || !data.receipt) {
+      setNotice("The preview could not be confirmed. Try Preview again.");
+      return;
+    }
+    setPreview({ id, data });
+  });
+  const confirm = (id, rows) => {
+    if (preview?.id !== id || !rows.length) return;
+    const receipt = preview.data.receipt;
+    run("commit", () => api.post(linkPath(id) + "/commit", { receipt, rows }, requestConfig), data => {
+      if (!Array.isArray(data?.results)) { setNotice("Check the schedule, then preview again to confirm the result."); return; }
+      setOutcome({ id, ...summarizeImport(preview.data, data.results) });
+      onImported?.();
+    });
+  };
+
+  if (!listing) return null;
+  return <section aria-label="Private calendar links">
+      <fieldset disabled={busy} className="min-w-0">
+        {listing.can_supply && <LinkForm trainers={trainers} disabled={busy} onSave={(url, target) => save(url, target)} />}
+        {!listing.can_supply && listing.connections.length === 0 && <p className="text-sm">No saved calendar links.</p>}
+        {listing.connections.map(connection => {
+          const id = connection.id;
+          const target = staff.find(person => person.id === connection.trainer_user_id);
+          return <div key={id} className="mt-4 border-t border-equine-cloud pt-4">
+            <h3 className="font-semibold">{connection.label}{target?.full_name && ` · ${target.full_name}`}</h3>
+            <p className="text-sm text-equine-inkMuted">Supplied by {connection.supplier_name} · {statusWords[connection.status] || "Saved"}
+              {connection.last_fetched_at && ` · Last successful fetch ${fmtDateTime(connection.last_fetched_at)}`}</p>
+            <div className="flex flex-wrap gap-2 mt-2">
+              {connection.can_use === true && <>
+                <button type="button" className="btn-secondary" onClick={() => read(id)}>Preview</button>
+                <button type="button" className="btn-secondary" onClick={() => chooseAction("replace", id)}>Replace link</button>
+              </>}
+              {connection.can_disconnect === true &&
+                <button type="button" className="btn-secondary" onClick={() => chooseAction("disconnect", id)}>Disconnect</button>}
+            </div>
+            {connection.can_use === true && action?.kind === "replace" && action.id === id &&
+              <LinkForm replacement disabled={busy} onSave={url => save(url, null, id)} />}
+            {connection.can_disconnect === true && action?.kind === "disconnect" && action.id === id && <div className="mt-3 space-y-2">
+              <p>Remove this saved link? Previously imported lessons and training stay on the schedule.</p>
+              <button type="button" className="btn-secondary mr-2" onClick={() => disconnect(id)}>Confirm disconnect</button>
+              <button type="button" className="btn-secondary" onClick={() => setAction(null)}>Keep link</button>
+            </div>}
+            {connection.can_use === true && outcome?.id === id && <ImportResults outcome={outcome} />}
+            {connection.can_use === true && preview?.id === id && <CalendarImportPreview preview={preview.data} riders={riders} horses={horses}
+              busy={busy} onConfirm={rows => confirm(id, rows)} />}
+          </div>;
+        })}
+      </fieldset>
+      {busy && <p className="mt-2 text-sm" role="status">Working…</p>}
+      {notice && <p className="mt-2 text-sm" role="status">{notice}</p>}
+  </section>;
+}

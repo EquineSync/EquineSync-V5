@@ -141,7 +141,7 @@ class _Timer:
 
 
 class _Probe:
-    def __init__(self, flag, tick_raises):
+    def __init__(self, flag, tick_raises, *, core_modules=None):
         self.unexpected, self.errors, self.tasks, self.tick_calls = [], [], [], []
         self.index_results, self.skipped, self.dependency_calls = [], [], []
         self.job_failures = []
@@ -218,6 +218,8 @@ class _Probe:
                                    ensure_indexes=ensure("identity_duplicates")),
                                agreement_texts=SimpleNamespace(
                                    ensure_indexes=ensure("agreement_texts")))
+        if core_modules:
+            vars(core).update(core_modules)
         imports = {
             "asyncio": SimpleNamespace(sleep=self.timer.sleep, create_task=self.create_task),
             "os": SimpleNamespace(environ=self.env), "logging": logging, "core": core,

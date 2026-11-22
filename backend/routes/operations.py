@@ -2047,11 +2047,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, "Send the calendar file's text as ics, and the rows to import.")
         plan = await calendar_import.commit_plan(db, user, body.get("ics"), trainer_user_id=body.get("trainer_user_id"),
                                                  choices=body.get("rows"))
+        return await _finish_calendar_import(plan, request, user)
+
+    async def _finish_calendar_import(plan, request, user, guard=None):
+        from core import calendar_import
         results = list(plan["results"])
-        finished = False
+        status_code = 500
         try:
-            await _commit_calendar_rows(plan, results, request, user)
-            finished = True
+            await _commit_calendar_rows(plan, results, request, user, guard)
+            status_code = 200
+        except HTTPException as error:
+            status_code = error.status_code
+            raise
         finally:   # every commit is audited, one that stopped partway too: rows written before it stopped are counted
             counts: Dict[str, int] = {}
             for row in results:
@@ -2066,13 +2073,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     [row["id"] for row in results if row["status"] == "created" and row.get("kind") == calendar_import.LESSON])
             await audit.record(action="calendar_import.committed", user=user, request=request,
                                resource_type="calendar_import", resource_id=plan["trainer_id"],
-                               outcome="success" if finished else "failure", status_code=200 if finished else 500,
+                               outcome="success" if status_code == 200 else "failure", status_code=status_code,
                                metadata={"trainer_user_id": plan["trainer_id"], "counts": counts,
                                          **({"notices": notices} if notices is not None else {})})
         return {"trainer_user_id": plan["trainer_id"], "results": results, "counts": counts,
                 **({"notices": notices} if notices is not None else {})}
 
-    async def _commit_calendar_rows(plan, results, request, user) -> None:
+    from routes import calendar_private_links
+    calendar_private_links.attach(router, db, get_current_user, _finish_calendar_import)
+
+    async def _commit_calendar_rows(plan, results, request, user, guard=None) -> None:
         from pydantic import ValidationError
         from core import calendar_import, refusal_detail
         for action in plan["actions"]:
@@ -2080,6 +2090,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             try:
                 if kind == calendar_import.LESSON:
                     async def also(session, doc, stamp=stamp):   # in the lesson's own transaction
+                        if guard is not None:
+                            await guard(session)
                         # Re-checked here, after the rider's, horse's and trainer's fences are bumped: two imports of
                         # the same calendar at once collide on them, and the retry sees the other's lesson.
                         # Per trainer, as the preview reads it: an event on two trainers' calendars is each one's.
@@ -2102,9 +2114,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                         session_in = TrainingSessionIn(**action["fields"])
                     except ValidationError as error:
                         raise HTTPException(422, refusal_detail.detail(error.errors())) from None
-                    doc = await _write_training(session_in, request, user, extra=stamp)
+                    doc = await _write_training(session_in, request, user, extra=stamp, calendar_guard=guard)
                     results.append({"key": key, "status": "created", "kind": kind, "id": doc["id"], "reasons": []})
-            except HTTPException as error:   # this row's own check refused it; the others go on
+            except HTTPException as error:
+                if guard is not None:
+                    from core.calendar_link_connections import ConnectionAccessChanged
+                    if isinstance(error, ConnectionAccessChanged):
+                        raise  # a disconnected feed invalidates every remaining row
+                # A refusal particular to this row leaves the others eligible.
                 results.append({"key": key, "status": "refused", "kind": kind,
                                 "detail": calendar_import.refusal_for_import(error.detail), "reasons": []})
 
@@ -2182,7 +2199,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return clean(doc)
 
     async def _write_training(body: TrainingSessionIn, request: Request, user,
-                              extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                              extra: Optional[Dict[str, Any]] = None, *, calendar_guard=None) -> Dict[str, Any]:
         """create_training's checks and fenced insert; returns the session. ``extra``: fields stored with it in the
         same insert (a calendar import's event key), never ones the checks read."""
         doc = body.model_dump()
@@ -2239,6 +2256,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # As a lesson booking: the horse's and trainer's fences, then the stop check and the insert in one snapshot
             # transaction, so a lesson booked, substituted or moved, or a stop raised, on them meanwhile is serialised.
             await _fenced_stop_check(user, subjects, [doc["horse_id"]], session)
+            if calendar_guard is not None:
+                await calendar_guard(session)
             if extra and extra.get("calendar_event_key"):   # after the fences: two imports at once can't both log it
                 from core import calendar_import
                 if await db.training.find_one(

@@ -10,7 +10,7 @@ import os
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
-from core.logging_config import mask_token_paths
+from core.logging_config import mask_token_paths, request_path_var
 
 _SENSITIVE_KEYS = (
     "authorization",
@@ -68,6 +68,25 @@ _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_lead
 _NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document")
 
 
+_CALENDAR_IMPORT_PATH = "/api/calendar-import"
+
+
+def _private_calendar_request(event=None) -> bool:
+    # A provider may put its credential in any part of a redirect, error, span or frame.
+    # Drop this request's telemetry as a unit. The ordinary API status and count-only audit remain available.
+    event = event or {}
+    paths = (request_path_var.get(), (event.get("request") or {}).get("url"), event.get("transaction"))
+    for raw in paths:
+        if isinstance(raw, str):
+            path = raw.split(" ", 1)[-1].split("?", 1)[0]
+            if path.startswith(("http://", "https://")):
+                path = path.split("/", 3)[3] if path.count("/") >= 3 else ""
+                path = "/" + path
+            if path.startswith(_CALENDAR_IMPORT_PATH + "/"):
+                return True
+    return False
+
+
 def _is_no_data_request(event: dict[str, Any]) -> bool:
     url = str((event.get("request") or {}).get("url") or "")
     path = urlsplit(url).path if url else ""
@@ -120,6 +139,8 @@ def _mask_crumb(crumb: dict[str, Any]) -> None:
 
 
 def _before_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    if _private_calendar_request():
+        return None
     _scrub_google_http(crumb.get("data"))
     _mask_crumb(crumb)
     return crumb
@@ -145,6 +166,8 @@ def _scrub_request(event: dict[str, Any]) -> None:
 
 
 def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    if _private_calendar_request(event):
+        return None
     for span in event.get("spans") or []:
         _scrub_google_http(span.get("data"))
     _scrub_request(event)
@@ -153,6 +176,8 @@ def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dic
 
 
 def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    if _private_calendar_request(event):
+        return None
     _drop_sensitive_frame_vars(event)
     _drop_request_body(event)
     for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
@@ -168,6 +193,8 @@ def _before_send_log(log: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any
     """Sentry Logs (enable_logs): a share-link token never leaves in a log's body or attributes (FF-31-R006). Only
     ``sentry_sdk.logger`` calls reach Sentry Logs today: stdlib logging does not (LoggingIntegration's
     capture_sentry_logs is off), so this covers those calls and any future capture_sentry_logs=True."""
+    if _private_calendar_request():
+        return None
     if isinstance(log.get("body"), str):
         log["body"] = mask_token_paths(log["body"])
     attributes = log.get("attributes")

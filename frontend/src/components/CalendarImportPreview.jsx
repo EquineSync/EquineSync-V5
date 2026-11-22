@@ -1,0 +1,109 @@
+import React, { useState } from "react";
+
+const PER_PAGE = 25;
+const MAX_CONFIRM = 300;
+const KINDS = { lesson: "One-off lesson", past_training: "Past training", future_training: "Planned training", standing_lesson: "Weekly lesson" };
+const STATUSES = { ready: "Ready", needs_choice: "Choose a match", held: "On hold", already_here: "Already here", skipped: "Skipped" };
+
+const resultWords = {
+  created: "Imported", refused: "Refused", not_found: "Event no longer present", needs_choice: "Needs a match",
+  already_here: "Already here", duplicate: "Duplicate", later: "Unsupported event type", held: "On hold", skipped: "Skipped",
+};
+
+export function summarizeImport(preview, results) {
+  const titles = new Map(preview.rows.map(row => [row.key, row.title || "Untitled event"]));
+  return {
+    created: results.filter(row => row.status === "created").length,
+    rows: results.map(row => ({ title: titles.get(row.key) || "Event", status: resultWords[row.status] || "Not imported" })),
+  };
+}
+
+export function ImportResults({ outcome }) {
+  return <div className="mt-2 text-sm">
+    <p role="status">{outcome.created} imported. {outcome.rows.length - outcome.created} not imported.</p>
+    <ul aria-label="Import results">{outcome.rows.map((row, i) => <li key={i}>{row.title} · {row.status}</li>)}</ul>
+  </div>;
+}
+
+export function CalendarTrainerSelect({ label, people, value, onChange }) {
+  return <label className="block text-sm">{label}
+    <select className="input mt-1" value={value} onChange={e => onChange(e.target.value)}>
+      <option value="">Choose a trainer</option>
+      {people.map(person => <option key={person.id} value={person.id}>{person.full_name || person.name}</option>)}
+    </select>
+  </label>;
+}
+
+function Pick({ caption, value, people, onChange }) {
+  return <label className="block text-sm">{caption}
+    <select className="input mt-1" value={value || ""} onChange={e => onChange(e.target.value)}>
+      <option value="">Choose…</option>
+      {people.map(person => <option key={person.id} value={person.id}>{person.full_name || person.name}</option>)}
+    </select>
+  </label>;
+}
+
+export default function CalendarImportPreview({ preview, riders, horses, busy, onConfirm }) {
+  const [choices, setChoices] = useState({});
+  const [selected, setSelected] = useState([]);
+  const [page, setPage] = useState(0);
+  const rows = preview.rows;
+  const update = (row, field, value) => {
+    setChoices(old => ({ ...old, [row.key]: { ...old[row.key], [field]: value || null } }));
+    // A row whose required match is cleared needs a fresh selection.
+    if (!value && field === (row.kind === "lesson" ? "rider_id" : "horse_id")) {
+      setSelected(old => old.filter(key => key !== row.key));
+    }
+  };
+  const toggle = key => setSelected(old => old.includes(key) ? old.filter(value => value !== key) : [...old, key]);
+  const numPages = Math.ceil(rows.length / PER_PAGE);
+  return <div className="mt-4 space-y-3">
+    <h3 className="font-display text-xl">Review calendar events</h3>
+    <p className="text-sm text-equine-inkMuted">Select the one-off lessons and past training sessions to import.</p>
+    {(preview.problems || []).map((problem, i) => <p key={i} className="text-sm">{problem}</p>)}
+    {rows.length === 0 && <p>No events to review.</p>}
+    <ul className="space-y-3">
+      {rows.slice(page * PER_PAGE, (page + 1) * PER_PAGE).map((row, i) => {
+        const title = row.title || "Untitled event";
+        const lesson = row.kind === "lesson";
+        const supported = lesson || row.kind === "past_training";
+        const editable = supported && ["ready", "needs_choice"].includes(row.status);
+        const matchField = lesson ? "rider_id" : "horse_id";
+        const picks = choices[row.key] || {};
+        const match = matchField in picks ? picks[matchField] : row[matchField];
+        const isSelected = selected.includes(row.key);
+        return <li key={page * PER_PAGE + i} className="rounded-lg border border-equine-cloud p-3 space-y-2">
+          <div className="font-medium">{title}</div>
+          <div className="text-sm text-equine-inkMuted">{KINDS[row.kind] || "Event"} · {STATUSES[row.status] || "Unavailable"}
+            {row.start && <> · <time dateTime={row.start}>{row.start.replace("T", " ").slice(0, 16)} {preview.barn_timezone}</time></>}
+          </div>
+          {row.reasons?.map((reason, j) => <p key={j} className="text-sm">{reason}</p>)}
+          {editable && <>
+            {(row.status === "needs_choice" || isSelected) && <>
+              <Pick caption={`${lesson ? "Rider" : "Horse"} for ${title}`} value={match} people={lesson ? riders : horses}
+                onChange={value => update(row, matchField, value)} />
+              {lesson && <Pick caption={`Lesson horse for ${title} (optional)`}
+                value={"horse_id" in picks ? picks.horse_id : row.horses?.length === 1 ? row.horses[0].id : ""}
+                people={horses} onChange={value => update(row, "horse_id", value)} />}
+            </>}
+            <label className="inline-flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={isSelected} disabled={!match || (!isSelected && selected.length >= MAX_CONFIRM)}
+                onChange={() => toggle(row.key)} />
+              Import {title}
+            </label>
+          </>}
+        </li>;
+      })}
+    </ul>
+    {numPages > 1 && <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className="btn-secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous events</button>
+      <span>Page {page + 1} of {numPages}</span>
+      <button type="button" className="btn-secondary" disabled={page + 1 >= numPages} onClick={() => setPage(page + 1)}>Next events</button>
+    </div>}
+    <div className="flex flex-wrap items-center gap-3">
+      <button type="button" className="btn-primary" disabled={!selected.length || busy}
+        onClick={() => onConfirm(selected.map(key => ({ key, ...choices[key] })))}>Confirm import</button>
+      <span className="text-sm">{selected.length} selected</span>
+    </div>
+  </div>;
+}

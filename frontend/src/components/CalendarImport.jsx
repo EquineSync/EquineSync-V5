@@ -1,0 +1,119 @@
+import React, { useEffect, useRef, useState } from "react";
+import { api } from "../lib/api";
+import { Card } from "./Primitives";
+import CalendarLinks from "./CalendarLinks";
+import CalendarImportPreview, { CalendarTrainerSelect, ImportResults, summarizeImport } from "./CalendarImportPreview";
+
+const MAX_FILE_BYTES = 5_000_000;
+
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Calendar file unavailable"));
+    reader.readAsText(file);
+  });
+}
+
+function CalendarFile({ scope, user, trainers, riders, horses, onImported }) {
+  const [file, setFile] = useState(null);
+  const [target, setTarget] = useState("");
+  const [review, setReview] = useState(null);
+  const [outcome, setOutcome] = useState(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current += 1; }, []);
+  const clearReview = () => { generation.current += 1; setReview(null); setOutcome(null); setMessage(""); };
+  const trainer = trainers ? trainers.find(person => person.id === target)?.id : user.id;
+
+  const submit = async rows => {
+    if (busy || !file || !trainer || (rows && !review)) return;
+    const current = scope.capture();
+    const turn = ++generation.current;
+    const active = () => current() && turn === generation.current;
+    setBusy(true); setMessage(""); setOutcome(null);
+    setReview(null);
+    try {
+      // Confirm the exact text reviewed. Clear it on changes to the file, trainer or workspace.
+      const ics = rows ? review.ics : await readFile(file);
+      if (!active()) return;
+      const url = rows ? "/calendar-import/commit" : "/calendar-import/preview";
+      const body = { ics, trainer_user_id: trainer, ...(rows ? { rows } : {}) };
+      const { data } = await api.post(url, body, scope.requestConfig);
+      // The schedule may have changed even when the user switched sources while confirming.
+      if (rows && current() && Array.isArray(data?.results)) onImported?.();
+      if (!active()) return;
+      if (rows && Array.isArray(data?.results)) {
+        setOutcome(summarizeImport(review.data, data.results));
+      } else if (!rows && Array.isArray(data?.rows)) {
+        setReview({ ics, data });
+      } else {
+        setMessage("The result could not be confirmed. Check the schedule and preview the file again.");
+      }
+    } catch {
+      if (active()) setMessage(rows ? "The import could not be confirmed. Check the schedule and preview the file again."
+        : "The file could not be previewed. Choose an iCalendar (.ics) file and try again.");
+    } finally {
+      if (active()) setBusy(false);
+    }
+  };
+
+  return <fieldset disabled={busy} className="space-y-3">
+    {trainers && <CalendarTrainerSelect label="Trainer for this file" people={trainers} value={target}
+      onChange={value => { clearReview(); setTarget(value); }} />}
+    <label className="block text-sm">Calendar file (.ics)
+      <input className="input mt-1" type="file" accept=".ics,text/calendar" onChange={event => {
+        clearReview();
+        const chosen = event.target.files?.[0];
+        if (chosen && chosen.size > MAX_FILE_BYTES) {
+          event.target.value = "";
+          setFile(null);
+          setMessage("Choose a calendar file of 5 MB or less.");
+          return;
+        }
+        setFile(chosen || null);
+      }} />
+    </label>
+    <button type="button" className="btn-secondary" disabled={busy || !file || !trainer} onClick={() => submit(null)}>Preview file</button>
+    {review && <CalendarImportPreview preview={review.data} riders={riders} horses={horses} busy={busy} onConfirm={submit} />}
+    {outcome && <ImportResults outcome={outcome} />}
+    {busy && <p className="text-sm" role="status">Reading calendar…</p>}
+    {message && <p className="text-sm" role="status">{message}</p>}
+  </fieldset>;
+}
+
+export default function CalendarImport(props) {
+  const { capture, requestConfig } = props.scope;
+  const [offered, setOffered] = useState(null);
+  const [source, setSource] = useState("file");
+  useEffect(() => {
+    const current = capture();
+    async function discover() {
+      try {
+        const { data } = await api.get("/calendar-import/availability", requestConfig);
+        if (current() && (data?.file_import === true || data?.private_links === true)) setOffered(data);
+      } catch { /* Unavailable imports have no controls. */ }
+    }
+    discover();
+  }, [capture, requestConfig]);
+  if (!offered) return null;
+  const file = offered.file_import === true && offered.can_supply === true;
+  const link = offered.private_links === true;
+  if (!file && !link) return null;
+  const showFile = file && (!link || source === "file");
+  const trainers = offered.can_select_trainer === true ? props.staff.filter(person => ["trainer", "barn_manager"].includes(person.role)) : null;
+
+  return <section className="sentry-block mb-6" aria-label="Calendar import" data-sentry-block>
+    <Card hover={false}>
+      <h2 className="font-display text-2xl mb-3">Import calendar</h2>
+      {file && link && <div className="flex flex-wrap items-center gap-2 mb-4" role="group" aria-label="Calendar source">
+        <button type="button" className={showFile ? "btn-primary" : "btn-secondary"} aria-pressed={showFile}
+          onClick={() => setSource("file")}>File</button>
+        <button type="button" className={!showFile ? "btn-primary" : "btn-secondary"} aria-pressed={!showFile}
+          onClick={() => setSource("link")}>Private link</button>
+      </div>}
+      {showFile ? <CalendarFile {...props} trainers={trainers} /> : <CalendarLinks {...props} trainers={trainers} />}
+    </Card>
+  </section>;
+}

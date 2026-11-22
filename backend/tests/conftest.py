@@ -134,6 +134,7 @@ TEST_ENV_DEFAULTS = {
     "DISABLE_HANDOVER_NOTICE_RETRY": "true",
     "DISABLE_LESSON_NOTICE_RETRY": "true",
     "DISABLE_GROUP_WAITLIST_RETRY": "true",
+    "DISABLE_CALENDAR_LINK_EXPIRY": "true",  # tests drive expiry with their own clock
     # Inline AI originals now require explicit encrypted custody before dispatch.
     # Synthetic fixtures only: never a generated or production fallback key.
     "INPUT_RECOVERY_ENABLED": "true",
