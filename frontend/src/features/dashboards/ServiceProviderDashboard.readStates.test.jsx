@@ -208,6 +208,20 @@ describe("message recipients", () => {
     expect(screen.getByTestId("provider-message-send")).toBeDisabled();   // never Olive, about Pepper
   });
 
+  test("a late answer for the previous horse never replaces this horse's recipients", async () => {
+    const forJuniper = deferred(), forPepper = deferred();
+    answers["/service-provider/operating-center"] = [{ ...center, shared_horses: [{ id: "h1", name: "Juniper" }, { id: "h2", name: "Pepper" }] }];
+    answers["/service-provider/messages/recipients"] = [() => forJuniper.promise, () => forPepper.promise];
+    show();
+    await pickHorse();                                                                         // Juniper: held
+    fireEvent.change(screen.getByTestId("provider-message-horse"), { target: { value: "h2" } }); // then Pepper
+    await act(async () => { forPepper.resolve({ data: { recipients: [{ user_id: "b1", name: "Bob", relation: "owner" }] } }); });
+    expect(await screen.findByRole("option", { name: "Bob · owner" })).toBeInTheDocument();
+    await act(async () => { forJuniper.resolve({ data: { recipients: [{ user_id: "o1", name: "Olive", relation: "owner" }] } }); });
+    expect(screen.queryByRole("option", { name: "Olive · owner" })).toBeNull();   // Juniper's people, never Pepper's
+    expect(screen.getByRole("option", { name: "Bob · owner" })).toBeInTheDocument();
+  });
+
   test("a failed recipients read keeps a recipient restored from a draft", async () => {
     answers["/service-provider/messages/recipients"] = [failed, { recipients: [{ user_id: "o1", name: "Olive", relation: "owner" }] }];
     show();

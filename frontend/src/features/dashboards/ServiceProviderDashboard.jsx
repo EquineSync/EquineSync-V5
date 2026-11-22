@@ -586,7 +586,10 @@ const ProviderMessagesCard = ({ state, horses }) => {
   const busy=editor.busy;
   const {capture,requestConfig}=scope;
   useEffect(()=>{if(!granted||!horseId){setRecipients([]);setRecipientRead("idle");return;}let live=true;const current=capture();setRecipients([]);setRecipientRead("loading");
-    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setRecipientRead("answered");setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(err=>{if(live&&current()){setRecipients([]);setRecipientRead(failureKind(err));}});   // the chosen recipient stays: Send waits for an answer that lists themreturn()=>{live=false;};
+    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setRecipientRead("answered");setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(err=>{if(live&&current()){setRecipients([]);setRecipientRead(failureKind(err));}});
+    // On a failure the chosen recipient stays: Send waits for an answer that lists them. A late answer for the
+    // previous horse is dropped by this cleanup.
+    return()=>{live=false;};
   },[granted,horseId,capture,requestConfig,recipientAttempt]);
   const recipientWords={idle:"Choose a horse first",loading:"Loading recipients…",failed:"Recipients could not be loaded",refused:"Recipients aren't available to you"}[recipientRead]
     ||(recipients.length?"Choose recipient":"Nobody can receive messages about this horse");
