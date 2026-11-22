@@ -429,7 +429,7 @@ test('a correction refused because the ride changed closes the form, says so, an
   expect(within(ride).queryByTestId('rider-health-correct')).not.toBeInTheDocument();   // no form holding the old times
   expect(within(ride).getByRole('alert')).toHaveTextContent('The ride changed while you were correcting it. Check its times, then correct it again.');
   await waitFor(()=>expect(calls('/rider-health/sessions/rhs_1/readings')).toBeGreaterThan(before));
-  await waitFor(()=>expect(within(ride).getByRole('button',{name:'Correct the times'})).toHaveFocus());   // focus comes back
+  await waitFor(()=>expect(within(ride).getByRole('alert')).toHaveFocus());   // on the refusal itself, so it is read out
 });
 
 test('Cancel puts focus back on Correct the times',async()=>{
@@ -531,4 +531,15 @@ test('correcting is refused for an account under 18 or of unknown age in plain w
   const alert=within(form).getByRole('alert');
   expect(alert).toHaveTextContent('Correcting and saving rides is for adults only for now.');
   expect(alert).not.toHaveTextContent(/guardian|server words/i);
+});
+
+test('while the draft is still loading, a correction after saving does not read as if no Save will come',async()=>{
+  routes({session:{...BASE,corrected_since_confirmed:true,
+    confirmed_ride:{status:'confirmed_by_rider',confirmed_at:'2026-10-27T09:00:00+00:00',values:{},left_out:[]}}});
+  const base=api.get.getMockImplementation();
+  api.get.mockImplementation((url)=>url==='/rider-health/sessions/rhs_1/ride-draft'?new Promise(()=>{}):base(url));   // never answers
+  const ride=await openRide();
+  const saved=await within(ride).findByTestId('rider-health-saved');
+  expect(within(ride).getByText('Loading the draft…')).toBeInTheDocument();
+  expect(saved).not.toHaveTextContent('The saved ride still has the times from before.');
 });

@@ -284,11 +284,16 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
   const latest = useRef(0);
   const opener = useRef(null);
   const heading = useRef(null);
+  const answer = useRef(null);
+  const toAnswer = useRef(false);
   const wasCorrecting = useRef(false);
-  // When the form closes, for any reason, focus goes back to the button that opened it, once it is on screen again;
-  // if it isn't (the draft failed to load), to the section's heading.
+  // When the form closes, focus goes back to the button that opened it, once it is on screen again (else the section's
+  // heading). A refusal that closed it takes focus itself, so it is read out and stays put if the draft read fails.
   useEffect(() => {
-    if (wasCorrecting.current && !correcting) (opener.current || heading.current)?.focus();
+    if (wasCorrecting.current && !correcting) {
+      (toAnswer.current ? answer.current : opener.current || heading.current)?.focus();
+      toAnswer.current = false;
+    }
     wasCorrecting.current = correcting;
   }, [correcting]);
 
@@ -342,7 +347,7 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
         </div>
       )}
       <Corrections ride={ride} />
-      <Saved ride={ride} canSave={Boolean(draft && canChange)} />
+      <Saved ride={ride} canSave={Boolean(canChange && !draftError)} />
       {draft && (
         <div>
           {canChange ? (
@@ -368,6 +373,7 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
               onCancel={() => setCorrecting(false)}
               onUnsure={onChanged}
               onStale={(text) => {
+                toAnswer.current = true;
                 setCorrecting(false);
                 setNotice({ kind: "alert", text });
                 setTick((n) => n + 1);
@@ -383,7 +389,7 @@ export function RideDraft({ ride, canChange, onChanged, pending }) {
         </div>
       )}
       {notice && (   /* outside the draft: a draft read that fails after a save must not take its answer away */
-        <p className={`text-[13.5px] mt-2 ${notice.kind === "alert" ? "text-equine-clay" : "text-equine-ink"}`}
+        <p ref={answer} tabIndex={-1} className={`text-[13.5px] mt-2 ${notice.kind === "alert" ? "text-equine-clay" : "text-equine-ink"}`}
           role={notice.kind === "alert" ? "alert" : "status"}>{notice.text}</p>
       )}
     </section>
