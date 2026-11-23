@@ -124,6 +124,7 @@ test('a later answer that cannot be read keeps the last one: the hold stands and
  await screen.findByTestId('task-instruction-review-comet');
  await act(async()=>{window.dispatchEvent(new Event('focus'));});   // the page reads the reviews again
  await waitFor(()=>expect(calls).toBe(2));
+ await act(async()=>{await Promise.resolve();});   // the second answer applied
  expect(screen.queryByTestId('instruction-reviews-unchecked')).not.toBeInTheDocument();
  fireEvent.click(screen.getByTestId('complete-btn-muck'));
  await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Care instructions for Comet changed urgently')));

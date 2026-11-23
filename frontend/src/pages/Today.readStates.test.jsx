@@ -17,7 +17,8 @@ jest.mock('../components/SyncConflictsCard',()=>()=>null);
 // The card stands in for all four: it shows the zone Today gives it.
 jest.mock('../components/ScheduleConflictsCard',()=>(props)=>require('react').createElement('div',{'data-testid':'card-zone'},props.timezone||'no zone'));
 jest.mock('../components/OperationalResources',()=>()=>null);jest.mock('../components/today/SyncBadges',()=>({SyncHeaderBadge:()=>null,SyncDot:()=>null}));
-jest.mock('../components/today/LastSyncedBadge',()=>()=>null);
+// The badge stands in for the list's as-of: it shows whether Today has a time to give it.
+jest.mock('../components/today/LastSyncedBadge',()=>(props)=>require('react').createElement('span',{'data-testid':'last-synced'},props.at?'synced':'never synced'));
 jest.mock('sonner',()=>({toast:Object.assign(jest.fn(),{success:jest.fn(),error:jest.fn()})}));
 import {api} from '../lib/api';
 import Today from './Today';
@@ -87,14 +88,16 @@ test('an older refresh that fails after a newer one answered never marks the fre
  expect(screen.getByTestId('complete-btn-gate')).toBeInTheDocument();
 });
 
-test('a refused refresh removes the tasks and says so',async()=>{
+test('a refused refresh removes the tasks and says so, and the list no longer has a time',async()=>{
  await show();
  await screen.findByTestId('complete-btn-gate');
+ expect(screen.getByTestId('last-synced')).toHaveTextContent(/^synced$/);
  today=()=>Promise.reject({response:{status:403}});
  await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
  expect(await screen.findByTestId('today-tasks-read-refused')).toHaveTextContent("Today's tasks aren't available to you.");
  expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
  expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+ expect(screen.getByTestId('last-synced')).toHaveTextContent('never synced');
 });
 
 test('while the first read is on its way, the chip is Unavailable too',async()=>{

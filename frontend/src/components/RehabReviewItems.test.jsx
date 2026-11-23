@@ -74,6 +74,7 @@ test("a failed refresh after resolving keeps the rows, with the time they are fr
   await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_1"));
   const stale = await screen.findByTestId("rehab-review-items-stale");
   expect(stale).toHaveTextContent(/Not refreshed since .*(GMT\+14|Kiritimati)/);
+  expect(stale).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
   expect(within(stale).getByRole("button", { name: "Try again" })).toBeInTheDocument();
   expect(screen.getByTestId("rehab-review-item-crf_1")).toBeInTheDocument();
 });
@@ -87,6 +88,8 @@ test("an answer in the wrong shape is a failed read, never a crash", async () =>
 // Review round 1: onAvailable keeps its meaning for the pages that use it (StallRestPanel): on for an answer or a 403;
 // off for a 404, a 5xx, a dropped connection, an answer this cannot read, or a failed refresh.
 test.each([
+  ["a 404", () => api.get.mockRejectedValueOnce({ response: { status: 404 } }), false],
+  ["a 403", () => api.get.mockRejectedValueOnce({ response: { status: 403 } }), true],
   ["an answer", () => api.get.mockResolvedValueOnce({ data: { items: [] } }), true],
   ["a dropped connection", () => api.get.mockRejectedValueOnce(new Error("Network Error")), false],
   ["an answer this cannot read", () => api.get.mockResolvedValueOnce({ data: {} }), false],

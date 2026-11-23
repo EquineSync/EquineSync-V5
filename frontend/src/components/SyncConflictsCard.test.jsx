@@ -80,6 +80,7 @@ test("a failed refresh after a decision keeps the rows, with the time they are f
   fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
   const stale = await screen.findByTestId("sync-conflicts-stale");
   expect(stale).toHaveTextContent(/Not refreshed since .*(GMT\+14|Kiritimati)/);
+  expect(stale).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
   expect(within(stale).getByRole("button", { name: "Try again" })).toBeInTheDocument();
   expect(screen.getByTestId("sync-conflict-sc_1")).toBeInTheDocument();
 });
