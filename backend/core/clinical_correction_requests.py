@@ -347,10 +347,20 @@ async def _after_saving(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: 
 
 async def _resumed(db, saved: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
     """A saved request sent again: if it still waits and its first send never told anyone (it stopped after the commit),
-    the reviewers are told now. Each notice is written once per person, so a repeat tells nobody twice."""
-    if saved.get("status") == PENDING and saved.get("route") in (BARN, PROVIDER) and not saved.get("notification"):
-        saved = {**saved, "notification": await _notify_deciders(db, saved, horse, now=now)}
-    return saved
+    the reviewers are told now. Who they are is read now, not taken from when it was asked: someone the owner side
+    removed since, or a provider whose grant ended, is never told (FD-27), and a request that can no longer be applied
+    is closed first (``_repaired``). Each notice is written once per person, so a repeat tells nobody twice."""
+    saved = await _repaired(db, saved)
+    if saved.get("status") != PENDING or saved.get("route") not in (BARN, PROVIDER) or saved.get("notification"):
+        return saved
+    if saved["route"] == PROVIDER:
+        provider = (saved.get("decider_user_ids") or [None])[0]
+        reviewers = [provider] if await _provider_with_grant(db, provider, saved["horse_id"]) else []
+    else:
+        entry, current = await _entry_and_horse(db, saved)
+        reviewers = await barn_deciders(db, entry, current) if entry and current else []
+    state = await _notify_deciders(db, {**saved, "decider_user_ids": reviewers}, horse, now=now)
+    return {**saved, "notification": state}
 
 
 async def _save(db, user: Dict[str, Any], row: Dict[str, Any], attachment_ids: Any) -> None:
@@ -703,9 +713,9 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     if barn_scope.is_barn_staff(user):
         if user.get("barn_id") != horse.get("barn_id") or _fenced(user, horse):
             raise HTTPException(404, "Horse not found")
-        rows = [await _repaired(db, r) for r in rows]   # only once this reader may read the horse's requests
-        return {"can_ask": False, "requests": [await for_decider(db, user, r) for r in rows
-                                               if await sees_as_decider(db, user, r)]}
+        # Recovery only on the requests this reader may read.
+        seen = [await _repaired(db, r) for r in rows if await sees_as_decider(db, user, r)]
+        return {"can_ask": False, "requests": [await for_decider(db, user, r) for r in seen]}
     if is_provider_user(user):
         await require_provider_horse_access(db, user, horse_id)
         return {"can_ask": False, "requests": [await for_decider(db, user, r) for r in rows
@@ -726,8 +736,9 @@ async def for_staff(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows = await db[COLLECTION].find({"barn_id": user.get("barn_id"), "collection": {"$in": list(BARN_ROWS)},
                                       "status": {"$in": [PENDING, UNRESOLVED]}}, {"_id": 0}) \
         .sort("created_at", -1).to_list(500)
-    rows = [r for r in [await _repaired(db, r) for r in rows] if r.get("status") in (PENDING, UNRESOLVED)]
-    return [await for_decider(db, user, r) for r in rows if await sees_as_decider(db, user, r)]
+    # Recovery only on the requests this reader may read; one it closes leaves the list.
+    seen = [await _repaired(db, r) for r in rows if await sees_as_decider(db, user, r)]
+    return [await for_decider(db, user, r) for r in seen if r.get("status") in (PENDING, UNRESOLVED)]
 
 
 RECEIPT_LIMIT = 200

@@ -1010,6 +1010,10 @@ def test_staff_reading_the_barns_list_recover_a_missed_request_too_and_a_failed_
     assert _mine(client)[request_id]["words"] == ccr.CHANGED_SINCE_WORDS   # still told why, though not recovered
     assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.PENDING
     monkeypatch.setattr(ccr, "went_stale", real)
+    # Staff who may not read this request change nothing by reading the barn's list or the horse's.
+    assert client.get("/api/clinical-correction-requests", headers=_as("groom_h")).json()["requests"] == []
+    assert _for_horse(client, "groom_h").json()["requests"] == []
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.PENDING
     assert client.get("/api/clinical-correction-requests", headers=_as("manager")).json()["requests"] == []
     assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.STALE
 
@@ -1173,9 +1177,11 @@ def test_a_saved_request_that_cant_be_read_back_is_answered_as_saved_and_sending
     assert "notification" not in db[ccr.COLLECTION].find_one({"id": request_id})
     monkeypatch.undo()
     monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    # Meanwhile the owner removed the groom who recorded it: whoever may review it is read when they are told.
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["groom_g"]}})
     again = _ask(client, **_typed(rid, operation_id="ask-0000-0077"))
     assert again.status_code == 200 and again.json()["request"]["id"] == request_id, again.text
-    assert _told(db, ASKED, request_id) == {"groom_g", "manager", "barn_owner", "trainer_t"}
+    assert _told(db, ASKED, request_id) == {"manager", "barn_owner", "trainer_t"}
     assert db[ccr.COLLECTION].find_one({"id": request_id})["notification"]["state"] == ccr.NOTIFIED
 
 
