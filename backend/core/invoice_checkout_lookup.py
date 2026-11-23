@@ -37,13 +37,15 @@ not release the hold: that waits for a ruling (plan #1670, Q4).
 Its record. The bind, the claim receipt's move and the lookup's billing-actions
 row are written in one MongoDB transaction (as `core/trainer_credit_ledger.py`
 does), so either all of them stand or none does: there is no half-written
-lookup to recover. Every other answer writes its row in a transaction too: it
-marks the receipt and takes the invoice into its own writes (it sets a private
-hold field and removes it again, so the invoice commits unchanged), both
-conditioned on what was read before Stripe was asked. A bind, or the checkout's
-own late reply, writing either one meanwhile conflicts with it, and the answer
-is refused as changed_during_read instead of being recorded beside a session.
-The receipt's mark has its own audit row in the same transaction.
+lookup to recover. Every other answer writes its row in a transaction too. Its
+first write holds the invoice (it sets a private field and removes it again, so
+the invoice commits unchanged); then it marks the receipt, with the mark's own
+audit row. Both writes are conditioned on what was read before Stripe was asked.
+A bind, or the checkout's own late reply, that wrote either one first makes the
+answer refused as changed_during_read; one that comes after the hold waits for
+the answer's commit and then lands, as a reply just after the answer would. So a
+negative answer is never recorded beside a session the invoice already held.
+The bind writes in the same order (invoice, then receipt).
 A bind's answer can still be lost (the response, or the commit's acknowledgement).
 A lookup of a checkout an earlier lookup bound is therefore answered from that
 lookup's row, with the deliveries to resend, and binds nothing again.
@@ -319,32 +321,37 @@ RECEIPT_MARKED = "admin.billing.invoice.checkout_lookup.receipt_marked"
 
 async def record_unbound(db, invoice: Dict[str, Any], row: Dict[str, Any], *,
                          audit_fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Write the row of a lookup that binds nothing, in one transaction that, conditioned on the invoice
-    and its claim receipt as read before Stripe was asked:
-    * marks the receipt (`last_lookup_id`), with its own audit row holding the value before and after;
-    * takes the invoice into the transaction's writes: it sets HOLD_FIELD and removes it again, so the
-      invoice commits unchanged but a write to it since it was read conflicts (a snapshot read alone
-      would not);
-    * writes the row.
-    A bind, or the checkout's own late reply, writing either document meanwhile makes it find them moved:
-    None, and nothing written."""
+    """Write the row of a lookup that binds nothing, in one transaction, conditioned on the invoice and its
+    claim receipt as read before Stripe was asked:
+    * first it holds the invoice: it sets HOLD_FIELD and removes it again, so the invoice commits unchanged
+      but is in the transaction's writes (a snapshot read alone would not be);
+    * then it marks the receipt (`last_lookup_id`), with its own audit row holding the value before and after;
+    * then it writes the row.
+    The invoice comes first, as in bind_and_record, so the two never wait on each other in opposite orders.
+    A bind or the checkout's own late reply that wrote either document first makes it find them moved: None,
+    and nothing written. One that writes the invoice after the hold waits for this commit, then lands."""
     from core import audit
 
     command_id = invoice["financial_command"]["id"]
+    scope = _as_read(invoice)
 
     async def apply(session):
+        held = await db.invoices.update_one(scope, {"$set": {HOLD_FIELD: row["lookup_id"]}}, session=session)
+        if held.matched_count != 1:
+            raise _InvoiceMoved()
+        released = await db.invoices.update_one(
+            {"id": scope["id"], "barn_id": scope["barn_id"], HOLD_FIELD: row["lookup_id"]},
+            {"$unset": {HOLD_FIELD: ""}}, session=session)
+        if released.modified_count != 1:
+            raise RuntimeError("the invoice's lookup hold was not removed; nothing is written")
         previous = await db[commands.COLLECTION].find_one_and_update(
             _receipt_as_read(invoice), {"$set": {"last_lookup_id": row["lookup_id"]}},
             projection={"last_lookup_id": 1}, session=session)
         if previous is None:
             raise _InvoiceMoved()
-        held = await db.invoices.update_one(_as_read(invoice), {"$set": {HOLD_FIELD: row["lookup_id"]}},
-                                            session=session)
-        if held.matched_count != 1:
-            raise _InvoiceMoved()
-        await db.invoices.update_one({"id": invoice["id"]}, {"$unset": {HOLD_FIELD: ""}}, session=session)
         await db.audit_log.insert_one(audit.build_entry(
             action=RECEIPT_MARKED, resource_type="invoice_financial_command", resource_id=command_id,
+            status_code=200,
             metadata={"action_id": row["lookup_id"], "invoice_id": invoice["id"], "field": "last_lookup_id",
                       "before": previous.get("last_lookup_id"), "after": row["lookup_id"]},
             **audit_fields), session=session)
@@ -430,7 +437,8 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
     elif status == "open":
         when = (datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%d %b %Y %H:%M UTC")
                 if isinstance(expires, int) else "its expiry time")
-        text = (f"The session is recorded on the invoice. Stripe expires it unpaid at {when} unless it is paid first. "
+        text = (f"The session is recorded on the invoice. Stripe expires it unpaid at {when} unless it is completed "
+                "first. "
                 "Either way its own webhooks finish the attempt: an expiry releases the invoice. A card payment "
                 "settles it through checkout.session.completed. A bank transfer completes unpaid and stays "
                 "processing until checkout.session.async_payment_succeeded settles it, or "
