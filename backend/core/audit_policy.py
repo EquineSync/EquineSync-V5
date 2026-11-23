@@ -137,7 +137,9 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
-    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),  # FF-33-R001, FINANCE_FEATURES=checkout_lookup
+    # FF-33-R001, FINANCE_FEATURES=checkout_lookup. Not in the Founder's D-08 classification, so listed here;
+    # the route itself is already fail-closed (audit.required_action: no intent row, no lookup).
+    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
     ("GET", "/api/admin/billing/barn-platform-fee"),
     ("GET", "/api/admin/billing/barn-platform-fee/revenue"),

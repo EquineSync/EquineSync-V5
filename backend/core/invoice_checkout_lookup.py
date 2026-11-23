@@ -37,7 +37,12 @@ not release the hold: that waits for a ruling (plan #1670, Q4).
 Its record. The bind, the claim receipt's move and the lookup's billing-actions
 row are written in one MongoDB transaction (as `core/trainer_credit_ledger.py`
 does), so either all of them stand or none does: there is no half-written
-lookup to recover. Every other answer writes its row on its own.
+lookup to recover. Every other answer writes its row in a transaction too, with
+a mark on the receipt, so that no answer is recorded once the invoice or its
+receipt has moved from what was read before Stripe was asked.
+A bind's answer can still be lost (the response, or the commit's acknowledgement).
+A lookup of a checkout an earlier lookup bound is therefore answered from that
+lookup's row, with the deliveries to resend, and binds nothing again.
 Behind FINANCE_FEATURES=checkout_lookup.
 """
 from __future__ import annotations
@@ -103,7 +108,16 @@ def refusal(invoice: Dict[str, Any]) -> Optional[str]:
         return "This checkout already has its Stripe session recorded; its own webhooks finish it."
     if command.get("state") != "processing":
         return "This checkout is not waiting on a lost Stripe reply; there is nothing to look up."
-    if invoice.get("stripe_checkout_session_id"):
+    return None
+
+
+def half_written(invoice: Dict[str, Any], elsewhere: Iterable[str]) -> Optional[str]:
+    """Why a session on the invoice stops the lookup, or None. A session an earlier attempt recorded
+    stays on the invoice after some endings (a returned bank transfer releases the claim and keeps it),
+    and a new checkout is then allowed; any other session there is this attempt's own, written by a
+    checkout that stopped between its two writes."""
+    recorded = invoice.get("stripe_checkout_session_id")
+    if recorded and recorded not in set(elsewhere):
         return ("This invoice records a Stripe session that its checkout claim does not: the checkout stopped between "
                 "its two writes, so no webhook can finish it. This lookup does not cover that; it needs manual "
                 "reconciliation.")
@@ -211,12 +225,12 @@ def claimed_quote(projection: Dict[str, Any], details: Dict[str, Any]) -> Option
     return {"pricing": pricing, "charge": charge}
 
 
-async def recorded_elsewhere(db, invoice_id: str) -> List[str]:
-    """Sessions other attempts on this invoice recorded. The held attempt has
-    none: its receipt is still processing, and a session is recorded with the
-    state that ends processing."""
+async def recorded_elsewhere(db, invoice_id: str, command_id: str) -> List[str]:
+    """Sessions other attempts on this invoice recorded. The held attempt's own receipt is left out:
+    a bind, or its checkout's own late reply, may record its session while Stripe is read."""
     rows = await db[commands.COLLECTION].find(
-        {"invoice_id": invoice_id, "session_id": {"$exists": True}}, {"session_id": 1}).to_list(1000)
+        {"invoice_id": invoice_id, "_id": {"$ne": command_id}, "session_id": {"$exists": True}},
+        {"session_id": 1}).to_list(1000)
     return [r["session_id"] for r in rows if r.get("session_id")]
 
 
@@ -228,7 +242,7 @@ def ledger_entry(*, lookup_id: str, invoice: Dict[str, Any], command_id: str, ve
         "id": f"billing_action_{uuid4().hex[:12]}", "action": LEDGER_ACTION, "tier": "platform",
         "lookup_id": lookup_id, "invoice_id": invoice["id"], "barn_id": invoice.get("barn_id"),
         "command_id": command_id, "verdict": verdict, "session_id": session_id, "sessions_seen": sessions_seen,
-        "window": window, "receipt_updated": None, "reason": reason,
+        "window": window, "reason": reason,
         "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
     }
 
@@ -242,42 +256,75 @@ class _InvoiceMoved(Exception):
     """The invoice is no longer as read before Stripe was asked; the transaction is abandoned."""
 
 
-async def bind_and_record(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str, Any],
-                          row: Dict[str, Any], now_iso: str) -> Optional[Dict[str, Any]]:
-    """Record the session on the invoice as the checkout would have, move the claim receipt with it,
-    and write the lookup's row, in one transaction: all three stand or none does. The invoice write
-    is conditioned on the invoice exactly as read before Stripe was asked; when it has moved, nothing
-    is written and None is returned. Two lookups at once conflict on the invoice, and the one that
-    retries finds it moved."""
+def _as_read(invoice: Dict[str, Any]) -> Dict[str, Any]:
+    """The invoice exactly as read before Stripe was asked (its claim still processing with no session)."""
+    command = invoice["financial_command"]
+    return {"id": invoice["id"], "barn_id": invoice.get("barn_id", "primary"),
+            "financial_command.id": command["id"], "financial_command.state": "processing",
+            "financial_command.session_id": {"$exists": False},
+            "financial_revision": invoice.get("financial_revision"),
+            "stripe_checkout_session_id": invoice.get("stripe_checkout_session_id")}
+
+
+def _receipt_as_read(invoice: Dict[str, Any]) -> Dict[str, Any]:
+    return {"_id": invoice["financial_command"]["id"], "state": "processing", "session_id": {"$exists": False}}
+
+
+async def _in_transaction(db, apply) -> Optional[Dict[str, Any]]:
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
-    command = invoice["financial_command"]
-    scope = {"id": invoice["id"], "barn_id": invoice.get("barn_id", "primary"),
-             "financial_command.id": command["id"], "financial_command.state": "processing",
-             "financial_command.session_id": {"$exists": False},
-             "financial_revision": invoice.get("financial_revision"),
-             "stripe_checkout_session_id": None}
-    pending = {**command, "state": "provider_pending", "session_id": session_id, "updated_at": now_iso}
-
-    async def apply(session):
-        changed = await db.invoices.update_one(scope, {"$set": {**record, "financial_command": pending}},
-                                               session=session)
-        if changed.matched_count != 1:
-            raise _InvoiceMoved()
-        receipt = await db[commands.COLLECTION].update_one(
-            {"_id": command["id"], "state": "processing"},
-            {"$set": {"state": "provider_pending", "session_id": session_id, "updated_at": now_iso,
-                      "bound_by_lookup": row["lookup_id"]}}, session=session)
-        stored = {**row, "receipt_updated": receipt.matched_count == 1, "bound_at": now_iso}
-        await db.billing_actions.insert_one(dict(stored), session=session)
-        return stored
-
     try:
         async with await db.client.start_session() as session:
             return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
                                                   write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
     except _InvoiceMoved:
         return None
+
+
+async def bind_and_record(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str, Any],
+                          row: Dict[str, Any], now_iso: str) -> Optional[Dict[str, Any]]:
+    """Record the session on the invoice as the checkout would have, move the claim receipt with it,
+    and write the lookup's row, in one transaction: all three stand or none does. The invoice and
+    receipt writes are conditioned on both exactly as read before Stripe was asked; when either has
+    moved, nothing is written and None is returned. Two lookups at once conflict on the invoice, and
+    the one that retries finds it moved."""
+    command = invoice["financial_command"]
+    pending = {**command, "state": "provider_pending", "session_id": session_id, "updated_at": now_iso}
+
+    async def apply(session):
+        changed = await db.invoices.update_one(_as_read(invoice), {"$set": {**record, "financial_command": pending}},
+                                               session=session)
+        if changed.matched_count != 1:
+            raise _InvoiceMoved()
+        receipt = await db[commands.COLLECTION].update_one(
+            _receipt_as_read(invoice),
+            {"$set": {"state": "provider_pending", "session_id": session_id, "updated_at": now_iso,
+                      "bound_by_lookup": row["lookup_id"]}}, session=session)
+        if receipt.matched_count != 1:
+            raise _InvoiceMoved()
+        stored = {**row, "bound_at": now_iso}
+        await db.billing_actions.insert_one(dict(stored), session=session)
+        return stored
+
+    return await _in_transaction(db, apply)
+
+
+async def record_unbound(db, invoice: Dict[str, Any], row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Write the row of a lookup that binds nothing, only while the invoice and its claim receipt are
+    as read before Stripe was asked: in one transaction with a mark on the receipt, conditioned as the
+    bind's receipt write is, so a bind or the checkout's own late reply committing meanwhile conflicts
+    with it. None, and nothing written, when either has moved."""
+    async def apply(session):
+        if await db.invoices.find_one(_as_read(invoice), {"_id": 1}, session=session) is None:
+            raise _InvoiceMoved()
+        marked = await db[commands.COLLECTION].update_one(
+            _receipt_as_read(invoice), {"$set": {"last_lookup_id": row["lookup_id"]}}, session=session)
+        if marked.matched_count != 1:
+            raise _InvoiceMoved()
+        await db.billing_actions.insert_one(dict(row), session=session)
+        return row
+
+    return await _in_transaction(db, apply)
 
 
 async def events_to_resend(db, session_id: str, *, before: str) -> List[Dict[str, Any]]:
@@ -299,12 +346,46 @@ async def note_audit(db, lookup_id: str, recorded: Optional[bool]) -> None:
 
 
 UNCONFIRMED = ("The lookup could not confirm whether it recorded the session; nothing is recorded unless all of its "
-               "writes were. Open the invoice: if its checkout now holds a session, it was recorded; if not, run the "
-               "lookup again.")
+               "writes were. Run the lookup again: if the session was recorded, it answers with the earlier lookup "
+               "and any deliveries to resend, and binds nothing; if not, it looks up again.")
+
+UNRECORDED = ("The lookup's record could not be confirmed; the invoice was not changed. Run the lookup again.")
+
+ALREADY_BOUND = "already_bound_by_lookup"
 
 
-def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *, receipt_updated: bool,
-                    now: datetime) -> str:
+async def earlier_bind(db, invoice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The row of the lookup that recorded this held checkout's session, or None. Its answer may never
+    have reached the operator (a lost response, or a commit the lookup could not confirm), so a lookup
+    of it again is answered from this row, never by binding again."""
+    command = invoice.get("financial_command") or {}
+    if not command.get("session_id"):
+        return None
+    return await db.billing_actions.find_one(
+        {"action": LEDGER_ACTION, "command_id": command.get("id"), "session_id": command["session_id"],
+         "verdict": BOUND}, {"_id": 0})
+
+
+def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """The 409 answer to a lookup of a checkout an earlier lookup bound: that lookup's row, and the
+    deliveries of the session's events received before now that are not recorded as applied."""
+    if resend is None:
+        step = ("The webhook record could not be read, so deliveries of its events that may not have been applied "
+                "are not listed; check this session's events in Stripe and resend any that failed.")
+    elif resend:
+        step = ("These deliveries of its events are not recorded as applied; resend them from Stripe (one already "
+                "applied is answered as a duplicate): " + ", ".join(r["id"] for r in resend) + ".")
+    else:
+        step = ("No unapplied delivery of its events is on record here; its own webhooks finish the attempt. If the "
+                "invoice still shows this attempt held once the session is paid or expired, resend its events from "
+                "Stripe.")
+    return {"code": ALREADY_BOUND,
+            "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
+                        "looked up again."),
+            "action": row, "events_to_resend": resend, "next_step": step}
+
+
+def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *, now: datetime) -> str:
     status = session.get("status")
     expires = session.get("expires_at")
     unread, resend = resend is None, resend or []
@@ -319,16 +400,15 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
         when = (datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%d %b %Y %H:%M UTC")
                 if isinstance(expires, int) else "its expiry time")
         text = (f"The session is recorded on the invoice. Stripe expires it unpaid at {when} unless it is paid first. "
-                "Either way its own webhook finishes the attempt: an expiry releases the invoice, a payment settles it.")
+                "Either way its own webhook finishes the attempt: an expiry releases the invoice, a payment settles "
+                "it.")
     else:
         text = (f"The session is recorded on the invoice. Stripe reports it {status}, and no unapplied delivery of its "
-                "events is on record here; if the invoice still shows this attempt held, resend its events from Stripe.")
+                "events is on record here; if the invoice still shows this attempt held, resend its events from "
+                "Stripe.")
     if unread:
         text += (" The webhook record could not be read, so deliveries answered before the bind are not listed; "
                  "check this session's events in Stripe and resend any that failed.")
-    if not receipt_updated:
-        text += (" The claim's receipt had moved on and was not updated; the session's webhook rewrites it when it "
-                 "finishes the attempt.")
     return text
 
 
