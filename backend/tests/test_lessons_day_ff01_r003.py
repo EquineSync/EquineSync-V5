@@ -70,7 +70,7 @@ def test_each_lesson_of_the_day_carries_its_start_as_the_barn_reads_it(client, s
     response = client.get("/api/lessons", headers=_person(seeded), params={"day": DAY})
     by_id = {row["id"]: row for row in response.json()}
     assert by_id["naive_local"]["start_at"] == "2026-11-23T10:00:00-07:00"
-    assert by_id["utc_next_date"]["start_at"] == "2026-11-24T06:30:00Z"
+    assert by_id["utc_next_date"]["start_at"] == "2026-11-24T06:30:00+00:00"   # an aware start is written by isoformat()
     assert by_id["date_only"]["start_at"] == "2026-11-23"
 
 
@@ -171,7 +171,59 @@ def test_a_day_lists_at_most_the_lists_500(client, seeded):
     assert len(_ids(client, _person(seeded), day=DAY)) == 500
 
 
-@pytest.mark.parametrize("bad", ["23-11-2026", "2026-13-01", "today", "", "0001-01-01", "9999-12-31"])
+def _barn(db, barn, zone, rows):
+    db.barns.insert_one({"id": barn, "name": barn, "status": "active", "timezone": zone})
+    db.lessons.insert_many([{**row, "barn_id": barn} for row in rows])
+    db.users.insert_one({"id": f"{barn}_mgr", "email": f"{barn}@example.test", "full_name": "M", "role": "barn_manager",
+                         "barn_id": barn, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    return {"Authorization": f"Bearer {create_token(f'{barn}_mgr', 'barn_manager', barn)}"}
+
+
+def test_a_start_written_two_days_from_the_barns_date_is_still_on_its_day(client, isolated_app_database):
+    """The independent review at fbfa76ea, and the lead (23 Nov 2026): offsets run from -12:00 to +14:00, so an aware
+    start's written date can be two days from the barn's. The window is [day-2, day+3) for a dashed date and for ISO's
+    basic form alike; a start written one day beyond either end is absent (and is not on the day)."""
+    db = isolated_app_database
+    west = _barn(db, "ff01r003d_west", "Etc/GMT+12", [   # UTC-12
+        {"id": "plus14_on_day", "start_time": "2026-11-25T01:00:00+14:00"},       # 11:00Z on the 24th: 23:00 the 23rd
+        {"id": "plus14_basic_on_day", "start_time": "20261125T01:00:00+14:00"},
+        {"id": "plus14_beyond", "start_time": "2026-11-26T01:00:00+14:00"},       # written day+3: 23:00 the 24th
+        {"id": "plus14_basic_beyond", "start_time": "20261126T01:00:00+14:00"}])
+    east = _barn(db, "ff01r003d_east", "Pacific/Kiritimati", [   # UTC+14
+        {"id": "minus12_on_day", "start_time": "2026-11-21T22:30:00-12:00"},      # 10:30Z on the 22nd: 00:30 the 23rd
+        {"id": "minus12_basic_on_day", "start_time": "20261121T22:30:00-12:00"},
+        {"id": "minus12_beyond", "start_time": "2026-11-20T22:30:00-12:00"},      # written day-3: 00:30 the 22nd
+        {"id": "minus12_basic_beyond", "start_time": "20261120T22:30:00-12:00"}])
+    assert _ids(client, west, day=DAY) == ["plus14_basic_on_day", "plus14_on_day"]
+    assert _ids(client, east, day=DAY) == ["minus12_basic_on_day", "minus12_on_day"]
+
+
+def test_basic_form_starts_on_other_days_are_never_read(client, seeded, monkeypatch):
+    """The review at fbfa76ea: the basic-form branch has its own compact-date bounds, so a day read never reads the
+    barn's basic-form history (which sorts above every dashed date of the same year and later)."""
+    import routes.operations as operations
+    others = ["20261126T10:00:00", "20261120T10:00:00", "20270301T10:00:00", "20991231T10:00:00", "20240101T10:00:00"]
+    seeded.lessons.insert_many([{"id": f"basic_other{n}", "barn_id": BARN, "start_time": start}
+                                for n, start in enumerate(others)])
+    read, real = [], operations._on_local_day
+    monkeypatch.setattr(operations, "_on_local_day", lambda value, *rest: read.append(value) or real(value, *rest))
+    _ids(client, _person(seeded), day=DAY)
+    assert read and not set(others) & set(read), read
+
+
+def test_an_aware_start_written_with_a_space_reaches_the_screen_in_the_form_it_reads(client, seeded):
+    """The review at fbfa76ea: LessonIn takes a space for the T; Safari's Date.parse does not, so start_at is written
+    out by isoformat()."""
+    from routes.operations import _lesson_start
+    assert _lesson_start("2026-11-23 17:00:00+00:00") == "2026-11-23 17:00:00+00:00"   # the API takes it as sent
+    seeded.lessons.insert_one({"id": "spaced", "barn_id": BARN, "start_time": "2026-11-23 17:00:00+00:00"})
+    response = client.get("/api/lessons", headers=_person(seeded), params={"day": DAY})
+    assert {row["id"]: row for row in response.json()}["spaced"]["start_at"] == "2026-11-23T17:00:00+00:00"
+
+
+@pytest.mark.parametrize("bad", ["23-11-2026", "2026-13-01", "today", "", "0001-01-01", "9999-12-31",
+                                 "20261123", "2026-W47-1", "2026-11-23T00:00"])
 def test_a_day_that_is_not_a_date_is_refused(client, seeded, bad):
     try:
         response = client.get("/api/lessons", headers=_person(seeded), params={"day": bad})

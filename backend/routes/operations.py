@@ -96,20 +96,25 @@ def _on_local_day(value: Any, local_day: date, zone) -> bool:
     return moment.astimezone(zone).date() == local_day
 
 
-_DASHED_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+# A day is written YYYY-MM-DD and nothing else (date.fromisoformat would also take 20261123 and a week date).
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def _barn_start(text: str, zone) -> str:
-    """start_at for a lesson of the day (one _on_local_day kept): the start as the barn reads it, a naive time with the
-    barn's offset (core.own_lessons.with_offset). A start in ISO's basic form (20261123T10:00:00Z), which LessonIn also
-    takes, is written out with dashes, so a screen can read it."""
-    from core.own_lessons import with_offset
-    stamped = with_offset(text, zone)
-    if _DASHED_DATE.match(stamped):
-        return stamped
-    if len(text) <= 10:
-        return date.fromisoformat(text).isoformat()
-    return datetime.fromisoformat(text.replace("Z", "+00:00")).isoformat()
+    """start_at for a lesson of the day (one _on_local_day kept): the start as the barn reads it, in the one form a
+    screen parses. A date alone is that date, YYYY-MM-DD. A naive time gets the barn's offset, as
+    core.own_lessons.with_offset gives it. Every time is written out by isoformat(), so a start stored in ISO's basic
+    form or with a space for the T (LessonIn takes both) reads on any browser. A start that cannot be read is sent as
+    stored."""
+    try:
+        if len(text) <= 10:
+            return date.fromisoformat(text).isoformat()
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=zone)
+    return moment.isoformat()
 
 
 def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
@@ -713,23 +718,26 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if fence:
             fenced = fence["horse_id"]["$nin"]
             q = {**q, **{field: {"$nin": fenced} for field in ("horse_id", "substitute_horse_id", "actual_horse_id")}}
-        # FF-01-R003 (lead, 23 Nov 2026): an optional barn-local day. A coarse start_time window (a dashed date sorts by
-        # its date; a start in ISO's basic form, which LessonIn also takes, is let through, as the group-lesson read in
-        # _trainer_clash_is_same_group does), then the exact local day: without it the list is the newest 500, which can
-        # miss today.
+        # FF-01-R003 (lead, 23 Nov 2026): an optional barn-local day. A coarse start_time window by the written date,
+        # then the exact local day: without it the list is the newest 500, which can miss today. Offsets run from -12:00
+        # to +14:00, so an aware start's written date can be two days from the barn's: the window is [day-2, day+3), as a
+        # dashed date and, for ISO's basic form (which LessonIn also takes), as the same days' compact dates. Both are
+        # string ranges, so a row with no start, or one not text, is never read.
         local_day = zone = None
         if day is not None:
             try:
+                if not _DAY.fullmatch(day):
+                    raise ValueError(day)
                 local_day = date.fromisoformat(day)
-                window = {"$gte": (local_day - timedelta(days=1)).isoformat(),
-                          "$lt": (local_day + timedelta(days=2)).isoformat()}
+                first, last = local_day - timedelta(days=2), local_day + timedelta(days=3)
+                window = {"$gte": first.isoformat(), "$lt": last.isoformat()}
+                basic = {"$type": "string", "$gte": first.isoformat().replace("-", ""),
+                         "$lt": last.isoformat().replace("-", "")}
             except (ValueError, OverflowError):
                 raise HTTPException(422, "day must be a date, YYYY-MM-DD")
             from core import barn_clock
             zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
-            # Text only on the basic-form branch: a row with no start, or one not text, is never read just to be dropped.
-            basic = {"start_time": {"$type": "string", "$not": {"$regex": _DASHED_DATE.pattern}}}
-            q = {"$and": [q, {"$or": [{"start_time": window}, basic]}]}
+            q = {"$and": [q, {"$or": [{"start_time": window}, {"start_time": basic}]}]}
         if local_day is None:
             rows = await list_collection("lessons", q, sort_field="start_time")
         else:
