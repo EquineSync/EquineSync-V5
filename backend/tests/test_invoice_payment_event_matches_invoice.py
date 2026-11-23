@@ -159,6 +159,49 @@ def test_a_legacy_barn_invoice_with_no_stored_amount_is_refused_for_an_operator(
     assert ledger_row["summary"] == "invoice_payment_evidence_mismatch inv-1"
 
 
+@pytest.mark.parametrize("stored", ["absent", "present"])
+def test_a_refused_barn_payment_is_logged_under_one_code_with_the_invoice_and_the_payment(monkeypatch, caplog, stored):
+    """The lead's condition on #1614 (23 Nov 2026): a payment event that does not match what the invoice
+    was charged is money received and not applied, so it must not be silent. The error line starts with
+    one fixed code and names the invoice, the Checkout Session and the payment intent, and says whether
+    the invoice had a stored amount (the legacy shape has none), so the payment can be found in Stripe
+    and recorded on the invoice by hand."""
+    import logging
+
+    db, row = _barn_invoice(monkeypatch, legacy=True)
+    charged = row["amount_charged_cents"]
+    if stored == "absent":
+        row.pop("amount_charged_cents")
+        event = _session_event({**row, "amount_charged_cents": charged}, "equinesync_invoice_id")
+    else:
+        event = _barn_event(row, amount_total=charged + 1)
+    with caplog.at_level(logging.WARNING, logger="equinesync.barn_invoice_payments"):
+        ledger_row = _barn_post(db, event)
+    assert _unpaid(row), row
+    assert ledger_row["processing_status"] == "failed"
+    coded = [record for record in caplog.records if record.name == "equinesync.barn_invoice_payments"
+             and "barn_invoice_payment_evidence_mismatch" in record.getMessage()]
+    assert [record.levelname for record in coded] == ["ERROR"]
+    said = coded[0].getMessage()
+    paid = event["data"]["object"]
+    assert said.startswith("barn_invoice_payment_evidence_mismatch: ")
+    assert "invoice=inv-1" in said
+    assert f"checkout_session={paid['id']}" in said and f"payment_intent={paid['payment_intent']}" in said
+    assert f"stored_amount={stored}" in said
+
+
+@pytest.mark.parametrize("legacy", [True, False], ids=["legacy", "with-command"])
+def test_a_barn_payment_that_matches_logs_no_mismatch(monkeypatch, caplog, legacy):
+    """The code is for a refused payment only: the invoice's own paid Session says nothing under it."""
+    import logging
+
+    db, row = _barn_invoice(monkeypatch, legacy=legacy)
+    with caplog.at_level(logging.WARNING, logger="equinesync.barn_invoice_payments"):
+        _barn_post(db, _barn_event(row))
+    assert row["status"] == "paid"
+    assert not [record for record in caplog.records if "barn_invoice_payment_evidence_mismatch" in record.getMessage()]
+
+
 @pytest.mark.parametrize("legacy", [True, False], ids=["legacy", "with-command"])
 def test_a_second_event_for_a_paid_barn_invoice_changes_nothing(monkeypatch, legacy):
     db, row = _barn_invoice(monkeypatch, legacy=legacy)
