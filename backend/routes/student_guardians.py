@@ -12,12 +12,14 @@ import hashlib
 import os
 import secrets
 from datetime import datetime, timezone, timedelta
+from functools import partial
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
 
 from core import audit
+from core import invite_holds
 from core.auth import hash_pwd
 from core.auth_tokens import PURPOSE_EMAIL_VERIFY, issue_token
 from core.communication_commands import require_active
@@ -447,7 +449,8 @@ def build_router(
                     {"id": student_id, "barn_id": barn_id},
                     {"$set": {"status": "guardian_pending", "updated_at": _iso(_now_utc())}},
                 )
-            invite = await db.invites.find_one({"id": existing["id"]}, RESPONSE_PROJECTION)
+            # As a new invitation reads: a held one's sends never read as held (core/invite_holds).
+            invite = invite_holds.public_invite(await db.invites.find_one({"id": existing["id"]}, RESPONSE_PROJECTION))
             await _audit_minor_event(
                 db=db,
                 action="student_guardian.invite_reused",
@@ -495,44 +498,74 @@ def build_router(
         except BaseException:
             await outbound_invites.release(db, claim)
             raise
-        mail = await mailer_send(
-            to=email_l,
-            subject="You're invited to join EquineSync as a guardian",
-            template="onboarding_invite",
-            preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
-            variables={
-                "barn_name": "EquineSync",
-                "invitee_name": (body.full_name or email_l.split("@")[0]).strip() or "guardian",
-                "inviter_name": user.get("full_name") or "EquineSync",
-                "role_label": "Parent / Guardian",
-                "accept_url": accept_url,
-                "ttl_days": ttl_days,
-            },
-        )
-        if mail.get("status") == "error":
-            await outbound_invites.release(db, claim)
-        await db.invites.update_one(
-            {"id": invite["id"]},
-            {"$push": {"sends": {"at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id")}}},
-        )
-        if mail.get("status") != "error":   # R1: a refused send was given back; its guardian copies would go uncounted
+        async def send_guardian_invite_mail(send_id: Optional[str] = None) -> Dict[str, Any]:
+            mail = await mailer_send(
+                to=email_l,
+                subject="You're invited to join EquineSync as a guardian",
+                template="onboarding_invite",
+                preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
+                variables={
+                    "barn_name": "EquineSync",
+                    "invitee_name": (body.full_name or email_l.split("@")[0]).strip() or "guardian",
+                    "inviter_name": user.get("full_name") or "EquineSync",
+                    "role_label": "Parent / Guardian",
+                    "accept_url": accept_url,
+                    "ttl_days": ttl_days,
+                },
+            )
+            if mail.get("status") == "error":
+                await outbound_invites.release(db, claim)
+            await invite_holds.write_send(db.invites, {"id": invite["id"]}, send_id, {
+                "at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id")})
+            if mail.get("status") != "error":   # R1: a refused send was given back; its guardian copies would go uncounted
+                from core.minor_communication import tell_guardians_of_invite
+                await tell_guardians_of_invite(db, email=email_l, barn_name="EquineSync", send=mailer_send,
+                                               source={"kind": "guardian_invite", "id": invite["id"]})
+            return mail
+
+        async def hold_guardian_invite(send_id: Optional[str] = None) -> None:
+            """C47 silent hold (core/invite_holds): no invitation goes to a minor's address, this one included."""
+            await invite_holds.write_send(db.invites, {"id": invite["id"]}, send_id, {
+                "at": _iso(_now_utc()), "status": invite_holds.HELD},
+                also_set={invite_holds.HELD: True})
             from core.minor_communication import tell_guardians_of_invite
             await tell_guardians_of_invite(db, email=email_l, barn_name="EquineSync", send=mailer_send,
-                                           source={"kind": "guardian_invite", "id": invite["id"]})
-        await _audit_minor_event(
-            db=db,
-            action="student_guardian.invite_created",
-            user=user,
-            request=request,
-            student=student,
-            workflow=WORKFLOW_LESSON_READY,
-            guardian_links=await _active_guardian_links(db, barn_id, student_id),
-            resource_type="invite",
-            resource_id=invite["id"],
-        )
-        out = await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION)
-        if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
-            out["dev_accept_url"] = accept_url
+                                           source={"kind": "guardian_invite", "id": invite["id"]}, held=True)
+
+        async def record_unknown_guardian_invite(send_id: Optional[str] = None) -> None:
+            await invite_holds.write_send(db.invites, {"id": invite["id"]}, send_id, {
+                "at": _iso(_now_utc()), "status": "unknown"})
+
+        out, pending = None, None
+        if invite_holds.in_effect():
+            # As in routes/invites: the send entry and the answer are written before the address is read or mailed,
+            # and the send starts last.
+            send_id = await invite_holds.open_send(db.invites, {"id": invite["id"]}, at=_iso(_now_utc()))
+            out = invite_holds.public_invite(await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION))
+            pending = invite_holds.classify_and_send(
+                db, email_l, partial(hold_guardian_invite, send_id), partial(send_guardian_invite_mail, send_id),
+                partial(record_unknown_guardian_invite, send_id))
+            mail = {"status": invite_holds.SAVED, "dev": False}
+        else:
+            mail = await send_guardian_invite_mail()
+        try:
+            await _audit_minor_event(
+                db=db,
+                action="student_guardian.invite_created",
+                user=user,
+                request=request,
+                student=student,
+                workflow=WORKFLOW_LESSON_READY,
+                guardian_links=await _active_guardian_links(db, barn_id, student_id),
+                resource_type="invite",
+                resource_id=invite["id"],
+            )
+            if out is None:
+                out = invite_holds.public_invite(await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION))
+            if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
+                out["dev_accept_url"] = accept_url
+        finally:
+            invite_holds.after_response(pending)
         return out
 
     @router.post("/{student_id}/guardian-links")

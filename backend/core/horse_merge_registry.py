@@ -119,6 +119,9 @@ HOLDS: Dict[str, Dict] = {
     "horse_provider_assignments": {"message": "A provider holds a grant on this profile", "open": {"status": "active"}},
     "custodian_removal_requests": {"message": "A custodian's removal is open on this profile", "open": {"status": {"$in": ["pending_owner_approval", "blocked_account_standing", "approving"]}}},
     "safety_stops": {"message": "A safety stop is active on this profile", "field": "subject_id", "open": {"status": {"$in": ["active", "hard_stop"]}}},
+    # FF-06-R007: a request waiting on the duplicate could never be decided or withdrawn once it is merged away. The
+    # merge's own transaction refuses it too (routes/horses.merge_horse), after meeting a save on the horse's serial.
+    "horse_identity_requests": {"message": "This profile has a change request waiting for the owner", "open": {"status": "pending"}},
 }
 # Held on both profiles, a person has to end one: a clinical or training call.
 ACTIVE_ON_BOTH: Dict[str, Tuple[str, Dict]] = {
@@ -131,7 +134,7 @@ RUNNING_MONEY: Dict[str, str] = {"recurring_charges": "horse_id", "provider_recu
 OPEN_TRANSFER_STATES: Tuple[str, ...] = ("pending", "approved")
 STAYS: Tuple[str, ...] = (
     "audit_log", "horse_ledger_audit", "horse_ledger_alert_events", "horse_lifecycle_events", "horse_corrections", "horse_life_facts",
-    "care_plan_changes", "horse_passports", "horse_identity_requests", "horse_merges", "horse_merge_runs", "horse_merge_move_items", "sync_conflicts", "horse_transfer_archives", "custodian_removal_requests",
+    "care_plan_changes", "horse_passports", "horse_identity_requests", "horse_identity_serials", "horse_merges", "horse_merge_runs", "horse_merge_move_items", "sync_conflicts", "horse_transfer_archives", "custodian_removal_requests",
     "lease_agreement_copies", "document_requests", "document_templates", "digital_forms", "invoices", "invoice_issued_documents",
     "invoice_quick_items", "provider_invoices", "trainer_invoice_drafts", "dispute_cases", "board_moves", "billing_responsibilities",
     *RUNNING_MONEY, "provider_payer_designations", "provider_visits", "horse_provider_visit_entries",
@@ -147,9 +150,15 @@ STAYS: Tuple[str, ...] = (
     # a planned ride stays beside its lease (a live lease already holds the merge, and ridden or cancelled ones are charge
     # facts).
     "training_event_results", "rider_assessments", "provider_visit_notes", "planned_rides",
+    # FF-48-R005 PR D: a ride's day and length a rider added from their own device is a record of a past ride, the
+    # rider's own choice for that profile: it stays, like a planned ride.
+    "rider_ride_entries",
     # Providers 5b: a request asks about one grant; an open one exists only while its grant is active, which holds the
     # merge (HOLDS), so the rest are evidence and stay.
-    "provider_access_requests", *HOLDS)
+    "provider_access_requests",
+    # FF-27-R009: a booking request from the directory asks about horses before any access exists and books, grants
+    # and charges nothing, so it stays as a record, as a client access request does (provider_client_requests).
+    "provider_booking_requests", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
                                  # Evidence that stays (lead, 11 Nov 2026), named so the person merging knows it won't follow:
@@ -157,6 +166,9 @@ SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "h
                                  # Not provider_visit_notes: they still stay, but they reach anyone only through a share the
                                  # owner side gave (#1505), so the person merging is never told they exist (lead, 15 Nov 2026).
                                  "planned_rides": "horse_id",
+                                 # FF-48-R005 PR D (HLC, 22 Nov 2026): a ride a rider added to the training log is read
+                                 # there by staff, the trainer and the horse's people, so the person merging is told it stays.
+                                 "rider_ride_entries": "horse_id",
                                  "lease_agreement_copies": "horse_id", "medication_logs": "horse_id", "provider_visits": "horse_ids"}
 NAME_ONLY: Tuple[str, ...] = ("waitlist_entries", "arena_schedule_blocks", "health_reminders", "health_documents",
                               "medication_administration_logs", "injury_lameness_cases", "weight_condition_entries", "owner_media_updates",

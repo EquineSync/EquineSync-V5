@@ -282,3 +282,21 @@ test("a planned date typed before someone else moved it is set aside, not sent o
   expect(screen.getByTestId("horse-stay-plan-save")).toBeDisabled();
   expect(screen.getByTestId("horse-stay-departure-at")).toHaveValue("2026-11-15T10:00");  // departure details kept
 });
+
+test("a service ending lists what it leaves out as words, not as items to tick (FF-46-R007)", async () => {
+  const reason = "Not part of a service ending: the horse stays.";
+  api.get.mockResolvedValue({ data: departureStay({
+    plan: { departure_type: "service_ending", planned_date: "2026-11-20", destination: null },
+    stages: [{ stage: "last_week", items: [item("records_handoff", { stage: "last_week" })], not_applicable: [] },
+      { stage: "departure_day", items: [], not_applicable: [
+        { key: "space_released", title: "Space released", reason },
+        { key: "space_cleaned", title: "Space cleaned", reason }] },
+      { stage: "after_departure", items: [], not_applicable: [] }],
+  }) });
+  renderAt("/horse-stays/hst_1");
+  const left = await screen.findByTestId("not-applicable-departure_day");
+  expect(left).toHaveTextContent(`${reason} Not on this checklist: Space released; Space cleaned.`);
+  expect(left.tagName).toBe("P");
+  expect(screen.queryByTestId("not-applicable-last_week")).toBeNull();
+  expect(screen.queryByTestId("not-applicable-after_departure")).toBeNull();
+});

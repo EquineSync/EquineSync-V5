@@ -13,6 +13,10 @@ from typing import Mapping, Optional
 
 ENV_VAR = "COMMS_FEATURES"
 SIGNATURE_WEBHOOK_GATE = "signature_webhook_gate"
+# FF-30-R006: a completed DocuSign agreement is checked against DocuSign and its signed copy and certificate are kept
+# privately with their hashes. Only together with ``signature_webhook_gate`` (the check runs from the gated webhook
+# path). See core/docusign_signed_copies.py.
+DOCUSIGN_SIGNED_COPIES = "docusign_signed_copies"
 BROADCASTS = "broadcasts"
 MESSAGE_CORRECTIONS = "message_corrections"
 # Founder C47 (who may message a minor). ``minor_sender_policy`` puts the rule in effect;

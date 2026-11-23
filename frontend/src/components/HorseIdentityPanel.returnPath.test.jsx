@@ -52,7 +52,7 @@ test("in the native shell the link goes in-app, and coming back finds the profil
   await userEvent.click(screen.getByTestId("merge-urgent-change-read"));
   const link = screen.getByTestId("merge-urgent-change-open-plan");
   expect(link).not.toHaveAttribute("target");                         // never a new tab in the shell
-  expect(link).toHaveAttribute("href", "/horses/h2?tab=care");
+  expect(link).toHaveAttribute("href", "/horses/h2?tab=care#care-plan-changes");
   await userEvent.click(link);
   await userEvent.click(await screen.findByTestId("back-from-other-profile"));
   await waitFor(() => expect(screen.getByTestId("horse-reconcile-source")).toHaveValue("h2"));

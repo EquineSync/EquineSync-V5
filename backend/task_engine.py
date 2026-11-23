@@ -410,6 +410,7 @@ class TaskEngine:
         await self.db.task_events.create_index([("tenant_id", 1), ("subject_horse_ids", 1), ("occurred_at", -1)])
         await self.db.task_events.create_index([("tenant_id", 1), ("actor_user_id", 1), ("occurred_at", -1)])
         await self.db.task_events.create_index([("tenant_id", 1), ("event_type", 1), ("occurred_at", -1)])
+        await self.db.task_events.create_index("id")   # the bell list reads a page's events by id on every poll
         # Phase-B: indexes for engine-projected health collections
         await self.db.vet_records.create_index([("horse_id", 1), ("date", -1)])
         await self.db.vet_records.create_index([("linked_task_id", 1)])
@@ -1195,6 +1196,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         created_count = await engine.materialize_template(created)
         return {"template": created, "materialized": created_count}
 
+    def _ended_double(duplicate_of: Any) -> HTTPException:
+        from core.horse_merge_same_work import ended_double_refusal
+        return ended_double_refusal(duplicate_of)
+
     @router.patch("/task-templates/{tpl_id}")
     async def update_template(tpl_id: str, body: TaskTemplateIn, user=Depends(get_current_user),
                               _active=Depends(enforce_active_facility)):
@@ -1206,6 +1211,11 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             raise HTTPException(404, "Template not found")
         if "care_instruction_binding_id" in existing:
             raise HTTPException(409, "Care instruction templates require a participating revision writer")
+        if existing.get("duplicate_of") and existing.get("active") is False and body.active:
+            # 21k: a horse merge paused this as an exact double of the kept horse's own schedule. An edit (whose
+            # active defaults to True) would restart the double, so it is refused; an edit keeping it paused is fine
+            # (the lead's review of #1531, 17 Nov 2026).
+            raise _ended_double(existing["duplicate_of"])
         updates = body.model_dump()
         from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
         updates["payload_defaults"] = care_rehab_limits.check_authored_limits(
@@ -1219,7 +1229,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             op["$inc"] = {"revision": 1}
             if not updates.get("dtstart"):
                 updates["dtstart"] = existing.get("dtstart")
-        await db.task_templates.update_one(scope, op)
+        # The write holds the condition too, so a merge pausing this as a double after the read above still stands.
+        not_an_ended_double = {"$or": [{"duplicate_of": {"$exists": False}}, {"active": {"$ne": False}}]} if body.active else {}
+        written = await db.task_templates.update_one({**scope, **not_an_ended_double}, op)
+        if written.matched_count == 0:
+            now_row = await db.task_templates.find_one(scope, {"_id": 0, "duplicate_of": 1})
+            if not now_row:
+                raise HTTPException(404, "Template not found")
+            raise _ended_double(now_row.get("duplicate_of"))
         # Re-materialize future, untouched occurrences.
         # Delete future scheduled (not yet started) tasks; preserve any that
         # are in_progress/completed/skipped/cancelled or have a completion.
@@ -1278,6 +1295,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                          assignee_user_id: Optional[str] = None,
                          status_: Optional[str] = Query(None, alias="status"),
                          priority: Optional[str] = None,
+                         categories: Optional[str] = None,
+                         open_only: bool = False,
+                         order: Optional[str] = None,
                          limit: int = 200):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
@@ -1294,6 +1314,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             q["linked_horse_ids"] = horse_id
         if category:
             q["category"] = category
+        elif categories:
+            # FF-01-R003: several categories, matched in the query, so the limit below counts only them.
+            wanted = [c.strip() for c in categories.split(",") if c.strip()][:10]
+            if wanted:
+                q["category"] = {"$in": wanted}
+        if open_only:
+            # FF-01-R003: open work only (a stored end state never comes back), in the query, before the limit.
+            q["status"] = {"$nin": ["completed", "skipped", "cancelled"]}
         if assignee_user_id:
             q["assignee_user_id"] = assignee_user_id
         if priority:
@@ -1302,9 +1330,47 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
         if fence:
             q = {"$and": [q, fence]}
-        items = await db.tasks.find(q, {"_id": 0}).sort("scheduled_at", 1).to_list(min(limit, 1000))
-        # lazy status derivation
         now = now_utc()
+        urgent = order == "urgency" and open_only
+        if urgent:
+            # The database keeps milliseconds, so the rank and the derived status share a `now` floored to them.
+            now = now.replace(microsecond=now.microsecond // 1000 * 1000)
+            size = max(1, min(limit, 1000))
+            # FF-01-R003 (R003-2a): open work in urgency order *before* the limit, ranked as _derive_status decides,
+            # with the same `now`: a stored in_progress row is in hand (1); past window_end it is overdue (0); at or
+            # after window_start it is due (1); otherwise upcoming (2). Window times are compared as dates, so their
+            # string formats can't skew the order; an unreadable one counts as missing. Ties: scheduled_at, then id.
+            def window(field):
+                return {"$dateFromString": {"dateString": f"${field}", "onError": None, "onNull": None}}
+            page = [
+                {"$addFields": {"_urgency_we": window("window_end"), "_urgency_ws": window("window_start")}},
+                {"$addFields": {"_urgency": {"$switch": {"branches": [
+                    {"case": {"$eq": ["$status", "in_progress"]}, "then": 1},
+                    {"case": {"$and": [{"$ne": ["$_urgency_we", None]}, {"$gt": [now, "$_urgency_we"]}]}, "then": 0},
+                    {"case": {"$and": [{"$ne": ["$_urgency_ws", None]}, {"$gte": [now, "$_urgency_ws"]}]}, "then": 1},
+                ], "default": 2}}}},
+                {"$sort": {"_urgency": 1, "scheduled_at": 1, "id": 1}},
+                {"$limit": size},
+                {"$project": {"_id": 0, "_urgency": 0, "_urgency_we": 0, "_urgency_ws": 0}},
+            ]
+            # The lead: the count comes from the same query as the list, fence included. One read: the page and the
+            # count are branches over the very same matched rows, so a visit closing mid-read can't make them disagree.
+            # A result document is capped at 16 MiB (notes have no length cap), so the page leaves the pipeline as one
+            # document per task, each carrying the count; an empty page leaves one document with no task. The $facet
+            # itself is still held in memory under mongod's own ceiling (about 100 MiB by default), so a page of up to
+            # 1000 rows averaging over 100 KiB each would still fail.
+            rows = await db.tasks.aggregate([
+                {"$match": q},
+                {"$facet": {"page": page, "count": [{"$count": "n"}]}},
+                {"$project": {"page": 1, "n": {"$ifNull": [{"$arrayElemAt": ["$count.n", 0]}, 0]}}},
+                {"$unwind": {"path": "$page", "preserveNullAndEmptyArrays": True}},
+            ]).to_list(size)
+            items = [row["page"] for row in rows if "page" in row]
+            # `status` filters after the limit, so with it a count of the query would not be a count of the list.
+            matching = None if status_ else (rows[0]["n"] if rows else 0)
+        else:
+            items = await db.tasks.find(q, {"_id": 0}).sort("scheduled_at", 1).to_list(min(limit, 1000))
+        # lazy status derivation
         for t in items:
             t["status"] = engine._derive_status(t, now)
         if status_:
@@ -1315,6 +1381,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         items = await care_rehab_limits.decorate(db, user, barn_id, items)
         from core import care_dose_outcomes  # C58: the word a recorded dose was given (switch on only)
         items = await care_dose_outcomes.decorate_tasks(db, items)
+        if urgent and matching is not None:
+            # `matching` counts every row of the query before the limit and before decoration (which can drop a turnout
+            # row whose horse has gone; never a vet, farrier or rehab visit); `total` stays the rows returned.
+            return {"items": items, "total": len(items), "matching": matching, "more": matching > len(items)}
         return {"items": items, "total": len(items)}
 
     @router.get("/tasks/{task_id}/completion-receipts/{completion_id}")
@@ -1728,6 +1798,12 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         if not owner:
             return {**_page(timeline_order([*items, *joined]), span, cap, unread), "barn_timezone": zone.key}
         from core import care_note_release
+        # A task's own title is free text that can name horses and people (core/task_event_scope; lead, 16 Nov 2026):
+        # an event naming a horse this reader may not read loses it, and the category's label stands in, as it does
+        # for a category owners never saw.
+        from core import task_event_scope
+        items = await task_event_scope.strip_unreadable(db, user["id"], barn_id, items, horse_field="subject_horse_ids",
+                                                        own=await barn_scope.own_horse_ids(db, user, barn_id))
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
         out = _page(timeline_order([*(owner_timeline_view(e, show_notes=notes and wide) for e in items), *joined]),
                     span, cap, unread)

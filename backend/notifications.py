@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+import contextvars
 import hashlib
 import logging
 import inspect
@@ -26,7 +27,7 @@ import re
 from datetime import datetime, timezone, timedelta
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from typing import Optional
+from typing import Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
@@ -498,6 +499,15 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
         "read_at": None,
         "created_at": _iso(_now()),
     }
+    from core import task_event_scope as scope   # call time: harnesses stub core modules
+    if scope.applies(event.get("event_type")):
+        # A task's own title is free text naming horses or people: only a reader who may read every horse on the task
+        # reads it; anyone else gets the category's words and only their own horses (lead, 15 Nov 2026).
+        words = await scope.words_for(db, event, [recipient_user_id])
+        doc[scope.SCOPED] = scope.FULL if words["full"] else scope.GENERIC
+        if not words["full"]:
+            doc.update({"title": words["title"], "summary": _summarize(event, title=words["title"]),
+                        "subject_horse_ids": words["horse_ids"]})
     conversation_id = (event.get("payload_snapshot") or {}).get("conversation_id")
     if conversation_id:
         # FF-28-R001: the bell opens this conversation (core/notification_links).
@@ -523,9 +533,10 @@ def _message_event(event: dict) -> bool:
     return str(event.get("event_type") or "").startswith("message.")
 
 
-def _summarize(event: dict) -> str:
+def _summarize(event: dict, title: Optional[str] = None) -> str:
+    """``title``: the words a reader gets in place of the task's own (core/task_event_scope)."""
     snap = event.get("payload_snapshot") or {}
-    title = snap.get("title") or event.get("event_type")
+    title = title or snap.get("title") or event.get("event_type")
     et = event.get("event_type")
     outcome = snap.get("outcome")
     if et == "task.completed":
@@ -551,6 +562,11 @@ def _summarize(event: dict) -> str:
     return title
 
 
+# Whom an email's words are decided for (core/task_event_scope): set around each _deliver_email call, so that
+# function keeps the signature tests replace it with. Unset: the recipient themself.
+_EMAIL_SCOPE: "contextvars.ContextVar[Optional[List[str]]]" = contextvars.ContextVar("notification_email_scope", default=None)
+
+
 async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_email: Optional[str] = None) -> str:
     """Send an email digest entry (very lightweight in P1). ``to_email`` is
     the address the delivery-resolution chokepoint returned
@@ -564,8 +580,16 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
     if not user:
         return EMAIL_FAILED
     try:
-        subject = f"EquineSync · {_summarize(event)}"
-        body_text = f"Hi {user.get('full_name','there')},\n\n{_summarize(event)}\n\n— EquineSync"
+        summary = _summarize(event)
+        from core import task_event_scope as scope   # call time: harnesses stub core modules
+        if scope.applies(event.get("event_type")):
+            # As in the bell: a guardian's copy reads as the young person it stands for (``scope_user_ids``).
+            stands_for = _EMAIL_SCOPE.get()   # [] is a copy that stands for no one: the generic words
+            words = await scope.words_for(db, event, stands_for if stands_for is not None else [recipient_user_id])
+            if not words["full"]:
+                summary = _summarize(event, title=words["title"])
+        subject = f"EquineSync · {summary}"
+        body_text = f"Hi {user.get('full_name','there')},\n\n{summary}\n\n— EquineSync"
         # Use the existing render+send pipeline; fall back to plain text body.
         # mailer.send is a coroutine function; until 20 Sep 2026 this call was
         # never awaited, so no dispatcher email had ever left (Directive 19
@@ -575,7 +599,7 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
             subject=subject,
             html=(
                 f"<p>Hi {user.get('full_name','there')},</p>"
-                f"<p>{_summarize(event)}</p>"
+                f"<p>{summary}</p>"
                 f'<p style="font-family:Georgia,serif">— '
                 f'<span style="color:#232734">Equine</span>'
                 f'<span style="color:#6E5A99">Sync</span></p>'
@@ -588,6 +612,20 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
         logger.exception("notification email failed for user=%s", recipient_user_id)
         return EMAIL_FAILED
     return EMAIL_ACCEPTED
+
+
+def _scoped_deliveries(resolution: dict) -> List[dict]:
+    """Each email delivery with whom its words are decided for (core/task_event_scope): the recipient, or for a
+    guardian's copy the young people it stands for. A copy whose young person is not found reads as for no one, so
+    it gets the generic words."""
+    stands_for: Dict[str, List[str]] = {}
+    for applied in (resolution.get("policy") or {}).get("applied") or []:
+        for guardian in (applied.get("guardian_copies") or []):   # only a guardian who got a copy for them
+            stands_for.setdefault(guardian, []).append(applied.get("user_id"))
+    from core.minor_communication import AS_RECIPIENT
+    return [{**d, "scope_user_ids": [d["user_id"]] if d.get("as", AS_RECIPIENT) == AS_RECIPIENT
+             else [u for u in stands_for.get(d["user_id"], []) if u]}
+            for d in resolution.get("deliveries") or []]
 
 
 async def _ledgered_email(db, event: dict, delivery: dict, mailer, evidence: Optional[dict] = None) -> str:
@@ -630,7 +668,11 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer, evidence: Opt
     if getattr(taken, "matched_count", 0) == 0 and getattr(taken, "upserted_id", None) is None:
         return EMAIL_UNKNOWN
     try:
-        outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+        scope_token = _EMAIL_SCOPE.set(delivery.get("scope_user_ids"))   # not ``token``: that is the attempt's
+        try:
+            outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+        finally:
+            _EMAIL_SCOPE.reset(scope_token)
     except Exception:
         # _deliver_email catches the mailer's own errors, so whatever escapes
         # came before anything was handed over: record a failure, which the
@@ -882,7 +924,7 @@ async def _dispatch_event(db, event: dict, mailer):
             deferred_until: list = []
             delivered_to = [d["user_id"] for d in resolution["deliveries"]]
             barn = None
-            for delivery in resolution["deliveries"]:
+            for delivery in _scoped_deliveries(resolution):
                 evidence = None
                 if per_recipient_quiet:
                     # FF-29-R002: this recipient's own quiet hours (or the barn's).
@@ -931,8 +973,12 @@ async def _dispatch_event(db, event: dict, mailer):
                 await _close_stale_deferrals(db, event["id"], {d["user_id"] for d in resolution["deliveries"]})
                 return
         else:
-            for delivery in resolution["deliveries"]:
-                await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+            for delivery in _scoped_deliveries(resolution):
+                scope_token = _EMAIL_SCOPE.set(delivery["scope_user_ids"])
+                try:
+                    await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+                finally:
+                    _EMAIL_SCOPE.reset(scope_token)
                 channels_used.append("email")
         delivery_policy = resolution["policy"]
     if per_recipient_quiet:
@@ -1247,6 +1293,9 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         items = [{**n, "title": dose_outcomes.generic_title(n)}
                  if n.get("event_type") == dose_outcomes.NOTICE_EVENT and not n.get(dose_outcomes.TITLE_SCOPED) else n
                  for n in items]
+        # A task's own title, decided again from the reader's access now (core/task_event_scope).
+        from core import task_event_scope
+        items = await task_event_scope.for_reader(db, items, _summarize)
         unread = await db.notifications.count_documents({"user_id": user["id"], "read_at": None})
         # Every notification opens its related page (core/notification_links.py).
         return {"items": await _with_links(db, user, items), "unread": unread, "view": view}

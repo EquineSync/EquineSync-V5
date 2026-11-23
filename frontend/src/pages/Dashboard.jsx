@@ -23,6 +23,7 @@ import { BrandLoader } from "../components/BrandLoader";
 import EmptyBarnCard from "../components/dashboard/EmptyBarnCard";
 import { canManageBilling } from "../lib/permissions";
 import { RESUMABLE_STATUSES, STATUS_LABEL } from "../lib/subscriptionBilling";
+import { isNativeShell } from "../lib/nativeShell";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
 
@@ -93,15 +94,18 @@ function DashboardWorkspace({ actorId, barnId }) {
     )) && (activeBarn?.get?.() || sessionIdentity?.get()?.barnId || barnId) === barnId;
     setCare((previous) => ({
       ...previous,
-      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], checkedAt: null } : {}),
+      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], matching: null, checkedAt: null } : {}),
       loading: true,
     }));
     try {
-      const today = new Date();
-      const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
+      // FF-01-R003 (AC003): every open care visit up to a week ahead, however old. A missed visit is still open work,
+      // overdue by its own rule (the task engine's derived status). The server filters the categories and open work
+      // before its limit, so a barn's routine tasks can't crowd the visits out.
+      const in7 = new Date(Date.now() + 7 * 24 * 3600 * 1000);
       const response = await api.get("/tasks", {
         ...requestConfig,
-        params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 },
+        // R003-2a: the server ranks open work by urgency before its limit, and counts every open visit of this read.
+        params: { categories: "vet,farrier,rehab", open_only: true, order: "urgency", end: in7.toISOString(), limit: 200 },
       });
       if (!current()) return;
       if (!authorityCurrent()) throw new Error("Care request authority changed");
@@ -110,11 +114,15 @@ function DashboardWorkspace({ actorId, barnId }) {
         (task) => !task || typeof task.category !== "string" || !task.category
           || typeof task.status !== "string" || !task.status,
       )) throw new Error("Care collection unavailable");
+      // Action needed first (overdue, then due now or in hand), then upcoming, each in time order.
+      const rank = (task) => (task.status === "overdue" ? 0 : task.status === "scheduled" ? 2 : 1);
       const items = response.data.items.filter(
         (task) => ["vet", "farrier", "rehab"].includes(task.category)
           && !["completed", "skipped", "cancelled"].includes(task.status),
-      );
-      setCare({ items: items.slice(0, 8), checkedAt: new Date(), sessionVersion, loading: false, failed: false });
+      ).sort((a, b) => rank(a) - rank(b) || String(a.scheduled_at || "").localeCompare(String(b.scheduled_at || "")));
+      // The server's count of every open visit of this read; none given means none is claimed.
+      const matching = Number.isInteger(response.data?.matching) && response.data.matching >= 0 ? response.data.matching : null;
+      setCare({ items: items.slice(0, 8), matching, checkedAt: new Date(), sessionVersion, loading: false, failed: false });
     } catch (error) {
       if (!current()) return;
       // api.js also rejects context barriers as plain Errors, and a failed
@@ -124,7 +132,7 @@ function DashboardWorkspace({ actorId, barnId }) {
       setCare((previous) => ({
         ...previous,
         ...(denied || !authorityCurrent() || previous.sessionVersion !== sessionVersion
-          ? { items: [], checkedAt: null, sessionVersion: null } : {}),
+          ? { items: [], matching: null, checkedAt: null, sessionVersion: null } : {}),
         loading: false,
         failed: true,
       }));
@@ -219,7 +227,7 @@ function DashboardWorkspace({ actorId, barnId }) {
             </button>
           </div>
         ) : <BrandLoader label="Loading your barn…" />}
-        {showCare && <UpcomingCareCard upcoming={care.items} loading={care.loading} failed={care.failed}
+        {showCare && <UpcomingCareCard upcoming={care.items} matching={care.matching} loading={care.loading} failed={care.failed}
           checkedAt={care.checkedAt} onRetry={loadCare} />}
       </div>
     );
@@ -268,30 +276,7 @@ function DashboardWorkspace({ actorId, barnId }) {
 
       <SubscriptionUsageSnapshot />
 
-      <SetupConciergeCard progress={progress} steps={steps} />
-
-      <OperationalProofPanel
-        proofKey="facility"
-        title="About your dashboard"
-        testid="facility-proof-snapshot"
-      />
-
-      <FacilityReadinessPanel progress={progress} steps={steps} />
-      {progress?.owner_needed?.length > 0 && (
-        /* Founder C66 (b): a to-do for management until each horse has an owner (sent only to setup roles). */
-        <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 text-[13px]" data-testid="dashboard-owner-needed">
-          <div className="label-eyebrow mb-1">Owner needed</div>
-          <p className="text-equine-inkMuted mb-1">
-            {progress.owner_needed.length} {progress.owner_needed.length === 1 ? "horse has" : "horses have"} no owner yet. Choose each owner on the horse's page.
-          </p>
-          <ul className="space-y-0.5">
-            {progress.owner_needed.slice(0, 6).map((item) => (
-              <li key={item.horse_id}><Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link></li>
-            ))}
-          </ul>
-        </div>
-      )}
-
+      {/* FF-01-R003: Today first. The day's work (sections 1 to 3) comes before setup and readiness. */}
       {/* SECTION 1 · Right now */}
       <SectionEyebrow
         action={
@@ -349,13 +334,40 @@ function DashboardWorkspace({ actorId, barnId }) {
       <SectionEyebrow>Daily Care · Workflows</SectionEyebrow>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-12 animate-fade-in-delay-1">
         <OperationsCard summary={summary} />
-        <UpcomingCareCard upcoming={care.items} loading={care.loading} failed={care.failed}
+        <UpcomingCareCard upcoming={care.items} matching={care.matching} loading={care.loading} failed={care.failed}
           checkedAt={care.checkedAt} onRetry={loadCare} />
       </div>
 
       {/* SECTION 3 · Attention */}
       <SectionEyebrow>Attention · Alerts</SectionEyebrow>
       <AlertsCard summary={summary} summaryFailed={summaryFailed} />
+      {progress?.owner_needed?.length > 0 && (
+        /* Founder C66 (b): a to-do for management until each horse has an owner (sent only to setup roles). */
+        <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 text-[13px]" data-testid="dashboard-owner-needed">
+          <div className="label-eyebrow mb-1">Owner needed</div>
+          <p className="text-equine-inkMuted mb-1">
+            {progress.owner_needed.length} {progress.owner_needed.length === 1 ? "horse has" : "horses have"} no owner yet. Choose each owner on the horse's page.
+          </p>
+          <ul className="space-y-0.5">
+            {progress.owner_needed.slice(0, 6).map((item) => (
+              <li key={item.horse_id}><Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link></li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Setup and readiness, after the day's work. */}
+      <div className="mt-12">
+        <SetupConciergeCard progress={progress} steps={steps} />
+
+        <OperationalProofPanel
+          proofKey="facility"
+          title="About your dashboard"
+          testid="facility-proof-snapshot"
+        />
+
+        <FacilityReadinessPanel progress={progress} steps={steps} />
+      </div>
 
       {/* SECTION 4 · Operational analytics (secondary) */}
       <SectionEyebrow>Operations · Analytics</SectionEyebrow>
@@ -385,7 +397,7 @@ function DashboardWorkspace({ actorId, barnId }) {
 // state (canceled / past_due / unpaid / incomplete_expired). The primary
 // action lives at /billing/subscription; this is the lightweight Dashboard
 // pointer.
-function SubscriptionResumeBanner({ user }) {
+export function SubscriptionResumeBanner({ user }) {
   const [sub, setSub] = useState(null);
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -403,6 +415,10 @@ function SubscriptionResumeBanner({ user }) {
 
   if (!ready) return null;
   if (!sub || !RESUMABLE_STATUSES.has(sub.status)) return null;
+  // A checkout that expired unpaid never became a membership: nothing of it is there to resume or to keep.
+  const expiredCheckout = sub.status === "incomplete_expired";
+  // Inside the app the Subscription page starts no Checkout: the banner says what happened and opens the page.
+  const inApp = isNativeShell();
 
   return (
     <div
@@ -414,10 +430,17 @@ function SubscriptionResumeBanner({ user }) {
       </div>
       <div className="flex-1 min-w-[200px]">
         <div className="text-equine-ink text-[14px] font-medium leading-snug">
-          Your {sub.plan_tier_code} membership is {STATUS_LABEL[sub.status] || sub.status}.
+          {/* No plan is named: this read carries the plan's code, not its name, and a code is not for a customer
+              to read (R-1c). The Subscription page it points to names the plan. A checkout that expired never
+              became a membership, so it is not called one. */}
+          {expiredCheckout
+            ? "Your checkout expired."
+            : <>Your membership is {STATUS_LABEL[sub.status] || sub.status}.</>}
         </div>
         <div className="text-equine-inkMuted text-[12.5px] mt-0.5">
-          Resume from the Subscription page to keep your facility features.
+          {expiredCheckout
+            ? (inApp ? "No plan started." : "No plan started. Start a new checkout on the Subscription page.")
+            : "Resume from the Subscription page to keep your facility features."}
         </div>
       </div>
       <Link
@@ -425,7 +448,7 @@ function SubscriptionResumeBanner({ user }) {
         data-testid="dashboard-resume-cta"
         className="inline-flex items-center gap-1.5 text-[12px] tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
       >
-        Resume membership <ArrowRight className="w-3.5 h-3.5" />
+        {expiredCheckout ? (inApp ? "Open Subscription" : "Choose a plan") : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
       </Link>
     </div>
   );

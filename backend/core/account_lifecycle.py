@@ -811,7 +811,8 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
     """Finish deleting the rider-health sessions and readings of deleted accounts (FF-48-R005).
 
     Selected: a deleted account whose deletion recorded the rider_health step
-    as incomplete, or that still holds rider-health sessions or samples,
+    as incomplete, or that still holds rider-health sessions or samples, or
+    training-log ride entries (FF-48-R005 PR D),
     whose last failed try is at least RIDER_HEALTH_PURGE_GAP old, and that has
     not been given up on. Each account is tried on its own, in id order, at
     most RIDER_HEALTH_PURGE_BATCH per pass. A failed try is counted on the
@@ -828,9 +829,13 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
     at, cutoff = now.isoformat(), (now - RIDER_HEALTH_PURGE_GAP).isoformat()
     has_collections = await rh._has_collections(db)  # never stored anything here: no rows can be left
 
+    from core import rider_ride_entries
+
     async def holds_rows(uid):
         return has_collections and bool(await db[rh.SESSIONS].find_one({"user_id": uid}, {"_id": 1})
-                                        or await db[rh.SAMPLES].find_one({"user_id": uid}, {"_id": 1}))
+                                        or await db[rh.SAMPLES].find_one({"user_id": uid}, {"_id": 1})
+                                        # PR D: a deleted account's training-log entries go with it too
+                                        or await db[rider_ride_entries.COLLECTION].find_one({"rider_user_id": uid}, {"_id": 1}))
 
     due, resolved = [], []
     async for user in db.users.find({"account_status": "deleted"},
@@ -847,7 +852,8 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
             due.append(uid)
     # 21f: a deleted account a legal hold covers keeps its sessions and samples until the hold is lifted.
     held = await held_account_ids(db, [*due, *resolved],
-                                  collections=[rh.SESSIONS, rh.SAMPLES, rh.CONSENT_STATE, rh.CONSENT_EVENTS])
+                                  collections=[rh.SESSIONS, rh.SAMPLES, rh.CONSENT_STATE, rh.CONSENT_EVENTS,
+                                               rider_ride_entries.COLLECTION])
     due = sorted(uid for uid in due if uid not in held)[:RIDER_HEALTH_PURGE_BATCH]
     resolved = [uid for uid in resolved if uid not in held]
     counts = {"due": len(due), "purged": 0, "failed": 0, "stopped": 0, "resolved": len(resolved),
@@ -891,13 +897,33 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
 OWNER_TACK_STEP = "owner_tack"
 RECURRING_ORDERS_STEP = "recurring_orders"
 REPORT_SETTINGS_STEP = "report_settings"
+PROVIDER_BROUGHT_IN_STEP = "provider_brought_in"
 _PERSONAL_LIST_STEPS = {OWNER_TACK_STEP: "owner_tack_items", RECURRING_ORDERS_STEP: "recurring_orders",
-                        REPORT_SETTINGS_STEP: "report_settings"}
+                        REPORT_SETTINGS_STEP: "report_settings",
+                        PROVIDER_BROUGHT_IN_STEP: "provider_brought_in_records"}   # core.provider_brought_in.RECORDS
+# The field each step's rows name the person by; owner_user_id unless listed.
+_PERSONAL_LIST_FIELDS = {PROVIDER_BROUGHT_IN_STEP: "provider_user_id"}
+
+
+def _list_field(step: str) -> str:
+    return _PERSONAL_LIST_FIELDS.get(step, "owner_user_id")
+
+
+async def _remove_share_mark(db, uid: str) -> None:
+    """Founder 21m: on the user row, invited_by_id set by a share that came before the account (invited_via_grant_id
+    marks it) is part of how the provider was brought in, so it goes with them; one an invitation set stays. Run after
+    the tombstone (in the provider_brought_in step, and by finish_removals_of_deleted_accounts): core/provider_brought_in
+    writes a mark only onto an account that isn't deleted, so a mark that lands while the account is being deleted is
+    removed here or never written."""
+    await db.users.update_many({"id": uid, "invited_via_grant_id": {"$exists": True}},
+                               {"$unset": {"invited_by_id": "", "invited_via_grant_id": ""}})
 
 
 async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
     """Finish the removals a deletion could not complete: the tack list and recurring orders (B7 phases 1 and 4), saved
-    report settings (FF-37-R002), all personal data with no ledger role, and the Gmail connection
+    report settings (FF-37-R002), how owners and barns brought a provider in (founder 21m, by provider_user_id, and a
+    share's mark on the user row), all
+    personal data with no ledger role, and the Gmail connection
     (revoke_gmail_of_deleted_accounts). Selected: any deleted account that still owns tack items, recurring orders or
     report settings, whether or not its deletion recorded the step,
     so rows written by a request racing the deletion go too. A success clears the step from
@@ -907,26 +933,42 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     counts = {"accounts": 0, "removed": 0, "failed": 0}
     due = {}
     for step, collection in _PERSONAL_LIST_STEPS.items():
+        field = _list_field(step)
         for start in range(0, len(deleted), 500):
-            for uid in await db[collection].distinct("owner_user_id", {"owner_user_id": {"$in": deleted[start:start + 500]}}):
+            for uid in await db[collection].distinct(field, {field: {"$in": deleted[start:start + 500]}}):
                 due.setdefault(uid, set()).add(step)
     async for user in db.users.find({"account_status": "deleted",
                                      "deletion_cleanup_incomplete": {"$in": list(_PERSONAL_LIST_STEPS)}},
                                     {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1}):
         due.setdefault(user["id"], set()).update(set(user["deletion_cleanup_incomplete"]) & set(_PERSONAL_LIST_STEPS))
+    # A share's mark still on a deleted account's row (its step failed, or the deletion stopped short) is finished too.
+    async for user in db.users.find({"account_status": "deleted", "invited_via_grant_id": {"$exists": True}},
+                                    {"_id": 0, "id": 1}):
+        due.setdefault(user["id"], set()).add(PROVIDER_BROUGHT_IN_STEP)
     # 21f: a deleted account a legal hold covers keeps these rows until the hold is lifted (HoldsUnreadable: none go).
     held = await held_account_ids(db, due, collections=_PERSONAL_LIST_STEPS.values())
     for uid in held:
         due.pop(uid, None)
+    # The share's mark is on the user row, which the lists' holds don't reach: a hold covering that row (on the
+    # person's home barn, or on the row itself) keeps the mark, and the step stays recorded until the hold is lifted.
+    # Only the mark waits: the step's rows go unless a hold on them keeps them (above).
+    marks_held = await held_account_ids(db, [uid for uid, steps in due.items() if PROVIDER_BROUGHT_IN_STEP in steps],
+                                        collections=["users"])
     counts["accounts"] = len(due)
     if held:
         counts["held"] = len(held)
+    if marks_held:
+        counts["marks_held"] = len(marks_held)
     if apply:
         for uid in sorted(due):
             for step in sorted(due[uid]):
                 try:
-                    result = await db[_PERSONAL_LIST_STEPS[step]].delete_many({"owner_user_id": uid})
+                    result = await db[_PERSONAL_LIST_STEPS[step]].delete_many({_list_field(step): uid})
                     counts["removed"] += int(getattr(result, "deleted_count", 0) or 0)
+                    if step == PROVIDER_BROUGHT_IN_STEP:
+                        if uid in marks_held:
+                            continue
+                        await _remove_share_mark(db, uid)
                     await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": step}})
                 except Exception:
                     logger.exception("account deletion: %s for %s not finished", step, uid)
@@ -951,6 +993,7 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "sign in.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
+        "If you are a provider, the record of how owners and barns brought you in.",
         "If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.",
     ]},
     {"kind": "ended", "title": "Ended now, kept as history", "items": [
@@ -1013,7 +1056,8 @@ def deletion_rows() -> Dict[str, tuple]:
     rides and show approvals) and the grants addressed to the person's email. The rider-health consent revoke events
     the deletion inserts are new rows; the existing events it stamps and the state it rewrites are here."""
     from core import (barn_grants, care_health_review_grant, care_review_delegation, delegation, inbox_gmail,
-                      leasee_grants, rider_health, trainer_authority, trainer_billing_authority, trainer_clients)
+                      leasee_grants, rider_health, rider_ride_entries, trainer_authority, trainer_billing_authority,
+                      trainer_clients)
     return {
         "users": ("id",),
         "guardian_links": ("guardian_user_id",),
@@ -1033,9 +1077,11 @@ def deletion_rows() -> Dict[str, tuple]:
         rider_health.SAMPLES: ("user_id",),
         rider_health.CONSENT_STATE: ("subject_user_id",),    # purge_for_account rewrites the state
         rider_health.CONSENT_EVENTS: ("subject_user_id",),   # and stamps retention_from on existing events
+        rider_ride_entries.COLLECTION: ("rider_user_id",),   # FF-48-R005 PR D: the rider's training-log entries
         "owner_tack_items": ("owner_user_id",),
         "recurring_orders": ("owner_user_id",),
         "report_settings": ("owner_user_id",),
+        "provider_brought_in_records": ("provider_user_id",),   # founder 21m: core.provider_brought_in.RECORDS
         inbox_gmail.CONNECTIONS: ("user_id",),
         inbox_gmail.CANDIDATES: ("user_id",),
     }
@@ -1115,6 +1161,10 @@ async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iter
             # Everything else by effect. The user row carries the home barn, so a hold on it is found here.
             for name, rows in ({only: targets[only]} if only else targets).items():
                 clauses = retention.hold_clauses(name, [hold])
+                if clauses and name == "provider_brought_in_records" and scope.get("record_id"):
+                    # A record there written before core/provider_brought_in stored its key as ``id`` has only
+                    # ``_id`` (#1525's rows, staging only): a hold naming that key covers it too, with nothing written.
+                    clauses = [*clauses, {"_id": scope["record_id"]}]
                 if clauses and await db[name].find_one({"$and": [rows, {"$or": clauses}]}, {"_id": 1}):
                     covering.append(hold)
                     break
@@ -1176,7 +1226,9 @@ async def anonymize_and_deactivate_user(
                 "password_hash": unusable_hash,
                 "account_status": "deleted",
                 "deleted_at": now,
-            }
+            },
+            # Founder 21m (core/provider_brought_in): how owners and barns brought a provider in goes with them.
+            "$unset": {"provider_brought_in": ""},
         },
     )
     await db.guardian_links.update_many(
@@ -1283,6 +1335,14 @@ async def anonymize_and_deactivate_user(
         # personal data with no ledger role, in every barn, so it goes with them (whether or not the switch is on).
         await db.report_settings.delete_many({"owner_user_id": uid})
     await _step(REPORT_SETTINGS_STEP, _report_settings)  # finish_removals_of_deleted_accounts finishes it
+
+    async def _provider_brought_in():
+        # Founder 21m: the record of how owners and barns brought a provider in (core/provider_brought_in) is the
+        # provider's own and goes with them. Rows naming this person as the one who brought someone else in
+        # (by_user_id) stay with that provider, as history of the share, like the grants the person gave.
+        await db.provider_brought_in_records.delete_many({"provider_user_id": uid})
+        await _remove_share_mark(db, uid)   # after the tombstone (above), so a racing mark is removed or refused
+    await _step(PROVIDER_BROUGHT_IN_STEP, _provider_brought_in)  # finish_removals_of_deleted_accounts finishes it
 
     async def _gmail():
         # FF-05-R009: a Gmail grant given for inbox import is revoked at

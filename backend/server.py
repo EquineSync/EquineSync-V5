@@ -173,6 +173,7 @@ from routes.provider_practices import build_router as build_provider_practices_r
 from routes.provider_service_menu import build_router as build_provider_service_menu_router
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
+from routes.provider_booking_requests import build_router as build_provider_booking_requests_router
 from routes.provider_visit_requests import build_router as build_provider_visit_requests_router
 from routes.provider_service_plans import build_router as build_provider_service_plans_router
 from routes.provider_referrals import build_router as build_provider_referrals_router
@@ -756,7 +757,7 @@ api_router.include_router(build_adulthood_me_router(
 ))
 
 api_router.include_router(build_own_lessons_router(
-    db=db, get_current_user=get_current_user,
+    db=db, get_current_user=get_current_user, operations_router=operations_router,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Guardian stop-contact requests (FD-2026-09-20-02, routes/minor_contact_restrictions.py).
@@ -1162,6 +1163,14 @@ api_router.include_router(build_provider_directory_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-27-R009 — booking requests from the directory, first part (core/provider_booking_requests.py): opt-in,
+# request, decline, expiry and lapse; availability unknown and nothing granted or booked. Behind
+# PROVIDER_FEATURES=directory_bookings together with directory (every route is 404 while either is off).
+api_router.include_router(build_provider_booking_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-26-R003 — service-visit requests with preferred timing and a response deadline
 # (core/provider_visit_requests.py), behind PROVIDER_FEATURES=visit_requests (404 while off).
 api_router.include_router(build_provider_visit_requests_router(
@@ -1525,10 +1534,16 @@ app.add_middleware(VoiceOriginGate)
 app.add_middleware(RequestContextMiddleware)
 # The trusted client address for rate limits and audit rows, once per request
 # (core/client_ip.py: X-Forwarded-For's first entry is client-controlled).
+# C47 silent hold: an invitation's age check and send start only after the whole response has gone out, so they never
+# change when it finishes (core/invite_holds.py). Just inside the client address, which passes the body through.
+from core.invite_holds import SendsAfterResponse, hold_outside_error_handler  # noqa: E402
+app.add_middleware(SendsAfterResponse)
 app.add_middleware(ClientIpMiddleware)
+# ... and outside Starlette's ServerErrorMiddleware too, so an unhandled error's 500 goes out before any send starts.
+hold_outside_error_handler(app)
 
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------
-register_lifecycle(app, send_nudges=_send_nudges)
+register_lifecycle(app, send_nudges=_send_nudges, operations_router=operations_router)
 
 if _care_w1.switch_on():
     # Registered after register_lifecycle, so it runs after Identity's FW-01

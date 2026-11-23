@@ -171,15 +171,18 @@ async def _backfill_barn_id(db) -> int:
     return total
 
 
-def register_lifecycle(app, *, send_nudges):
+def register_lifecycle(app, *, send_nudges, operations_router=None):
     """Attach startup/shutdown handlers (with background loops) to ``app``.
 
     ``send_nudges`` is the reports router's nudge sender, injected from the
     app-assembly layer so this module avoids importing ``server.py``.
     """
 
+    group_retry = None
+
     @app.on_event("startup")
     async def on_startup():
+        nonlocal group_retry
         # Phase 10B: mark process start for the readiness probe (no DB, no secrets).
         runtime_state.mark_started()
         # Optional local reset if empty, disabled by default and never allowed in
@@ -372,6 +375,32 @@ def register_lifecycle(app, *, send_nudges):
             # explicit null, so two manual/free rows (which have no Stripe
             # subscription) collided on it. Only real Stripe ids are unique.
             await _ensure_partial_unique_stripe_subscription_index(db)
+            # The admin alert for two paid plans on one account reads the Stripe plans in force on every load
+            # (routes/subscriptions.py, TWO_PLANS_QUERY). With this it reads those rows and no others. Its own step:
+            # a failure costs only speed, so it is logged by name and never stops a start or the indexes after it.
+            try:
+                await _ensure_index_on_keys(
+                    db.subscriptions, [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)])
+            except Exception:
+                logger.exception("two-plans alert index creation failed; the alert stays correct, only slower")
+            # Checkout counts every plan an account has had, three times for one Checkout made
+            # (routes/subscriptions.py, plans_ever_had): the rows filed under the account, or moved off it to a barn.
+            # One index for each side of that read. Its own step, as above: a failure costs only speed.
+            try:
+                await _ensure_index_on_keys(db.subscriptions, [("barn_id", 1)])
+                await _ensure_index_on_keys(db.subscriptions, [("moved_from_account_id", 1)])
+            except Exception:
+                logger.exception("plan-history index creation failed; Checkout stays correct, only slower")
+            # FF-31-R009 (F5a-1): an owner's reads walk the horse's recorded changes of hands (core/ownership_period:
+            # by horse_id) and find the last one by id. Each index its own step: a failure costs only speed.
+            for coll, keys in ((db.horse_transfer_requests, [("horse_id", 1), ("status", 1)]),
+                               (db.horse_transfer_requests, [("id", 1)]),
+                               (db.horse_transfers, [("horse_id", 1), ("status", 1)]),
+                               (db.horse_transfers, [("id", 1)])):
+                try:
+                    await _ensure_index_on_keys(coll, keys)
+                except Exception:
+                    logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
@@ -651,8 +680,8 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_break_glass_loop())
 
         # FF-14-R006: expired lesson package credits are forfeit or held as refund due,
-        # per each purchase's terms (Finance's apply_expiry); a no-op unless
-        # TRAINING_FEATURES names packages.
+        # per each purchase's terms (Finance's apply_expiry), only while TRAINING_FEATURES
+        # names packages and credit_expiry; with packages alone it only resends owed notices.
         async def _package_credit_expiry_loop():
             await asyncio.sleep(10 * 60)
             while True:
@@ -754,6 +783,25 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_lesson_notice_retry_loop())
 
+        async def _group_waitlist_booking_loop():
+            from core import lesson_group_vacancies
+            indexed = False
+            while True:
+                try:
+                    if operations_router is not None and lesson_group_vacancies.available():
+                        if not indexed:
+                            await lesson_group_vacancies.prepare_sweep(db)
+                            indexed = True
+                        if await lesson_group_vacancies.sweep(db, operations_router):
+                            runtime_state.mark_job_failure("group_waitlist_booking")
+                except Exception:
+                    logger.exception("Group waitlist booking sweep failed")
+                    runtime_state.mark_job_failure("group_waitlist_booking")
+                await asyncio.sleep(60)
+
+        if os.environ.get("DISABLE_GROUP_WAITLIST_RETRY", "").lower() not in ("1", "true", "yes"):
+            group_retry = asyncio.create_task(_group_waitlist_booking_loop())
+
         # Founder 11c, PR C2: training hand-over notices still owed are retried, a bounded batch, with their fixed ids.
         async def _handover_notice_retry_loop():
             await asyncio.sleep(8 * 60)
@@ -832,6 +880,26 @@ def register_lifecycle(app, *, send_nudges):
 
         if os.environ.get("DISABLE_RIDER_HEALTH_PURGE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_rider_health_purge_retry_loop())
+
+        # FF-30-R006: a completed DocuSign agreement whose signed copy could not be checked and kept right after
+        # completion is tried again hourly (at most 50 a pass, five tries each). No-op unless the switch is on.
+        async def _docusign_signed_copy_retry_loop():
+            await asyncio.sleep(13 * 60)
+            while True:
+                try:
+                    from core import docusign_signed_copies
+                    counts = await docusign_signed_copies.retry_due(db)
+                    if counts.get("selected"):
+                        logger.info("DocuSign signed copy retry: %s", counts)
+                    if counts.get("unrecorded"):  # a copy's check or its result could not be recorded
+                        runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                except Exception:
+                    logger.exception("DocuSign signed copy retry failed")
+                    runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_DOCUSIGN_SIGNED_COPY_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_docusign_signed_copy_retry_loop())
 
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
         # connection that a deletion could not remove is finished on the next hourly pass.
@@ -1321,6 +1389,9 @@ def register_lifecycle(app, *, send_nudges):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        if group_retry is not None:
+            group_retry.cancel()
+            await asyncio.gather(group_retry, return_exceptions=True)
         # P2 (12 Nov 2026): a provider's client-request delivery runs after the answer; let the ones already
         # started finish (bounded) before the database closes, so a restart rarely drops an inbox row or invite.
         try:
@@ -1328,5 +1399,10 @@ def register_lifecycle(app, *, send_nudges):
             await asyncio.wait_for(client_requests.drain_deliveries(), timeout=10)
         except Exception as exc:   # a slow or failed delivery never blocks shutdown
             logger.warning("shutdown: client-request deliveries not drained", extra={"error_class": type(exc).__name__})
+        try:   # C47 silent hold: invitation sends started after their answers (core/invite_holds), the same bound
+            from core import invite_holds
+            await asyncio.wait_for(invite_holds.drain(), timeout=10)
+        except Exception as exc:
+            logger.warning("shutdown: invitation sends not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")
         client.close()

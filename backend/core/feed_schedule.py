@@ -211,8 +211,17 @@ async def set_horse_meal(db, engine, *, user: Dict[str, Any], barn_id: str, hors
     if on:
         if existing and existing.get("active"):
             return {"changed": False, "task_template_id": existing["id"], "on_schedule": True, "materialized": 0}
+        from core import horse_merge_same_work as same_work
+        if same_work.ended_double(existing):   # a merge paused it as a double: switching it on would feed twice
+            raise same_work.ended_double_refusal(existing.get("duplicate_of"))
         if existing:
-            await db.task_templates.update_one({"id": existing["id"]}, {"$set": {"active": True, "updated_at": stamp}})
+            # Written as read, so a merge pausing it as a double since the read above still stands (as update_template).
+            switched = await db.task_templates.update_one(
+                {"id": existing["id"], "$or": [{"duplicate_of": {"$exists": False}}, {"active": {"$ne": False}}]},
+                {"$set": {"active": True, "updated_at": stamp}})
+            if switched.matched_count == 0:
+                now_row = await db.task_templates.find_one({"id": existing["id"]}, {"_id": 0, "duplicate_of": 1})
+                raise same_work.ended_double_refusal((now_row or {}).get("duplicate_of"))
             tpl = {**existing, "active": True}
         else:
             tpl = task_template_doc(horse=horse, feed_template=feed_template, barn_id=barn_id,

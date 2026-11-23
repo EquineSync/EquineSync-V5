@@ -135,6 +135,10 @@ async def _apply(db, purchase: Dict[str, Any], now: datetime) -> Dict[str, Any]:
     if purchase.get("expiry_applied_key") == key:
         return _result(ALREADY_APPLIED, purchase_id, purchase.get("expiry_applied_credits") or 0,
                        purchase.get("expiry_applied_entry_id"))
+    if not package_terms.in_force(purchase):
+        # Credit expiry is off (TRAINING_FEATURES, 16 Nov 2026): nothing new expires, whoever
+        # calls. An owed notice was settled above, before this.
+        return _result(NOT_DUE, purchase_id)
     if purchase.get("status") not in APPLICABLE_STATUSES:
         return _result(NOT_DUE, purchase_id)
 

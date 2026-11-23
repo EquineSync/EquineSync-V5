@@ -82,16 +82,30 @@ const IdentityCard = ({ horse, fields }) => (
   </Card>
 );
 
+const PASSPORT_NOT_ASKED = "Passport recorded. Its microchip number wasn't sent to the owner. To ask them, enter it as the Microchip number in the form above and choose Send to the owner.";
+const PASSPORT_UNCONFIRMED = "Passport recorded. Its microchip number was sent to the owner a moment ago, and it isn't confirmed yet that they were told. In a minute, reload the page and check the request, and try again there if it says they weren't.";
+const PASSPORT_REQUEST_OPEN = "Passport recorded. Its microchip number wasn't sent to the owner, because your earlier request to change the microchip number is still waiting for a decision. To send this one, withdraw that request, then enter the number as the Microchip number in the form above and choose Send to the owner.";
+
 function PassportCard({ horseId, passport, onSaved, disabled }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
+  // FF-06-R007: the passport stands either way. A microchip number it couldn't ask of the owner is said, with how to send
+  // it, and so is one sent a moment ago whose notice to the owner isn't confirmed yet. Said here, where a direct answer
+  // and a receipt recovered after a reload both complete, so it is said once either way.
+  const passportSaved = (ack) => {
+    const notAsked = ack?.identity_request;
+    if (notAsked?.state === "not_asked") toast.warning(notAsked.reason === "request_open" ? PASSPORT_REQUEST_OPEN : PASSPORT_NOT_ASKED);
+    else if (notAsked?.state === "unconfirmed") toast.warning(PASSPORT_UNCONFIRMED);
+    else toast.success("Passport recorded");
+    setEditing(false); onSaved();
+  };
   const editor = useCareEditor({ name: "passport", subjectId: horseId, form, setForm, enabled: !disabled,
-    label: "Horse passport", onSuccess: () => { setEditing(false); onSaved(); }, onRestore: () => setEditing(true), onLock: () => setEditing(false) });
+    label: "Horse passport", onSuccess: passportSaved, onRestore: () => setEditing(true), onLock: () => setEditing(false) });
   const begin = () => { setForm({ passport_number: passport?.passport_number || "", registry_name: passport?.registry_name || "", microchip_number: passport?.microchip_number || "", issued_by: passport?.issued_by || "", document_url: passport?.document_url || "", notes: passport?.notes || "" }); setEditing(true); };
   const save = async (e) => {
     e.preventDefault(); if (editor.disabled) return; setBusy(true);
-    try { if (!await editor.execute("save", form)) return; toast.success("Passport recorded"); setEditing(false); onSaved(); }
+    try { await editor.execute("save", form); }   // completes through onSuccess (passportSaved, above)
     catch (err) { toast.error(err?.response?.data?.detail || "Could not record the passport"); }
     finally { setBusy(false); }
   };
@@ -238,7 +252,7 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
           {/* Read it before ticking. On the web it opens in a new tab; in the native shell in-app (never a WebView's
               new tab, which can open a signed-out browser), and this form's draft comes back on return (useCareEditor). */}
           <p><OtherPlanLink sourceId={sourceId} /></p>
-          <label className="flex items-start gap-2"><input type="checkbox" checked={urgentRead === true} onChange={(e) => onUrgentRead(e.target.checked)} data-testid="merge-urgent-change-read" className="mt-0.5" /><span>I've read the urgent change, and this horse's plan covers it.</span></label>
+          <label className="flex items-start gap-2"><input type="checkbox" checked={urgentRead === true} onChange={(e) => onUrgentRead(e.target.checked)} data-testid="merge-urgent-change-read" className="mt-0.5" /><span>{preview.other_urgent_change.urgent === false ? "I've read the other profile's care plan, and this horse's plan covers it." : "I've read the urgent change, and this horse's plan covers it."}</span></label>
         </div>
       )}
       {preview.own_care_plan_stays === true && <p data-testid="merge-care-plan-stays">The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from "Reconciled into this profile" on this page.</p>}
@@ -252,7 +266,8 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
 }
 
 function OtherPlanLink({ sourceId }) {
-  const to = `/horses/${encodeURIComponent(sourceId)}?tab=care`;
+  // #care-plan-changes is CarePlanChangesPanel's card, where the change is listed; it scrolls itself into view once loaded.
+  const to = `/horses/${encodeURIComponent(sourceId)}?tab=care#care-plan-changes`;
   const label = "Open the other profile's care plan";
   if (isNativeShell()) return <Link to={to} data-testid="merge-urgent-change-open-plan" className="underline">{label}</Link>;
   return <><a href={to} target="_blank" rel="noopener noreferrer" data-testid="merge-urgent-change-open-plan" className="underline">{label}</a> (opens in a new tab)</>;
@@ -264,6 +279,12 @@ export function urgentChangeSentence(change) {
   const [y, m, d] = String(change.changed_at || "").split("-").map(Number);
   const date = y && m && d ? new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "recently";
   const why = change.reason ? `, "${change.reason}"` : "";
+  // urgent false is Care's fallback: someone there is held for an urgent change, none is found, and the change shown is
+  // the current routine one. Never call that one urgent. A missing field (an older server) keeps the urgent wording.
+  if (change.urgent === false) {
+    const latest = y && m && d ? `The other profile's latest change, from ${date}, is ${change.what}${why}.` : `The other profile's latest change is ${change.what}${why}.`;
+    return `Staff on the other profile still have an urgent care change to read. ${latest} The plan stays on the old profile, so people working on this horse's own tasks will not be asked about it. Read the other profile's plan and make sure this horse's plan covers it before you merge.`;
+  }
   const later = change.followed_by_later_change === true ? " A later change followed it, but staff there haven't all read the urgent one yet." : "";
   return `The other profile has an urgent care change from ${date}: ${change.what}${why}.${later} It stays on the old profile with its plan, so people working on this horse's own tasks will not be asked about it. Make sure this horse's plan covers it before you merge.`;
 }

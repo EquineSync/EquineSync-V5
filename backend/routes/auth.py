@@ -317,14 +317,18 @@ async def user_safe_with_context(db, user: dict) -> dict:
     if trial:
         safe["limited_trial"] = trial
     # Founder, 10 Nov 2026: payment info before access (core/paywall_gate.py). The app sends a self-serve horse owner
-    # whose workspace has no paid plan in force to billing; the product API refuses them 402 either way. A failure here
+    # (and a barn owner or trainer while PAYWALL_GATE_ROLES names the role) whose workspace has no paid plan in force
+    # to billing, and the management of a barn made by sign-up that has never paid; the product API refuses them 402 either way. A failure here
     # must not stop a sign-in, and the server gate still refuses.
     from core import paywall_gate
     try:
         safe["payment_required"] = await paywall_gate.payment_required(db, user)
+        # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan.
+        safe["barn_plan_required"] = safe["payment_required"] and await paywall_gate.barn_payment_required(db, user)
     except Exception:
         logger.exception("auth/me: payment_required read failed for user %s; reported false", user.get("id"))
         safe["payment_required"] = False
+        safe["barn_plan_required"] = False
     return safe
 
 
@@ -728,7 +732,7 @@ def build_router(db) -> APIRouter:
             raise HTTPException(422, detail)
 
         if body.tier and paywall_gate.refuses_signup_tier(role, body.tier, enrollment_path):
-            await refuse_plan(paywall_gate.SIGNUP_DETAIL, body.tier)
+            await refuse_plan(paywall_gate.signup_detail(role), body.tier)
         chosen_tier = body.tier or paywall_gate.default_signup_tier(role, enrollment_path)
         is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS
         # A paid plan is a Stripe Checkout plan: the account waits at "pending_payment" and Stripe owns the trial and

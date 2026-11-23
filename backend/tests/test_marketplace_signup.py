@@ -36,9 +36,10 @@ def _payload(role: str, *, tier: str | None = None, profile: dict | None = None)
         "full_name": f"Mkt {role}",
         "role": role,
         "location": "Lexington, KY",
-        # A public horse-owner sign-up is refused on "free" while the paywall gate is on (core/paywall_gate
-        # .refuses_signup_tier); the server's own default owner plan is used instead. Other roles keep "free".
-        "tier": tier or (paywall_gate.DEFAULT_OWNER_PLAN if role == "horse_owner" else "free"),
+        # A public sign-up in a role the paywall gate covers is refused on "free" (core/paywall_gate
+        # .refuses_signup_tier): horse owners always, barn owners and trainers where PAYWALL_GATE_ROLES names them. The
+        # role's own default plan is accepted whether or not the gate covers it; other roles keep "free".
+        "tier": tier or paywall_gate.DEFAULT_PLANS.get(role, "free"),
         **signup_fields(role),
         "profile": {**signup_fields(role)["profile"], **(profile or {})},
     }

@@ -752,3 +752,79 @@ def test_the_reconcile_script_exits_1_when_the_gmail_step_did_not_run(monkeypatc
         with pytest.raises(SystemExit) as exited:
             asyncio.run(reconcile_grant_access._main())
         assert exited.value.code == code
+
+
+@pytest.mark.parametrize("scope", ["barn", "row"])
+def test_a_hold_on_the_user_row_keeps_a_share_mark_until_it_is_lifted(scope):
+    """A hold covering a deleted provider's user row (one on their home barn, or on the row itself) keeps the share's
+    mark (invited_by_id with invited_via_grant_id) and leaves the step recorded; their brought-in records, which that
+    hold doesn't cover, still go. Once the hold is lifted the hourly retry removes the mark (review on #1536)."""
+    async def check(db):
+        await db.users.insert_many([
+            {**_deleted_account("gone-mark"), "invited_by_id": "owner_x", "invited_via_grant_id": "hlg_1",
+             "deletion_cleanup_incomplete": [al.PROVIDER_BROUGHT_IN_STEP]},
+            {**_deleted_account("gone-free"), "invited_by_id": "owner_y", "invited_via_grant_id": "hlg_2"}])
+        await db.provider_brought_in_records.insert_one({"_id": "gone-mark:hlg_1", "provider_user_id": "gone-mark"})
+        held_scope = ({"barn_id": "barn-gone-mark"} if scope == "barn"
+                      else {"collection": "users", "record_id": "gone-mark"})
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                                scope=held_scope, placed_by=SUPPORT)
+        counts = await al.finish_removals_of_deleted_accounts(db)
+        assert counts["marks_held"] == 1
+        kept = await db.users.find_one({"id": "gone-mark"})
+        assert kept["invited_by_id"] == "owner_x" and kept["invited_via_grant_id"] == "hlg_1"
+        assert kept["deletion_cleanup_incomplete"] == [al.PROVIDER_BROUGHT_IN_STEP]
+        assert await db.provider_brought_in_records.count_documents({"provider_user_id": "gone-mark"}) == 0
+        free = await db.users.find_one({"id": "gone-free"})
+        assert "invited_by_id" not in free and "invited_via_grant_id" not in free
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        assert "marks_held" not in await al.finish_removals_of_deleted_accounts(db)
+        done = await db.users.find_one({"id": "gone-mark"})
+        assert "invited_by_id" not in done and "invited_via_grant_id" not in done
+        assert al.PROVIDER_BROUGHT_IN_STEP not in (done.get("deletion_cleanup_incomplete") or [])
+    run_db(check)
+
+
+def test_a_hold_on_one_brought_in_record_keeps_it_until_it_is_lifted():
+    """A row core.provider_brought_in.record writes carries its key as ``id``, so a hold naming that one record keeps
+    it through the hourly retry, and the next pass removes it once the hold is lifted (CodeRabbit on #1536)."""
+    from core import provider_brought_in as pbi
+
+    async def check(db):
+        await db.users.insert_one({"id": "vet-held", "role": "veterinarian", "account_status": "active",
+                                   "email": "vet-held@example.test", "full_name": "Vet", "barn_id": None})
+        assert await pbi.record(db, provider_user_id="vet-held", by_user_id="owner_x", via="ledger_share",
+                                grant_id="hlg_held", at="2026-11-10T12:00:00+00:00") is True
+        row = await db[pbi.RECORDS].find_one({"provider_user_id": "vet-held"})
+        assert row["id"] == row["_id"] == "vet-held:hlg_held"
+        await db.users.update_one({"id": "vet-held"}, {"$set": {"account_status": "deleted"}})
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                                scope={"collection": pbi.RECORDS, "record_id": row["id"]},
+                                                placed_by=SUPPORT)
+        assert (await al.finish_removals_of_deleted_accounts(db))["held"] == 1
+        assert await db[pbi.RECORDS].count_documents({"provider_user_id": "vet-held"}) == 1
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        await al.finish_removals_of_deleted_accounts(db)
+        assert await db[pbi.RECORDS].count_documents({"provider_user_id": "vet-held"}) == 0
+    run_db(check)
+
+
+def test_a_hold_on_an_older_brought_in_record_with_no_id_keeps_it_too():
+    """A record written before rows carried ``id`` (only ``_id``, as #1525 wrote them) is kept by a hold naming its
+    key, and nothing is written to it (CodeRabbit on #1536)."""
+    from core import provider_brought_in as pbi
+
+    async def check(db):
+        await db.users.insert_one(_deleted_account("vet-old"))
+        await db[pbi.RECORDS].insert_one({"_id": "vet-old:hlg_old", "provider_user_id": "vet-old",
+                                          "grant_id": "hlg_old", "via": "ledger_share"})
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                                scope={"collection": pbi.RECORDS, "record_id": "vet-old:hlg_old"},
+                                                placed_by=SUPPORT)
+        assert (await al.finish_removals_of_deleted_accounts(db))["held"] == 1
+        row = await db[pbi.RECORDS].find_one({"_id": "vet-old:hlg_old"})
+        assert row is not None and "id" not in row
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        await al.finish_removals_of_deleted_accounts(db)
+        assert await db[pbi.RECORDS].count_documents({"provider_user_id": "vet-old"}) == 0
+    run_db(check)

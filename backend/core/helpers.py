@@ -60,6 +60,9 @@ USER_SECRET_FIELDS = frozenset({
     # P01-D (D-03): the per-request privileged-session verdict (carries the
     # session id); the admin shell gets a reduced copy from /auth/me instead.
     "_privileged_session",
+    # Founder 21m (core/provider_brought_in): how an owner or barn brought a provider in, kept server-side.
+    "provider_brought_in",
+    "invited_via_grant_id",
 })
 
 

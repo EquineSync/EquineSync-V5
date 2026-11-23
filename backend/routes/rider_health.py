@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
 from core import audit
 from core import rider_health as rh
+from core import rider_ride_entries as entries
 
 RequestId = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
 
@@ -119,6 +120,11 @@ class PermissionsIn(BaseModel):
 class ConfirmRideIn(BaseModel):
     request_id: str = RequestId
     version: str = Field(pattern=r"^[a-f0-9]{64}$")  # the draft's version, as read
+
+
+class RideEntryIn(BaseModel):
+    request_id: str = RequestId
+    horse_id: str = Field(min_length=1, max_length=100)
 
 
 class DeleteIn(BaseModel):
@@ -245,6 +251,40 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Kept in the rider's own rider-health store only; never a barn ride or training record (lead, 15 Nov 2026).
         me = await person(user)
         return await rh.confirm_ride(db, me, session_id, request_id=body.request_id, version=body.version)
+
+    # FF-48-R005 PR D (founder FF48-1): a saved ride's date and duration on a horse's training log. Its own collection,
+    # never a training session or an AI draft's input (core/rider_ride_entries.py).
+    @router.get("/sessions/{session_id}/ride-entry-horses")
+    async def ride_entry_horses(session_id: str, user=Depends(get_current_user)):
+        me = await person(user)
+        # The request's user is in the active barn (get_current_user); the fresh row is the home one.
+        return {"horses": await entries.choices(db, user, me, session_id)}
+
+    @router.post("/sessions/{session_id}/ride-entries")
+    async def add_ride_entry(session_id: str, body: RideEntryIn, request: Request, user=Depends(get_current_user)):
+        me = await person(user)
+        result = await entries.add(db, user, me, session_id, horse_id=body.horse_id, request_id=body.request_id)
+        if result.pop("new"):
+            await note("rider_health.ride_entry.add", user, request, result["entry"]["id"], {"horse_id": body.horse_id})
+        return result
+
+    @router.get("/ride-entries")
+    async def my_ride_entries(user=Depends(get_current_user)):
+        me = await own(user)
+        return {"entries": await entries.mine(db, me)}
+
+    @router.post("/ride-entries/{entry_id}/remove")
+    async def remove_ride_entry(entry_id: str, request: Request, user=Depends(get_current_user)):
+        me = await own(user)  # taking one's own entry off always works, whatever the account's age or status
+        result = await entries.remove(db, me, entry_id)
+        if result.pop("new"):
+            await note("rider_health.ride_entry.remove", user, request, entry_id, {})
+        return result
+
+    @router.get("/horses/{horse_id}/ride-entries")
+    async def horse_ride_entries(horse_id: str, user=Depends(get_current_user)):
+        # The horse's training-log readers, not the rider's own data: no rider-health account check here.
+        return {"entries": await entries.for_horse(db, user, horse_id)}
 
     @router.post("/data/delete")
     async def delete(body: DeleteIn, request: Request, user=Depends(get_current_user)):

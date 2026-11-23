@@ -59,13 +59,18 @@ def _lifecycle_item(row: Dict[str, Any], horse_id: str, staff: bool, passport_re
     elif kind == "horse.identity_request_declined":
         fields = ", ".join(sorted(str(f).replace("_", " ") for f in payload.get("fields") or []))
         title = f"A requested change was declined: {fields}" if fields else "A requested change was declined"
+    elif kind == "horse.identity_request_withdrawn":   # FF-06-R007: the person who asked took it back
+        fields = ", ".join(sorted(str(f).replace("_", " ") for f in payload.get("fields") or []))
+        title = f"A requested change was withdrawn: {fields}" if fields else "A requested change was withdrawn"
     elif kind == "horse.passport_recorded":
         title = "Passport recorded"
     elif kind == "horse.merge_applied":
         title = "A duplicate profile was merged into this horse" + (", and its owner came across" if payload.get("owner_copied") else "")
     elif kind == "horse.merge_records_moved":
-        left = payload.get("left") or 0
+        left, ended = payload.get("left") or 0, payload.get("ended") or 0
         title = f"Records moved from the merged profile: {payload.get('moved') or 0}" + (f", {left} left for someone to sort out" if left else "")
+        if ended:   # 21k: exact doubles of work the kept horse already had ended on the merged side
+            title += f", {ended} ended as a duplicate of work this horse already had"
     elif kind == "horse.transfer_completed":
         title = "Ownership transferred"
     else:

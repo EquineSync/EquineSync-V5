@@ -70,6 +70,13 @@ PATHS: Tuple[Dict[str, object], ...] = (
                "and every account id (HORSE_ACCOUNT_FIELDS, and user_id(s) / *_user_id(s) keys at any depth)",
      "purpose_recorded": "assignment category (filters which grants count)",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "task_title_scope", "modules": ("core/task_event_scope.py",),
+     "recipient": "a provider with a current grant on a horse named on a task event (a bell row, email or older row)",
+     "authority": "as provider_horse_reads; only narrows what the reader is told (lead, 15 Nov 2026)",
+     "fields": "which of the task's horse ids the grants name, and those horses' names; the task's own title only "
+               "when the grants name every horse on it",
+     "purpose_recorded": "none",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_care_lists", "modules": ("routes/care.py", "routes/service_provider_center.py"),
      "recipient": "a provider user in any barn",
      "authority": "as provider_horse_reads",
@@ -145,6 +152,19 @@ PATHS: Tuple[Dict[str, object], ...] = (
                    "creates access"),
      "fields": ("allowlist: horse ids and names, the barn id, category, service, preferred timing, respond-by, "
                 "note, the requester's name and the source tag (kind and the barn's group-visit id)"),
+     "purpose_recorded": "the requested service",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_booking_requests", "modules": ("core/provider_booking_requests.py",),
+     "recipient": ("a provider user in any barn whose published directory listing takes booking requests "
+                   "(opted in on their own listing)"),
+     "authority": ("FF-27-R009 (PROVIDER_FEATURES=directory_bookings, honoured only with directory; founder 27 Oct "
+                   "2026, build dormant): the horse's owner side, the barn's management or the horse's trainer sends "
+                   "it (founder B-Q1); provider_grants is read only to tell whether the provider already holds a grant "
+                   "on every horse, when a visit request is used instead; access comes only from the owner side "
+                   "choosing to share, one FD-27 provider grant per horse (founder B-Q2), never from the request"),
+     "fields": ("allowlist: horse names and count, the requester's name, category, the service as offered or a "
+                "custom title, details, note, preferred timing, respond-by and availability; no horse id, barn id "
+                "or account id"),
      "purpose_recorded": "the requested service",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "care_group_visit_provider_access", "modules": ("core/care_group_visits.py",),

@@ -89,7 +89,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/temporary-requests", dependencies=gated)
     async def for_horse(horse_id: str, user=Depends(get_current_user)):
-        return {"items": await tr.for_horse(db, await _horse(user, horse_id))}
+        return {"items": await tr.for_horse(db, await _horse(user, horse_id), user)}
 
     @router.post("/horses/{horse_id}/temporary-requests/{request_id}/decision", dependencies=gated)
     async def decide(horse_id: str, request_id: str, body: DecisionIn, request: Request,

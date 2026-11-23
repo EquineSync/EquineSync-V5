@@ -102,8 +102,13 @@ JOBS: Tuple[JobSpec, ...] = (
             "Identity owner", (DATA_WRITE,), "every 5 minutes after a 2 min warm-up"),
     JobSpec("package_credit_expiry", "_package_credit_expiry_loop", "DISABLE_PACKAGE_CREDIT_EXPIRY", True,
             "Hands lesson package purchases whose credits have expired to Finance's apply_expiry (forfeit, or "
-            "held as refund due for the trainer to confirm); no-op unless TRAINING_FEATURES names packages.",
+            "held as refund due for the trainer to confirm) only while TRAINING_FEATURES names packages and "
+            "credit_expiry; with packages alone it only resends notices still owed; no-op without packages.",
             "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 10 min warm-up"),
+    JobSpec("group_waitlist_booking", "_group_waitlist_booking_loop", "DISABLE_GROUP_WAITLIST_RETRY", True,
+            "Retries pending places on group waitlists and records each booked family's in-app notice. "
+            "Requires lessons, group_lessons and lesson_notices.", "Training owner",
+            (DATA_WRITE, OUTBOUND_MESSAGE), "every minute"),
     JobSpec("lesson_notice_retry", "_lesson_notice_retry_loop", "DISABLE_LESSON_NOTICE_RETRY", True,
             "Delivers in-app lesson notices still owed (a write that failed, or a safeguarding read that could not be "
             "made), oldest first in a bounded batch, with their fixed ids; no-op unless TRAINING_FEATURES names "
@@ -134,6 +139,13 @@ JOBS: Tuple[JobSpec, ...] = (
             "Finishes deleting a deleted account's rider-health sessions and readings when the deletion's own purge "
             "failed; at most five tries per account, then the account is marked so support sees the purge failed "
             "(FF-48-R005, consent draft 7.3).", "AI owner", (DATA_DELETE, DATA_WRITE), "hourly after a 9 min warm-up"),
+    JobSpec("docusign_signed_copy_retry", "_docusign_signed_copy_retry_loop", "DISABLE_DOCUSIGN_SIGNED_COPY_RETRY",
+            True,
+            "Checks a completed DocuSign agreement against DocuSign and keeps its signed copy and certificate when the "
+            "first check after completion could not finish; at most 50 a pass, five tries each, then staff are "
+            "flagged (FF-30-R006). No-op unless COMMS_FEATURES names docusign_signed_copies and "
+            "signature_webhook_gate.", "Communications owner", (DATA_WRITE, PROVIDER_CALL),
+            "hourly after a 13 min warm-up"),
     JobSpec("deletion_removal_retry", "_deletion_removal_retry_loop", "DISABLE_DELETION_REMOVAL_RETRY", True,
             "Finishes removing a deleted account's tack list, recurring orders and saved report settings, and "
             "revoking its Gmail connection, when the deletion's own step failed (FF-43-R002: the deletion preview "
