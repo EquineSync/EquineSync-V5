@@ -391,7 +391,7 @@ def module_correction_fields(existing: Dict[str, Any], data: Dict[str, Any], use
                              now: str) -> Dict[str, Any]:
     """The fields a module record's correction adds. ``{}`` when nothing changed, so nothing is written."""
     previous = existing.get("data") if isinstance(existing.get("data"), dict) else {}
-    changed = sorted(k for k in set(previous) | set(data) if previous.get(k) != data.get(k))
+    changed = sorted(k for k in set(previous) | set(data) if not _same(previous.get(k), data.get(k)))
     if not changed:
         return {}
     why = _reason(reason)

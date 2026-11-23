@@ -811,3 +811,15 @@ def test_a_blank_and_nothing_are_the_same_so_neither_is_recorded_as_a_correction
                      evidence_on_file=True)
     assert fixed.status_code == 200, fixed.text
     assert db.vet_records.find_one({"id": rid})["corrections"][0]["after"] == {"title": "Re-check"}
+
+
+def test_a_module_record_cleared_where_it_was_already_blank_records_no_correction(client, isolated_app_database,
+                                                                                   switched_on):
+    db = isolated_app_database
+    _seed(db)
+    record = _case(client)   # no notes, no care plan
+    same = _patch(client, "groom_g", record, data={"notes": "", "care_plan": None}, reason="Tidy",
+                  seen_updated_at=record["updated_at"])
+    assert same.status_code == 200, same.text
+    row = db.injury_lameness_cases.find_one({"id": record["id"]})
+    assert "corrections" not in row and "correction_state" not in row
