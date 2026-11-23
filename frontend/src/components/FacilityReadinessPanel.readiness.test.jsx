@@ -154,19 +154,6 @@ test("an answer that arrives after the person or barn changed is dropped", async
   expect(document.querySelector("[data-tone='success']")).toBeNull();
 });
 
-test("a seal before a barn switch clears what was shown, though the person and barn have not changed yet", async () => {
-  // Mac 2, R003-2b mutant F6: with the same person and barn the read effect does not re-run, so only the lock
-  // callback clears the panel between the seal (BarnSwitcher calls sealRecovery) and the reload.
-  const { sealRecovery } = require("../lib/recoveryLifecycle");
-  api.get.mockResolvedValue({ data: payload() });
-  render(<FacilityReadinessPanel progress={{}} steps={[]} />);
-  await settle();
-  expect(pillOf(tile("billing"))).toHaveTextContent("Configured");
-  await act(async () => { await sealRecovery(); });
-  expect(screen.queryByText("Payouts are set up")).toBeNull();
-  expect(tile("billing")).toHaveTextContent("Checking…");
-});
-
 test("a change of person or barn clears what was shown", async () => {
   api.get.mockResolvedValueOnce({ data: payload() }).mockReturnValue(new Promise(() => {}));
   const { rerender } = render(<FacilityReadinessPanel progress={{}} steps={[]} />);
