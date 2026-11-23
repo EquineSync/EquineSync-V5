@@ -35,6 +35,7 @@ import RehabReviewItems from "../components/RehabReviewItems";
 import DocumentReviewQueue from "../components/DocumentReviewQueue";
 import { newlyRefused, useInstructionReviewHold, withoutRefused } from "../lib/instructionReviews";
 import ReadProblem from "../components/ReadProblem";
+import WidgetBoundary from "../components/WidgetBoundary";
 import { failureKind } from "../lib/readFailure";
 
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash: its
@@ -387,11 +388,20 @@ export default function Today() {
 
       <PendingWrites kinds={["daily_check", "daily_check_amend", "incident", "medication_log"]} testid="today-pending-writes" />
       {/* FF-01-R006 (R006-1b): each card says when it read, on the barn's clock: the zone this page's own read named. */}
-      <SyncConflictsCard timezone={data?.timezone} />
+      {/* Each card in its own boundary: one that cannot draw its answer says so, and the others still render. */}
+      <WidgetBoundary name="SyncConflictsCard" what="Held writes" testid="sync-conflicts-boundary">
+        <SyncConflictsCard timezone={data?.timezone} />
+      </WidgetBoundary>
       {/* G1 WS-E (ES-FEAT-TASKS-013): tasks scheduled over a conflict, with the reason */}
-      <ScheduleConflictsCard className="mb-6" timezone={data?.timezone} />
-      <RehabReviewItems className="mb-6" timezone={data?.timezone} />
-      <DocumentReviewQueue className="mb-6" timezone={data?.timezone} />
+      <WidgetBoundary name="ScheduleConflictsCard" what="Schedule conflicts" testid="schedule-conflicts-boundary">
+        <ScheduleConflictsCard className="mb-6" timezone={data?.timezone} />
+      </WidgetBoundary>
+      <WidgetBoundary name="RehabReviewItems" what="Rehab sessions over their limits" testid="rehab-review-items-boundary">
+        <RehabReviewItems className="mb-6" timezone={data?.timezone} />
+      </WidgetBoundary>
+      <WidgetBoundary name="DocumentReviewQueue" what="Documents to review" testid="document-review-queue-boundary">
+        <DocumentReviewQueue className="mb-6" timezone={data?.timezone} />
+      </WidgetBoundary>
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
       <CareWatch recoveryMissId={new URLSearchParams(window.location.search).get("missId")} />
       <LegacyNotesReview />
@@ -419,7 +429,8 @@ export default function Today() {
       ) : !data && readFailed ? (
         <ReadProblem kind={readFailed} what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />
       ) : grouped ? (
-        <>
+        // FF-01-R006 (R006-1b): a task this list cannot draw shows the list's failed-read state, never a blank page.
+        <WidgetBoundary name="Today's task list" what="Today's tasks" testid="today-tasks-boundary" onRetry={reload} resetKey={data}>
           {GROUP_ORDER.map((k) => (
             <TodayGroup
               key={k}
@@ -444,7 +455,7 @@ export default function Today() {
               <div className="text-[12.5px] text-equine-inkMuted">Every horse, every task — handled.</div>
             </Empty>
           )}
-        </>
+        </WidgetBoundary>
       ) : null}
 
       {/* Bulk action bar */}
