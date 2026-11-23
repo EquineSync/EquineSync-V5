@@ -716,7 +716,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             rows = [row for row in rows if _on_local_day(row.get("start_time"), local_day, zone)]
             # The start as the barn reads it (a naive time gets the barn's offset), so a screen never reads it in its own.
             for row in rows:
-                row["start_at"] = with_offset(row.get("start_time"), zone)
+                row["start_at"] = with_offset(row["start_time"].strip(), zone)   # _on_local_day kept only strings
         from core import lesson_coverage_safety as coverage
         from core import lesson_outcome
         for row in rows:

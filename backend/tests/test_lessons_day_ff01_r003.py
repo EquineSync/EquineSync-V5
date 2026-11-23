@@ -82,12 +82,30 @@ def test_east_of_utc_the_day_begins_on_the_utc_date_before(client, isolated_app_
     db.barns.insert_one({"id": "ff01r003d_berlin", "name": "Ff Berlin", "status": "active", "timezone": "Europe/Berlin"})
     db.lessons.insert_many([
         {"id": "berlin_first", "barn_id": "ff01r003d_berlin", "start_time": "2026-11-22T23:30:00Z"},
-        {"id": "berlin_eve", "barn_id": "ff01r003d_berlin", "start_time": "2026-11-22T22:30:00Z"}])   # 23:30 the 22nd
+        {"id": "berlin_eve", "barn_id": "ff01r003d_berlin", "start_time": "2026-11-22T22:30:00Z"},   # 23:30 the 22nd
+        # A naive 23:30 is Berlin's own 23:30 on the 23rd. Read in UTC or any American zone instead, it would land on the
+        # 24th in Berlin, so this row holds the naive-as-barn-time rule on any machine.
+        {"id": "berlin_naive_late", "barn_id": "ff01r003d_berlin", "start_time": "2026-11-23T23:30:00"}])
     db.users.insert_one({"id": "berlin_mgr", "email": "berlin_mgr@example.test", "full_name": "B", "role": "barn_manager",
                          "barn_id": "ff01r003d_berlin", "email_verified": True, "account_status": "active",
                          "role_status": "active", "minor_status": "adult"})
     headers = {"Authorization": f"Bearer {create_token('berlin_mgr', 'barn_manager', 'ff01r003d_berlin')}"}
-    assert _ids(client, headers, day=DAY) == ["berlin_first"]
+    assert _ids(client, headers, day=DAY) == ["berlin_first", "berlin_naive_late"]
+
+
+def test_the_day_is_found_however_many_later_lessons_are_booked(client, seeded):
+    """The window's reason: without it the list is the newest 500 by start_time, so later bookings hide today's."""
+    seeded.lessons.insert_many([{"id": f"later{n:03d}", "barn_id": BARN, "start_time": "2026-11-25T12:00:00Z"}
+                                for n in range(500)])
+    assert "late_on_day" in _ids(client, _person(seeded), day=DAY)
+
+
+def test_a_start_stored_with_spaces_is_still_read_as_barn_time(client, seeded):
+    # A trailing space (LessonIn.start_time is a plain str): the window admits it, and start_at must still be barn time.
+    seeded.lessons.insert_one({"id": "padded", "barn_id": BARN, "start_time": "2026-11-23T10:00:00 "})
+    response = client.get("/api/lessons", headers=_person(seeded), params={"day": DAY})
+    by_id = {row["id"]: row for row in response.json()}
+    assert by_id["padded"]["start_at"] == "2026-11-23T10:00:00-07:00"
 
 
 def test_the_fence_still_applies_within_the_day(client, seeded):

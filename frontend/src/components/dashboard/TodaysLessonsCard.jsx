@@ -31,6 +31,12 @@ const startKey = (lesson) => {
   const at = Date.parse(lesson.start_at);
   return Number.isNaN(at) ? Number.POSITIVE_INFINITY : at;
 };
+// The start in words: barn time; a date alone "Time to be confirmed", as the family screens say it (lib/barnTime); a
+// start that cannot be read says so, never a guessed time (the lead, 23 Nov 2026).
+const startWords = (lesson, zone) => {
+  if (!DATE_ONLY.test(lesson.start_at.trim()) && Number.isNaN(Date.parse(lesson.start_at))) return "Start time could not be read";
+  return barnTime(lesson.start_at, zone, TIME, "Time to be confirmed");
+};
 const stateOf = (lesson) => {
   const booking = lesson.outcome?.booking;
   if (STATE[booking]) return booking;
@@ -99,8 +105,8 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
                 <div className="min-w-0">
                   <div className="text-[14px] text-equine-ivory truncate">{lesson.rider_name || "Lesson"}</div>
                   <div className="text-[12px] text-equine-inkMuted truncate">
-                    {[barnTime(lesson.start_at, today.data?.timezone, TIME, "Time to be confirmed"), lesson.trainer_name,
-                      lesson.horse_name].filter(Boolean).join(" · ")}
+                    {[startWords(lesson, today.data?.timezone), lesson.trainer_name, lesson.horse_name]
+                      .filter(Boolean).join(" · ")}
                   </div>
                   {/* As the Lessons page says them: a completion waiting on review, a substitute ridden. */}
                   {(lesson.completion_review || lesson.substitution_state === "substituted") && (

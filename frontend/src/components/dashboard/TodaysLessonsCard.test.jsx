@@ -38,6 +38,17 @@ test("the card asks for the barn's own date, not the browser's, across midnight"
   expect(lessonsCall()[1].params).toEqual({ day: "2026-11-23" });
 });
 
+test("the barn's own date is sent whatever the browser's zone: a barn already on the next day", async () => {
+  // Noon UTC on the 23rd is the 23rd in every browser zone from UTC-12 to UTC+11, while Kiritimati (UTC+14) is already
+  // on the 24th: only the server's barn date can give "2026-11-24".
+  jest.useFakeTimers();
+  jest.setSystemTime(new Date("2026-11-23T12:00:00Z"));
+  dayAnswer = () => Promise.resolve({ data: { timezone: "Pacific/Kiritimati", local_date: "2026-11-24", groups: {} } });
+  show();
+  await settle();
+  expect(lessonsCall()[1].params).toEqual({ day: "2026-11-24" });
+});
+
 test("each lesson shows its barn time and its own state, in time order", async () => {
   lessonsAnswer = () => Promise.resolve({ data: [
     lesson("late", "2026-11-23T23:00:00Z", { horse_name: "Bay" }),
@@ -140,19 +151,49 @@ test("a lessons retry in flight says so and cannot be pressed twice", async () =
 test("lessons sort by when they start, whatever form each start was stored in, and a naive one is barn time", async () => {
   // As the Lessons page writes (Z), as the calendar import writes (barn offset) and naive (barn time); the server
   // gives each as the barn reads it, in start_at.
+  // The naive 17:30 is 00:30Z on the 24th in Denver; read in UTC or any American zone it would sort before z_late
+  // (23:45Z), so the order holds the barn-read start on any machine.
   lessonsAnswer = () => Promise.resolve({ data: [
     lesson("offset_late", "2026-11-23T20:00:00-07:00", { start_at: "2026-11-23T20:00:00-07:00" }),
     lesson("z_mid", "2026-11-23T16:00:00Z", { start_at: "2026-11-23T16:00:00Z" }),
-    lesson("naive", "2026-11-23T10:00:00", { start_at: "2026-11-23T10:00:00-07:00" }),
+    lesson("naive", "2026-11-23T17:30:00", { start_at: "2026-11-23T17:30:00-07:00" }),
     lesson("z_next_utc", "2026-11-24T01:00:00Z", { start_at: "2026-11-24T01:00:00Z" }),
-    lesson("date_only", "2026-11-23", { start_at: "2026-11-23" }),
+    lesson("z_late", "2026-11-23T23:45:00Z", { start_at: "2026-11-23T23:45:00Z" }),
   ] });
   show();
   await settle();
   const ids = [...card().querySelectorAll("[data-testid^='todays-lesson-']")].map((row) => row.dataset.testid.replace("todays-lesson-", ""));
-  expect(ids).toEqual(["z_mid", "naive", "z_next_utc", "offset_late", "date_only"]);
-  expect(screen.getByTestId("todays-lesson-naive")).toHaveTextContent(/10:00\sAM/);
+  expect(ids).toEqual(["z_mid", "z_late", "naive", "z_next_utc", "offset_late"]);
+  expect(screen.getByTestId("todays-lesson-naive")).toHaveTextContent(/5:30\sPM/);
+});
+
+test("a date alone says its time is to be confirmed, as the family screens do, and comes after the timed lessons", async () => {
+  lessonsAnswer = () => Promise.resolve({ data: [lesson("date_only", "2026-11-23", { start_at: "2026-11-23" }),
+    lesson("timed", "2026-11-23T16:00:00Z", { start_at: "2026-11-23T16:00:00Z" })] });
+  show();
+  await settle();
+  const ids = [...card().querySelectorAll("[data-testid^='todays-lesson-']")].map((row) => row.dataset.testid.replace("todays-lesson-", ""));
+  expect(ids).toEqual(["timed", "date_only"]);
   expect(screen.getByTestId("todays-lesson-date_only")).toHaveTextContent("Time to be confirmed");
+});
+
+test("a start that cannot be read says so, never a guessed time", async () => {
+  // The lead (23 Nov 2026): "an unparseable one as unreadable, never a guessed time".
+  lessonsAnswer = () => Promise.resolve({ data: [lesson("bad", "2026-11-23Tgarbage", { start_at: "2026-11-23Tgarbage" })] });
+  show();
+  await settle();
+  expect(screen.getByTestId("todays-lesson-bad")).toHaveTextContent("Start time could not be read");
+  expect(screen.getByTestId("todays-lesson-bad")).not.toHaveTextContent("Time to be confirmed");
+});
+
+test("a retry of the barn's day in flight says so on this card too", async () => {
+  let dayCalls = 0;
+  dayAnswer = () => (++dayCalls === 1 ? Promise.reject({ response: { status: 500 } }) : new Promise(() => {}));
+  show();
+  await settle();
+  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  await settle();
+  expect(within(card()).getByRole("button", { name: "Trying again…" })).toBeDisabled();
 });
 
 test("a lessons answer with no barn-read start is a failed read (a server without the day filter)", async () => {

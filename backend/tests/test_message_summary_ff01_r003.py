@@ -96,6 +96,41 @@ def test_it_is_never_wider_than_get_messages_its_newest_500(client, db):
     assert _summary(client, me)["count"] == 0
 
 
+def test_the_500_are_exactly_get_messages_own_the_500th_counts_and_the_501st_does_not(client, db):
+    me = _person(db, "mgr", "barn_manager")
+    db.messages.insert_many([_msg(f"n{n:03d}", f"2026-11-23T10:{n // 60:02d}:{n % 60:02d}+00:00", to_user_id="trainer1")
+                             for n in range(499)])
+    db.messages.insert_many([_msg("at_500", "2026-11-22T00:00:00+00:00", to_user_id="mgr"),
+                             _msg("at_501", "2026-11-21T00:00:00+00:00", to_user_id="mgr")])
+    listed = {row["id"] for row in client.get("/api/messages", headers=me).json()}
+    assert "at_500" in listed and "at_501" not in listed
+    body = _summary(client, me)
+    assert body["count"] == 1 and [row["id"] for row in body["latest"]] == ["at_500"]
+
+
+def test_a_staff_reader_who_is_not_management_reads_within_their_own_visibility(client, db):
+    """A trainer sees only what names them, their role, or the barn's notices; messages to a groom fill the barn's newest
+    500 but not the trainer's, so an older message to the trainer is still within their inbox and counted."""
+    me = _person(db, "trainer1", "trainer")
+    db.messages.insert_one(_msg("old_to_trainer", "2026-01-01T00:00:00+00:00", to_user_id="trainer1"))
+    db.messages.insert_many([_msg(f"g{n:03d}", f"2026-11-23T10:{n // 60:02d}:{n % 60:02d}+00:00", to_user_id="groom1")
+                             for n in range(500)])
+    assert _summary(client, me)["count"] == 1
+
+
+def test_a_minor_staff_reader_reads_only_what_names_them(client, db, monkeypatch):
+    """with_minor_reader first (founder C47, while COMMS_FEATURES=minor_sender_policy is on, as on GET /messages): a minor
+    reads no barn-wide notice, so 500 newer notices never push an older message to them out of their inbox."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    db.users.insert_one({"id": "minor_ws", "email": "minor_ws@example.test", "full_name": "Minor", "role": "working_student",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "minor", "birthdate": "2012-05-01"})
+    me = {"Authorization": f"Bearer {create_token('minor_ws', 'working_student', BARN)}"}
+    db.messages.insert_one(_msg("old_to_minor", "2026-01-01T00:00:00+00:00", to_user_id="minor_ws"))
+    db.messages.insert_many([_msg(f"notice{n:03d}", f"2026-11-23T10:{n // 60:02d}:{n % 60:02d}+00:00") for n in range(500)])
+    assert _summary(client, me)["count"] == 1
+
+
 def test_a_message_with_no_subject_says_message_and_the_answer_is_never_cached(client, db):
     me = _person(db, "mgr", "barn_manager")
     db.messages.insert_one({**_msg("bare", "2026-11-23T10:00:00+00:00", to_user_id="mgr"), "subject": ""})

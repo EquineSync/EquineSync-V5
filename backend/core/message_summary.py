@@ -17,7 +17,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 LATEST = 3
-INBOX_LIMIT = 500   # GET /messages lists through core.helpers.list_collection, whose limit this is
 
 
 def _names(row: Dict[str, Any], uid: str) -> bool:
@@ -28,6 +27,7 @@ def _names(row: Dict[str, Any], uid: str) -> bool:
 
 async def summary(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> Dict[str, Any]:
     from core import barn_scope
+    from core.helpers import LIST_LIMIT   # GET /messages lists through core.helpers.list_collection, to this bound
     from core.minor_communication import with_minor_reader
     from core.provider_messaging import acknowledged_current
     from core.tenancy import barn_filter
@@ -43,7 +43,7 @@ async def summary(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -
         barn_filter(user, barn_scope.message_visibility_clause(user)),
         {"_id": 0, "id": 1, "subject": 1, "created_at": 1, "read_by": 1, "correction_version": 1, "from_user_id": 1,
          "to_user_id": 1, "participant_user_ids": 1, "guardian_user_ids": 1},
-    ).sort("created_at", -1).to_list(INBOX_LIMIT)
+    ).sort("created_at", -1).to_list(LIST_LIMIT)
     waiting = [row for row in rows if _names(row, uid) and row.get("from_user_id") != uid
                and not acknowledged_current(row, uid)]
     return {

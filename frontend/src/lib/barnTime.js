@@ -20,9 +20,10 @@ export const barnTime = (value, zone, format = LESSON_TIME, missing = "Time to b
 // barn, never on the viewer's clock (FF-01-R003).
 export const barnDate = (value, zone) => {
   const date = new Date(value);
-  if (!value || Number.isNaN(date.valueOf())) return null;
+  // No zone, no barn date: never the viewer's own calendar in its place.
+  if (!value || !zone || Number.isNaN(date.valueOf())) return null;
   try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: zone || undefined, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+    return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
   } catch {
     return null;
   }
