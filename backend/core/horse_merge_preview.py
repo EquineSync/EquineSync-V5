@@ -145,7 +145,8 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
     if await db.horse_merge_runs.count_documents({"target_horse_id": source_id, "state": "running"}):
         refused.append({"code": "records_still_moving", "message": "Records are still moving onto this profile from an earlier merge. Try again when that has finished."})
     for collection, hold in registry.HOLDS.items():
-        query = {hold.get("barn", "barn_id"): barn_id, hold.get("field", "horse_id"): source_id, **hold["open"]}
+        barn_field = hold.get("barn", "barn_id")   # None: matched by the horse alone (FF-06-R008-B)
+        query = {**({barn_field: barn_id} if barn_field else {}), hold.get("field", "horse_id"): source_id, **hold["open"]}
         if await db[collection].count_documents(query):
             refused.append({"code": f"open_{collection}", "message": f"{hold['message']}. Keep that profile instead, or end it first."})
     if source.get("transfer_state") in registry.OPEN_TRANSFER_STATES:

@@ -7,9 +7,10 @@ core/clinical_correction_requests.py. A barn entry's request is accepted through
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Optional
+import json
+from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -37,19 +38,36 @@ class DeclineIn(BaseModel):
 
 
 class AnswerIn(BaseModel):
-    version: Optional[Any] = None
+    version: Any = None
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+async def _body(request: Request) -> Dict[str, Any]:
+    """The JSON body, read only once the switch is on (so with it off even a body that isn't JSON is a 404). An empty
+    body is an empty object; anything but a JSON object is refused."""
+    ccr.require_enabled()
+    raw = await request.body()
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise HTTPException(422, "The request body must be a JSON object.") from None
+    if not isinstance(data, dict):
+        raise HTTPException(422, "The request body must be a JSON object.")
+    return data
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter()
 
     @router.post("/horses/{horse_id}/clinical-correction-requests")
-    async def ask_for_a_correction(horse_id: str, body: AskIn, user=Depends(get_current_user)):
-        request, created = await ccr.ask(db, user, horse_id, body.model_dump(), now=_now())
+    async def ask_for_a_correction(horse_id: str, request: Request, user=Depends(get_current_user)):
+        body = AskIn(**await _body(request)).model_dump()
+        request, created = await ccr.ask(db, user, horse_id, body, now=_now())
         return JSONResponse({"request": request}, status_code=201 if created else 200, headers=PRIVATE)
 
     @router.get("/horses/{horse_id}/clinical-correction-requests")
@@ -62,18 +80,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/me/clinical-correction-requests")
     async def my_correction_requests(user=Depends(get_current_user)):
-        return JSONResponse({"requests": await ccr.mine(db, user)}, headers=PRIVATE)
+        receipts, truncated = await ccr.mine(db, user)
+        return JSONResponse({"requests": receipts, "truncated": truncated}, headers=PRIVATE)
 
     @router.post("/clinical-correction-requests/{request_id}/decline")
-    async def decline_correction_request(request_id: str, body: Optional[DeclineIn] = None,
-                                         user=Depends(get_current_user)):
-        saved = await ccr.decline(db, user, request_id, (body or DeclineIn()).explanation, now=_now())
+    async def decline_correction_request(request_id: str, request: Request, user=Depends(get_current_user)):
+        saved = await ccr.decline(db, user, request_id, DeclineIn(**await _body(request)).explanation, now=_now())
         return JSONResponse({"request": saved}, headers=PRIVATE)
 
     @router.post("/clinical-correction-requests/{request_id}/answer")
-    async def answer_correction_request(request_id: str, body: Optional[AnswerIn] = None,
-                                        user=Depends(get_current_user)):
-        saved = await ccr.answer(db, user, request_id, (body or AnswerIn()).version, now=_now())
+    async def answer_correction_request(request_id: str, request: Request, user=Depends(get_current_user)):
+        saved = await ccr.answer(db, user, request_id, AnswerIn(**await _body(request)).version, now=_now())
         return JSONResponse({"request": saved}, headers=PRIVATE)
 
     @router.post("/clinical-correction-requests/{request_id}/withdraw")

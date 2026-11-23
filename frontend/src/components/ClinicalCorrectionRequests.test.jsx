@@ -2,7 +2,7 @@
 // answer it through R008-A's own forms, opened from the request; My Requests keeps the receipt. With the switch off
 // every read is a 404 and nothing is drawn.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { api } from "../lib/api";
 import { putToIntent, sha256Hex } from "../lib/uploads";
 import {
@@ -194,4 +194,51 @@ test("nothing is offered on an entry already marked, which can't be changed", as
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByTestId("correction-ask-i1")).toBeNull();
+});
+
+test("staff read a failed request list as failed, with a retry, never as none", async () => {
+  let fail = true;
+  api.get.mockImplementation((url) => (url === "/clinical-correction-requests"
+    ? (fail ? Promise.reject({ response: { status: 500 } }) : Promise.resolve({ data: { requests: [forStaff] } }))
+    : notFound()));
+  render(<StaffCorrectionRequestsProvider>
+    <RowCorrectionRequests row={{ ...injury, can_correct: true }} kind="injuries" fields={INJURY_FIELDS} replacements={[]} />
+  </StaffCorrectionRequestsProvider>);
+  const failedRead = await screen.findByTestId("correction-requests-failed");
+  fail = false;
+  fireEvent.click(within(failedRead).getByText("Try again"));
+  expect(await screen.findByTestId("correction-request-ccr_1")).toBeInTheDocument();
+  expect(screen.queryByTestId("correction-requests-failed")).toBeNull();
+});
+
+test("the switch off says nothing on the staff screens", async () => {
+  staff([]);
+  api.get.mockImplementation(() => notFound());
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.queryByTestId("correction-requests-failed")).toBeNull();
+});
+
+test("the ask form asks only what the owner changed, though the page refreshed while it was open", async () => {
+  const providers = (row) => <AskForCorrection row={row} collection="injuries" />;
+  const { rerender } = owner(providers(injury), async () => ({ data: { can_ask: true, requests: [] } }));
+  fireEvent.click(await screen.findByTestId("correction-ask-i1"));
+  rerender(<ClinicalAskProvider horseId="h1">{providers({ ...injury, severity: "severe" })}</ClinicalAskProvider>);
+  fireEvent.change(screen.getByTestId("correction-ask-field-title"), { target: { value: "Heel bruise" } });
+  fireEvent.change(screen.getByTestId("correction-ask-reason"), { target: { value: "A bruise" } });
+  fireEvent.click(screen.getByTestId("correction-ask-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0][1].changes).toEqual({ title: "Heel bruise" });
+});
+
+test("an open ask form stays with its own entry when the health list reorders", async () => {
+  const { OwnerCareSection } = jest.requireActual("./OwnerCareDetails");
+  const health = (rows) => <OwnerCareSection name="health" sections={{ health: { injuries_active: rows } }} />;
+  const first = { id: "i1", title: "Heel cut", status: "active" };
+  const second = { id: "i2", title: "Hock scrape", status: "active" };
+  const { rerender } = owner(health([first, second]), async () => ({ data: { can_ask: true, requests: [] } }));
+  fireEvent.click(await screen.findByTestId("correction-ask-i2"));
+  rerender(<ClinicalAskProvider horseId="h1">{health([{ id: "i0", title: "Splint", status: "active" }, first, second])}</ClinicalAskProvider>);
+  expect(screen.getByTestId("correction-ask-form-i2")).toBeInTheDocument();
+  expect(screen.queryByTestId("correction-ask-form-i1")).toBeNull();
 });

@@ -1,6 +1,6 @@
 // Founder 14b: My Requests, the durable receipts of identity changes this person asked for.
 import React from 'react';
-import {render,screen,waitFor} from '@testing-library/react';
+import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn()}}));
 import {api} from '../lib/api';
@@ -43,14 +43,19 @@ test('a notice opens its receipt, marked and scrolled to',async()=>{
   expect(screen.getByTestId('identity-receipt-hir_2')).not.toHaveAttribute('aria-current');
 });
 
+// Each read answers by its own address: the identity and clinical sections load side by side.
+const byUrl=(identity,clinical)=>api.get.mockImplementation((url)=>url==='/me/identity-requests'?identity():clinical());
+const off=()=>Promise.reject({response:{status:404}});
+
 test('with the switch off (404) there is nothing to show, and a failure says so with a retry',async()=>{
-  api.get.mockRejectedValueOnce({response:{status:404}});
+  byUrl(off,off);
   const {unmount}=open();
   expect(await screen.findByTestId('my-requests-empty')).toBeInTheDocument();
   unmount();
-  api.get.mockRejectedValueOnce({response:{status:500}});
+  byUrl(()=>Promise.reject({response:{status:500}}),off);
   open();
   expect(await screen.findByTestId('my-requests-failed')).toHaveTextContent('Try again');
+  expect(screen.queryByTestId('clinical-receipts-failed')).toBeNull();   // the clinical switch off says nothing
 });
 
 test('when older receipts were left off, the page says so',async()=>{
@@ -76,4 +81,26 @@ test("FF-06-R008-B: the corrections asked for are listed below, each with its st
   expect(await screen.findByTestId('clinical-receipt-ccr_1')).toHaveTextContent('A vet record · Comet');
   expect(screen.getByTestId('clinical-receipt-words-ccr_1')).toHaveTextContent("isn't on EquineSync");
   expect(screen.getByTestId('identity-receipt-hir_1')).toBeInTheDocument();
+});
+
+test('FF-06-R008-B: with no identity requests but corrections asked for, the page never says there are none',async()=>{
+  byUrl(()=>Promise.resolve({data:{items:[]}}),()=>Promise.resolve({data:{requests:[{id:'ccr_2',collection:'injuries',reason:'A bruise',
+    created_at:'2026-11-23',status:'pending',words:'Waiting for the barn'}],truncated:true}}));
+  open();
+  expect(await screen.findByTestId('clinical-receipt-ccr_2')).toBeInTheDocument();
+  await waitFor(()=>expect(screen.queryByTestId('my-requests-empty')).toBeNull());
+  await new Promise((resolve)=>setTimeout(resolve,0));
+  expect(screen.queryByTestId('my-requests-empty')).toBeNull();
+  expect(screen.getByTestId('clinical-receipts-truncated')).toHaveTextContent('Every open request is listed');
+});
+
+test('FF-06-R008-B: a failed corrections read says so with a retry, and never reads as none asked',async()=>{
+  let fail=true;
+  byUrl(()=>Promise.resolve({data:{items:[whole]}}),()=>(fail?Promise.reject({response:{status:503}})
+    :Promise.resolve({data:{requests:[{id:'ccr_3',collection:'vet_records',reason:'Invoice',created_at:'2026-11-23',status:'pending',words:'Waiting for the barn'}]}})));
+  open();
+  const failedRead=await screen.findByTestId('clinical-receipts-failed');
+  fail=false;
+  fireEvent.click(within(failedRead).getByText('Try again'));
+  expect(await screen.findByTestId('clinical-receipt-ccr_3')).toBeInTheDocument();
 });

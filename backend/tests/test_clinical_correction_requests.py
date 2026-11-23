@@ -735,3 +735,227 @@ def test_a_request_whose_send_never_kept_its_state_reads_as_not_told_once_it_has
     assert _mine(client)[request_id]["words"] == ccr.WAITING_FOR_THE_BARN   # still within the send's time
     db[ccr.COLLECTION].update_one({"id": request_id}, {"$set": {"created_at": "2026-11-01T00:00:00+00:00"}})
     assert _mine(client)[request_id]["words"] == ccr.WAITING_FOR_THE_BARN + ccr.NOT_TOLD
+
+
+
+# ---------------- CodeRabbit on #1702 ----------------
+
+def _run(coro_fn, db):
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await coro_fn(mongo[db.name])
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+def test_the_same_operation_sent_twice_at_once_answers_the_saved_request_not_a_conflict(client, isolated_app_database,
+                                                                                       switched_on, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    first = _ask(client, **_typed(rid, operation_id="ask-0000-0009"))
+    assert first.status_code == 201, first.text
+    real, calls = ccr._replayed, []
+
+    async def missed_once(*args, **kwargs):   # the second send read before the first was stored
+        calls.append(1)
+        return None if len(calls) == 1 else await real(*args, **kwargs)
+    monkeypatch.setattr(ccr, "_replayed", missed_once)
+    again = _ask(client, **_typed(rid, operation_id="ask-0000-0009"))
+    assert again.status_code == 200 and again.json()["request"]["id"] == first.json()["request"]["id"], again.text
+    other = _ask(client, **_typed(rid, operation_id="ask-0000-0010"))   # another operation: still one at a time
+    assert other.status_code == 409, other.text
+
+
+def test_a_claim_that_fails_after_it_changed_files_releases_them(client, isolated_app_database, switched_on,
+                                                                 monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    rid, att = _injury(client), _upload(client)
+    real = ccr._claim
+
+    async def claimed_then_lost(db_, user, request_id, ids):
+        await real(db_, user, request_id, ids)
+        raise RuntimeError("the read back failed")
+    monkeypatch.setattr(ccr, "_claim", claimed_then_lost)
+    with pytest.raises(RuntimeError):
+        _ask(client, **_typed(rid, attachment_ids=[att]))
+    assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
+    assert db[ccr.COLLECTION].count_documents({}) == 0
+
+
+def test_a_save_whose_answer_was_lost_keeps_its_files_when_the_request_was_stored(client, isolated_app_database,
+                                                                                  switched_on, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    rid, att = _injury(client), _upload(client)
+    real = ccr._store
+
+    async def stored_then_timed_out(db_, row):
+        await real(db_, row)
+        raise RuntimeError("write concern timeout")
+    monkeypatch.setattr(ccr, "_store", stored_then_timed_out)
+    made = _ask(client, **_typed(rid, attachment_ids=[att]))
+    assert made.status_code == 201, made.text
+    request_id = made.json()["request"]["id"]
+    assert db.message_attachments.find_one({"id": att})["correction_request_id"] == request_id
+
+
+def test_a_request_saved_while_a_correction_committed_goes_stale_at_once(client, isolated_app_database, switched_on,
+                                                                          monkeypatch):
+    """14a: the correction's own stale scan ran before this request was stored, so the ask reads the entry again."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    real = ccr._store
+
+    async def corrected_meanwhile(db_, row):
+        await db_.injuries.update_one({"id": rid}, {"$set": {"correction_version": 1, "title": "Heel graze"}})
+        await real(db_, row)
+    monkeypatch.setattr(ccr, "_store", corrected_meanwhile)
+    made = _ask(client, **_typed(rid))
+    assert made.status_code == 201, made.text
+    request = made.json()["request"]
+    assert (request["status"], request["words"]) == (ccr.STALE, ccr.STALE_WORDS)
+    assert _told(db, ASKED, request["id"]) == set() and _told(db, ANSWERED, request["id"]) == {"owner_o"}
+
+
+def test_a_notice_that_fails_for_one_person_still_counts_those_told(client, isolated_app_database, switched_on,
+                                                                     monkeypatch):
+    from core import in_app_notices
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    real = in_app_notices.update_one
+
+    async def fails_for_the_manager(db_, filter, update, **kwargs):
+        if filter.get("id", "").endswith(":manager"):
+            raise RuntimeError("one insert failed")
+        return await real(db_, filter, update, **kwargs)
+    monkeypatch.setattr(in_app_notices, "update_one", fails_for_the_manager)
+    request_id = _asked(client, rid)
+    assert _told(db, ASKED, request_id) == {"groom_g", "barn_owner", "trainer_t"}
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["notification"]["state"] == ccr.NOTIFIED
+
+
+def test_a_notice_state_that_cant_be_kept_never_fails_what_was_saved():
+    class _Down:
+        def __getitem__(self, name):
+            return self
+
+        async def update_one(self, *args, **kwargs):
+            raise RuntimeError("the store is down")
+    asyncio.run(ccr._keep(_Down(), {"id": "ccr_x"}, "notification", {"state": ccr.NOTIFIED}))   # no error
+
+
+def test_a_former_owners_receipt_and_notice_of_a_providers_answer_carry_no_later_date(client, provider_world):
+    from test_provider_visits import VET, result
+    db, visit_id = provider_world
+    request_id = _ask_provider(client, visit_id).json()["request"]["id"]
+    revision = db.provider_visits.find_one({"id": visit_id})["revision"]
+    assert result(client, visit_id, revision, corrects_version=1, notes="Flu booster only").status_code == 200
+    db.horses.update_one({"id": "pv-h1"}, {"$set": {"owner_id": "pv-owner-2"}})   # sold
+    done = client.post(f"/api/clinical-correction-requests/{request_id}/answer", headers=_pv(VET, "veterinarian"),
+                       json={"version": 2})
+    assert done.status_code == 200, done.text
+    (receipt,) = client.get("/api/me/clinical-correction-requests", headers=_pv("pv-owner-1", "horse_owner")).json()["requests"]
+    assert receipt["words"] == ccr.CORRECTED_WORDS
+    (notice,) = db.notifications.find({"event_type": ANSWERED, "user_id": "pv-owner-1"})
+    assert notice["summary"] == ccr.CORRECTED_WORDS
+
+
+def test_a_waiting_request_whose_reviewers_were_all_removed_reads_as_unresolved_to_its_owner(client,
+                                                                                             isolated_app_database,
+                                                                                             switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    assert _mine(client)[request_id]["words"] == ccr.WAITING_FOR_THE_BARN
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": [
+        "groom_g", "manager", "barn_owner", "trainer_t"]}})
+    assert _mine(client)[request_id]["words"] == ccr.NO_REVIEWER
+
+
+def test_my_requests_keeps_every_open_request_and_says_when_older_closed_ones_were_left_off(client,
+                                                                                            isolated_app_database,
+                                                                                            switched_on):
+    db = isolated_app_database
+    _seed(db)
+    open_id = _asked(client, _injury(client))
+    db[ccr.COLLECTION].update_one({"id": open_id}, {"$set": {"created_at": "2020-01-01T00:00:00+00:00"}})   # oldest
+    base = db[ccr.COLLECTION].find_one({"id": open_id}, {"_id": 0})
+    db[ccr.COLLECTION].insert_many([{**base, "id": f"ccr_closed_{n}", "status": ccr.WITHDRAWN, "operation_id": None,
+                                     "created_at": f"2026-11-{1 + n // 24:02d}T{n % 24:02d}:00:00+00:00"}
+                                    for n in range(ccr.RECEIPT_LIMIT + 1)])
+    answer = client.get("/api/me/clinical-correction-requests", headers=_as("owner_o")).json()
+    ids = [r["id"] for r in answer["requests"]]
+    assert open_id in ids and answer["truncated"] is True
+    assert len(ids) == ccr.RECEIPT_LIMIT + 1
+
+
+def test_a_change_never_makes_a_request_asked_of_a_newer_version_stale(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    db[ccr.COLLECTION].update_one({"id": request_id}, {"$set": {"record_version": 2}})   # asked of version 2
+    entry = {**db.injuries.find_one({"id": rid}, {"_id": 0}), "correction_version": 1}   # a slower change, at 1
+    _run(lambda mdb: ccr.after_change(mdb, "injuries", entry, answered=None, now="2026-11-23T00:00:00+00:00"), db)
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.PENDING
+    entry["correction_version"] = 3
+    _run(lambda mdb: ccr.after_change(mdb, "injuries", entry, answered=None, now="2026-11-23T00:00:00+00:00"), db)
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.STALE
+
+
+def test_a_waiting_request_holds_a_merge_of_its_horse_after_the_horse_moved(client, isolated_app_database,
+                                                                            switched_on):
+    from core import horse_merge_preview
+    db = isolated_app_database
+    _seed(db)
+    _asked(client, _injury(client))   # kept under the barn that entered it
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": OTHER}})
+    source = db.horses.find_one({"id": "h1"}, {"_id": 0})
+    target = {"id": "h_kept", "barn_id": OTHER, "owner_id": "owner_o"}
+    refused = _run(lambda mdb: horse_merge_preview.refusals(mdb, target=target, source=source), db)
+    assert "open_clinical_correction_requests" in {r["code"] for r in refused}
+
+
+def test_a_correction_that_committed_is_answered_as_saved_even_if_its_follow_up_fails(client, isolated_app_database,
+                                                                                      switched_on, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("the follow-up failed")
+    monkeypatch.setattr(ccr, "after_change", down)
+    done = _correct(client, "manager", "injuries", rid, changes={"title": "Heel bruise"}, reason="Photo")
+    assert done.status_code == 200, done.text
+    assert cc.version(db.injuries.find_one({"id": rid})) == 1
+
+
+def test_marking_with_a_replacement_makes_requests_on_the_replacement_stale_too(client, isolated_app_database,
+                                                                                 switched_on):
+    db = isolated_app_database
+    _seed(db)
+    duplicate, kept = _injury(client), _injury(client, title="Heel cut, left fore")
+    on_kept = _asked(client, kept)
+    done = _mark(client, "manager", "injuries", duplicate, "duplicate", reason="Entered twice", replaced_by=kept)
+    assert done.status_code == 200, done.text
+    assert db[ccr.COLLECTION].find_one({"id": on_kept})["status"] == ccr.STALE
+
+
+def test_with_the_switch_off_even_a_body_that_isnt_json_is_a_404(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    bad = {**_as("owner_o"), "Content-Type": "application/json"}
+    monkeypatch.setenv(hlc_features.ENV_VAR, "historical_attribution")
+    for path in ("/api/horses/h1/clinical-correction-requests", "/api/clinical-correction-requests/x/decline",
+                 "/api/clinical-correction-requests/x/answer"):
+        assert client.post(path, content="{not json", headers=bad).status_code == 404, path
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections")
+    assert client.post("/api/horses/h1/clinical-correction-requests", content="{not json", headers=bad).status_code == 422
+    assert client.post("/api/horses/h1/clinical-correction-requests", content="[1]", headers=bad).status_code == 422

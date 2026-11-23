@@ -37,7 +37,8 @@ function RecordedBy({ by }) {
 // correction of each (drawn only where the server says they may ask).
 function Value({ value, collection }) {
   if (!present(value)) return <span>Not recorded</span>;
-  if (Array.isArray(value)) return <ul className="space-y-1">{value.map((item, index) => <li key={index}><Value value={item} collection={collection} /></li>)}</ul>;
+  // A clinical entry is keyed by its own id, so a refresh that reorders the list never hands one entry's open form to another.
+  if (Array.isArray(value)) return <ul className="space-y-1">{value.map((item, index) => <li key={collection && item?.id ? `${collection}:${item.id}` : index}><Value value={item} collection={collection} /></li>)}</ul>;
   if (typeof value === "object") {
     if (isRemoved(value)) return <span data-testid="owner-care-removed">{REMOVED_LINE}</span>;
     const entries = Object.entries(ITEM_FIELDS).filter(([key]) => present(value[key]));

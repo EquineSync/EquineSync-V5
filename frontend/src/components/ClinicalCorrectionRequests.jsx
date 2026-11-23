@@ -108,7 +108,9 @@ function AskedLine({ request, onChanged }) {
   );
 }
 
-function AskForm({ row, collection, resultVersion, horseId, onDone, onCancel }) {
+// The form works from the entry as it was when it opened: a refresh meanwhile never becomes part of what it asks.
+function AskForm({ row: current, collection, resultVersion, horseId, onDone, onCancel }) {
+  const [row] = useState(() => current);
   const provider = collection === "provider_visits";
   const fields = FIELDS[collection] || [];
   const [kind, setKind] = useState(provider ? null : "typed_wrong");
@@ -207,24 +209,42 @@ export function AskForCorrection({ row, collection, resultVersion }) {
 
 const StaffContext = createContext(null);
 
+const switchedOff = (err) => err?.response?.status === 404;
+
+// A read that failed for any other reason says so, with a retry: it never reads as "no requests".
+function ReadFailed({ testid, what, onRetry }) {
+  return (
+    <div role="alert" className="text-sm space-y-2" data-testid={testid}>
+      <p>{what} could not be loaded.</p>
+      <button type="button" className="btn-secondary min-h-11" onClick={onRetry}>Try again</button>
+    </div>
+  );
+}
+
 export function StaffCorrectionRequestsProvider({ children }) {
   const [items, setItems] = useState([]);
+  const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     (async () => {
       try {
         const got = await api.get("/clinical-correction-requests");
-        if (live) setItems(got?.data?.requests || []);
-      } catch (_) {
-        if (live) setItems([]);   // a 404 while the switch is off
+        if (live) { setItems(got?.data?.requests || []); setFailed(false); }
+      } catch (err) {
+        if (live) { setItems([]); setFailed(!switchedOff(err)); }   // a 404 while the switch is off says nothing
       }
     })();
     return () => { live = false; };
   }, [attempt]);
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
   const value = useMemo(() => ({ items, reload }), [items, reload]);
-  return <StaffContext.Provider value={value}>{children}</StaffContext.Provider>;
+  return (
+    <StaffContext.Provider value={value}>
+      {failed && <ReadFailed testid="correction-requests-failed" what="Owners' correction requests" onRetry={reload} />}
+      {children}
+    </StaffContext.Provider>
+  );
 }
 
 function AskedFor({ request, fields }) {
@@ -313,24 +333,31 @@ export function RowCorrectionRequests({ row, kind, fields, replacements, onSaved
 
 const WHAT = { vet_records: "A vet record", injuries: "An injury", provider_visits: "A provider's visit result" };
 
-export function ClinicalRequestReceipts({ wanted }) {
+export function ClinicalRequestReceipts({ wanted, onCount }) {
   const [items, setItems] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [more, setMore] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     (async () => {
       try {
         const got = await api.get("/me/clinical-correction-requests");
-        if (live) setItems(got?.data?.requests || []);
-      } catch (_) {
-        if (live) setItems([]);   // a 404 while the switch is off: the section stays hidden
+        if (live) { setItems(got?.data?.requests || []); setMore(Boolean(got?.data?.truncated)); setFailed(false); }
+      } catch (err) {
+        if (!live) return;
+        setItems([]);
+        setFailed(!switchedOff(err));   // a 404 while the switch is off: the section stays hidden
       }
     })();
     return () => { live = false; };
-  }, []);
+  }, [attempt]);
+  useEffect(() => { if (items) onCount?.(items.length); }, [items, onCount]);
   useEffect(() => {
     if (!wanted || !items?.length) return;
     document.querySelector(`[data-testid="clinical-receipt-${CSS.escape(wanted)}"]`)?.scrollIntoView?.({ block: "center" });
   }, [wanted, items]);
+  if (failed) return <ReadFailed testid="clinical-receipts-failed" what="Your correction requests" onRetry={() => setAttempt((n) => n + 1)} />;
   if (!items?.length) return null;
   return (
     <section className="space-y-2" aria-labelledby="clinical-receipts-title" data-testid="clinical-receipts">
@@ -345,6 +372,7 @@ export function ClinicalRequestReceipts({ wanted }) {
           </li>
         ))}
       </ul>
+      {more && <p className="text-sm text-equine-inkMuted" data-testid="clinical-receipts-truncated">Every open request is listed; only your most recent closed ones are shown.</p>}
     </section>
   );
 }

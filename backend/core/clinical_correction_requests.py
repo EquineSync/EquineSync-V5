@@ -124,6 +124,9 @@ def _gate() -> None:
         raise HTTPException(404, "Not found")
 
 
+require_enabled = _gate
+
+
 async def _ensure_indexes(db) -> None:
     """Idempotent. One waiting request per person per entry, and one request per operation id."""
     await db[COLLECTION].create_index(
@@ -293,26 +296,58 @@ async def ask(db, user: Dict[str, Any], horse_id: str, body: Dict[str, Any], *, 
         row.update(await _provider_part(db, horse, record_id, body.get("result_version")))
     else:
         row.update(await _barn_part(db, horse, collection, record_id, body))
-    if row["status"] == PENDING and await db[COLLECTION].find_one(
-            {"requested_by_user_id": user["id"], "collection": collection, "record_id": record_id, "horse_id": horse_id,
-             "status": PENDING}, {"_id": 1}):
-        raise HTTPException(409, ALREADY_ASKED)
-    files = await _claim(db, user, row["id"], body.get("attachment_ids"))
-    row.update(attachment_ids=[f["id"] for f in files], attachments=files)
     try:
-        await _store(db, row)
-    except DuplicateKeyError:
-        await _release(db, row["id"])
+        await _save(db, user, row, body.get("attachment_ids"))
+    except (HTTPException, DuplicateKeyError) as refused:
+        # The same operation sent twice at once: the first one saved is this request (its files are its own).
         saved = await _replayed(db, user, operation_id, collection, record_id, horse_id)
         if saved:
             return await for_requester(db, user, saved), False
-        raise HTTPException(409, ALREADY_ASKED) from None
-    except BaseException:
-        await _release(db, row["id"])
+        if isinstance(refused, DuplicateKeyError):
+            raise HTTPException(409, ALREADY_ASKED) from None
         raise
-    if row["status"] == PENDING:
+    if row["status"] == PENDING and await _changed_while_saving(db, row):
+        await went_stale(db, [row], now=now)   # 14a: asked of an entry a correction moved on while this was saved
+        row["status"] = STALE
+    elif row["status"] == PENDING:
         row["notification"] = await _notify_deciders(db, row, horse, now=now)
     return await for_requester(db, user, row), True
+
+
+async def _save(db, user: Dict[str, Any], row: Dict[str, Any], attachment_ids: Any) -> None:
+    """Claims the files and stores the request. Any failure releases the claim (a claim that changed only some files,
+    or stopped before reading them back, included), except a store whose write may have landed: then the claim stays
+    if the request is there, so its receipt's files still open."""
+    if row["status"] == PENDING and await db[COLLECTION].find_one(
+            {"requested_by_user_id": user["id"], "collection": row["collection"], "record_id": row["record_id"],
+             "horse_id": row["horse_id"], "status": PENDING}, {"_id": 1}):
+        raise HTTPException(409, ALREADY_ASKED)
+    try:
+        files = await _claim(db, user, row["id"], attachment_ids)
+        row.update(attachment_ids=[f["id"] for f in files], attachments=files)
+        await _store(db, row)
+    except DuplicateKeyError:
+        await _release(db, row["id"])
+        raise
+    except BaseException:
+        try:
+            stored = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 1})
+        except Exception:  # noqa: BLE001 - unknown whether it was stored: the claim stays, and the failure is raised
+            log.exception("clinical correction request: could not tell whether the request was stored")
+            raise
+        if stored:
+            return   # the write landed though its answer was lost: the request and its files stand
+        await _release(db, row["id"])
+        raise
+
+
+async def _changed_while_saving(db, row: Dict[str, Any]) -> bool:
+    """A barn entry read again once its request is stored: a correction that committed in between ran its own stale
+    scan before this row existed, so this one is checked here. One committing after this read finds the stored row."""
+    if row.get("route") != BARN:
+        return False
+    entry = await db[row["collection"]].find_one({"id": row["record_id"]}, {"_id": 0, "correction_version": 1})
+    return bool(entry) and cc.version(entry) != row.get("record_version")
 
 
 async def _barn_part(db, horse: Dict[str, Any], collection: str, record_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -364,19 +399,37 @@ def _what(row: Dict[str, Any]) -> str:
 
 async def _tell(db, row: Dict[str, Any], *, user_ids: List[str], event: str, title: str, summary: str,
                 link: Callable[[str], str], now: str) -> List[str]:
-    """A bell notice to each person, through the minor rules (hlc_notices.routed). Once per person per event."""
+    """A bell notice to each person, through the minor rules (hlc_notices.routed). Once per person per event. Returns
+    who was told: one notice that fails never undoes another already written (it raises only if none was)."""
     from core import hlc_notices, in_app_notices
     routed = await hlc_notices.routed(db, barn_id=row.get("barn_id"), user_ids=user_ids)
     key = f"clinical_request:{row['id']}"
+    told, failed = [], None
     for uid, as_guardian in routed:
-        await in_app_notices.update_one(db, {"id": f"{key}:{event}:{uid}"}, {"$setOnInsert": {
-            "id": f"{key}:{event}:{uid}", "user_id": uid, "barn_id": row.get("barn_id"), "event_id": key,
-            "event_type": event, "category": CATEGORY,
-            "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title[:200],
-            "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary[:300],
-            "link": link(uid), "link_label": "Open", "subject_horse_ids": [row["horse_id"]], "occurred_at": now,
-            "read_at": None, "created_at": now}}, upsert=True, already_routed=True)
-    return [uid for uid, _ in routed]
+        try:
+            await in_app_notices.update_one(db, {"id": f"{key}:{event}:{uid}"}, {"$setOnInsert": {
+                "id": f"{key}:{event}:{uid}", "user_id": uid, "barn_id": row.get("barn_id"), "event_id": key,
+                "event_type": event, "category": CATEGORY,
+                "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title[:200],
+                "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary[:300],
+                "link": link(uid), "link_label": "Open", "subject_horse_ids": [row["horse_id"]], "occurred_at": now,
+                "read_at": None, "created_at": now}}, upsert=True, already_routed=True)
+            told.append(uid)
+        except Exception as exc:  # noqa: BLE001 - the others are still told
+            log.exception("clinical correction request: a notice was not written")
+            failed = exc
+    if failed is not None and not told:
+        raise failed
+    return told
+
+
+async def _keep(db, row: Dict[str, Any], field: str, state: Dict[str, Any]) -> None:
+    """A notice's state, kept beside the decision: a failure to keep it never fails the request or decision already
+    saved (the receipt then reads as never kept, ``_not_told``)."""
+    try:
+        await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {field: state}})
+    except Exception:  # noqa: BLE001
+        log.exception("clinical correction request: the %s state was not kept", field)
 
 
 async def _notify_deciders(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
@@ -394,7 +447,7 @@ async def _notify_deciders(db, row: Dict[str, Any], horse: Dict[str, Any], *, no
     except Exception:  # noqa: BLE001 - the request is saved; it says it wasn't sent
         log.exception("clinical correction request: telling the deciders failed")
         state = {"state": NOT_NOTIFIED, "reason": "delivery_failed", "at": now}
-    await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"notification": state}})
+    await _keep(db, row, "notification", state)
     return state
 
 
@@ -412,7 +465,7 @@ async def _tell_the_requester(db, row: Dict[str, Any], *, now: str) -> None:
     except Exception:  # noqa: BLE001
         log.exception("clinical correction request: telling the requester failed")
         state = {"state": NOT_NOTIFIED, "reason": "delivery_failed", "at": now}
-    await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"outcome_notice": state}})
+    await _keep(db, row, "outcome_notice", state)
 
 
 # ---------------- What each reader sees ----------------
@@ -425,6 +478,8 @@ def _waiting(row: Dict[str, Any], newer: Optional[Dict[str, Any]], state: str) -
         return MOVED_WORDS
     if state == "changed":
         return CHANGED_SINCE_WORDS
+    if state == "nobody":
+        return NO_REVIEWER
     if row.get("route") == PROVIDER:
         words = NEWER_RESULT.format(day=str(newer.get("recorded_at") or "")[:10]) if newer else WITH_THE_PROVIDER
     else:
@@ -454,8 +509,8 @@ def _words(row: Dict[str, Any], *, limited: bool, newer: Optional[Dict[str, Any]
     if status == PENDING:
         return _waiting(row, newer, state)
     if status == APPLIED:
-        if row.get("route") == PROVIDER:
-            return PROVIDER_ANSWERED.format(day=str(decision.get("answered_at") or "")[:10])
+        if row.get("route") == PROVIDER:   # a limited receipt shows no later result, not even its date
+            return CORRECTED_WORDS if limited else PROVIDER_ANSWERED.format(day=str(decision.get("answered_at") or "")[:10])
         result = decision.get("result")
         words = MARKED_WORDS.format(label=cc.LABELS[result]) if result in cc.LABELS else CORRECTED_WORDS
         return words + ("" if decision.get("as_asked", True) or limited else NOT_AS_ASKED)
@@ -481,10 +536,11 @@ async def _newer(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-async def _blocked(db, row: Dict[str, Any]) -> str:
+async def _blocked(db, row: Dict[str, Any], *, reviewers: bool = False) -> str:
     """Why a waiting request can't be decided as asked, read now: its provider no longer holds a grant on the horse
-    ("gone"), its horse has left the barn that entered the entry ("moved"), or the entry changed since ("changed", 14a,
-    however it changed: a move's copy writes its version too). Empty when it can."""
+    ("gone"), its horse has left the barn that entered the entry ("moved"), the entry changed since ("changed", 14a,
+    however it changed: a move's copy writes its version too), or, read for its requester (``reviewers``), nobody who
+    may correct it is left (the owner side removed them, say: "nobody", 14c). Empty when it can."""
     if row.get("status") != PENDING:
         return ""
     if row.get("route") == PROVIDER:
@@ -497,14 +553,17 @@ async def _blocked(db, row: Dict[str, Any]) -> str:
         return ""
     if entry.get("barn_id") != horse.get("barn_id"):
         return "moved"
-    return "changed" if cc.version(entry) != row.get("record_version") else ""
+    if cc.version(entry) != row.get("record_version"):
+        return "changed"
+    return "nobody" if reviewers and not await barn_deciders(db, entry, horse) else ""
 
 
-async def _shown(db, row: Dict[str, Any], *, limited: bool) -> Dict[str, Any]:
+async def _shown(db, row: Dict[str, Any], *, limited: bool, requester: bool = False) -> Dict[str, Any]:
     # A limited receipt says nothing the horse's records have shown since: no newer result, no move, no change.
     newer = None if limited else await _newer(db, row)
     decision = row.get("decision") or {}
-    words = _words(row, limited=limited, newer=newer, state="" if limited else await _blocked(db, row))
+    words = _words(row, limited=limited, newer=newer,
+                   state="" if limited else await _blocked(db, row, reviewers=requester))
     out = {**{k: row.get(k) for k in SHOWN if row.get(k) is not None and not (limited and k == "horse_name")},
            "attachments": [dict(a) for a in row.get("attachments") or []], "words": words,
            "decided_at": decision.get("at"), "limited": limited}
@@ -530,7 +589,7 @@ async def _limited(db, row: Dict[str, Any], user: Optional[Dict[str, Any]] = Non
 async def for_requester(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
     """The requester's receipt. Once they no longer read the horse as its owner side, a limited one: what they asked,
     why and what came of it, without the barn's or the provider's words."""
-    return await _shown(db, row, limited=await _limited(db, row, user))
+    return await _shown(db, row, limited=await _limited(db, row, user), requester=True)
 
 
 async def _entry_and_horse(db, row: Dict[str, Any]):
@@ -583,7 +642,7 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     from core.authorship import reads_as_owner
     if not await reads_as_owner(db, user, horse):
         raise HTTPException(404, "Horse not found")
-    return {"can_ask": True, "requests": [await _shown(db, r, limited=False) for r in rows
+    return {"can_ask": True, "requests": [await _shown(db, r, limited=False, requester=True) for r in rows
                                           if r.get("requested_by_user_id") == user.get("id")]}
 
 
@@ -599,12 +658,21 @@ async def for_staff(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [await for_decider(db, user, r) for r in rows if await sees_as_decider(db, user, r)]
 
 
-async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """My Requests: every request this person asked, newest first, on any horse."""
+RECEIPT_LIMIT = 200
+
+
+async def mine(db, user: Dict[str, Any]) -> tuple:
+    """My Requests: (receipts, newest first, on any horse; whether older closed ones were left off). Every request still
+    open (waiting, or kept unresolved) is always listed, so one never drops off while it can be withdrawn or asked
+    again; the closed ones are the newest ``RECEIPT_LIMIT``."""
     _gate()
-    rows = await db[COLLECTION].find({"requested_by_user_id": user.get("id")}, {"_id": 0}) \
-        .sort("created_at", -1).to_list(200)
-    return [await for_requester(db, user, r) for r in rows]
+    mine_only = {"requested_by_user_id": user.get("id")}
+    open_rows = await db[COLLECTION].find({**mine_only, "status": {"$in": [PENDING, UNRESOLVED]}}, {"_id": 0}) \
+        .to_list(None)
+    closed = await db[COLLECTION].find({**mine_only, "status": {"$nin": [PENDING, UNRESOLVED]}}, {"_id": 0}) \
+        .sort("created_at", -1).to_list(RECEIPT_LIMIT + 1)
+    rows = sorted(open_rows + closed[:RECEIPT_LIMIT], key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    return [await for_requester(db, user, r) for r in rows], len(closed) > RECEIPT_LIMIT
 
 
 # ---------------- Deciding ----------------
@@ -739,8 +807,9 @@ async def after_change(db, collection: str, entry: Dict[str, Any], *, answered: 
         saved = await db[COLLECTION].find_one({"id": answered["id"]}, {"_id": 0})
         if saved:
             await _tell_the_requester(db, saved, now=now)
+    # Older than the version this change committed: a request asked of a newer one since stands.
     waiting = await db[COLLECTION].find({"collection": collection, "record_id": entry["id"], "status": PENDING,
-                                         "record_version": {"$ne": cc.version(entry)}}, {"_id": 0}).to_list(200)
+                                         "record_version": {"$lt": cc.version(entry)}}, {"_id": 0}).to_list(200)
     await went_stale(db, waiting, now=now)
 
 

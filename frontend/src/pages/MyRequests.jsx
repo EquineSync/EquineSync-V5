@@ -15,6 +15,8 @@ export default function MyRequests() {
   const [failed, setFailed] = useState(false);
   const [more, setMore] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // How many clinical receipts its own section lists, once it has read them: "none asked" waits for both reads.
+  const [clinical, setClinical] = useState(null);
   useEffect(() => {
     let live = true;
     setFailed(false);
@@ -37,12 +39,12 @@ export default function MyRequests() {
         <button type="button" className="btn-secondary min-h-11" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
       </div>
         : items === undefined ? <p role="status" className="text-sm">Loading…</p>
-          : items.length === 0 ? <p className="text-sm" data-testid="my-requests-empty">You haven't asked for any changes.</p>
+          : items.length === 0 ? (clinical !== 0 ? null : <p className="text-sm" data-testid="my-requests-empty">You haven't asked for any changes.</p>)
             : <>
               <ul className="space-y-3">{items.map((row) => <IdentityRequestReceipt key={row.id} row={row} highlight={row.id === wanted} />)}</ul>
               {more && <p className="text-sm text-equine-inkMuted" data-testid="my-requests-truncated">Only your most recent requests are shown. Ask the barn for older ones.</p>}
             </>}
-      {(items !== undefined || failed) && <ClinicalRequestReceipts wanted={wanted} />}
+      <ClinicalRequestReceipts wanted={wanted} onCount={setClinical} />
     </main>
   );
 }
