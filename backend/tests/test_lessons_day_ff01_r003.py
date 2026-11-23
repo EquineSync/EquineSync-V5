@@ -114,6 +114,39 @@ def test_the_fence_still_applies_within_the_day(client, seeded):
     assert "fenced_on_day" not in _ids(client, _person(seeded, "removed"), day=DAY)
 
 
+def test_a_start_in_isos_basic_form_is_on_its_day_and_read_with_dashes(client, seeded):
+    """CodeRabbit (#1691): LessonIn.start_time takes what datetime.fromisoformat takes, ISO's basic form too, whose date
+    has no dashes and so sorts outside a window of dashed dates. Such a start is still on its day, and start_at writes it
+    out with dashes, so a screen can read it."""
+    from routes.operations import _lesson_start
+    assert _lesson_start("20261123T10:00:00") == "20261123T10:00:00"   # the API takes it as sent
+    seeded.lessons.insert_many([
+        {"id": "basic_naive", "barn_id": BARN, "start_time": "20261123T10:00:00"},       # barn time
+        {"id": "basic_utc", "barn_id": BARN, "start_time": "20261124T06:30:00Z"},        # 23:30 on the 23rd in Denver
+        {"id": "basic_date", "barn_id": BARN, "start_time": "20261123"},                 # a date alone, as date_only
+        {"id": "basic_next", "barn_id": BARN, "start_time": "20261124T10:00:00"}])       # the 24th at the barn
+    response = client.get("/api/lessons", headers=_person(seeded), params={"day": DAY})
+    by_id = {row["id"]: row for row in response.json()}
+    assert {"basic_naive", "basic_utc", "basic_date"} <= set(by_id) and "basic_next" not in by_id
+    assert by_id["basic_naive"]["start_at"] == "2026-11-23T10:00:00-07:00"
+    assert by_id["basic_utc"]["start_at"] == "2026-11-24T06:30:00+00:00"
+    assert by_id["basic_date"]["start_at"] == "2026-11-23"
+
+
+def test_the_next_days_lessons_never_crowd_out_the_day(client, seeded):
+    """CodeRabbit (#1691): the window holds the day after too, which sorts first. The day is chosen before the list's 500,
+    so 500 lessons tomorrow (05:00 on the 24th in Denver, inside the window) never hide today's."""
+    seeded.lessons.insert_many([{"id": f"tomorrow{n:03d}", "barn_id": BARN, "start_time": "2026-11-24T12:00:00Z"}
+                                for n in range(500)])
+    assert "late_on_day" in _ids(client, _person(seeded), day=DAY)
+
+
+def test_a_day_lists_at_most_the_lists_500(client, seeded):
+    seeded.lessons.insert_many([{"id": f"busy{n:03d}", "barn_id": BARN, "start_time": "2026-11-23T12:00:00"}
+                                for n in range(500)])
+    assert len(_ids(client, _person(seeded), day=DAY)) == 500
+
+
 @pytest.mark.parametrize("bad", ["23-11-2026", "2026-13-01", "today", "", "0001-01-01", "9999-12-31"])
 def test_a_day_that_is_not_a_date_is_refused(client, seeded, bad):
     try:

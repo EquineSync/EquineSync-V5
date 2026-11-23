@@ -52,12 +52,14 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
   const day = barnLocalDate(today);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
-    if (!day) return;
+    if (!day) return undefined;
+    // Only the newest read of the day counts: one overtaken (the barn's day read again) is dropped when it answers.
+    let newest = true;
     const current = capture();
     setRead((previous) => (previous.status === "failed" ? { ...previous, retrying: true } : { status: "loading" }));
     api.get("/lessons", { ...requestConfig, params: { day } })
       .then((response) => {
-        if (!current()) return;
+        if (!newest || !current()) return;
         const rows = response?.data;
         if (!Array.isArray(rows) || !rows.every(dayRow)) {
           setRead({ status: "failed", at: new Date().toISOString() });
@@ -66,9 +68,10 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
         setRead({ status: "answered", at: new Date().toISOString(), rows: [...rows].sort((a, b) => startKey(a) - startKey(b)) });
       })
       .catch((error) => {
-        if (!current()) return;
+        if (!newest || !current()) return;
         setRead(failureKind(error) === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
       });
+    return () => { newest = false; };
   }, [capture, requestConfig, attempt, day]);
 
   // Without the barn's own day there is no honest "today": the day read's state stands for this card too.
@@ -77,6 +80,8 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
   const failed = dayMissing || (day && read.status === "failed");
   const loading = today.status === "loading" || (day && read.status === "loading");
   const rows = day && read.status === "answered" ? read.rows : null;
+  // When it was read, or tried: the barn's day read when that is what failed; a failed read keeps it while retried.
+  const checkedAt = dayMissing ? today.at : rows || failed ? read.at : null;
   return (
     <Card hover={false} data-testid="todays-lessons-card">
       <div className="flex items-center justify-between gap-3 mb-4">
@@ -127,9 +132,9 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
           and {rows.length - SHOWN} more lessons today
         </p>
       )}
-      {rows && (
+      {checkedAt && (
         <p className="mt-3 text-[11.5px] text-equine-inkMuted" data-testid="todays-lessons-as-of">
-          Checked <time dateTime={read.at}>{barnTime(read.at, today.data?.timezone, TIME, "")}</time>
+          Checked <time dateTime={checkedAt}>{barnTime(checkedAt, today.data?.timezone, TIME, "")}</time>
         </p>
       )}
     </Card>

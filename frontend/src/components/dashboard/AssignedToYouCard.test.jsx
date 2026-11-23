@@ -130,3 +130,27 @@ test("an answer that arrives after the person or barn changed is dropped", async
   await act(async () => { late({ data: today({ due_now: [task("now", "due")] }) }); });
   expect(card().querySelectorAll("[data-testid^='assigned-task-']")).toHaveLength(0);
 });
+
+// CodeRabbit (#1691).
+test.each([[[{}]], [[{ id: "x", assignee_user_id: "me" }]], [[{ status: "due", assignee_user_id: "me" }]]])(
+  "a task row without its id or status %p is a failed read, never 'nothing assigned' or a guessed state", async (rows) => {
+    answer(today({ due_now: rows }));
+    show();
+    await settle();
+    expect(within(card()).getByRole("alert")).toHaveTextContent("Your tasks could not be loaded.");
+    expect(card()).not.toHaveTextContent("Nothing assigned");
+    expect(rowIds()).toEqual([]);
+    expect(screen.getByTestId("assigned-as-of")).toHaveTextContent(/Checked \d/);
+  });
+
+test("a failed tasks read shows when it was tried, and keeps it while trying again", async () => {
+  let calls = 0;
+  answer(() => (++calls === 1 ? Promise.reject({ response: { status: 500 } }) : new Promise(() => {})));
+  show();
+  await settle();
+  expect(screen.getByTestId("assigned-as-of")).toHaveTextContent(/Checked \d/);
+  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  await settle();
+  expect(within(card()).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  expect(screen.getByTestId("assigned-as-of")).toHaveTextContent(/Checked \d/);
+});

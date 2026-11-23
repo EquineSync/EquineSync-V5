@@ -90,3 +90,12 @@ test("a refused read hides the card", async () => {
   await settle();
   expect(screen.queryByTestId("messages-for-you-card")).toBeNull();
 });
+
+// CodeRabbit (#1691).
+test.each([["not-a-time"], ["2026-11-23"]])("an as-of that is not a time (%p) is Unavailable, never a count with a blank time",
+  async (asOf) => {
+    api.get.mockResolvedValue({ data: { count: 2, latest: [], as_of: asOf } });
+    show();
+    await settle();
+    expect(screen.getByTestId("messages-for-you-count")).toHaveTextContent("Messages to you not yet acknowledged: Unavailable");
+  });

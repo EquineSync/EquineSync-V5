@@ -96,6 +96,22 @@ def _on_local_day(value: Any, local_day: date, zone) -> bool:
     return moment.astimezone(zone).date() == local_day
 
 
+_DASHED_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def _barn_start(text: str, zone) -> str:
+    """start_at for a lesson of the day (one _on_local_day kept): the start as the barn reads it, a naive time with the
+    barn's offset (core.own_lessons.with_offset). A start in ISO's basic form (20261123T10:00:00Z), which LessonIn also
+    takes, is written out with dashes, so a screen can read it."""
+    from core.own_lessons import with_offset
+    stamped = with_offset(text, zone)
+    if _DASHED_DATE.match(stamped):
+        return stamped
+    if len(text) <= 10:
+        return date.fromisoformat(text).isoformat()
+    return datetime.fromisoformat(text.replace("Z", "+00:00")).isoformat()
+
+
 def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
     """Retired participant records cannot authorize a new substitution."""
     return bool(row and not row.get("deleted_at") and not row.get("archived_at")
@@ -697,8 +713,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if fence:
             fenced = fence["horse_id"]["$nin"]
             q = {**q, **{field: {"$nin": fenced} for field in ("horse_id", "substitute_horse_id", "actual_horse_id")}}
-        # FF-01-R003 (lead, 23 Nov 2026): an optional barn-local day. A coarse start_time window (every stored form
-        # begins with its date), then the exact local day: without it the list is the newest 500, which can miss today.
+        # FF-01-R003 (lead, 23 Nov 2026): an optional barn-local day. A coarse start_time window (a dashed date sorts by
+        # its date; a start in ISO's basic form, which LessonIn also takes, is let through, as the group-lesson read in
+        # _trainer_clash_is_same_group does), then the exact local day: without it the list is the newest 500, which can
+        # miss today.
         local_day = zone = None
         if day is not None:
             try:
@@ -709,14 +727,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(422, "day must be a date, YYYY-MM-DD")
             from core import barn_clock
             zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
-            q = {**q, "start_time": window}
-        rows = await list_collection("lessons", q, sort_field="start_time")
+            q = {"$and": [q, {"$or": [{"start_time": window}, {"start_time": {"$not": {"$regex": _DASHED_DATE.pattern}}}]}]}
+        # A day read is three days of one barn, so the day is chosen before the list's 500 (the day after sorts first).
+        from core.helpers import LIST_LIMIT
+        rows = await list_collection("lessons", q, sort_field="start_time", limit=None if local_day is not None else LIST_LIMIT)
         if local_day is not None:
-            from core.own_lessons import with_offset
-            rows = [row for row in rows if _on_local_day(row.get("start_time"), local_day, zone)]
+            rows = [row for row in rows if _on_local_day(row.get("start_time"), local_day, zone)][:LIST_LIMIT]
             # The start as the barn reads it (a naive time gets the barn's offset), so a screen never reads it in its own.
             for row in rows:
-                row["start_at"] = with_offset(row["start_time"].strip(), zone)   # _on_local_day kept only strings
+                row["start_at"] = _barn_start(row["start_time"].strip(), zone)   # _on_local_day kept only strings
         from core import lesson_coverage_safety as coverage
         from core import lesson_outcome
         for row in rows:

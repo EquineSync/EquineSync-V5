@@ -9,6 +9,7 @@ jest.mock("../../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: 
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "me", role: "barn_manager", barn_id: "synthetic-barn" } }) }));
 import { api } from "../../lib/api";
 import TodayForYou from "./TodayForYou";
+import TodaysLessonsCard from "./TodaysLessonsCard";
 
 const DAY = { timezone: "America/Denver", local_date: "2026-11-23", groups: {} };
 // start_at is the server's barn-read start (GET /lessons?day=), here the same as the stored one unless a test says.
@@ -212,4 +213,44 @@ test("a lesson waiting for review, or ridden on a substitute, says so", async ()
   await settle();
   expect(screen.getByTestId("todays-lesson-review")).toHaveTextContent("Review needed");
   expect(screen.getByTestId("todays-lesson-sub")).toHaveTextContent("Substituted");
+});
+
+// CodeRabbit (#1691).
+test("a failed lessons read shows when it was tried, and keeps it while trying again", async () => {
+  let calls = 0;
+  lessonsAnswer = () => (++calls === 1 ? Promise.reject({ response: { status: 500 } }) : new Promise(() => {}));
+  show();
+  await settle();
+  expect(screen.getByTestId("todays-lessons-as-of")).toHaveTextContent(/Checked \d/);
+  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  await settle();
+  expect(within(card()).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  expect(screen.getByTestId("todays-lessons-as-of")).toHaveTextContent(/Checked \d/);
+});
+
+test("a failed barn day read shows when it was tried on the lessons card", async () => {
+  dayAnswer = () => Promise.reject({ response: { status: 500 } });
+  show();
+  await settle();
+  expect(within(card()).getByRole("alert")).toHaveTextContent("Today's lessons could not be loaded.");
+  expect(screen.getByTestId("todays-lessons-as-of")).toHaveTextContent(/Checked \d/);
+});
+
+test("a lessons answer overtaken by a newer read of the same day is dropped", async () => {
+  let stale;
+  let calls = 0;
+  lessonsAnswer = () => (++calls === 1 ? new Promise((resolve) => { stale = resolve; })
+    : Promise.resolve({ data: [lesson("fresh", "2026-11-23T16:00:00Z")] }));
+  const answered = { status: "answered", data: DAY, at: "2026-11-23T15:00:00Z" };
+  const at = (today) => <MemoryRouter><TodaysLessonsCard today={today} onRetryDay={() => {}} /></MemoryRouter>;
+  const view = render(at(answered));
+  await settle();
+  view.rerender(at({ status: "loading" }));       // the barn's day is read again...
+  await settle();
+  view.rerender(at({ ...answered }));             // ...and gives the same day
+  await settle();
+  expect(screen.getByTestId("todays-lesson-fresh")).toBeInTheDocument();
+  await act(async () => { stale({ data: [lesson("stale", "2026-11-23T16:00:00Z")] }); });
+  expect(screen.getByTestId("todays-lesson-fresh")).toBeInTheDocument();
+  expect(screen.queryByTestId("todays-lesson-stale")).toBeNull();
 });

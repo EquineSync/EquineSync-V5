@@ -16,11 +16,14 @@ const TIME = { hour: "numeric", minute: "2-digit" };
 const DAY_AND_TIME = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
 const rank = (task) => (task.status === "overdue" ? 0 : task.status === "scheduled" ? 2 : 1);
 const isRecord = (row) => Boolean(row) && typeof row === "object" && !Array.isArray(row);
+// A row the card can say: its own id and its derived status. One without them is a read gone wrong, never "nothing".
+const isTask = (row) => isRecord(row) && typeof row.id === "string" && row.id.length > 0
+  && typeof row.status === "string" && row.status.length > 0;
 
 export const assignedRows = (data, userId) => {
   if (!isRecord(data) || !isRecord(data.groups)) throw new Error("Today's work unavailable");
   const rows = Object.values(data.groups).flatMap((group) => {
-    if (!Array.isArray(group) || !group.every(isRecord)) throw new Error("Today's work unavailable");
+    if (!Array.isArray(group) || !group.every(isTask)) throw new Error("Today's work unavailable");
     return group;
   });
   return rows
@@ -76,7 +79,8 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
           and {shown.length - SHOWN} more assigned to you
         </p>
       )}
-      {rows && (
+      {/* When it was read, or tried: a failed read keeps its time while it is tried again. */}
+      {(rows || failed) && today.at && (
         <p className="mt-3 text-[11.5px] text-equine-inkMuted" data-testid="assigned-as-of">
           Checked <time dateTime={today.at}>{barnTime(today.at, today.data?.timezone, TIME, "")}</time>
         </p>

@@ -12,9 +12,10 @@ import { Card } from "../Primitives";
 // the app has, so the line says exactly what it counts and never "unread". A failed or malformed read says
 // "Unavailable" with the time it was tried, never 0.
 const isRecord = (row) => Boolean(row) && typeof row === "object" && !Array.isArray(row);
-// A count is never shown without when it was read.
+// A count is never shown without when it was read: an as-of that is a time, never a date alone or other text.
+const isTime = (value) => typeof value === "string" && value.includes("T") && !Number.isNaN(Date.parse(value));
 const valid = (data) => isRecord(data) && Number.isInteger(data.count) && data.count >= 0 && Array.isArray(data.latest)
-  && data.latest.every(isRecord) && typeof data.as_of === "string" && data.as_of.length > 0;
+  && data.latest.every(isRecord) && isTime(data.as_of);
 const TIME = { hour: "numeric", minute: "2-digit" };
 
 // timezone: the barn's, when the screen has read it (the barn's day read), so the as-of is said in barn time.
