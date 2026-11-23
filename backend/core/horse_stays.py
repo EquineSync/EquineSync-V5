@@ -322,12 +322,17 @@ async def for_provider(db, user, plan_id: Any) -> Dict[str, Any]:
 
 
 async def _provider_opener(db, case: Dict[str, Any]) -> Optional[Dict[str, str]]:
-    """The provider who opened this case, with the page they can open, while they may still read it; else None."""
+    """The provider who opened this case, with the page they can open, while they may still read it; else None. It
+    runs after the change it reports was saved, so it can never fail that change."""
     from core import provider_service_plans as sp   # Providers' module (call time)
     if case.get("opened_as") != PROVIDER or not sp.wrapup_enabled():
         return None
-    opener = await db.users.find_one({"id": case.get("created_by_user_id")}, {"_id": 0, "password_hash": 0})
-    if not opener or not await sp.provider_may_read(db, opener, (case.get("engagement") or {}).get("id")):
+    try:
+        opener = await db.users.find_one({"id": case.get("created_by_user_id")}, {"_id": 0, "password_hash": 0})
+        if not opener or not await sp.provider_may_read(db, opener, (case.get("engagement") or {}).get("id")):
+            return None
+    except Exception:  # noqa: BLE001 - the cancel stands; only the provider's notice is missed
+        log.exception("reading the provider who opened %s failed", case.get("id"))
         return None
     return {opener["id"]: "/service-provider/service-plans"}
 
@@ -989,6 +994,8 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
     try:
         await db[COLLECTION].insert_one(dict(case))
     except DuplicateKeyError:
+        if provider_link:   # what the barn has open is not theirs to learn: a miss, as for any provider today
+            raise HTTPException(404, "Horse not found") from None
         raise HTTPException(409, f"This horse already has an open departure from this barn. {_still_open()}") from None
     await notify(db, case, horse, event_key="opened",
                  title=OPENED_TITLES[plan["departure_type"]].format(horse=horse.get("name") or "a horse"),

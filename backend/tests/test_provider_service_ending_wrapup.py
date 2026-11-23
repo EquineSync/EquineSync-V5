@@ -142,6 +142,53 @@ def test_a_sale_ending_offers_nothing(client, isolated_app_database, enabled):
     assert offers(db) == [] and db.horse_stays.count_documents({}) == 0
 
 
+def _end_again(monkeypatch):
+    """Run the plan's end once more for the end already recorded, as an overlapping call would: the change itself is
+    a no-op here, so only the offer runs again."""
+    from core import provider_service_plans as sp
+
+    async def unchanged(db, user, plan_id, change, event=None, summary=None):
+        return sp.view(await sp._load(db, plan_id))
+    monkeypatch.setattr(sp, "_apply", unchanged)
+
+
+def test_an_offer_run_again_for_the_same_end_writes_nothing(client, isolated_app_database, enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    assert end(client, plan).status_code == 200
+    assert offers(db) == sorted([OWNER, MANAGER])
+    _end_again(monkeypatch)
+    assert end(client, plan).status_code == 200
+    assert offers(db) == sorted([OWNER, MANAGER])                 # one each, however often it runs
+
+
+def test_an_offer_run_again_after_a_sale_writes_nothing(client, isolated_app_database, enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    assert end(client, plan).status_code == 200
+    db.notifications.delete_many({})
+    db.provider_service_plans.update_one({"id": plan["id"]}, {"$set": {"terminated": {"reason": "horse_sold"}}})
+    _end_again(monkeypatch)
+    assert end(client, plan).status_code == 200
+    assert offers(db) == []
+
+
+def test_a_failed_offer_never_fails_the_plans_end(client, isolated_app_database, enabled, monkeypatch):
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    from core import in_app_notices
+    real = in_app_notices.insert_one
+
+    async def failing(db_, doc, *args, **kwargs):
+        if doc.get("event_type") == OFFERED:
+            raise RuntimeError("notice store down")
+        return await real(db_, doc, *args, **kwargs)
+    monkeypatch.setattr(in_app_notices, "insert_one", failing)
+    ended = end(client, plan)
+    assert ended.status_code == 200, ended.text
+    assert ended.json()["end_decisions"] and offers(db) == []
+
+
 # ---- the provider's opener (lead ruling) ---------------------------------------------------------------------
 
 def test_the_plans_provider_opens_a_service_ending_linked_to_their_plan(client, isolated_app_database, enabled):
@@ -158,10 +205,25 @@ def test_the_plans_provider_opens_a_service_ending_linked_to_their_plan(client, 
     again = open_ending(client, plan)                             # a retry returns the case already opened
     assert again.status_code == 200 and again.json()["id"] == made.json()["id"]
     assert db.horse_stays.count_documents({}) == 1
+    audited = db.audit_log.find_one({"action": "horse_stay.opened"}, {"_id": 0})
+    assert audited["metadata"]["horse_id"] == "sw-h1" and audited["metadata"]["kind"] == "departure"
 
 
-@pytest.mark.parametrize("miss", ["other-provider", "other-horse", "not-agreed", "sold", "no-grant", "a-note",
-                                  "a-destination", "a-transfer", "physical", "bad-kind", "wrapup-off", "links-off"])
+def test_a_provider_never_learns_the_barn_has_another_departure_open(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    away = client.post("/api/horse-stays", headers=h(OWNER), json={
+        "horse_id": "sw-h1", "kind": "departure", "request_id": "sw-away-0001", "departure_type": "temporary_absence",
+        "planned_date": day(10), "destination": "A show"})
+    assert away.status_code == 200, away.text
+    made = open_ending(client, plan)
+    assert made.status_code == 404 and made.json()["detail"] == "Horse not found"   # as any other miss
+    assert db.horse_stays.count_documents({}) == 1
+
+
+@pytest.mark.parametrize("miss", ["other-provider", "other-horse", "not-agreed", "sold", "moved-barn", "no-grant",
+                                  "a-note", "a-destination", "a-transfer", "physical", "bad-kind", "wrapup-off",
+                                  "links-off"])
 def test_every_miss_by_a_provider_reads_as_it_does_today(client, isolated_app_database, monkeypatch, miss):
     switches(monkeypatch)
     db = seed(isolated_app_database)
@@ -178,6 +240,10 @@ def test_every_miss_by_a_provider_reads_as_it_does_today(client, isolated_app_da
     elif miss == "sold":                                          # ended by a sale; the assignment still reaches it
         db.horses.update_one({"id": "sw-h1"}, {"$set": {"owner_id": "sw-someone-else"}})
         assert client.get(f"/api/service-plans/{plan['id']}", headers=h(FARRIER)).json()["terminated"]
+    elif miss == "moved-barn":                                    # a horse-level grant still reaches it at its new barn
+        db.barns.insert_one({"id": "sw-barn-2", "name": "Next Barn", "status": "active"})
+        db.horses.update_one({"id": "sw-h1"}, {"$set": {"barn_id": "sw-barn-2"}})
+        db.horse_provider_assignments.update_one({"id": "sw-a-sw-h1"}, {"$unset": {"barn_id": ""}})
     elif miss == "no-grant":
         db.horse_provider_assignments.update_one({"id": "sw-a-sw-h1"}, {"$set": {"status": "revoked"}})
     elif miss == "a-note":
@@ -233,6 +299,23 @@ def test_a_provider_who_may_no_longer_read_it_is_not_told_of_the_cancel(client, 
         "request_id": "sw-fin-0002", "version": stay["version"], "outcome": "cancelled", "reason": "x"})
     assert done.status_code == 200, done.text
     assert db.notifications.count_documents({"event_type": "horse_stay.cancelled_by_owner"}) == 0
+
+
+def test_a_failed_look_at_the_provider_never_fails_the_owners_cancel(client, isolated_app_database, enabled,
+                                                                     monkeypatch):
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    case_id = open_ending(client, plan).json()["id"]
+    from core import provider_service_plans as sp
+
+    async def failing(*args, **kwargs):
+        raise RuntimeError("grant store down")
+    monkeypatch.setattr(sp, "provider_may_read", failing)
+    stay = client.get(f"/api/horse-stays/{case_id}", headers=h(OWNER)).json()
+    done = client.post(f"/api/horse-stays/{case_id}/finish", headers=h(OWNER), json={
+        "request_id": "sw-fin-0003", "version": stay["version"], "outcome": "cancelled", "reason": "x"})
+    assert done.status_code == 200, done.text                     # the cancel is saved, and says so
+    assert db.horse_stays.find_one({"id": case_id})["status"] == "cancelled"
 
 
 # ---- the provider's read (lead ruling) -----------------------------------------------------------------------

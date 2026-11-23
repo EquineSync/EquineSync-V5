@@ -154,7 +154,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         stay = await hs.create(db, user, horse_id=body.horse_id, kind=body.kind,
                                request_id=hs.request_id_of(body.request_id), expected_date=body.expected_date,
                                planned_departure_date=body.planned_departure_date, departure=departure)
-        await _audit("horse_stay.opened", user, request, stay)
+        # A provider gets back only their own read (FF-46-R007 S3), so the record names the horse from the request.
+        await _audit("horse_stay.opened", user, request, {"horse_id": body.horse_id, "kind": body.kind, **stay})
         return stay
 
     @router.get("/horse-stays/{stay_id}")
