@@ -108,10 +108,15 @@ export default function Today() {
     const current = () => scoped() && mine === readSeq.current;
     setLoading(true);
     try {
-      const settled = await Promise.allSettled([
+      const reads = [
         api.get("/tasks/today", requestConfig),
         api.get("/horses", withMergedHorses(requestConfig)),
-      ]);
+      ];
+      // A refusal is applied as soon as it arrives: it never waits for the other read, which has no timeout of its own.
+      const refusal = new Promise((_, reject) => {
+        reads.forEach((read) => read.catch((error) => { if (failureKind(error) === "refused") reject(error); }));
+      });
+      const settled = await Promise.race([Promise.allSettled(reads), refusal]);
       if (!current()) return;
       // A refusal from either read wins over the other failing, so a refused read always removes what it may not show.
       const rejected = settled.filter((outcome) => outcome.status === "rejected").map((outcome) => outcome.reason);

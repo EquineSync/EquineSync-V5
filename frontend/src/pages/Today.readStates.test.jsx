@@ -175,3 +175,27 @@ test('a refusal from either read wins over the other failing: the tasks are remo
  expect(await screen.findByTestId('today-tasks-read-refused')).toBeInTheDocument();
  expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
 });
+
+// CodeRabbit (#1699), fifth pass: a refusal does not wait for the other read, which has no timeout of its own.
+test('a refused task read is applied at once, without waiting for the horses read',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:403}});
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?new Promise(()=>{})
+   :Promise.reject({response:{status:404}}));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+ expect(screen.getByTestId('last-synced')).toHaveTextContent('never synced');
+});
+
+test('a refused horses read is applied at once, without waiting for the task read',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>new Promise(()=>{});
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?Promise.reject({response:{status:403}})
+   :Promise.reject({response:{status:404}}));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+});
