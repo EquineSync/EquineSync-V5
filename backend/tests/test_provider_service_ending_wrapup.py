@@ -22,9 +22,14 @@ ROLES = {FARRIER: "farrier", OTHER: "farrier", OWNER: "horse_owner", MANAGER: "b
 ON = {"PROVIDER_FEATURES": "service_plans,service_ending_wrapup", "HLC_FEATURES": "arrivals,service_ending_links"}
 OFFERED = "provider_service_plan.wrap_up_offered"
 TERMS = {"service": "Trim and balance", "category": "farrier", "price_cents": 9000, "cadence": "every_6_weeks"}
-# What a provider's read may carry, and nothing else (lead, 22 Nov 2026).
+# What a provider's read may carry, and nothing else (lead, 22 Nov 2026; on S3, 23 Nov: no checklist item names a
+# provider, so the read carries none, and the owner's and management's own items are not theirs to see).
 PROVIDER_KEYS = {"id", "kind", "departure_type", "status", "stage", "planned_date", "service_ended_on",
-                 "engagement", "items"}
+                 "engagement"}
+ITEM_KEYS = ("records_handoff", "belongings_gathered", "care_handoff", "training_handoff", "access_review",
+             "financial_followup", "departure_confirmed", "space_released", "space_cleaned", "space_ready",
+             "follow_up_reviewed")
+NOT_THEIRS = "Only the plan's own provider can read its wrap-up."
 
 
 def h(uid):
@@ -204,7 +209,27 @@ def test_the_owner_side_may_cancel_a_service_ending_the_provider_opened_and_the_
     assert done.status_code == 200, done.text
     told = [n["user_id"] for n in db.notifications.find({"event_type": "horse_stay.cancelled_by_owner"}, {"_id": 0})]
     assert told == [FARRIER]
+    note = db.notifications.find_one({"event_type": "horse_stay.cancelled_by_owner"}, {"_id": 0})
+    assert note["link"] == "/service-provider/service-plans"     # a page they can open, not the barn's checklist
     assert read(client, plan).json()["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("why", ["no-grant", "wrapup-off"])
+def test_a_provider_who_may_no_longer_read_it_is_not_told_of_the_cancel(client, isolated_app_database,
+                                                                        monkeypatch, why):
+    switches(monkeypatch)
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    case_id = open_ending(client, plan).json()["id"]
+    if why == "no-grant":
+        db.horse_provider_assignments.update_one({"id": "sw-a-sw-h1"}, {"$set": {"status": "revoked"}})
+    else:
+        switches(monkeypatch, provider="service_plans")           # the owner's cancel itself needs only the link
+    stay = client.get(f"/api/horse-stays/{case_id}", headers=h(OWNER)).json()
+    done = client.post(f"/api/horse-stays/{case_id}/finish", headers=h(OWNER), json={
+        "request_id": "sw-fin-0002", "version": stay["version"], "outcome": "cancelled", "reason": "x"})
+    assert done.status_code == 200, done.text
+    assert db.notifications.count_documents({"event_type": "horse_stay.cancelled_by_owner"}) == 0
 
 
 # ---- the provider's read (lead ruling) -----------------------------------------------------------------------
@@ -228,11 +253,10 @@ def test_the_provider_reads_only_the_fields_about_their_service(client, isolated
     assert set(body) == PROVIDER_KEYS
     assert body == {"id": case_id, "kind": "departure", "departure_type": "service_ending", "status": "open",
                     "stage": "planned", "planned_date": day(30), "service_ended_on": None,
-                    "engagement": {"kind": "provider_service_plan", "id": plan["id"]}, "items": []}
+                    "engagement": {"kind": "provider_service_plan", "id": plan["id"]}}
     text = seen.text
-    for private in ("Cedar Yard", "Owner's private note", "key fob", "records_handoff", "access_review",
-                    MANAGER, OWNER, "Bella"):
-        assert private not in text                                # no notes, other items, people or the horse's name
+    for private in ("Cedar Yard", "Owner's private note", "key fob", "items", *ITEM_KEYS, MANAGER, OWNER, "Bella"):
+        assert private not in text                                # no notes, no checklist item, people or horse name
     just_now = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     recorded = client.post(f"/api/horse-stays/{case_id}/departure", headers=h(MANAGER), json={
         "request_id": "sw-dep-0001", "actual_at": just_now})
@@ -241,22 +265,33 @@ def test_the_provider_reads_only_the_fields_about_their_service(client, isolated
     assert after["stage"] == "service_ended" and after["service_ended_on"]
 
 
-@pytest.mark.parametrize("who", ["other-provider", "no-grant", "owner", "manager", "wrapup-off", "links-off",
-                                 "nothing-linked"])
-def test_no_one_else_reads_it_and_a_miss_says_nothing_more(client, isolated_app_database, monkeypatch, who):
-    switches(monkeypatch)
+@pytest.mark.parametrize("who", ["other-provider", "no-grant", "owner", "manager"])
+def test_no_one_else_reads_it_and_every_such_miss_is_the_same_403(client, isolated_app_database, enabled, who):
     db = seed(isolated_app_database)
     plan = agreed_plan(client)
-    if who != "nothing-linked":
-        assert open_ending(client, plan).status_code == 200
+    assert open_ending(client, plan).status_code == 200
     uid = {"other-provider": OTHER, "owner": OWNER, "manager": MANAGER}.get(who, FARRIER)
     if who == "no-grant":
         db.horse_provider_assignments.update_one({"id": "sw-a-sw-h1"}, {"$set": {"status": "revoked"}})
-    elif who == "wrapup-off":
-        switches(monkeypatch, provider="service_plans")
-    elif who == "links-off":
-        switches(monkeypatch, hlc="arrivals")
     seen = read(client, plan, uid=uid)
+    assert seen.status_code == 403 and seen.json()["detail"] == NOT_THEIRS
+
+
+@pytest.mark.parametrize("off", ["wrapup-off", "links-off"])
+def test_the_read_is_not_there_while_a_switch_is_off(client, isolated_app_database, monkeypatch, off):
+    switches(monkeypatch)
+    seed(isolated_app_database)
+    plan = agreed_plan(client)
+    assert open_ending(client, plan).status_code == 200
+    switches(monkeypatch, **({"provider": "service_plans"} if off == "wrapup-off" else {"hlc": "arrivals"}))
+    seen = read(client, plan)
+    assert seen.status_code == 404 and seen.json()["detail"] == "Not found"   # as any unknown route
+
+
+def test_a_provider_with_nothing_linked_reads_nothing(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    plan = agreed_plan(client)
+    seen = read(client, plan)
     assert seen.status_code == 404 and seen.json()["detail"] == "No wrap-up for this plan."
 
 

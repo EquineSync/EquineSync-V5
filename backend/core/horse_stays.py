@@ -129,10 +129,10 @@ ENGAGEMENTS = {"training_enrollment": ("training_enrollments", "horse_id", "trai
 # FF-46-R007 S3, with PROVIDER_FEATURES=service_ending_wrapup as well: the provider whose own plan ends may open the
 # service ending linked to it, and reads only that case's fields about their service (lead, 22 Nov 2026). A provider
 # holds no role here; PROVIDER only names the side that opened a case. No checklist item names a provider, so their
-# read carries no items.
+# read carries none, and the owner's and management's own items are not theirs to see (lead, 23 Nov 2026).
 PROVIDER = "provider"
-PROVIDER_ITEMS: tuple = ()
 NO_WRAP_UP = "No wrap-up for this plan."
+NOT_THEIRS = "Only the plan's own provider can read its wrap-up."
 # Each space step waits for the one before it: a space is never reused dirty.
 SPACE_ORDER = {"space_cleaned": "space_released", "space_ready": "space_cleaned"}
 OBLIGATION_KINDS = {
@@ -295,26 +295,27 @@ async def _own_plan(db, user, horse: Dict[str, Any], barn_id: Optional[str], raw
 
 def provider_projection(case: Dict[str, Any]) -> Dict[str, Any]:
     """A provider's read of the service-ending case for their own plan: its stage, its dates and the link to their
-    plan. Never the horse's other stages, other people's items, the owner's notes, the barn's internal notes, people
-    or the horse's record (lead, 22 Nov 2026)."""
+    plan. No checklist item, and never the horse's other stages, the owner's notes, the barn's internal notes, people
+    or the horse's record (lead, 22 and 23 Nov 2026)."""
     departure = case.get("departure") or {}
     return {"id": case["id"], "kind": case["kind"], "departure_type": case.get("departure_type"),
             "status": case["status"], "stage": "service_ended" if departure else "planned",
             "planned_date": case.get("planned_date"), "service_ended_on": departure.get("local_date"),
-            "engagement": case.get("engagement"),
-            "items": [{"key": i["key"], "title": i["title"], "status": i["status"]}
-                      for i in case.get("items") or [] if i["key"] in PROVIDER_ITEMS]}
+            "engagement": case.get("engagement")}
 
 
 async def for_provider(db, user, plan_id: Any) -> Dict[str, Any]:
-    """The latest service-ending case linked to this provider's own plan, as ``provider_projection``. The plan is
-    theirs and they still reach the horse, checked at each read. Every miss, including no case, reads the same."""
+    """The latest case linked to this provider's own plan, as ``provider_projection``. Only a service ending carries
+    a link (``_create_departure`` refuses one elsewhere and ``change_plan`` drops it), so the link finds it. The plan
+    is theirs and they still reach the horse, checked at each read; anyone else gets the same 403 (lead, 23 Nov
+    2026). With a switch off it is not there at all."""
     from core import provider_service_plans as sp   # Providers' module (call time)
-    if not sp.wrapup_enabled() or not await sp.provider_may_read(db, user, plan_id):
-        raise HTTPException(404, NO_WRAP_UP)
-    case = await db[COLLECTION].find_one(
-        {"kind": DEPARTURE, "departure_type": SERVICE_ENDING, "engagement.kind": "provider_service_plan",
-         "engagement.id": plan_id}, {"_id": 0}, sort=[("created_at", -1)])
+    if not sp.wrapup_enabled():
+        raise HTTPException(404, "Not found")
+    if not await sp.provider_may_read(db, user, plan_id):
+        raise HTTPException(403, NOT_THEIRS)
+    case = await db[COLLECTION].find_one({"engagement.kind": "provider_service_plan", "engagement.id": plan_id},
+                                         {"_id": 0}, sort=[("created_at", -1)])
     if not case:
         raise HTTPException(404, NO_WRAP_UP)
     return provider_projection(case)
@@ -334,10 +335,7 @@ async def _provider_opener(db, case: Dict[str, Any]) -> Optional[Dict[str, str]]
 async def people_for_wrap_up(db, horse: Dict[str, Any]) -> List[str]:
     """Who a plan's end offers the wrap-up to: the horse's owner side and its barn's management, as they stand now
     (founder T-Q1, 22 Nov 2026)."""
-    barn_id = horse.get("barn_id")
-    if not barn_id:
-        return []
-    return await _current_people(db, {"barn_id": barn_id}, horse, {OWNER, MANAGEMENT})
+    return await _current_people(db, {"barn_id": horse.get("barn_id")}, horse, {OWNER, MANAGEMENT})
 
 
 def _departed_title(case: Dict[str, Any], horse: Dict[str, Any]) -> str:

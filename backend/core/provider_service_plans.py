@@ -466,10 +466,10 @@ async def _offer_wrap_up(db, plan_id: str) -> int:
                    f"{decision['ends_on']}. You can open a service-ending wrap-up linked to it; nothing opens until "
                    f"you do.")
         now = datetime.now(timezone.utc).isoformat()
+        # Once per person and end: end_on_agreed_date refuses a second end for the same version before this runs,
+        # and the stable id makes the store refuse an overlapping write.
         for uid in await horse_stays.people_for_wrap_up(db, horse):
             nid = "pswu_" + hashlib.sha256(f"{uid}|{plan['id']}|{decision['id']}".encode()).hexdigest()[:32]
-            if await db.notifications.find_one({"_id": nid}, {"_id": 1}):
-                continue   # once per person and end: a retry never reaches the minor routing again
             try:
                 await in_app_notices.insert_one(db, {
                     "_id": nid, "id": nid, "user_id": uid, "event_id": plan["id"], "event_type": WRAPUP_OFFERED,
@@ -488,22 +488,22 @@ async def _offer_wrap_up(db, plan_id: str) -> int:
 async def own_plan_for_wrap_up(db, user: Dict[str, Any], plan_id: Any, horse: Dict[str, Any],
                                barn_id: Optional[str]) -> Optional[str]:
     """The plan a provider may open a service ending for (lead, 22 Nov 2026: "the provider for their plan"): their
-    own agreed plan for this horse at this barn, not ended by a sale, while they still reach the horse. The plan id,
-    or None for any miss."""
-    if not is_provider_user(user) or not user.get("id") or not isinstance(plan_id, str):
+    own agreed plan for this horse, not ended by a sale, while they still reach the horse where it is now (which is
+    what ties it to this barn). The plan id, or None for any miss. Only a provider offers a plan, and
+    ``_provider_reaches`` re-reads the offeror as one."""
+    if not barn_id or not user.get("id") or not isinstance(plan_id, str):
         return None
     plan = await db[COLLECTION].find_one({"id": plan_id}, {"_id": 0})
     if (not plan or plan.get("offeror_id") != user["id"] or plan.get("subject_id") != horse.get("id")
-            or not barn_id or plan.get("barn_id") != barn_id or plan.get("terminated")
-            or not any(v.get("status") == al.ACCEPTED for v in plan.get("versions") or [])):
+            or plan.get("terminated") or not any(v.get("status") == al.ACCEPTED for v in plan.get("versions") or [])):
         return None
     return plan["id"] if await _provider_reaches(db, plan) else None
 
 
 async def provider_may_read(db, user: Dict[str, Any], plan_id: Any) -> bool:
-    """Whether this provider may read the wrap-up for this plan now: it is their own plan, and they still reach the
+    """Whether this person may read the wrap-up for this plan now: it is their own plan, and they still reach the
     horse (the owner's FD-27 grant, or an assignment), checked at each read."""
-    if not is_provider_user(user) or not user.get("id") or not isinstance(plan_id, str):
+    if not user.get("id") or not isinstance(plan_id, str):
         return False
     plan = await db[COLLECTION].find_one({"id": plan_id}, {"_id": 0})
     return bool(plan) and plan.get("offeror_id") == user["id"] and await _provider_reaches(db, plan)
