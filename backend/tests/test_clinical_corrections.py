@@ -1013,3 +1013,119 @@ def test_a_module_correction_never_changes_which_horse_or_person_the_record_is_f
                      seen_updated_at=typed["updated_at"])
     assert renamed.status_code == 200, renamed.text
     assert db.health_documents.find_one({"id": record["id"]})["data"]["horse_id"] == "h1"
+
+
+THIRD = "barn_r008_c"
+
+
+def _carry(db, destination=OTHER):
+    """A move or sale's copy of h1's health rows from this barn to ``destination`` (the horse not yet moved)."""
+    from core import horse_moves
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await horse_moves.carry_health_history(mongo[db.name], "h1", BARN, destination, now="2026-11-23T00:00:00+00:00",
+                                                   stamp={"carried_from_move_id": f"mv_{destination}"})
+        finally:
+            mongo.close()
+    asyncio.run(go())
+
+
+def test_a_wrong_horse_marking_labels_the_copies_already_carried_and_they_read_as_removed_there(
+        client, isolated_app_database, switched_on):
+    """The lead, 2026-11-23T07:26:07Z, option (b): a copy carried before its entry was found to be on the wrong horse is
+    another horse's record at the barn it reached. The marking labels it in its own transaction, label only (no reason,
+    no person), and it reads as removed there to everyone, staff included. The barn it came from keeps its history."""
+    db = isolated_app_database
+    _seed(db)
+    db.barns.insert_one({"id": THIRD, "name": "Third Barn", "status": "active", "timezone": "America/Denver"})
+    rid, kept = _vet(client), _vet(client, title="Dental float")   # kept: Comet's own, and its copies, stay as they are
+    _carry(db, OTHER)
+    _carry(db, THIRD)
+    marked = _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's float, typed on Comet")
+    assert marked.status_code == 200, marked.text
+    copies = list(db.vet_records.find({"carried_origin_id": rid}, {"_id": 0}))
+    assert sorted(c["barn_id"] for c in copies) == [OTHER, THIRD]
+    for copy in copies:
+        assert copy["correction_state"] == "wrong_horse" and copy[cc.REMOVED_COPY] is True
+        assert "corrections" not in copy and "Dasher" not in str(copy) and "corrected_by" not in str(copy)
+    there = client.get("/api/vet-records", headers=_headers("manager_x", "barn_manager", OTHER))
+    assert there.status_code == 200, there.text
+    row = {r["id"]: r for r in there.json()}[next(c["id"] for c in copies if c["barn_id"] == OTHER)]
+    assert {k: v for k, v in row.items() if k != "can_correct"} == cc.removed(row) and not row.get("can_correct")
+    owner = cc.for_the_owner_side(copies, owner_side={"h1"}, names=True)
+    assert all(set(r) == {"id", "horse_id", "correction_state"} for r in owner)
+    home = {r["id"]: r for r in client.get("/api/vet-records", headers=_as("manager")).json()}[rid]
+    assert home["title"] == "Lameness exam" and home["corrections"][0]["reason"] == "Dasher's float, typed on Comet"
+    for row in db.vet_records.find({"$or": [{"id": kept}, {"carried_origin_id": kept}]}, {"_id": 0}):
+        assert "correction_state" not in row and cc.REMOVED_COPY not in row, row["barn_id"]
+
+
+def test_with_the_switch_off_no_copy_is_labelled(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "historical_attribution")
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    _carry(db, OTHER)
+    assert _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's").status_code == 404
+    copy = db.vet_records.find_one({"carried_origin_id": rid}, {"_id": 0})
+    assert "correction_state" not in copy and cc.REMOVED_COPY not in copy
+
+
+def test_a_wrong_horse_marking_refused_in_its_transaction_leaves_the_copies_unlabelled(client, isolated_app_database,
+                                                                                       switched_on):
+    """The copies are labelled in the marking's own transaction: one refused there as changed labels nothing."""
+    from fastapi import HTTPException
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    _carry(db, OTHER)
+    stale = db.vet_records.find_one({"id": rid}, {"_id": 0})
+    assert _correct(client, "manager", "vet-records", rid, changes={"title": "Lameness re-check"}, reason="Wrong page",
+                    evidence_on_file=True).status_code == 200
+    manager = db.users.find_one({"id": "manager"}, {"_id": 0})
+    horse = db.horses.find_one({"id": "h1"}, {"_id": 0})
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await cc.mark(mongo[db.name], manager, "vet_records", stale, horse, state="wrong_horse", reason="Dasher's",
+                          expected_version=0, now="2026-11-23T00:00:00+00:00")
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+        finally:
+            mongo.close()
+    assert asyncio.run(go()) == 409
+    copy = db.vet_records.find_one({"carried_origin_id": rid}, {"_id": 0})
+    assert "correction_state" not in copy and cc.REMOVED_COPY not in copy
+
+
+def test_a_copy_labelled_removed_cant_be_corrected_from_a_read_made_before(client, isolated_app_database, switched_on):
+    """The label moves the copy's version on, so a correction at its barn made from an earlier read is refused as
+    changed, and can never turn the copy back into a readable entry."""
+    from fastapi import HTTPException
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    _carry(db, OTHER)
+    before = db.vet_records.find_one({"carried_origin_id": rid}, {"_id": 0})
+    assert _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's").status_code == 200
+    there = db.users.find_one({"id": "manager_x"}, {"_id": 0})
+    horse = {**db.horses.find_one({"id": "h1"}, {"_id": 0}), "barn_id": OTHER}   # the horse arrived
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await cc.correct(mongo[db.name], there, "vet_records", before, horse, values={"title": "Lameness exam (copy)"},
+                             reason="Typo", evidence_url="https://files.example.test/exam.pdf", expected_version=0,
+                             now="2026-11-23T00:00:00+00:00")
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+        finally:
+            mongo.close()
+    assert asyncio.run(go()) == 409
+    copy = db.vet_records.find_one({"carried_origin_id": rid}, {"_id": 0})
+    assert copy["correction_state"] == "wrong_horse" and copy["title"] == "Lameness exam"

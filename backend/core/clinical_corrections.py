@@ -41,6 +41,9 @@ WRONG_HORSE = "wrong_horse"
 MARKED = (ENTERED_IN_ERROR, DUPLICATE, WRONG_HORSE)
 NOT_MARKED = {"correction_state": {"$nin": list(MARKED)}}
 NOT_ON_THE_WRONG_HORSE = {"correction_state": {"$ne": WRONG_HORSE}}
+# A copy a move or sale carried to another barn, of an entry later found there to be on the wrong horse: another horse's
+# record where it is, so everyone there reads it as removed, staff included (the lead, 2026-11-23T07:26:07Z).
+REMOVED_COPY = "removed_copy"
 # What a correction may change on each store: the fields the barn entered (routes/care.py VetRecordIn, InjuryIn). Never
 # the horse: a row on the wrong horse is marked, and its replacement is recorded on the right one.
 FIELDS = {
@@ -195,10 +198,11 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
         link = replaced_by
     entry = {"id": new_id(), "kind": state, "reason": why, **({"replaced_by": link} if link else {}), **_by(user, now)}
     fields = {"correction_state": state, **({"replaced_by": link} if link else {})}
-    if not link:
+    if not link and state != WRONG_HORSE:
         return await _write(db, collection, row, fields, entry, expected_version, now)
-    target = await _check_replacement(db, user, collection, row, state, link)
-    return await _write_with_replacement(db, collection, row, fields, entry, expected_version, now, target)
+    target = await _check_replacement(db, user, collection, row, state, link) if link else None
+    return await _write_in_transaction(db, collection, row, fields, entry, expected_version, now, target=target,
+                                       label_copies=state == WRONG_HORSE)
 
 
 async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], state: str,
@@ -223,13 +227,21 @@ async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dic
     return scope
 
 
-async def _write_with_replacement(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any],
-                                  entry: Dict[str, Any], expected: int, now: str, target: Dict[str, Any]) -> Dict[str, Any]:
-    """The replacement is claimed in the marking's own transaction: it must still be in use, at this barn, when the
-    marking commits. It records what it replaces (``replaces``), and its version moves on, so a correction or marking
-    of it made from a read before the claim is refused as changed. Two markings naming each other each write the
-    other's row, so they can't both commit: the later is read again and refused. Like the app's other transactional
-    writes, it needs a replica set."""
+async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any], entry: Dict[str, Any],
+                                expected: int, now: str, *, target: Optional[Dict[str, Any]],
+                                label_copies: bool) -> Dict[str, Any]:
+    """A marking that also writes other rows, all in its own transaction, so either all of it commits or none does.
+
+    A replacement (``target``) is claimed: it must still be in use, at this barn, when the marking commits. It records
+    what it replaces (``replaces``), and its version moves on, so a correction or marking of it made from a read before
+    the claim is refused as changed. Two markings naming each other each write the other's row, so they can't both
+    commit: the later is read again and refused.
+
+    On the wrong horse (``label_copies``), every copy a move or sale already carried of this entry, in any barn, is
+    labelled: the label and ``REMOVED_COPY`` only, never the reason, a person or this barn. Its version moves on too, so
+    a correction there made from an earlier read can't turn it back into a readable entry. The copies are labelled
+    before this row's guarded write, so a marking refused as changed labels nothing. Like the app's other
+    transactional writes, it needs a replica set."""
     from pymongo.errors import PyMongoError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
@@ -242,12 +254,18 @@ async def _write_with_replacement(db, collection: str, row: Dict[str, Any], fiel
     claim = [{"$set": {
         "replaces": {"$concatArrays": [{"$ifNull": ["$replaces", []]}, [{"$literal": row["id"]}]]},
         "correction_version": {"$add": [{"$cond": [whole, stored, 0]}, 1]}}}]
+    copies = {"carried_origin_id": row.get("carried_origin_id") or row["id"], "horse_id": row.get("horse_id"),
+              "id": {"$ne": row["id"]}, **NOT_ON_THE_WRONG_HORSE}
+    label = [{"$set": {"correction_state": WRONG_HORSE, REMOVED_COPY: True,
+                       "correction_version": {"$add": [{"$cond": [whole, stored, 0]}, 1]}}}]
 
     async def apply(session):
-        claimed = await db[collection].update_one(target, claim,
-                                                  session=session)
-        if not claimed.matched_count:
-            raise HTTPException(422, NOT_A_REPLACEMENT)
+        if target is not None:
+            claimed = await db[collection].update_one(target, claim, session=session)
+            if not claimed.matched_count:
+                raise HTTPException(422, NOT_A_REPLACEMENT)
+        if label_copies:
+            await db[collection].update_many(copies, label, session=session)
         written = await db[collection].update_one(
             {**scope, **_at_version(expected)},
             {"$set": {**fields, "correction_version": expected + 1, "updated_at": now}, "$push": {"corrections": entry}},
@@ -364,9 +382,10 @@ async def owner_side_horses(db, user: Dict[str, Any], rows: Iterable[Dict[str, A
 
 
 async def for_a_reader(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Barn staff read their barn's rows whole. Anyone else reads them as ``for_the_owner_side`` says."""
+    """Barn staff read their barn's rows whole, except a copy of another horse's record (``REMOVED_COPY``), which reads
+    as removed to them too. Anyone else reads them as ``for_the_owner_side`` says."""
     if barn_scope.is_barn_staff(user):
-        return rows
+        return [removed(r) if r.get(REMOVED_COPY) else r for r in rows]
     from core.authorship import historical_attribution_on
     return for_the_owner_side(rows, owner_side=await owner_side_horses(db, user, rows), names=historical_attribution_on())
 
