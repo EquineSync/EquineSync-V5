@@ -765,6 +765,28 @@ def test_expiry_is_judged_on_the_invitation_as_claimed(client, isolated_app_data
     _granted_nothing(db, invite_id)
 
 
+def test_an_invitation_that_expired_before_its_claim_is_judged_expired_before_any_other_check(
+        client, isolated_app_database, monkeypatch):
+    """The claimed invitation's deadline is the first check after the claim. An invitation whose expiry passed between
+    accept's read and its claim is answered as expired, and ends expired, even when the request would be refused for
+    another reason (here a password too short for a new account). Judged on the first read instead, that refusal
+    would answer and give the claim back, leaving an expired invitation pending."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+
+    async def expired_meanwhile():
+        db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+
+    _before_the_claim(monkeypatch, expired_meanwhile)
+    answer = _accept(client, token, password="short")
+
+    assert answer.status_code == 410 and answer.json()["detail"] == "Invitation expired", answer.text
+    row = db.invites.find_one({"id": invite_id})
+    assert row["status"] == "expired" and "accept_claim" not in row
+    _granted_nothing(db, invite_id)
+
+
 def test_a_cancelled_acceptance_still_gives_its_claim_back(client, isolated_app_database):
     """Cancellation (a client gone, a shutdown) must not skip settling the claim: the settle is shielded. The settling
     write here yields before it records anything, so an unshielded settle would be cancelled at that point."""
