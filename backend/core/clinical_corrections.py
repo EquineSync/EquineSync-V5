@@ -66,6 +66,8 @@ NOT_A_REPLACEMENT = "Choose the entry that replaces this one: another entry reco
 REPLACED_ON_THE_SAME_HORSE = ("A duplicate, or an entry made in error, is replaced by an entry on the same horse. If it "
                               "belongs to another horse, mark it as recorded on the wrong horse.")
 REPLACED_ON_ANOTHER_HORSE = "An entry recorded on the wrong horse is replaced by the entry on the right horse."
+NOT_WHO_IT_IS_FOR = ("A correction changes what this record says, never which horse or person it's for, or who "
+                     "it's shared with. Archive it and record it again.")
 MARKING_NOT_SAVED = "The marking wasn't saved. Reload the entry and try again."
 LABELS = {ENTERED_IN_ERROR: "entered in error", DUPLICATE: "a duplicate", WRONG_HORSE: "recorded on the wrong horse"}
 
@@ -205,7 +207,8 @@ async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dic
     correct it too; one they couldn't is refused as one that isn't there would be. Its link reaches the marked entry's
     own readers, so it points to an entry on a horse they read: a duplicate or an entry made in error is replaced on the
     same horse, and one recorded on the wrong horse on another. It's read as the marked entry is, through the care
-    fence (FD-27), and the claim uses the same filter, so it checks again that it's in use and still readable."""
+    fence (FD-27). The claim uses the same filter, so inside the transaction it checks again that the entry is still in
+    use at this barn; the fence in it is as read here, just before."""
     from core.horse_scope import care_read_filter
     scope = await care_read_filter(db, user, {"id": link, "barn_id": row["barn_id"], **NOT_MARKED})
     target = await db[collection].find_one(scope, {"_id": 0})
@@ -306,14 +309,20 @@ def for_the_owner_side(rows: Iterable[Dict[str, Any]], *, owner_side: Set[str], 
     return out
 
 
-def carried(row: Dict[str, Any]) -> Dict[str, Any]:
+def carried(row: Dict[str, Any], fields: Optional[Iterable[str]] = None) -> Dict[str, Any]:
     """What a move, a sale or a share carries of a row's corrections: the label and each version's kind, values and
-    date (Q3)."""
+    date (Q3). ``fields`` are the fields the copy itself carries, when it carries fewer than the row has: each version
+    then holds only those (a move copies a vet record without its document link or cost, so its versions do too)."""
     out: Dict[str, Any] = {}
     if row.get("correction_state"):
         out["correction_state"] = row["correction_state"]
     if row.get("corrections"):
-        out["corrections"] = [_people_free(e) for e in row["corrections"]]
+        versions = [_people_free(e) for e in row["corrections"]]
+        if fields is not None:
+            keep = set(fields)
+            versions = [{**v, **{side: {k: x for k, x in v[side].items() if k in keep} for side in ("before", "after")
+                                 if side in v}} for v in versions]
+        out["corrections"] = versions
     return out
 
 
@@ -426,6 +435,8 @@ def module_correction_fields(existing: Dict[str, Any], data: Dict[str, Any], use
     changed = sorted(k for k in set(previous) | set(data) if not _same(previous.get(k), data.get(k)))
     if not changed:
         return {}
+    if any(k.endswith(("_id", "_ids")) for k in changed):   # the horse and people it names set who reads it
+        raise HTTPException(422, NOT_WHO_IT_IS_FOR)
     why = _reason(reason)
     entry = {"id": new_id(), "kind": CORRECTED, "before": {k: previous.get(k) for k in changed},
              "after": {k: data.get(k) for k in changed}, "reason": why, **_by(user, now)}

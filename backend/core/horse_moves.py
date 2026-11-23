@@ -434,7 +434,7 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
                 continue
             new = {k: old[k] for k in fields if k in old}
             if corrected:   # its label and each version's kind, values and date: never the reason, never a person
-                new.update(clinical_corrections.carried(old))
+                new.update(clinical_corrections.carried(old, fields))   # each version: only what the copy carries
             new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
                         "created_at": old.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
             # 14d: the copy goes without its author; the owner still reads who recorded it (core/authorship.py). Kept

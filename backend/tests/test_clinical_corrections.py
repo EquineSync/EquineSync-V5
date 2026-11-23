@@ -956,3 +956,54 @@ def test_a_replacement_on_a_horse_whose_owner_removed_the_person_marking_reads_a
     left = db.vet_records.find_one({"id": other})
     assert "replaces" not in left and cc.version(left) == 0
     assert db.vet_records.find_one({"id": a}).get("correction_state") is None
+
+
+def test_a_move_carries_only_the_fields_it_copies_in_each_earlier_version(client, isolated_app_database, switched_on):
+    """CodeRabbit (security): a move or a sale copies a vet record's type, title, date, vet and notes, never its document
+    link or its cost, so the versions it carries hold only those too. A version that changed nothing it carries keeps
+    its kind and date."""
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    first = _correct(client, "manager", "vet-records", rid, reason="Typed from the wrong page", evidence_on_file=True,
+                     changes={"title": "Lameness re-check", "document_url": "https://files.example.test/re-check.pdf", "cost": 95})
+    assert first.status_code == 200, first.text
+    second = _correct(client, "manager", "vet-records", rid, version=1, reason="Discount missed", evidence_on_file=True,
+                      changes={"cost": 80})
+    assert second.status_code == 200, second.text
+
+    async def move():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await horse_moves.carry_health_history(mongo[db.name], "h1", BARN, OTHER, now="2026-11-23T00:00:00+00:00",
+                                                          stamp={"carried_from_move_id": "mv2"})
+        finally:
+            mongo.close()
+    asyncio.run(move())
+    there = db.vet_records.find_one({"barn_id": OTHER, "carried_origin_id": rid}, {"_id": 0})
+    assert [(e["kind"], e["before"], e["after"]) for e in there["corrections"]] == [
+        ("corrected", {"title": "Lameness exam"}, {"title": "Lameness re-check"}), ("corrected", {}, {})]
+    assert all(e["at"] for e in there["corrections"])
+    assert "files.example.test" not in str(there) and "cost" not in str(there)
+
+
+def test_a_module_correction_never_changes_which_horse_or_person_the_record_is_for(client, isolated_app_database,
+                                                                                    switched_on):
+    """CodeRabbit (security): who reads a module record and its history is set by the horse and the people it names.
+    A correction changes what the record says, never those, so its earlier values never reach a new reader."""
+    db = isolated_app_database
+    _seed(db)
+    record = _case(client, module="health-documents")
+    db.health_documents.update_one({"id": record["id"]}, {"$set": {"horse_id": "h1", "data.horse_id": "h1"}})
+    for key, value in (("horse_id", "h2"), ("horse_ids", ["h2"]), ("owner_user_id", "owner_o"),
+                       ("shared_user_ids", ["groom_h"]), ("primary_owner_id", "o2")):
+        current = db.health_documents.find_one({"id": record["id"]}, {"_id": 0})
+        r = _patch(client, "manager", record, "health-documents", data={key: value}, reason="Wrong horse",
+                   seen_updated_at=current["updated_at"])
+        assert r.status_code == 422 and r.json()["detail"] == cc.NOT_WHO_IT_IS_FOR, (key, r.text)
+    row = db.health_documents.find_one({"id": record["id"]}, {"_id": 0})
+    assert row["data"]["horse_id"] == "h1" and "corrections" not in row
+    ok = _patch(client, "manager", record, "health-documents", data={"notes": "Renewed"}, reason="Owner disputed the date",
+                seen_updated_at=row["updated_at"])
+    assert ok.status_code == 200, ok.text
