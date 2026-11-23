@@ -1058,7 +1058,8 @@ def test_a_wrong_horse_marking_labels_the_copies_already_carried_and_they_read_a
     there = client.get("/api/vet-records", headers=_headers("manager_x", "barn_manager", OTHER))
     assert there.status_code == 200, there.text
     row = {r["id"]: r for r in there.json()}[next(c["id"] for c in copies if c["barn_id"] == OTHER)]
-    assert {k: v for k, v in row.items() if k != "can_correct"} == cc.removed(row) and not row.get("can_correct")
+    assert {k: v for k, v in row.items() if k != "can_correct"} == cc.removed(row)
+    assert "can_correct" not in row or row["can_correct"] is False
     owner = cc.for_the_owner_side(copies, owner_side={"h1"}, names=True)
     assert all(set(r) == {"id", "horse_id", "correction_state"} for r in owner)
     home = {r["id"]: r for r in client.get("/api/vet-records", headers=_as("manager")).json()}[rid]
@@ -1271,7 +1272,8 @@ def test_a_copy_its_own_barn_marked_on_the_wrong_horse_is_still_labelled_when_th
     there = {r["id"]: r for r in client.get("/api/vet-records", headers=_headers("manager_x", "barn_manager", OTHER)).json()}
     seen = there[here["id"]]   # CodeRabbit: what staff see, not only what's stored
     assert (seen["id"], seen["horse_id"], seen["correction_state"]) == (here["id"], "h1", "wrong_horse")
-    assert set(seen) <= {"id", "horse_id", "correction_state", "can_correct"} and not seen.get("can_correct")
+    assert set(seen) <= {"id", "horse_id", "correction_state", "can_correct"}
+    assert "can_correct" not in seen or seen["can_correct"] is False   # CodeRabbit: exactly false, never a falsy value
 
 
 def test_a_copy_is_made_from_the_entry_as_it_stands_when_copied_not_as_the_move_read_it(client, isolated_app_database,
