@@ -69,3 +69,11 @@ test("a row in the wrong shape is a failed read, never a crash", async () => {
   render(<ScheduleConflictsCard />);
   expect(await screen.findByTestId("schedule-conflicts-read-failed")).toBeInTheDocument();
 });
+
+// CodeRabbit (#1699), second pass: every field the card shows is in its own shape, else the read failed.
+test.each([[{ title: {} }], [{ schedule_conflict_details: { overlaps: "x" } }], [{ schedule_conflict_override_reason: [] }],
+  [{ schedule_conflict_state: {} }]])("a row whose shown field is in the wrong shape (%p) is a failed read", async (bad) => {
+  api.get.mockResolvedValueOnce({ data: { items: [{ ...task, ...bad }] } });
+  render(<ScheduleConflictsCard />);
+  expect(await screen.findByTestId("schedule-conflicts-read-failed")).toBeInTheDocument();
+});

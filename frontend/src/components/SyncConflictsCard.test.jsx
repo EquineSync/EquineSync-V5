@@ -140,3 +140,12 @@ test("a refresh after a decision on the last horse never replaces the next horse
   api.get.mockReset();
   api.post.mockReset();
 });
+
+// CodeRabbit (#1699), second pass: every field the card shows is in its own shape, else the read failed.
+test.each([[{ differences: "dose" }], [{ item_label: {} }], [{ kind: 3 }], [{ queued_at: {} }]])(
+  "a row whose shown field is in the wrong shape (%p) is a failed read", async (bad) => {
+    useAuth.mockReturnValue({ user: { role: "admin" } });
+    api.get.mockResolvedValueOnce({ data: { items: [{ ...held, ...bad }] } });
+    render(<SyncConflictsCard />);
+    expect(await screen.findByTestId("sync-conflicts-read-failed")).toBeInTheDocument();
+  });

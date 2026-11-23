@@ -5,13 +5,16 @@
 import React from "react";
 import { CalendarX2 } from "lucide-react";
 import { fmtDate, fmtTime } from "../lib/api";
-import useWidgetRead, { listOf } from "../hooks/useWidgetRead";
+import useWidgetRead, { isRecord, isText, listWhere } from "../hooks/useWidgetRead";
 import ReadProblem from "./ReadProblem";
 import WidgetReadNote from "./WidgetReadNote";
 import { Card, StatusPill } from "./Primitives";
 
 // Its rows, each a record with its own id, or a failed read (never a row the card cannot show).
-const pick = listOf;
+const pick = listWhere((t) => isText(t.title) && isText(t.scheduled_at) && isText(t.schedule_conflict_override_reason)
+  && isText(t.schedule_conflict_override_by_name) && isText(t.schedule_conflict_state)
+  && (t.schedule_conflict_details == null || (isRecord(t.schedule_conflict_details)
+    && (t.schedule_conflict_details.overlaps == null || Array.isArray(t.schedule_conflict_details.overlaps)))));
 
 export default function ScheduleConflictsCard({ className = "", timezone }) {
   const [read, reload] = useWidgetRead("/tasks/conflicts", pick);

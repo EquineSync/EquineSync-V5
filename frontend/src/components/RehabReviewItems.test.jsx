@@ -129,3 +129,11 @@ test("a row in the wrong shape is a failed read, never a crash", async () => {
   render(<RehabReviewItems />);
   expect(await screen.findByTestId("rehab-review-items-read-failed")).toBeInTheDocument();
 });
+
+// CodeRabbit (#1699), second pass: every field the card shows is in its own shape, else the read failed.
+test.each([[{ reasons: "x" }], [{ task_title: {} }], [{ check: { total_minutes: "25" } }], [{ recorded_by_name: [] }]])(
+  "a row whose shown field is in the wrong shape (%p) is a failed read", async (bad) => {
+    api.get.mockResolvedValueOnce({ data: { items: [{ ...item, ...bad }] } });
+    render(<RehabReviewItems />);
+    expect(await screen.findByTestId("rehab-review-items-read-failed")).toBeInTheDocument();
+  });

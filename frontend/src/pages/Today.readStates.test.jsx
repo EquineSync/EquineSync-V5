@@ -118,3 +118,19 @@ test('a refused refresh also ends bulk mode, so nothing can be sent for tasks no
  await screen.findByTestId('today-tasks-read-refused');
  expect(screen.queryByTestId('bulk-action-bar')).not.toBeInTheDocument();
 });
+
+// CodeRabbit (#1699), second pass.
+test('tasks without their own ids are unreadable, never one task for two',async()=>{
+ today=()=>Promise.resolve({data:{groups:{due_now:[{title:'A',category:'custom'},{title:'B',category:'custom'}]}}});
+ await show();
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+});
+
+test('a horses answer in the wrong shape is a failed read: tasks are never shown against the wrong horses',async()=>{
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?Promise.resolve({data:[null]})
+   :Promise.reject({response:{status:404}}));
+ await show();
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+});

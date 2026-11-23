@@ -7,13 +7,15 @@ import React from "react";
 import { Link } from "react-router-dom";
 import { FileCheck2 } from "lucide-react";
 import { fmtDate } from "../lib/api";
-import useWidgetRead, { isRow } from "../hooks/useWidgetRead";
+import useWidgetRead, { isRow, isText } from "../hooks/useWidgetRead";
 import ReadProblem from "./ReadProblem";
 import WidgetReadNote from "./WidgetReadNote";
 import { Card } from "./Primitives";
 
 // The queue, only when it answered in its own shape: its items (each a record with its own id) and its full count.
-const pick = (data) => (data && typeof data === "object" && !Array.isArray(data) && Array.isArray(data.items) && data.items.every(isRow)
+const SHOWN = ["title", "kind_label", "horse_name", "horse_id", "issued_at", "expires_at", "expiry", "uploaded_by_name", "uploaded_at"];
+const shownDocument = (d) => isRow(d) && SHOWN.every((field) => isText(d[field]));
+const pick = (data) => (data && typeof data === "object" && !Array.isArray(data) && Array.isArray(data.items) && data.items.every(shownDocument)
   && Number.isInteger(data.count) ? data : null);
 
 export default function DocumentReviewQueue({ className = "", timezone }) {

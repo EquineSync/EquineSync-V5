@@ -10,14 +10,16 @@ import { AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDateTime } from "../lib/api";
 import { reasonText } from "../lib/rehabLimits";
-import useWidgetRead, { listOf } from "../hooks/useWidgetRead";
+import useWidgetRead, { isRecord, isText, isTextList, listWhere } from "../hooks/useWidgetRead";
 import ReadProblem from "./ReadProblem";
 import WidgetReadNote from "./WidgetReadNote";
 import { Card } from "./Primitives";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13px]";
 // Its rows, each a record with its own id, or a failed read (never a row the card cannot show).
-const pick = listOf;
+const pick = listWhere((item) => isText(item.task_title) && isTextList(item.reasons) && isText(item.recorded_by_name)
+  && isText(item.created_at) && (item.check == null || (isRecord(item.check)
+    && (item.check.total_minutes == null || typeof item.check.total_minutes === "number"))));
 
 export default function RehabReviewItems({ horseId = null, className = "", onAvailable, timezone }) {
   const [open, setOpen] = useState(null);

@@ -38,11 +38,12 @@ import ReadProblem from "../components/ReadProblem";
 import { failureKind } from "../lib/readFailure";
 
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash: its
-// groups, each (where given) a list of task records.
+// groups, each (where given) a list of task records with their own ids; and the horses, a list of records.
 const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const isTask = (task) => isRecord(task) && typeof task.id === "string" && task.id.length > 0;
 const readableDay = (day) => isRecord(day) && isRecord(day.groups)
   && GROUP_ORDER.every((key) => day.groups[key] === undefined
-    || (Array.isArray(day.groups[key]) && day.groups[key].every(isRecord)));
+    || (Array.isArray(day.groups[key]) && day.groups[key].every(isTask)));
 // While the held-instruction check could not run, a completion is sent but not called settled (the server holds).
 const UNCHECKED_ONE = "Sent. Held instructions couldn't be checked, so this may still be refused.";
 const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these may still be refused.";
@@ -105,9 +106,12 @@ export default function Today() {
       ]);
       if (!current()) return;
       if (!readableDay(todayRes?.data)) throw new Error("Today's tasks answered in a shape this page cannot read");
-      setData(todayRes.data);
+      const horseRows = horsesRes?.data ?? [];
+      if (!Array.isArray(horseRows) || !horseRows.every(isRecord)) throw new Error("The horses answered in a shape this page cannot read");
+      // Both are read before either is kept, so tasks are never shown against another read's horses.
       const map = {};
-      (horsesRes.data || []).forEach((h) => { map[h.id] = h; });
+      horseRows.forEach((h) => { map[h.id] = h; });
+      setData(todayRes.data);
       setHorses(map);
       setReadFailed(null);
       setLastSyncedAt(new Date());

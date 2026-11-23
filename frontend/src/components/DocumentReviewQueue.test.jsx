@@ -82,3 +82,12 @@ test("without the barn's zone, the time is the viewer's own clock, with its zone
   expect(screen.getByTestId("document-review-queue-checked")).toHaveTextContent(/Checked \d{1,2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?\s\S+/);
   expect(screen.getByTestId("document-review-queue-checked")).toHaveTextContent(viewerZone());
 });
+
+// CodeRabbit (#1699), second pass: every field the card shows is in its own shape, else the read failed.
+test.each([[{ title: {} }], [{ horse_id: 7 }], [{ uploaded_at: [] }]])(
+  "a document whose shown field is in the wrong shape (%p) is a failed read", async (bad) => {
+    api.get.mockReset();
+    api.get.mockResolvedValueOnce({ data: { items: [{ ...row, ...bad }], count: 1, truncated: false } });
+    view();
+    expect(await screen.findByTestId("document-review-queue-read-failed")).toBeInTheDocument();
+  });

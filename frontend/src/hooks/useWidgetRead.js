@@ -15,10 +15,15 @@ const failedFrom = (previous, at) => ({
   since: previous.status === "answered" ? previous.at : previous.since || null,
 });
 
-// A list answer a widget can show: an array of rows, each a record with its own id. Anything else is a failed read.
-export const isRow = (row) => Boolean(row) && typeof row === "object" && !Array.isArray(row)
-  && typeof row.id === "string" && row.id.length > 0;
-export const listOf = (data) => (Array.isArray(data?.items) && data.items.every(isRow) ? data.items : null);
+// A list answer a widget can show: an array of rows, each a record with its own id, whose shown fields (`shown`) are in
+// their own shape. Anything else is a failed read, never a render crash.
+export const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+export const isRow = (row) => isRecord(row) && typeof row.id === "string" && row.id.length > 0;
+export const isText = (value) => value == null || typeof value === "string";             // shown as text, or absent
+export const isTextList = (value) => value == null || (Array.isArray(value) && value.every((item) => typeof item === "string"));
+export const listWhere = (shown) => (data) => (Array.isArray(data?.items) && data.items.every((row) => isRow(row) && shown(row))
+  ? data.items : null);
+export const listOf = listWhere(() => true);
 
 export default function useWidgetRead(path, pick, config) {
   const [read, setRead] = useState({ status: "loading" });
