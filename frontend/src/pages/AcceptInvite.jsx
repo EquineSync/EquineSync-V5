@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, tokens, fmtDate } from "../lib/api";
@@ -23,8 +23,13 @@ export default function AcceptInvite() {
   const [birthdate, setBirthdate] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const { setSession } = useAuth();
-  const openToken = useRef(token);   // the link open on the page now, for answers that come back after it changed
-  openToken.current = token;
+  // FF-04-R001: each opening of a link on this page, counted before it is painted, so an answer that comes back for an
+  // earlier opening (even of the same link) is that opening's, and is ignored.
+  const opening = useRef(0);
+  useLayoutEffect(() => {
+    opening.current += 1;
+    setSubmitting(false); setPassword(""); setConfirm(""); setBirthdate("");
+  }, [token]);
 
   useEffect(() => {
     // FF-04-R001: each link starts clean, and a late answer for a link no longer open here is ignored.
@@ -50,10 +55,12 @@ export default function AcceptInvite() {
     if (password.length < 8) return toast.error("Password must be at least 8 characters");
     if (password !== confirm) return toast.error("Passwords don't match");
     setSubmitting(true);
+    const submittedIn = opening.current;
     try {
       // FF-04-R008: a rider invitation records the rider's date of birth.
       const body = { token, password, full_name: fullName, ...(asksBirthdate && birthdate ? { birthdate } : {}) };
       const r = await api.post("/invites/accept", body);
+      if (opening.current !== submittedIn) return;   // FF-04-R001: accepted for an earlier opening; this page moved on
       tokens.set({ token: r.data.token, refresh_token: r.data.refresh_token });
       if (setSession) setSession(r.data.user);
       toast.success("Welcome to the barn");
@@ -63,16 +70,14 @@ export default function AcceptInvite() {
         navigate("/", { replace: true });
       }
     } catch (e) {
-      // FF-04-R001: revoked (or claimed by another attempt) while the form was open: the form gives way to the answer,
-      // unless another link was opened here meanwhile; the refusal was the submitted link's, not that one's.
-      if (e?.response?.data?.detail?.code === "invitation_no_longer_valid") {
-        if (openToken.current === token) setError(e.response.data.detail.message);
-        return;
-      }
+      // FF-04-R001: a link was opened here since this was sent: the answer was that earlier opening's.
+      if (opening.current !== submittedIn) return;
+      // Revoked (or claimed by another attempt) while the form was open: the form gives way to the answer.
+      if (e?.response?.data?.detail?.code === "invitation_no_longer_valid") { setError(e.response.data.detail.message); return; }
 
       const detail = e?.response?.data?.detail;
       toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
-    } finally { setSubmitting(false); }
+    } finally { if (opening.current === submittedIn) setSubmitting(false); }
   };
 
   return (

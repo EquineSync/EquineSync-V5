@@ -12,9 +12,12 @@ An acceptance that doesn't finish is settled at once, on what it wrote (``settle
 
 * **Nothing that grants access** (a wrong password, an age refusal, a failure before the first grant write): the claim
   is given back and the invitation is ``pending`` again, so the barn can still revoke or resend it.
-* **Nothing visible yet, but a grant write may have been sent** (a grant write that raised, or a request cancelled or
-  stopped at its bound once granting began): a write that raised or was abandoned can still land, so the claim is not
-  given back. It is left to lapse, and is settled as here once it has, when the write has landed or failed.
+* **Nothing visible yet, but a grant write was sent and may still land** (it raised without the database refusing
+  it, or the request was cancelled or stopped at its bound while it was on its way): the claim is not given back. It
+  is left to lapse, ``CLAIM_SECONDS`` after its last renewal, so that write has that long to land or fail before
+  anyone reads what it wrote; it is then settled as here. A write still on its way after that is not fenced (only a
+  transaction around the acceptance would fence it). A grant write the database refused (a write error on that one
+  document), or one never sent, is nothing that grants access, as above.
 * **Some access** (an account this invitation made, an account it moved into its barn, or a membership from it): the
   invitation is ``accepted``, marked ``accepted_incomplete``, with the account it was accepted for, and audited. The
   person signs in to that account. The link opens nothing more, so it can never bring back access the barn has since
@@ -39,8 +42,10 @@ from typing import Any, Dict, NoReturn, Optional
 from uuid import uuid4
 
 import anyio
+from bson.errors import InvalidDocument
 from fastapi import HTTPException
 from pymongo import ReturnDocument
+from pymongo.errors import WriteError
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +67,16 @@ BEING_ACCEPTED = ("This invitation is being accepted, so it can't be changed now
                   "Refresh in a few minutes to see whether they joined.")
 # The invitation page, for a link an acceptance holds right now.
 BEING_ACCEPTED_HERE = "This invitation is being accepted right now. Try again in a few minutes."
+
+
+def _refused(exc: Optional[BaseException]) -> bool:
+    """An error that says the write did not and will not land: the database refused that one document (a write error
+    it doesn't label retryable), or the document never left this process (invalid or too large). Anything else, a
+    server error included, can follow a write that was applied: a retried write, a write concern error, a mongos that
+    lost the shard's reply."""
+    if isinstance(exc, InvalidDocument):
+        return True
+    return isinstance(exc, WriteError) and not exc.has_error_label("RetryableWriteError")
 
 
 def _now() -> datetime:
@@ -151,7 +166,7 @@ async def release_lapsed(db, scope: Dict[str, Any], batch: int = 100) -> None:
     while True:
         rows = await db.invites.find(
             {"$and": [scope, {"status": ACCEPTING}, {"id": {"$nin": tried}},
-                      {"$or": [{f"{CLAIM_FIELD}.until": {"$lte": now}}, {f"{CLAIM_FIELD}.until": {"$exists": False}}]}]},
+                      {"$or": [{f"{CLAIM_FIELD}.until": {"$lte": now}}, {f"{CLAIM_FIELD}.until": None}]}]},
             {"_id": 0}).to_list(batch)
         for row in rows:
             tried.append(row.get("id"))
@@ -198,6 +213,7 @@ class Acceptance:
         self._deadline: Optional[datetime] = None
         self._seen_expires_at: Optional[str] = None
         self._granting = False
+        self._sent = False   # a grant write was sent: granting() returned, and the write follows it at once
         self._finished = False
 
     async def claim(self, invite: Dict[str, Any]) -> Dict[str, Any]:
@@ -237,6 +253,7 @@ class Acceptance:
             f"{CLAIM_FIELD}.until": _now() + timedelta(seconds=CLAIM_SECONDS)}})
         if result.matched_count != 1:
             raise HTTPException(410, NO_LONGER_VALID)
+        self._sent = True
 
     def held(self) -> Dict[str, Any]:
         """Matches the invitation only while this request still holds its claim."""
@@ -259,10 +276,10 @@ class Acceptance:
         try:
             with anyio.CancelScope(shield=True):   # a cancelled request still settles its claim
                 # What was written decides: accepted (incomplete) if granting was recorded and left access behind;
-                # pending again if granting never began (a refusal, or a claim whose write landed without its
-                # acknowledgement); and once it began with nothing visible yet, left to lapse, since a grant write
-                # that raised or was cut off can still land.
-                await settle(self.db, self.invite_id, self.claim_id, give_back=not self._granting)
+                # left to lapse if a grant write was sent and may still land; otherwise pending again (a refusal, a
+                # claim whose write landed without its acknowledgement, or a grant write never sent or refused).
+                may_land = self._sent and not _refused(exc)
+                await settle(self.db, self.invite_id, self.claim_id, give_back=not may_land)
         except Exception:   # never hide the failure that brought us here; an unsettled claim lapses and is settled
             logger.exception("invite_acceptance: could not settle the claim on invitation %s", self.invite_id)
         return False

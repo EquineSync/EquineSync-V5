@@ -5,7 +5,7 @@ import React from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import AcceptInvite from "./AcceptInvite";
-import { api } from "../lib/api";
+import { api, tokens } from "../lib/api";
 import { toast } from "sonner";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -108,4 +108,75 @@ test("a late no-longer-valid answer for the old link never replaces the new link
   await act(async () => { refuseOld(); });
   expect(screen.queryByTestId("invite-error")).toBeNull();
   expect(screen.getByTestId("accept-form")).toBeTruthy();
+});
+
+test("any late answer for the old link shows nothing on the new link's form", async () => {
+  // A wrong-password answer for the submitted (old) link, arriving after a new link was opened, is the old link's.
+  api.get.mockImplementation(() => Promise.resolve(OPEN_INVITE));
+  let refuseOld;
+  api.post.mockImplementation(() => new Promise((_, reject) => {
+    refuseOld = () => reject({ response: { status: 401, data: { detail: "Invalid email or password" } } }); }));
+  showOldThenNew();
+  fireEvent.change(await screen.findByTestId("accept-password"), { target: { value: "longenough1" } });
+  fireEvent.change(screen.getByTestId("accept-confirm"), { target: { value: "longenough1" } });
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  fireEvent.click(screen.getByText("open new"));
+  await screen.findByTestId("accept-form");
+  await act(async () => { refuseOld(); });
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(screen.getByTestId("accept-form")).toBeTruthy();
+});
+
+test("a new link opened while the old one is being submitted starts with a fresh, usable form", async () => {
+  api.get.mockImplementation(() => Promise.resolve(OPEN_INVITE));
+  api.post.mockImplementation(() => new Promise(() => {}));   // the old link's answer never comes back here
+  showOldThenNew();
+  fireEvent.change(await screen.findByTestId("accept-password"), { target: { value: "longenough1" } });
+  fireEvent.change(screen.getByTestId("accept-confirm"), { target: { value: "longenough1" } });
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  expect(screen.getByTestId("accept-submit").disabled).toBe(true);
+  fireEvent.click(screen.getByText("open new"));
+  await screen.findByTestId("accept-form");
+  expect(screen.getByTestId("accept-submit").disabled).toBe(false);
+  expect(screen.getByTestId("accept-password").value).toBe("");
+  expect(screen.getByTestId("accept-confirm").value).toBe("");
+});
+
+test("a late success for the old link never signs this page in or leaves the new link", async () => {
+  api.get.mockImplementation(() => Promise.resolve(OPEN_INVITE));
+  let acceptOld;
+  api.post.mockImplementation(() => new Promise((resolve) => {
+    acceptOld = () => resolve({ data: { token: "t", refresh_token: "r", user: { id: "old" } } }); }));
+  showOldThenNew();
+  fireEvent.change(await screen.findByTestId("accept-password"), { target: { value: "longenough1" } });
+  fireEvent.change(screen.getByTestId("accept-confirm"), { target: { value: "longenough1" } });
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  fireEvent.click(screen.getByText("open new"));
+  await screen.findByTestId("accept-form");
+  await act(async () => { acceptOld(); });
+  expect(tokens.set).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(screen.getByTestId("accept-form")).toBeTruthy();
+});
+
+test("a late answer belongs to the opening of the link it was sent from, even when that link is opened again", async () => {
+  // Old, then new, then old again while the first submit is still out: its answer was the first opening's.
+  api.get.mockImplementation(() => Promise.resolve(OPEN_INVITE));
+  let refuseFirst;
+  api.post.mockImplementation(() => new Promise((_, reject) => {
+    refuseFirst = () => reject({ response: { status: 401, data: { detail: "Invalid email or password" } } }); }));
+  function Open({ to }) { const go = useNavigate(); return <button onClick={() => go(`/accept-invite?token=${to}`)}>{`open ${to}`}</button>; }
+  render(<MemoryRouter initialEntries={["/accept-invite?token=old"]}><Routes>
+    <Route path="/accept-invite" element={<><Open to="new" /><Open to="old" /><AcceptInvite /></>} />
+  </Routes></MemoryRouter>);
+  fireEvent.change(await screen.findByTestId("accept-password"), { target: { value: "longenough1" } });
+  fireEvent.change(screen.getByTestId("accept-confirm"), { target: { value: "longenough1" } });
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  fireEvent.click(screen.getByText("open new"));
+  await screen.findByTestId("accept-form");
+  fireEvent.click(screen.getByText("open old"));
+  await screen.findByTestId("accept-form");
+  await act(async () => { refuseFirst(); });
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(screen.getByTestId("accept-submit").disabled).toBe(false);
 });
