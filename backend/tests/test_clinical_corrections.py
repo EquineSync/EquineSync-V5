@@ -990,8 +990,9 @@ def test_a_move_carries_only_the_fields_it_copies_in_each_earlier_version(client
 
 def test_a_module_correction_never_changes_which_horse_or_person_the_record_is_for(client, isolated_app_database,
                                                                                     switched_on):
-    """CodeRabbit (security): who reads a module record and its history is set by the horse and the people it names.
-    A correction changes what the record says, never those, so its earlier values never reach a new reader."""
+    """CodeRabbit (security): who reads a module record and its history is set by the horse and the people it's linked
+    to. A correction changes what the record says, never those links, so its earlier values never reach a new reader.
+    The typed horse name is part of what it says."""
     db = isolated_app_database
     _seed(db)
     record = _case(client, module="health-documents")
@@ -1007,3 +1008,8 @@ def test_a_module_correction_never_changes_which_horse_or_person_the_record_is_f
     ok = _patch(client, "manager", record, "health-documents", data={"notes": "Renewed"}, reason="Owner disputed the date",
                 seen_updated_at=row["updated_at"])
     assert ok.status_code == 200, ok.text
+    typed = db.health_documents.find_one({"id": record["id"]}, {"_id": 0})   # the typed name is what it says
+    renamed = _patch(client, "manager", record, "health-documents", data={"horse_name": "Comet II"}, reason="Misspelt",
+                     seen_updated_at=typed["updated_at"])
+    assert renamed.status_code == 200, renamed.text
+    assert db.health_documents.find_one({"id": record["id"]})["data"]["horse_id"] == "h1"

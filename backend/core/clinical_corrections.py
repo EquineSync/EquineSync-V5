@@ -66,8 +66,8 @@ NOT_A_REPLACEMENT = "Choose the entry that replaces this one: another entry reco
 REPLACED_ON_THE_SAME_HORSE = ("A duplicate, or an entry made in error, is replaced by an entry on the same horse. If it "
                               "belongs to another horse, mark it as recorded on the wrong horse.")
 REPLACED_ON_ANOTHER_HORSE = "An entry recorded on the wrong horse is replaced by the entry on the right horse."
-NOT_WHO_IT_IS_FOR = ("A correction changes what this record says, never which horse or person it's for, or who "
-                     "it's shared with. Archive it and record it again.")
+NOT_WHO_IT_IS_FOR = ("A correction changes what this record says. It can't change the horse or person the record is "
+                     "linked to, or who it's shared with. Archive it and record it again.")
 MARKING_NOT_SAVED = "The marking wasn't saved. Reload the entry and try again."
 LABELS = {ENTERED_IN_ERROR: "entered in error", DUPLICATE: "a duplicate", WRONG_HORSE: "recorded on the wrong horse"}
 
@@ -435,7 +435,9 @@ def module_correction_fields(existing: Dict[str, Any], data: Dict[str, Any], use
     changed = sorted(k for k in set(previous) | set(data) if not _same(previous.get(k), data.get(k)))
     if not changed:
         return {}
-    if any(k.endswith(("_id", "_ids")) for k in changed):   # the horse and people it names set who reads it
+    # The horse and people it's linked to (keys ending in _id or _ids) set who reads it and its history, so they never
+    # change here. The typed horse name is part of what it says, and stays correctable.
+    if any(k.endswith(("_id", "_ids")) for k in changed):
         raise HTTPException(422, NOT_WHO_IT_IS_FOR)
     why = _reason(reason)
     entry = {"id": new_id(), "kind": CORRECTED, "before": {k: previous.get(k) for k in changed},
