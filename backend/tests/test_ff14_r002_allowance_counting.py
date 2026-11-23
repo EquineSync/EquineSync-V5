@@ -802,13 +802,20 @@ def test_a_completion_that_fails_after_allocating_leaves_no_use(ctx, monkeypatch
     lesson = c.lesson("2026-03-02T10:00:00-06:00")
     original = AsyncIOMotorCollection.insert_one
 
+    inserted, allocated_first = [], []
+
     async def fail_event(self, document, *args, **kwargs):
         if self.name == "lesson_training_events" and kwargs.get("session") is not None:
+            # CodeRabbit on 9babfc8d: the use was written, in this very transaction, before the failure.
+            allocated_first.append(any(name == USES and session is kwargs["session"] for name, session in inserted))
             raise HTTPException(409, "Synthetic failure after the allocation")
-        return await original(self, document, *args, **kwargs)
+        result = await original(self, document, *args, **kwargs)
+        inserted.append((self.name, kwargs.get("session")))
+        return result
     monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", fail_event)
     failed = c.complete(lesson)
     assert failed.status_code == 409 and failed.json()["detail"] == "Synthetic failure after the allocation", failed.text
+    assert allocated_first == [True]
     monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", original)
     assert c.db[USES].count_documents({}) == 0
     assert not c.stored(lesson).get("completed") and "allowance_state" not in c.stored(lesson)
@@ -1153,6 +1160,23 @@ def test_a_retry_that_read_the_lesson_before_its_own_cancel_committed_is_a_repla
     assert ok(c.call("POST", f"/my-lessons/{lesson}/cancel", request, role="rider"))["late"] is True
     assert len(c.uses(lesson_id=lesson)) == 1
     refused(c.call("POST", f"/my-lessons/{lesson}/cancel", {"request_id": "cancel-" + uuid4().hex}, role="rider"), "lesson_changed")
+
+
+def test_a_lesson_that_has_started_is_refused_before_the_coverage_transaction(ctx, monkeypatch):
+    """CodeRabbit on 9babfc8d: a lesson already started is refused as today (lesson_started), on the ordinary path,
+    without the trainer's fence; only a future late cancel takes the fenced path."""
+    from core import lesson_coverage_safety
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+    c.db.lessons.update_one({"id": lesson}, {"$set": {"start_time": _soon(-0.05)}})  # three minutes ago
+
+    async def no_transaction(*args, **kwargs):
+        raise AssertionError("a started lesson took the coverage transaction")
+    monkeypatch.setattr(lesson_coverage_safety, "transaction", no_transaction)
+    refused(_family_cancel(c, lesson), "lesson_started")
+    assert not c.stored(lesson).get("cancelled") and c.db[USES].count_documents({}) == 0
 
 
 def test_an_unreadable_start_is_refused_before_the_coverage_transaction(ctx, monkeypatch):

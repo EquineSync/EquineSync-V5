@@ -256,11 +256,11 @@ async def cancel(db, user, lesson_id: str, body: Any, request: Any, *, operation
         await vacancies.transaction(db, apply)
     elif allowance.counts(row) and _trainer(row) and not op_identity.replayed(
             row, "cancel", op, user, outcome_holds=_is_cancelled(row)):
-        # FF-14-R002: only a late cancel can use a unit. One early when asked, or with a start that can't be read (refused
-        # there, as today), keeps today's ordinary path; one late by its write goes to the fenced path, as does one late
-        # when asked. A committed cancel's retry takes the ordinary path below, which answers it without a write.
-        start = await _start(db, row)
-        if start is None or not is_late(start, _clock()):
+        # FF-14-R002: only a late cancel can use a unit. One early when asked, or with a start that can't be read or has
+        # passed (refused there, as today), keeps today's ordinary path; one late by its write goes to the fenced path,
+        # as does one late when asked. A committed cancel's retry takes the ordinary path below, without a write.
+        start, now = await _start(db, row), _clock()
+        if start is None or start <= now or not is_late(start, now):
             try:
                 await _apply_cancel(db, row, user, op, request, early_only=True)
             except _TurnedLate:
