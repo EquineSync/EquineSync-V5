@@ -73,17 +73,19 @@ async def run_tick(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
         except DuplicateKeyError:
             continue   # already told today
         ts = pc.iso(current)
-        # One notice per decider per day, by a stable id written with an upsert: if a write lands but its answer is
-        # lost (the marker is then freed below), the next tick finds that notice instead of adding a second.
+        # One notice per decider per day, keyed by a stable _id (the primary key, so it is unique and found by index)
+        # and written with an upsert: if a write lands but its answer is lost (the marker is then freed below), the
+        # next tick finds that notice instead of adding a second. ``id`` repeats it for the readers that use it.
         notice_id = f"{EVENT_TYPE}:{day}:{person['id']}"
         try:
-            await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
+            result = await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": {
                 "id": notice_id, "user_id": person["id"], "event_id": f"{EVENT_TYPE}:{day}",
                 "event_type": EVENT_TYPE, "category": "providers", "title": _title(found["waiting"]),
                 "summary": _summary(found["waiting"], found["overdue"]), "link": LINK, "link_label": "Open the queue",
                 "task_id": None, "subject_horse_ids": [], "occurred_at": ts, "read_at": None, "created_at": ts}},
                 upsert=True)
-            sent += 1
+            if getattr(result, "upserted_id", None) is not None:
+                sent += 1   # a try that found today's notice already there wrote nothing new
         except BaseException as exc:
             # Free the day's marker so the next tick tries again. A cancelled task stops here; any other failure
             # moves on to the next decider and is reported once all have been tried, so the loop records it.

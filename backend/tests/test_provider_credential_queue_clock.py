@@ -125,6 +125,7 @@ def test_an_unreadable_waiting_time_never_breaks_the_queue_or_the_notice(client,
     assert items[1]["working_days_waiting"] is None and items[1]["overdue"] is False
     told = _tick(datetime.now(timezone.utc))                # the notice, with the unreadable time still stored
     assert told["waiting"] == 2 and told["overdue"] == 0    # counted as waiting, never as overdue
+    assert told["sent"] >= 1 and _notices(db)              # and the notice was written
     db.provider_credentials.update_one({"id": bad}, {"$set": {"waiting_since": datetime(2026, 11, 2, 9, 0)}})
     assert client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).status_code == 200   # a stored datetime
     assert _tick(datetime.now(timezone.utc) + timedelta(days=1))["waiting"] == 2
@@ -558,8 +559,9 @@ def test_a_notice_that_landed_but_reported_a_failure_is_not_sent_twice(isolated_
         _tick(ny(2026, 11, 16, 9, 0))
     assert db[qn.MARKERS].count_documents({}) == 0
     monkeypatch.setattr(in_app_notices, "update_one", real)
-    _tick(ny(2026, 11, 16, 10, 0))
+    assert _tick(ny(2026, 11, 16, 10, 0))["sent"] == 0      # it found the notice already there
     assert _notices(db) == ["q-platform"]
+    assert db.notifications.find_one({"event_type": qn.EVENT_TYPE})["_id"] == f"{qn.EVENT_TYPE}:2026-11-16:q-platform"
 
 
 def test_every_decider_is_told_however_many_there_are(isolated_app_database, monkeypatch):
