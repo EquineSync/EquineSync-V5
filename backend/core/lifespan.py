@@ -418,6 +418,17 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
 
+        # FF-14-R002: agreement allowance uses (core/lesson_allowance): one use not returned per lesson, a backstop to
+        # the trainer's coverage fence, and the balance lookup by lesson date. Made here, never on a request, and only
+        # with allowance_counting on (off, startup is as on main). Its own step, outside the blocks above, so their
+        # failures can't skip it: its own failure is logged and costs the backstop and speed, never a start or a
+        # completion.
+        try:
+            from core import lesson_allowance
+            await lesson_allowance.at_startup(db)
+        except Exception:
+            logger.exception("lesson allowance index creation failed; counting stays fenced, without its backstop")
+
         # Phase HorseOps-1A — indexes for the 8 new Ledger collections.
         # Index creation MAY create empty collections in Mongo as a
         # side-effect; 1-A writes ZERO documents to any of these. First
