@@ -71,8 +71,8 @@ REPLACED_ON_THE_SAME_HORSE = ("A duplicate, or an entry made in error, is replac
 REPLACED_ON_ANOTHER_HORSE = "An entry recorded on the wrong horse is replaced by the entry on the right horse."
 SAME_HORSE_ONLY = ("A correction can't change which horse this record is about. If it names the wrong horse, archive it "
                    "and record it again on the right one.")
-NOT_WHO_IT_IS_FOR = ("A correction changes what this record says. It can't change the horse or person the record is "
-                     "linked to, or who it's shared with. Archive it and record it again.")
+NOT_WHO_IT_IS_FOR = ("A correction changes what this record says. It can't change the horse or the people the record "
+                     "is linked to. Archive it and record it again.")
 MARKING_NOT_SAVED = "The marking wasn't saved. Reload the entry and try again."
 LABELS = {ENTERED_IN_ERROR: "entered in error", DUPLICATE: "a duplicate", WRONG_HORSE: "recorded on the wrong horse"}
 

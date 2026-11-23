@@ -1156,3 +1156,40 @@ def test_a_module_correction_keeps_the_horse_its_name_names(client, isolated_app
     pointed = _patch(client, "manager", stray, data={"horse_name": "Comet"}, reason="Misspelt",
                      seen_updated_at=current["updated_at"])
     assert pointed.status_code == 422 and pointed.json()["detail"] == cc.SAME_HORSE_ONLY, pointed.text
+
+
+def test_a_duplicate_or_an_entry_made_in_error_leaves_the_copies_as_they_were_carried(client, isolated_app_database,
+                                                                                      switched_on):
+    """Only an entry on the wrong horse is another horse's record. A duplicate or an entry made in error is still this
+    horse's, so its copies stay as they were carried, with a replacement named or without."""
+    db = isolated_app_database
+    _seed(db)
+    a, b, kept = _vet(client), _vet(client, title="Twice"), _vet(client, title="Dental float")
+    _carry(db, OTHER)
+    assert _mark(client, "manager", "vet-records", a, "entered_in_error", reason="Never happened").status_code == 200
+    assert _mark(client, "manager", "vet-records", b, "duplicate", reason="Twice", replaced_by=kept).status_code == 200
+    for rid in (a, b, kept):
+        copy = db.vet_records.find_one({"carried_origin_id": rid}, {"_id": 0})
+        assert "correction_state" not in copy and cc.REMOVED_COPY not in copy, rid
+
+
+def test_a_copy_found_on_the_wrong_horse_labels_the_other_copies_and_leaves_the_original(client, isolated_app_database,
+                                                                                         switched_on):
+    """A copy of a copy keeps the first entry's id as its origin. A copy marked as on the wrong horse at the barn it
+    reached labels the other copies of the same entry; the original, at the barn that recorded it, is that barn's."""
+    db = isolated_app_database
+    _seed(db)
+    db.barns.insert_one({"id": THIRD, "name": "Third Barn", "status": "active", "timezone": "America/Denver"})
+    rid = _vet(client)
+    _carry(db, OTHER)
+    _carry(db, THIRD)
+    here = db.vet_records.find_one({"carried_origin_id": rid, "barn_id": OTHER}, {"_id": 0})
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": OTHER}})   # the horse is at the barn whose copy is marked
+    marked = client.post(f"/api/vet-records/{here['id']}/marking", headers=_headers("manager_x", "barn_manager", OTHER),
+                         json={"state": "wrong_horse", "version": 0, "reason": "Dasher's float"})
+    assert marked.status_code == 200, marked.text
+    mine = db.vet_records.find_one({"id": here["id"]}, {"_id": 0})
+    assert mine["correction_state"] == "wrong_horse" and cc.REMOVED_COPY not in mine   # its own barn's marking
+    other = db.vet_records.find_one({"carried_origin_id": rid, "barn_id": THIRD}, {"_id": 0})
+    assert other["correction_state"] == "wrong_horse" and other[cc.REMOVED_COPY] is True
+    assert "correction_state" not in db.vet_records.find_one({"id": rid}, {"_id": 0})
