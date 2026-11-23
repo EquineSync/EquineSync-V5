@@ -730,11 +730,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # Text only on the basic-form branch: a row with no start, or one not text, is never read just to be dropped.
             basic = {"start_time": {"$type": "string", "$not": {"$regex": _DASHED_DATE.pattern}}}
             q = {"$and": [q, {"$or": [{"start_time": window}, basic]}]}
-        # A day read is three days of one barn, so the day is chosen before the list's 500 (the day after sorts first).
-        from core.helpers import LIST_LIMIT
-        rows = await list_collection("lessons", q, sort_field="start_time", limit=None if local_day is not None else LIST_LIMIT)
-        if local_day is not None:
-            rows = [row for row in rows if _on_local_day(row.get("start_time"), local_day, zone)][:LIST_LIMIT]
+        if local_day is None:
+            rows = await list_collection("lessons", q, sort_field="start_time")
+        else:
+            # The day is chosen as the window is read, newest first as the list is, before the list's 500 (the day after
+            # sorts first), and the read stops at the day's 500th lesson rather than loading the whole window.
+            from core.helpers import LIST_LIMIT
+            rows = []
+            cursor = db.lessons.find(q, {"_id": 0}).sort("start_time", -1)
+            try:
+                async for row in cursor:
+                    if _on_local_day(row.get("start_time"), local_day, zone):
+                        rows.append(row)
+                        if len(rows) == LIST_LIMIT:
+                            break
+            finally:
+                await cursor.close()
             # The start as the barn reads it (a naive time gets the barn's offset), so a screen never reads it in its own.
             for row in rows:
                 row["start_at"] = _barn_start(row["start_time"].strip(), zone)   # _on_local_day kept only strings

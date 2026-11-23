@@ -153,6 +153,18 @@ def test_a_lesson_with_no_start_is_never_read_for_a_day(client, seeded, monkeypa
     assert read and all(isinstance(value, str) for value in read), read
 
 
+def test_a_day_read_stops_at_the_days_500th_lesson(client, seeded, monkeypatch):
+    """CodeRabbit (#1691): the window is read newest first and the read stops at the day's 500th lesson, so a day read
+    never loads the whole window, or every basic-form start in the barn's history, to choose the day."""
+    import routes.operations as operations
+    seeded.lessons.insert_many([{"id": f"crowd{n:04d}", "barn_id": BARN, "start_time": "2026-11-23T12:00:00"}
+                                for n in range(1000)])
+    read, real = [], operations._on_local_day
+    monkeypatch.setattr(operations, "_on_local_day", lambda value, *rest: read.append(value) or real(value, *rest))
+    assert len(_ids(client, _person(seeded), day=DAY)) == 500
+    assert len(read) < 520, len(read)   # the day's 500, and only the few rows that sort above them
+
+
 def test_a_day_lists_at_most_the_lists_500(client, seeded):
     seeded.lessons.insert_many([{"id": f"busy{n:03d}", "barn_id": BARN, "start_time": "2026-11-23T12:00:00"}
                                 for n in range(500)])
