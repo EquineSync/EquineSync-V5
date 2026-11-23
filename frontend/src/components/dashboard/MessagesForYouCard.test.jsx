@@ -99,3 +99,15 @@ test.each([["not-a-time"], ["2026-11-23"]])("an as-of that is not a time (%p) is
     await settle();
     expect(screen.getByTestId("messages-for-you-count")).toHaveTextContent("Messages to you not yet acknowledged: Unavailable");
   });
+
+test("a subject that is not text is Unavailable, never a card that breaks; a missing one reads 'Message'", async () => {
+  api.get.mockResolvedValueOnce({ data: { count: 1, as_of: AS_OF, latest: [{ id: "m1", subject: { text: "Hay" } }] } })
+    .mockResolvedValueOnce({ data: { count: 1, as_of: AS_OF, latest: [{ id: "m2" }] } });
+  const view = show();
+  await settle();
+  expect(screen.getByTestId("messages-for-you-count")).toHaveTextContent("Messages to you not yet acknowledged: Unavailable");
+  view.unmount();
+  show();
+  await settle();
+  expect(screen.getByTestId("messages-for-you-subject-m2")).toHaveTextContent("Message");
+});

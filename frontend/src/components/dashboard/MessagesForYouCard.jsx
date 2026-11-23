@@ -14,8 +14,10 @@ import { Card } from "../Primitives";
 const isRecord = (row) => Boolean(row) && typeof row === "object" && !Array.isArray(row);
 // A count is never shown without when it was read: an as-of that is a time, never a date alone or other text.
 const isTime = (value) => typeof value === "string" && value.includes("T") && !Number.isNaN(Date.parse(value));
+// A subject is text or absent ("Message" stands in); anything else is a read gone wrong, never a card that breaks.
+const isLatest = (row) => isRecord(row) && (row.subject == null || typeof row.subject === "string");
 const valid = (data) => isRecord(data) && Number.isInteger(data.count) && data.count >= 0 && Array.isArray(data.latest)
-  && data.latest.every(isRecord) && isTime(data.as_of);
+  && data.latest.every(isLatest) && isTime(data.as_of);
 const TIME = { hour: "numeric", minute: "2-digit" };
 
 // timezone: the barn's, when the screen has read it (the barn's day read), so the as-of is said in barn time.
