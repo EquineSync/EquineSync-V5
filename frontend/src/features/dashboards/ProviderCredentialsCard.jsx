@@ -37,6 +37,9 @@ const refusal = (error, fallback) => {
   const detail = error?.response?.data?.detail;
   return typeof detail === "string" ? detail : fallback;
 };
+// Q24-3: a declined claim takes one answer, with new evidence; whoever declined it doesn't decide the answer.
+const EMPTY_ANSWER = { evidence: "", source: "" };
+const wasAnswered = (row) => (row.history || []).some((entry) => entry.event === "answered");
 const EMPTY = { kind: KINDS[0][0], credential_label: "", issuer: "", jurisdiction: "", license_number: "", claimed_expires_at: "" };
 const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-transparent px-3 py-2 text-sm text-equine-ink";
 
@@ -48,6 +51,10 @@ export default function ProviderCredentialsCard() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
   const [withdrawing, setWithdrawing] = useState(null);
+  const [answering, setAnswering] = useState(null);
+  const [answer, setAnswer] = useState(EMPTY_ANSWER);
+  const [answerBusy, setAnswerBusy] = useState(false);
+  const [answerNotice, setAnswerNotice] = useState(null);
   const loaded = useRef(false);   // the card shows only after the server has answered once
   const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setAvailable(false); loaded.current = false; });
 
@@ -115,6 +122,29 @@ export default function ProviderCredentialsCard() {
     }
   };
 
+  const openAnswer = (id) => { setAnswering(id); setAnswer(EMPTY_ANSWER); setAnswerNotice(null); };
+
+  const sendAnswer = async (event, id) => {
+    event.preventDefault();
+    if (answerBusy || !answer.evidence.trim()) return;
+    const current = capture();
+    setAnswerBusy(true); setAnswerNotice(null);
+    try {
+      await api.post(`${ROUTE}/${id}/answer`, { evidence: answer.evidence.trim(), source: answer.source.trim() || null }, requestConfig);
+      if (!current()) return;
+      setAnswering(null); setAnswer(EMPTY_ANSWER);
+      toast.success("Your answer was sent. A different reviewer decides it.");
+      await load();
+    } catch (error) {
+      if (!current()) return;
+      setAnswerNotice(refusal(error, "Your answer could not be sent. Try again."));
+      // It changed, or the one answer is used: show what is true now.
+      if (error?.response?.status === 409) await load();
+    } finally {
+      if (current()) setAnswerBusy(false);
+    }
+  };
+
   if (!available) return null;
   const ready = form.credential_label.trim() && form.issuer.trim() && form.jurisdiction.trim().length >= 2 && form.license_number.trim();
   return (
@@ -148,7 +178,7 @@ export default function ProviderCredentialsCard() {
               </div>
               {row.effective_status === "pending" && (row.waiting_since || row.created_at) && (
                 <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`provider-credential-waiting-${row.id}`}>
-                  Waiting for review since {fmtDate(row.waiting_since || row.created_at)}
+                  Waiting for review since {fmtDate(row.waiting_since || row.created_at)}{row.decline_state === "answered" ? " (your answer)" : ""}
                 </div>
               )}
               {row.expires_at && <div className="text-[12.5px] text-equine-inkMuted mt-1">Expires {fmtDate(row.expires_at)}</div>}
@@ -156,7 +186,42 @@ export default function ProviderCredentialsCard() {
                 <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Restrictions: {row.restrictions.join(", ")}</div>
               )}
               {reasonOf(row) && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Reason: {reasonOf(row)}</div>}
-              {row.status === "pending_review" && (
+              {row.decline_state === "final" && (
+                <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`provider-credential-final-${row.id}`}>
+                  Declined after your answer. This decision is final.
+                </div>
+              )}
+              {row.decline_state === "answerable" && (
+                <div className="mt-2" data-testid={`provider-credential-answerable-${row.id}`}>
+                  <div className="text-[12.5px] text-equine-inkMuted">Declined. You can answer this once with new evidence.</div>
+                  {answering !== row.id && (
+                    <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-1" onClick={() => openAnswer(row.id)} data-testid={`provider-credential-answer-open-${row.id}`}>
+                      Answer with new evidence
+                    </button>
+                  )}
+                </div>
+              )}
+              {answering === row.id && row.decline_state === "answerable" && (
+                <form onSubmit={(event) => sendAnswer(event, row.id)} className="grid gap-2 mt-2" data-testid={`provider-credential-answer-form-${row.id}`}>
+                  <label className="text-[12.5px] text-equine-inkMuted">What is the new evidence?
+                    <textarea className={FIELD} rows={3} maxLength={2000} value={answer.evidence} onChange={(event) => setAnswer((before) => ({ ...before, evidence: event.target.value }))} />
+                  </label>
+                  <label className="text-[12.5px] text-equine-inkMuted">Where a reviewer can check it (optional)
+                    <input className={FIELD} maxLength={500} value={answer.source} onChange={(event) => setAnswer((before) => ({ ...before, source: event.target.value }))} />
+                  </label>
+                  <p className="text-[12.5px] text-equine-inkMuted">You can answer once. A different reviewer decides it, and you can't withdraw the claim afterwards.</p>
+                  <div className="flex gap-3 items-center">
+                    <button type="submit" className="btn-primary" disabled={!answer.evidence.trim() || answerBusy} data-testid={`provider-credential-answer-send-${row.id}`}>
+                      {answerBusy ? "Sending..." : "Send my answer"}
+                    </button>
+                    <button type="button" className="text-[12.5px] underline text-equine-inkMuted" onClick={() => setAnswering(null)}>Cancel</button>
+                  </div>
+                </form>
+              )}
+              {answering === row.id && answerNotice && (
+                <p className="text-sm text-equine-clay mt-2" data-testid="provider-credential-answer-notice">{answerNotice}</p>
+              )}
+              {row.status === "pending_review" && !wasAnswered(row) && (
                 <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-2" disabled={Boolean(withdrawing)} onClick={() => withdraw(row.id)} data-testid={`provider-credential-withdraw-${row.id}`}>
                   Withdraw
                 </button>
