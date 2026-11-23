@@ -236,6 +236,20 @@ def test_a_replay_returns_the_case_that_request_opened(client, isolated_app_data
     assert replay.json()["status"] == "cancelled" and db.horse_stays.count_documents({}) == 2
 
 
+@pytest.mark.parametrize("why, code, detail", [("no-grant", 403, NOT_THEIRS), ("wrapup-off", 404, "Not found")])
+def test_a_replay_is_checked_as_the_read_is(client, isolated_app_database, monkeypatch, why, code, detail):
+    switches(monkeypatch)
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    assert open_ending(client, plan).status_code == 200
+    if why == "no-grant":
+        db.horse_provider_assignments.update_one({"id": "sw-a-sw-h1"}, {"$set": {"status": "revoked"}})
+    else:
+        switches(monkeypatch, provider="service_plans")
+    replay = open_ending(client, plan)
+    assert replay.status_code == code and replay.json()["detail"] == detail
+
+
 def test_a_provider_never_learns_the_barn_has_another_departure_open(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     plan = agreed_plan(client)
