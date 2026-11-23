@@ -38,11 +38,14 @@ module is the provider-plan subject.
 """
 from __future__ import annotations
 
+import hashlib
+import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from core import agreement_lifecycle as al
 from core import provider_features
@@ -50,7 +53,13 @@ from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of
 from core.minor_communication import resolve_minor_recipients
 from core.provider_access import is_provider_user, provider_grants, require_provider_horse_access
 
+log = logging.getLogger(__name__)
+
 FEATURE = "service_plans"
+# FF-46-R007 S3: a plan's end offers the barn's service-ending wrap-up, linked to the plan; the plan's own provider
+# may open one and reads only that case (founder T-Q1 and the lead's rulings, 22 Nov 2026).
+WRAPUP_FEATURE = "service_ending_wrapup"
+WRAPUP_OFFERED = "provider_service_plan.wrap_up_offered"
 COLLECTION = "provider_service_plans"
 CATEGORIES = ("vet", "farrier", "body_worker", "rehab", "other")   # as core/provider_visits.CATEGORIES
 CADENCES = ("weekly", "every_2_weeks", "every_4_weeks", "monthly", "every_6_weeks", "every_8_weeks", "quarterly")
@@ -73,6 +82,13 @@ PROVIDER_TYPE_CATEGORY = {"veterinarian": "vet", "farrier": "farrier", "bodywork
 
 def enabled(env=None) -> bool:
     return provider_features.enabled(FEATURE, env)
+
+
+def wrapup_enabled(env=None) -> bool:
+    """S3 needs the plans themselves, its own switch, and HLC's service_ending_links, which the link it offers and
+    opens rides on. Off unless all three are named."""
+    from core import horse_stays   # HLC's module (call time: it reads plans by collection only)
+    return enabled(env) and provider_features.enabled(WRAPUP_FEATURE, env) and horse_stays.links_enabled(env)
 
 
 def _cents(value: Any) -> bool:
@@ -421,8 +437,76 @@ async def withdraw(db, user, plan_id: str, number: int):
 
 
 async def end(db, user, plan_id: str):
-    return await _apply(db, user, plan_id, lambda p: al.end_on_agreed_date(SUBJECT, p, by=user["id"]),
-                        "provider_service_plan.ending", "This plan ends on its agreed date.")
+    ended = await _apply(db, user, plan_id, lambda p: al.end_on_agreed_date(SUBJECT, p, by=user["id"]),
+                         "provider_service_plan.ending", "This plan ends on its agreed date.")
+    if wrapup_enabled():
+        await _offer_wrap_up(db, plan_id)
+    return ended
+
+
+async def _offer_wrap_up(db, plan_id: str) -> int:
+    """Founder T-Q1, 22 Nov 2026: "T-Q1 yes, offered but never opened by itself". Once a plan's end on its agreed
+    date is recorded, the horse's owner side and barn management, as horse_stays reads them now, are offered a
+    service-ending wrap-up linked to the plan. Nothing is opened. One notice per person and end, however often this
+    runs, and nothing here can fail the end, which has already happened. A sale ends a plan another way and offers
+    nothing: the horse is leaving."""
+    from core import horse_stays, in_app_notices   # call time; in_app_notices is the one notice writer (C47)
+    sent = 0
+    try:
+        plan = await _load(db, plan_id)
+        decision = next((d for d in reversed(plan.get("end_decisions") or [])
+                         if d.get("status") == al.ACCEPTED and d.get("choice") == al.END_ON_AGREED_DATE), None)
+        horse = await db.horses.find_one({"id": plan.get("subject_id")}, {"_id": 0})
+        if not decision or not horse or plan.get("terminated"):
+            return 0
+        name = horse.get("name") or "the horse"
+        version = next((v for v in reversed(plan.get("versions") or []) if v.get("status") == al.ACCEPTED), {})
+        service = (version.get("terms") or {}).get("service") or "service"
+        summary = (f"{plan.get('provider_name') or 'The provider'}'s {service} plan for {name} ends on "
+                   f"{decision['ends_on']}. You can open a service-ending wrap-up linked to it; nothing opens until "
+                   f"you do.")
+        now = datetime.now(timezone.utc).isoformat()
+        for uid in await horse_stays.people_for_wrap_up(db, horse):
+            nid = "pswu_" + hashlib.sha256(f"{uid}|{plan['id']}|{decision['id']}".encode()).hexdigest()[:32]
+            if await db.notifications.find_one({"_id": nid}, {"_id": 1}):
+                continue   # once per person and end: a retry never reaches the minor routing again
+            try:
+                await in_app_notices.insert_one(db, {
+                    "_id": nid, "id": nid, "user_id": uid, "event_id": plan["id"], "event_type": WRAPUP_OFFERED,
+                    "category": "providers", "title": f"Service ending: {name}", "summary": summary,
+                    "link": "/horse-stays", "link_label": "Open", "task_id": None,
+                    "subject_horse_ids": [plan.get("subject_id")], "occurred_at": now, "read_at": None,
+                    "created_at": now})
+                sent += 1
+            except DuplicateKeyError:
+                continue   # an overlapping call wrote it first
+    except Exception:  # noqa: BLE001 - the plan's end stands; a missing offer is only a missing notice
+        log.exception("wrap-up offer for plan %s failed", plan_id)
+    return sent
+
+
+async def own_plan_for_wrap_up(db, user: Dict[str, Any], plan_id: Any, horse: Dict[str, Any],
+                               barn_id: Optional[str]) -> Optional[str]:
+    """The plan a provider may open a service ending for (lead, 22 Nov 2026: "the provider for their plan"): their
+    own agreed plan for this horse at this barn, not ended by a sale, while they still reach the horse. The plan id,
+    or None for any miss."""
+    if not is_provider_user(user) or not user.get("id") or not isinstance(plan_id, str):
+        return None
+    plan = await db[COLLECTION].find_one({"id": plan_id}, {"_id": 0})
+    if (not plan or plan.get("offeror_id") != user["id"] or plan.get("subject_id") != horse.get("id")
+            or not barn_id or plan.get("barn_id") != barn_id or plan.get("terminated")
+            or not any(v.get("status") == al.ACCEPTED for v in plan.get("versions") or [])):
+        return None
+    return plan["id"] if await _provider_reaches(db, plan) else None
+
+
+async def provider_may_read(db, user: Dict[str, Any], plan_id: Any) -> bool:
+    """Whether this provider may read the wrap-up for this plan now: it is their own plan, and they still reach the
+    horse (the owner's FD-27 grant, or an assignment), checked at each read."""
+    if not is_provider_user(user) or not user.get("id") or not isinstance(plan_id, str):
+        return False
+    plan = await db[COLLECTION].find_one({"id": plan_id}, {"_id": 0})
+    return bool(plan) and plan.get("offeror_id") == user["id"] and await _provider_reaches(db, plan)
 
 
 async def propose_pause(db, user, plan_id: str, body: Dict[str, Any]):
