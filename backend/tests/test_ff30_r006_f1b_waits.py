@@ -5,6 +5,8 @@ once a copy is verified, the check itself settles the guardian copies and starts
 
 Real Mongo. DocuSign and storage are the signed-copy tests' fakes; guardian copies are sent through the sending
 tests' fakes."""
+from datetime import timedelta
+
 import pytest
 
 from core import docusign_signed_copies as copies
@@ -141,10 +143,12 @@ def test_a_minors_lease_starts_on_the_counted_guardian_copy_only_once_it_is_veri
     run_db(check)
 
 
-def test_a_failure_after_the_copy_is_verified_leaves_the_copy_verified(_require_mongo, monkeypatch, leases):
-    # What waited on the copy runs again on the next event or check; the verification itself stands.
+def test_what_waited_on_a_verified_copy_runs_again_until_it_has_run(_require_mongo, monkeypatch, leases):
+    # Review at c74c9382: a lease start that fails after the copy is verified must not be lost. The copy stays
+    # verified, is not marked followed up, and the next pass of the retry starts the lease and marks it.
     copies_on(monkeypatch)
-    wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease")))
+    docusign, _ = wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease")))
+    real = lease_agreements.start_linked_lease
 
     async def broken(db, request_id):
         raise RuntimeError("lease store unavailable")
@@ -154,8 +158,16 @@ def test_a_failure_after_the_copy_is_verified_leaves_the_copy_verified(_require_
         gid, row = await lease_request(db)
         report = {}
         assert await copies.fetch_and_verify(db, row, now=NOW, report=report) == copies.VERIFIED
-        assert (await db[REQUESTS].find_one({"id": row["id"]}))["signed_copy"]["state"] == copies.VERIFIED
-        assert "unrecorded" not in report and await lease_status(db, gid) == "pending"
+        signed = (await db[REQUESTS].find_one({"id": row["id"]}))["signed_copy"]
+        assert signed["state"] == copies.VERIFIED and "followed_up_at" not in signed and "unrecorded" not in report
+        assert await lease_status(db, gid) == "pending"
+        monkeypatch.setattr(lease_agreements, "start_linked_lease", real)
+        calls = len(docusign.calls)
+        counts = await copies.retry_due(db, now=NOW)
+        assert counts["selected"] == 1 and counts[copies.VERIFIED] == 1 and len(docusign.calls) == calls  # no re-read
+        assert await lease_status(db, gid) == "active"
+        assert "followed_up_at" in (await db[REQUESTS].find_one({"id": row["id"]}))["signed_copy"]
+        assert (await copies.retry_due(db, now=NOW))["selected"] == 0                  # done: not picked again
     run_db(check)
 
 
@@ -293,6 +305,33 @@ def test_a_copy_signed_first_but_heard_of_later_takes_the_consent_once_it_too_is
     on_mongo(scenario)
 
 
+def test_a_guardian_settlement_that_fails_after_verification_is_run_again(on_mongo, ds, voids, monkeypatch):
+    # Review at c74c9382: the settlement is called directly, so its failure is seen and the copy is not marked
+    # followed up; the retry settles it on its next pass.
+    copies_on(monkeypatch)
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+        mom = await mark(db, await complete(db, mom, "2026-10-28T10:00:00Z"), "verified")
+        real = fanout.settle
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("database hiccup")
+        monkeypatch.setattr(fanout, "settle", broken)
+        assert await copies.fetch_and_verify(db, mom, now=NOW) == copies.VERIFIED        # a replay of the final copy
+        assert fanout.CONSENT_FIELD not in await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert "followed_up_at" not in (await db[REQUESTS].find_one({"id": mom["id"]}))["signed_copy"]
+        monkeypatch.setattr(fanout, "settle", real)
+        assert (await copies.retry_due(db, now=NOW))[copies.VERIFIED] == 1
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert parent[fanout.CONSENT_FIELD]["row_id"] == mom["id"]
+        assert "followed_up_at" in (await db[REQUESTS].find_one({"id": mom["id"]}))["signed_copy"]
+        await fanout.drain()
+    on_mongo(scenario)
+
+
 def test_with_the_switch_off_the_first_completed_copy_counts_as_before(on_mongo, ds, voids, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", "docusign_send,signature_webhook_gate")
 
@@ -339,7 +378,8 @@ def test_the_retry_checks_a_completed_sent_row_that_was_never_marked(_require_mo
         sent = {"state": "sent", "sent": {"signers": SIGNERS, "mode": "sandbox"}}
         await db[REQUESTS].insert_many([
             {"id": "already-verified", "barn_id": "barn-1", "local_status": "completed", "status": "completed",
-             "provider_envelope_id": "env-y", "docusign_send": sent, "signed_copy": {"state": "verified"}},
+             "provider_envelope_id": "env-y", "docusign_send": sent,
+             "signed_copy": {"state": "verified", "followed_up_at": NOW.isoformat()}},
             {"id": "no-envelope", "barn_id": "barn-1", "local_status": "completed", "status": "completed",
              "provider_envelope_id": None, "docusign_send": sent}])
         counts = await copies.retry_due(db, now=NOW)
@@ -348,6 +388,25 @@ def test_the_retry_checks_a_completed_sent_row_that_was_never_marked(_require_mo
         assert await lease_status(db, gid) == "active"
         assert "signed_copy" not in (await db[REQUESTS].find_one({"id": "not-sent"}))
         assert "signed_copy" not in (await db[REQUESTS].find_one({"id": "no-envelope"}))
+    run_db(check)
+
+
+def test_the_retry_takes_a_due_copy_before_an_old_unmarked_one(_require_mongo, monkeypatch, leases):
+    # Review at c74c9382: completed envelopes sent before the switch went on are checked too, but never ahead of a
+    # copy whose retry is due.
+    copies_on(monkeypatch)
+    docusign, _ = wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease")))
+
+    async def check(db):
+        await lease_request(db, signed_copy={"state": "pending", "attempts": 1,
+                                             "next_at": (NOW - timedelta(minutes=1)).isoformat()})
+        await db[REQUESTS].insert_one({"id": "old", "barn_id": "barn-1", "local_status": "completed",
+                                       "status": "completed", "provider_envelope_id": "env-old",
+                                       "updated_at": "2026-10-28T00:00:00+00:00",
+                                       "docusign_send": {"state": "sent", "sent": {"signers": SIGNERS}}})
+        counts = await copies.retry_due(db, now=NOW, limit=1)
+        assert counts["selected"] == 1 and counts[copies.VERIFIED] == 1
+        assert "signed_copy" not in (await db[REQUESTS].find_one({"id": "old"}))
     run_db(check)
 
 

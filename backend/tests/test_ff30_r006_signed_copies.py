@@ -413,7 +413,8 @@ def test_the_retry_takes_due_copies_oldest_first_and_at_most_its_limit(on_db, mo
         for rid, at in rows:
             pending = {"state": "pending", "attempts": 1, "next_at": at.isoformat()}
             await db[REQUESTS].insert_one(request_row(rid, signed_copy=pending))
-        await db[REQUESTS].insert_one(request_row("done", signed_copy={"state": "verified"}))
+        await db[REQUESTS].insert_one(request_row("done", signed_copy={"state": "verified",       # and followed up (F1b)
+                                                                  "followed_up_at": NOW.isoformat()}))
         first = await copies.retry_due(db, now=NOW, limit=2)
         assert (first["selected"], first["ran"]) == (2, 2) and order == ["early", "later"]
         again = await copies.retry_due(db, now=NOW)

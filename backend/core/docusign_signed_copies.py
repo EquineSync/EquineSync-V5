@@ -52,6 +52,7 @@ WAIT_MARGIN = 5                 # past the deadline, the check stops waiting for
 STORE_DEADLINE = 60             # seconds for each private write
 JSON_LIMIT = 2 * 1024 * 1024    # an envelope or a refusal is small
 HOLD = timedelta(hours=24)      # a copy sent in the other mode waits, its tries unchanged
+FOLLOWED_UP = "followed_up_at"  # on a verified copy: what waited on it (guardian consent, lease start) has run
 _clock = time.monotonic
 DOCUMENT_KIND, CERTIFICATE_KIND = "signed_agreement", "signed_agreement_certificate"
 PDF_TYPE = "application/pdf"
@@ -465,6 +466,8 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             return None
         signed = row.get(FIELD) or {}
         if signed.get("state") in FINAL:
+            if signed["state"] == VERIFIED and not signed.get(FOLLOWED_UP):
+                await _after_verified(db, row, report)       # what waited on it has not run yet (review at c74c9382)
             return signed["state"]
         if signed.get("state") == PENDING and signed.get("next_at") and \
                 datetime.fromisoformat(signed["next_at"]) > at:
@@ -532,7 +535,7 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             state = await _write(db, row, {"state": VERIFIED, **kept, "attempts": attempts,
                                            "fetched_at": at.isoformat()}, at, claim)
             if state == VERIFIED:
-                await _after_verified(db, row)
+                await _after_verified(db, row, report)
             return state
         if attempts >= MAX_ATTEMPTS:
             return await _write(db, row, {"state": FAILED, "attempts": attempts, "last_error": code,
@@ -547,14 +550,26 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         return None
 
 
-async def _after_verified(db, row: Dict[str, Any]) -> None:
-    """FF-30-R006 F1b (lead FQ-1): what waited on the copy goes ahead, through the functions the webhook calls: the
-    request's guardian copies are settled and its lease is started. Both change nothing when repeated. Never raises:
-    the copy is recorded, and the next event or check runs them again."""
+async def _after_verified(db, row: Dict[str, Any], report: Optional[Dict[str, bool]] = None) -> None:
+    """FF-30-R006 F1b (lead FQ-1): what waited on the copy goes ahead: the request's guardian copies are settled and its
+    lease is started, as the webhook does. Both change nothing when repeated. The copy is marked followed up only once
+    both have run, so if either fails, or the process stops in between, the hourly retry runs them again (review at
+    c74c9382). The settlement is called directly: its wrapper for the webhook never raises. Never raises itself: the
+    copy is recorded either way."""
     from core import guardian_envelopes, lease_agreements
     try:
-        await guardian_envelopes.settle_after_status(db, row)
+        if row.get(guardian_envelopes.PARENT_FIELD):
+            child = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": row["id"], "barn_id": row.get("barn_id")},
+                                                                    {"_id": 0})
+            if child:
+                await guardian_envelopes.settle(db, collection=DOCUMENT_REQUESTS_COLLECTION, child=child, background=True)
         await lease_agreements.start_linked_lease(db, row["id"])
+        await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
+            {"id": row["id"], "barn_id": row.get("barn_id"), f"{FIELD}.state": VERIFIED,
+             f"{FIELD}.{FOLLOWED_UP}": {"$exists": False}},
+            {"$set": {f"{FIELD}.{FOLLOWED_UP}": _now().isoformat()}})
+        if report is not None:
+            report["followed_up"] = True
     except Exception as exc:  # noqa: BLE001 - its text may hold a provider value
         logger.warning("signed copy for document request %s verified, but what waited on it did not run: %s",
                        row.get("id"), type(exc).__name__)
@@ -587,21 +602,27 @@ async def drain() -> None:
 
 async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optional[datetime] = None,
                     limit: int = RETRY_LIMIT) -> Dict[str, int]:
-    """The hourly retry: pending copies whose time has come, oldest first, at most ``limit``, and completed envelopes
-    EquineSync sent that were never marked (their mark failed and DocuSign never sent the event again; F1b). Reads
-    nothing with the switch off. Says how many were selected, how many checks ran, how many results could not be
-    recorded, how many waited for the next pass, and the states reached (CodeRabbit on #1668: a copy another check
-    holds is selected, not checked)."""
-    counts = {"selected": 0, "ran": 0, "unrecorded": 0, "deferred": 0,
+    """The hourly retry, at most ``limit`` a pass, in this order (review at c74c9382): pending copies whose time has
+    come, oldest first; verified copies whose follow-up has not run (F1b); then completed envelopes EquineSync sent that
+    were never marked (a mark that failed with no event resent, and those completed before the switch went on), oldest
+    first. Reads nothing with the switch off. Says how many were selected, how many checks ran, how many results could
+    not be recorded, how many waited for the next pass, and the states reached (CodeRabbit on #1668: a copy another
+    check holds is selected, not checked)."""
+    counts = {"selected": 0, "ran": 0, "unrecorded": 0, "deferred": 0, "followed_up": 0,
               VERIFIED: 0, PENDING: 0, FAILED: 0, MISMATCH: 0}
     if not enabled(env):
         return counts
     at = _now(now)
-    rows = await db[DOCUMENT_REQUESTS_COLLECTION].find(
-        {"$or": [{f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}},
-                 {"local_status": "completed", "docusign_send.state": "sent",
-                  "provider_envelope_id": {"$nin": [None, ""]}, f"{FIELD}.state": {"$exists": False}}]}, {"_id": 0}
-    ).sort([(f"{FIELD}.next_at", 1), ("updated_at", 1)]).to_list(limit)
+    requests_ = db[DOCUMENT_REQUESTS_COLLECTION]
+    rows = await requests_.find({f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}},
+                                {"_id": 0}).sort(f"{FIELD}.next_at", 1).to_list(limit)
+    if len(rows) < limit:
+        rows += await requests_.find({f"{FIELD}.state": VERIFIED, f"{FIELD}.{FOLLOWED_UP}": {"$exists": False}},
+                                     {"_id": 0}).sort("updated_at", 1).to_list(limit - len(rows))
+    if len(rows) < limit:
+        rows += await requests_.find({"local_status": "completed", "docusign_send.state": "sent",
+                                      "provider_envelope_id": {"$nin": [None, ""]}, f"{FIELD}.state": {"$exists": False}},
+                                     {"_id": 0}).sort("updated_at", 1).to_list(limit - len(rows))
     counts["selected"] = len(rows)
     for done, row in enumerate(rows, start=1):
         report: Dict[str, bool] = {}
@@ -609,6 +630,7 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
         state = await fetch_and_verify(db, row, env=env, now=now, report=report)
         counts["ran"] += bool(report.get("ran"))
         counts["unrecorded"] += bool(report.get("unrecorded"))
+        counts["followed_up"] += bool(report.get("followed_up"))
         if state in counts:
             counts[state] += 1
         if report.get("store_timed_out"):

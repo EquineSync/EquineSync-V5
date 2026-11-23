@@ -342,7 +342,7 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     # FF-30-R006 F1b (lead FQ-1): with the signed-copies switch on, a copy counts only once its own signed copy is
     # verified. One that cannot be verified never counts, and it isn't its guardian's doing, so they aren't told.
     from core import docusign_signed_copies as copies
-    gated = copies.enabled()
+    gated = copies.enabled(env)
     unverifiable = {r["id"] for r in rows if gated and r.get("local_status") == "completed" and r["id"] not in not_counted
                     and (r.get(copies.FIELD) or {}).get("state") in (copies.FAILED, copies.MISMATCH)}
     completed = sorted((r for r in rows if r.get("local_status") == "completed" and r["id"] not in not_counted
