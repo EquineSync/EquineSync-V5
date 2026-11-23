@@ -4,6 +4,7 @@ import { withMergedHorses } from "../lib/ownerNeeded";
 import { failureKind } from "../lib/readFailure";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Stethoscope, Hammer, Calendar, Activity } from "lucide-react";
+import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, VET_FIELDS } from "../components/ClinicalCorrection";
 
 const UpcomingRow = ({ task, horseLookup, icon: Icon }) => {
   const horseNames = (task.linked_horse_ids || [])
@@ -150,6 +151,7 @@ export default function Health() {
                 <div>
                   <div className="text-equine-ink">
                     {(horses[v.horse_id]?.name) || v.horse_name || "Horse"} — {v.title}
+                    <CorrectionLabel row={v} />
                   </div>
                   <div className="text-[12.5px] text-equine-inkMuted">
                     {fmtDate(v.date)}{v.vet_name ? ` · ${v.vet_name}` : ""}
@@ -166,6 +168,9 @@ export default function Health() {
                   Follow-up scheduled · {fmtDate(v.follow_up_due)}
                 </div>
               )}
+              {/* FF-06-R008-A: the corrected entry's history, and Correct or Mark where the server allows it. */}
+              <CorrectionHistory row={v} fields={VET_FIELDS} />
+              <CorrectionActions row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
             </div>
           ))}
           </Listed>
@@ -215,7 +220,7 @@ export default function Health() {
           {(injuries || []).map((i) => (
             <div key={i.id} className="py-3 hairline">
               <div className="flex items-center justify-between mb-1">
-                <div className="text-equine-ink">{i.horse_name} — {i.title}</div>
+                <div className="text-equine-ink">{i.horse_name || horses[i.horse_id]?.name} — {i.title}<CorrectionLabel row={i} /></div>
                 <StatusPill tone={i.status === "resolved" ? "success" : i.status === "improving" ? "warning" : "critical"}>
                   {i.status}
                 </StatusPill>
@@ -224,6 +229,8 @@ export default function Health() {
               {i.rehab_plan && (
                 <div className="text-[12.5px] text-equine-inkMuted mt-1.5">Plan: {i.rehab_plan}</div>
               )}
+              <CorrectionHistory row={i} fields={INJURY_FIELDS} />
+              <CorrectionActions row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
             </div>
           ))}
           </Listed>

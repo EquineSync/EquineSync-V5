@@ -100,7 +100,8 @@ async def critical_items(db, horse: Dict[str, Any], session=None) -> List[Dict[s
         if med.get("id") and not (end and end < today):
             label = " ".join(str(v) for v in (med.get("name"), med.get("dosage")) if v) or "Medication"
             items.append({"id": f"medication:{med['id']}", "kind": "medication", "label": label})
-    injuries = await db.injuries.find({"horse_id": hid, "barn_id": barn, "status": {"$ne": "resolved"}},
+    from core.clinical_corrections import NOT_MARKED   # FF-06-R008-A: an injury marked as never real isn't care to keep
+    injuries = await db.injuries.find({"horse_id": hid, "barn_id": barn, "status": {"$ne": "resolved"}, **NOT_MARKED},
                                       {"_id": 0, "id": 1, "title": 1}, session=session).to_list(100)
     items += [{"id": f"injury:{row['id']}", "kind": "injury", "label": row.get("title") or "Open injury"}
               for row in injuries if row.get("id")]

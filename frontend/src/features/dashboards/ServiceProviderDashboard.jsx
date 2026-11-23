@@ -24,6 +24,7 @@ import DocumentRemovalConfirm from "../../components/DocumentRemovalConfirm";
 import { removedToast } from "../../lib/documentRemoval";
 import { failureKind } from "../../lib/readFailure";
 import ReadProblem, { ReadRows } from "../../components/ReadProblem";
+import { CorrectionLabel } from "../../components/ClinicalCorrection";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -164,7 +165,8 @@ function ProviderWorkspace() {
               rows={data.recent_vet_records || []}
               render={(row) => (
                 <div>
-                  <div className="text-equine-ink font-display text-xl leading-tight">{row.title || "Vet record"}</div>
+                  {/* FF-06-R008-A condition 3: a provider sees the label, never the history's people or reasons. */}
+                  <div className="text-equine-ink font-display text-xl leading-tight">{row.title || "Vet record"}<CorrectionLabel row={row} /></div>
                   <div className="text-[12.5px] text-equine-inkMuted mt-1">{fmtDate(row.date)}{row.vet_name ? ` - ${row.vet_name}` : ""}</div>
                   {row.type && <div className="mt-2"><StatusPill tone="neutral">{labelFor(row.type)}</StatusPill></div>}
                 </div>

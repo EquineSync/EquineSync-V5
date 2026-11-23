@@ -1,0 +1,344 @@
+"""core/clinical_corrections.py: the barn's corrections of the clinical records it entered (FF-06-R008-A).
+
+Behind ``HLC_FEATURES=clinical_corrections``.
+
+Founder 14c (2026-11-09T01:54:27Z): "showing a corrected current entry while preserving the original and every
+amendment". A factual or data-entry mistake gets "a linked corrected version, retaining the previous values, reason,
+evidence, author, reviewer, and dates". Entered in error, duplicated or wrong horse: "Mark it accordingly and link any
+replacement. Preserve its history." Answer 19 (2026-11-09T12:08:37Z): the care manager is "the barn owner/ manager or
+trainer".
+
+The lead's rulings (22 Nov 2026):
+- Q1: correct in place, with every earlier version kept on the row (the medication-log shape,
+  ``core/dose_corrections.py``), so every reader shows the current entry.
+- Q2: "typed wrong" is fixed by the recorder or a care manager. "The vet's finding is wrong" is a request to its source
+  only (R008-B), never a barn edit. A vet record's correction needs an evidence reference to the original document: an
+  upload, or the document already on file. An injury's doesn't.
+- Q3: a move, a sale or a share carries the label and each earlier version's kind, values and date. Never the typed
+  reason, and never any person.
+- Conditions: a row marked as on the wrong horse reaches only barn staff with care access. The AI week reads current
+  values only. Provider reads show current values and the label, never the history's people or reasons. With the
+  switch off, nothing here writes.
+
+The readers' rules below apply whatever the switch says, so a row corrected while it was on keeps its history private
+after it is turned off.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, Iterable, List, Optional, Set
+
+from fastapi import HTTPException
+
+from core import barn_scope, hlc_features
+from core.helpers import new_id
+
+FEATURE = hlc_features.CLINICAL_CORRECTIONS
+CORRECTED = "corrected"
+ENTERED_IN_ERROR = "entered_in_error"
+DUPLICATE = "duplicate"
+WRONG_HORSE = "wrong_horse"
+MARKED = (ENTERED_IN_ERROR, DUPLICATE, WRONG_HORSE)
+NOT_MARKED = {"correction_state": {"$nin": list(MARKED)}}
+NOT_ON_THE_WRONG_HORSE = {"correction_state": {"$ne": WRONG_HORSE}}
+# What a correction may change on each store: the fields the barn entered (routes/care.py VetRecordIn, InjuryIn). Never
+# the horse: a row on the wrong horse is marked, and its replacement is recorded on the right one.
+FIELDS = {
+    "vet_records": ("type", "title", "date", "vet_name", "notes", "document_url", "cost"),
+    "injuries": ("title", "description", "status", "severity", "start_date", "rehab_plan"),
+}
+# The feature modules whose generic PATCH becomes a correction with the switch on (lead ruling L4).
+MODULES = frozenset({"injury-tracking", "health-documents"})
+REASON_LIMIT = 500
+EVIDENCE_LIMIT = 2048
+
+NOT_YOURS = "Only the person who recorded this, or the barn's owner, manager or the horse's trainer, can correct it."
+REASON_REQUIRED = "Say why this entry is being corrected."
+REASON_TOO_LONG = f"Keep the reason to {REASON_LIMIT} characters."
+EVIDENCE_REQUIRED = ("Add the original document: upload it, or use the one already on file. A vet record's "
+                     "correction is checked against it.")
+EVIDENCE_LINK = "That document link can't be used. Upload the document, or use the one already on file."
+NOTHING_CHANGED = "Nothing has changed."
+CHANGED = "This entry changed since you opened it. Reload it and try again."
+MARKED_ALREADY = "This entry is marked as {label}, so it can't be corrected or marked again."
+NOT_A_MARK = "Mark it as entered in error, a duplicate, or recorded on the wrong horse."
+NOT_A_REPLACEMENT = "Choose the entry that replaces this one: another entry recorded at this barn and still in use."
+LABELS = {ENTERED_IN_ERROR: "entered in error", DUPLICATE: "a duplicate", WRONG_HORSE: "recorded on the wrong horse"}
+
+
+def enabled() -> bool:
+    return hlc_features.enabled(FEATURE)
+
+
+def refusal(user: Optional[Dict[str, Any]], row: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> Optional[str]:
+    """None when this person may correct the row. They must be barn staff at the horse's current barn, the barn that
+    entered the row, and either have recorded it or manage its care (barn management, or the horse's trainer, per
+    answer 19). A row with no recorded author can be corrected by a care manager only, so a missing stamp never widens
+    who may change it. Owners never correct."""
+    from core.leasee_grants import is_assigned_trainer
+    barn = (horse or {}).get("barn_id")
+    if not user or not barn or not barn_scope.is_barn_staff(user) or user.get("barn_id") != barn \
+            or row.get("barn_id") != barn:
+        return NOT_YOURS
+    if barn_scope.is_barn_management(user) or is_assigned_trainer(user, horse):
+        return None
+    recorder = row.get("created_by_user_id")
+    return None if isinstance(recorder, str) and recorder and recorder == user.get("id") else NOT_YOURS
+
+
+def version(row: Dict[str, Any]) -> int:
+    value = row.get("correction_version")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _at_version(expected: int) -> Dict[str, Any]:
+    if expected:
+        return {"correction_version": expected}
+    return {"$or": [{"correction_version": {"$exists": False}}, {"correction_version": None}, {"correction_version": 0}]}
+
+
+def _reason(text: Any) -> str:
+    why = text.strip() if isinstance(text, str) else ""
+    if not why:
+        raise HTTPException(422, REASON_REQUIRED)
+    if len(why) > REASON_LIMIT:
+        raise HTTPException(422, REASON_TOO_LONG)
+    return why
+
+
+def _by(user: Dict[str, Any], now: str) -> Dict[str, Any]:
+    return {"corrected_by_user_id": user.get("id"), "corrected_by_name": user.get("full_name") or None,
+            "corrected_by_role": user.get("role") or None, "corrected_at": now}
+
+
+def _check(user: Dict[str, Any], row: Dict[str, Any], horse: Optional[Dict[str, Any]], expected: Any) -> None:
+    refused = refusal(user, row, horse)
+    if refused:
+        raise HTTPException(403, refused)
+    if row.get("correction_state") in MARKED:
+        raise HTTPException(409, MARKED_ALREADY.format(label=LABELS[row["correction_state"]]))
+    if not isinstance(expected, int) or isinstance(expected, bool) or expected != version(row):
+        raise HTTPException(409, CHANGED)
+
+
+def _link(value: Any) -> str:
+    """A document reference a screen can open: a web address or a path on this app, never another kind of link."""
+    url = value.strip() if isinstance(value, str) else ""
+    if not url:
+        return ""
+    if len(url) > EVIDENCE_LIMIT or not re.match(r"^(https?://|/)", url, re.I) or url.startswith("//"):
+        raise HTTPException(422, EVIDENCE_LINK)
+    return url
+
+
+def _evidence(collection: str, row: Dict[str, Any], evidence_url: Any, evidence_on_file: Any) -> Dict[str, Any]:
+    url = _link(evidence_url)
+    if url:
+        return {"evidence_url": url}
+    if evidence_on_file is True and _link(row.get("document_url")):
+        return {"evidence": "on_file", "evidence_url": row["document_url"].strip()}
+    if collection == "vet_records":   # Q2: checked against the original document
+        raise HTTPException(422, EVIDENCE_REQUIRED)
+    return {}
+
+
+async def _write(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any], entry: Dict[str, Any],
+                 expected: int, now: str) -> Dict[str, Any]:
+    scope = {"id": row["id"], "barn_id": row["barn_id"]}
+    written = await db[collection].update_one(
+        {**scope, **_at_version(expected)},
+        {"$set": {**fields, "correction_version": expected + 1, "updated_at": now}, "$push": {"corrections": entry}})
+    if not written.matched_count:   # corrected or marked since it was read: a correction never stacks on one unseen
+        raise HTTPException(409, CHANGED)
+    return await db[collection].find_one(scope, {"_id": 0})
+
+
+async def correct(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], horse: Optional[Dict[str, Any]], *,
+                  values: Dict[str, Any], reason: Any, evidence_url: Any = None, evidence_on_file: Any = False,
+                  expected_version: Any, now: str) -> Dict[str, Any]:
+    """A "typed wrong" correction. ``values`` holds the correctable fields as they should read, already checked by the
+    store's own input model. The row takes them, and the version it had is kept in ``corrections``."""
+    _check(user, row, horse, expected_version)
+    why = _reason(reason)
+    changes = {f: values[f] for f in FIELDS[collection] if f in values and values[f] != row.get(f)}
+    if not changes:
+        raise HTTPException(422, NOTHING_CHANGED)
+    evidence = _evidence(collection, row, evidence_url, evidence_on_file)
+    entry = {"id": new_id(), "kind": CORRECTED, "before": {f: row.get(f) for f in changes}, "after": changes,
+             "reason": why, **evidence, **_by(user, now)}
+    return await _write(db, collection, row, {**changes, "correction_state": CORRECTED}, entry, expected_version, now)
+
+
+async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], horse: Optional[Dict[str, Any]], *,
+               state: Any, reason: Any, replaced_by: Any = None, expected_version: Any, now: str) -> Dict[str, Any]:
+    """Entered in error, a duplicate, or recorded on the wrong horse. The row stays, labelled, with its history, and may
+    link the entry that replaces it."""
+    if state not in MARKED:
+        raise HTTPException(422, NOT_A_MARK)
+    _check(user, row, horse, expected_version)
+    why = _reason(reason)
+    link = None
+    if replaced_by not in (None, ""):
+        other = await db[collection].find_one({"id": replaced_by, "barn_id": row["barn_id"]},
+                                              {"_id": 0, "id": 1, "correction_state": 1}) \
+            if isinstance(replaced_by, str) and replaced_by != row["id"] else None
+        if not other or other.get("correction_state") in MARKED:
+            raise HTTPException(422, NOT_A_REPLACEMENT)
+        link = replaced_by
+    entry = {"id": new_id(), "kind": state, "reason": why, **({"replaced_by": link} if link else {}), **_by(user, now)}
+    fields = {"correction_state": state, **({"replaced_by": link} if link else {})}
+    return await _write(db, collection, row, fields, entry, expected_version, now)
+
+
+# ---------------- What each reader sees ----------------
+
+def _people_free(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """An earlier version as it travels, or as a reader outside the barn and the owner side sees it: its kind, values
+    and date. Never the typed reason, never a person, never the evidence (lead Q3)."""
+    out = {"kind": entry.get("kind"), "at": entry.get("corrected_at")}
+    if entry.get("kind") == CORRECTED:
+        out.update(before=dict(entry.get("before") or {}), after=dict(entry.get("after") or {}))
+    return out
+
+
+def _owner_entry(entry: Dict[str, Any], *, names: bool) -> Dict[str, Any]:
+    """The owner side reads the reason too, and who corrected it under 14d's attribution: a name and a role, never an
+    account id or the evidence."""
+    out = {**_people_free(entry), "reason": entry.get("reason")}
+    if names:
+        out.update(by_name=entry.get("corrected_by_name"), by_role=entry.get("corrected_by_role"))
+    return out
+
+
+def removed(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Condition 1: on the wrong horse, a reader outside the barn's staff reads that an entry was removed, and none of
+    it."""
+    return {"id": row.get("id"), "horse_id": row.get("horse_id"), "correction_state": WRONG_HORSE}
+
+
+def for_the_owner_side(rows: Iterable[Dict[str, Any]], *, owner_side: Set[str], names: bool) -> List[Dict[str, Any]]:
+    """Rows a reader who isn't barn staff lists. On a horse whose owner side they are, each earlier version shows its
+    reason, and who corrected it when ``names`` (14d's attribution is on). Anyone else, such as a lessee or a rider,
+    reads the versions without people or reasons. A row on the wrong horse reads as removed."""
+    out = []
+    for row in rows:
+        if row.get("correction_state") == WRONG_HORSE:
+            out.append(removed(row))
+            continue
+        if "corrections" not in row and "correction_version" not in row:
+            out.append(row)
+            continue
+        mine = row.get("horse_id") in owner_side
+        history = [_owner_entry(e, names=names) if mine else _people_free(e) for e in row.get("corrections") or []]
+        out.append({**{k: v for k, v in row.items() if k not in ("corrections", "correction_version")},
+                    "corrections": history})
+    return out
+
+
+def carried(row: Dict[str, Any]) -> Dict[str, Any]:
+    """What a move, a sale or a share carries of a row's corrections: the label and each version's kind, values and
+    date (Q3)."""
+    out: Dict[str, Any] = {}
+    if row.get("correction_state"):
+        out["correction_state"] = row["correction_state"]
+    if row.get("corrections"):
+        out["corrections"] = [_people_free(e) for e in row["corrections"]]
+    return out
+
+
+HISTORY_FIELDS = ("correction_state", "corrections", "replaced_by", "correction_version")
+
+
+def for_a_share(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A ledger share's rows: none on the wrong horse, and corrections as they travel."""
+    return [{**{k: v for k, v in row.items() if k not in HISTORY_FIELDS}, **carried(row)}
+            for row in rows if row.get("correction_state") != WRONG_HORSE]
+
+
+def for_a_provider(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A provider's rows (condition 3): current values and the label. None on the wrong horse, and no history."""
+    return [{k: v for k, v in row.items() if k not in ("corrections", "replaced_by", "correction_version")}
+            for row in rows if row.get("correction_state") != WRONG_HORSE]
+
+
+async def owner_side_horses(db, user: Dict[str, Any], rows: Iterable[Dict[str, Any]]) -> Set[str]:
+    """The horses among these rows whose owner side this reader is (core/authorship.reads_as_owner)."""
+    from core.authorship import reads_as_owner
+    ids = sorted({r["horse_id"] for r in rows if isinstance(r.get("horse_id"), str) and r["horse_id"]
+                  and ("corrections" in r)})
+    mine: Set[str] = set()
+    if ids:
+        async for horse in db.horses.find({"id": {"$in": ids}}, {"_id": 0}):
+            if await reads_as_owner(db, user, horse):
+                mine.add(horse["id"])
+    return mine
+
+
+async def for_a_reader(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Barn staff read their barn's rows whole. Anyone else reads them as ``for_the_owner_side`` says."""
+    if barn_scope.is_barn_staff(user):
+        return rows
+    from core.authorship import historical_attribution_on
+    return for_the_owner_side(rows, owner_side=await owner_side_horses(db, user, rows), names=historical_attribution_on())
+
+
+async def with_can_correct(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Switch on, each row a member of staff reads says whether they may correct or mark it, so a screen offers only
+    what the server allows."""
+    if not enabled() or not barn_scope.is_barn_staff(user):
+        return rows
+    ids = sorted({r["horse_id"] for r in rows if isinstance(r.get("horse_id"), str) and r["horse_id"]})
+    horses = {h["id"]: h async for h in db.horses.find({"id": {"$in": ids}}, {"_id": 0})} if ids else {}
+    return [{**row, "can_correct": row.get("correction_state") not in MARKED
+             and refusal(user, row, horses.get(row.get("horse_id"))) is None} for row in rows]
+
+
+# ---------------- Feature modules (lead ruling L4) ----------------
+
+async def _named_horse(db, barn_id: str, name: Any) -> Optional[Dict[str, Any]]:
+    """The one live horse at this barn a module record names, if exactly one has that name."""
+    if not isinstance(name, str) or not name.strip():
+        return None
+    exact = {"$regex": f"^{re.escape(name.strip())}$", "$options": "i"}
+    found = await db.horses.find({"barn_id": barn_id, "lifecycle_state": {"$ne": "merged"},
+                                  "$or": [{"name": exact}, {"barn_name": exact}]}, {"_id": 0}).to_list(2)
+    return found[0] if len(found) == 1 else None
+
+
+async def module_refusal(db, user: Dict[str, Any], record: Dict[str, Any]) -> Optional[str]:
+    """The same rule for a module record: whoever recorded it (``created_by``), barn management, or the trainer of the
+    one horse its name matches. The modules' ``health:write`` holders, grooms and care partners included, no longer
+    overwrite one another's records."""
+    from core.leasee_grants import is_assigned_trainer
+    barn = record.get("barn_id")
+    if not barn or not barn_scope.is_barn_staff(user) or user.get("barn_id") != barn:
+        return NOT_YOURS
+    if barn_scope.is_barn_management(user):
+        return None
+    recorder = record.get("created_by")
+    if isinstance(recorder, str) and recorder and recorder == user.get("id"):
+        return None
+    if barn_scope.role_of(user) == "trainer":
+        horse = await _named_horse(db, barn, (record.get("data") or {}).get("horse_name"))
+        if horse and is_assigned_trainer(user, horse):
+            return None
+    return NOT_YOURS
+
+
+def require_seen(existing: Dict[str, Any], seen_updated_at: Any) -> None:
+    """A module correction names the version it was made from, so it never stacks on a change the person didn't see."""
+    if not isinstance(seen_updated_at, str) or not seen_updated_at or seen_updated_at != existing.get("updated_at"):
+        raise HTTPException(409, CHANGED)
+
+
+def module_correction_fields(existing: Dict[str, Any], data: Dict[str, Any], user: Dict[str, Any], reason: Any, *,
+                             now: str) -> Dict[str, Any]:
+    """The fields a module record's correction adds. ``{}`` when nothing changed, so nothing is written."""
+    previous = existing.get("data") if isinstance(existing.get("data"), dict) else {}
+    changed = sorted(k for k in set(previous) | set(data) if previous.get(k) != data.get(k))
+    if not changed:
+        return {}
+    why = _reason(reason)
+    entry = {"id": new_id(), "kind": CORRECTED, "before": {k: previous.get(k) for k in changed},
+             "after": {k: data.get(k) for k in changed}, "reason": why, **_by(user, now)}
+    return {"corrections": [*(existing.get("corrections") or []), entry], "correction_state": CORRECTED}

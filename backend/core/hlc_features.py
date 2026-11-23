@@ -50,6 +50,10 @@ OWNER_INVITATIONS = "owner_invitations"
 # FF-46-R007 (lead, 22 Nov 2026): a service ending names the engagement that ends, and the professional whose own
 # engagement it is may open it (core/horse_stays.py).
 SERVICE_ENDING_LINKS = "service_ending_links"
+# FF-06-R008-A (founder 14c and answer 19; the lead's rulings and four conditions, 22 Nov 2026): the barn corrects a
+# vet record, an injury, or an Injury & lameness or Health documents record it entered, keeping every earlier version
+# (core/clinical_corrections.py). Off: create-only as before, and the modules' PATCH overwrites in place.
+CLINICAL_CORRECTIONS = "clinical_corrections"
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (env if env is not None else os.environ).get(ENV_VAR) or ""

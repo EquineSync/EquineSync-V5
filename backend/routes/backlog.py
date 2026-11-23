@@ -2179,6 +2179,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 as_of=datetime.now(timezone.utc).date(), truncated=len(records) > 500)
             if _expense_corrections_on():
                 result["corrections_enabled"] = True  # FF-36-R005: the screen offers Correct; off, the response is unchanged
+        from core import clinical_corrections
+        if module_key in clinical_corrections.MODULES and clinical_corrections.enabled():
+            # FF-06-R008-A (lead ruling L4): a change is a correction, with a reason, by whoever may make it.
+            result["corrections_enabled"] = True
+            result["records"] = [{**r, "can_correct": await clinical_corrections.module_refusal(db, user, r) is None}
+                                 for r in result["records"]]
         return result
 
     @router.post("/feature-modules/{module_key}/records")
@@ -2302,11 +2308,25 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             expense_fields = expense_corrections.correction_fields(existing, data, user, body.reason, now=now)
             if not expense_fields:
                 return existing  # nothing changed: nothing written, nothing to explain
+        clinical_fields = None
+        from core import clinical_corrections
+        if module_key in clinical_corrections.MODULES and clinical_corrections.enabled():
+            # FF-06-R008-A (lead ruling L4): an Injury & lameness case or a health document is no longer overwritten in
+            # place by any health:write holder. A change is a correction by whoever recorded it or manages its care,
+            # with a reason, made from the version they saw, and the version it replaces is kept. Off: as before.
+            refused = await clinical_corrections.module_refusal(db, user, existing)
+            if refused:
+                raise HTTPException(403, refused)
+            clinical_corrections.require_seen(existing, body.seen_updated_at)
+            clinical_fields = clinical_corrections.module_correction_fields(existing, data, user, body.reason, now=now)
+            if not clinical_fields:
+                return existing  # nothing changed: nothing written, nothing to explain
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
         fields = {"data": data, "updated_at": now, "updated_by": user["id"], **(dose_fields or {}), **(expense_fields or {}),
+                  **(clinical_fields or {}),
                   **({"financial_context": True} if financial_automation else {})}
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
@@ -2373,6 +2393,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                    if dose_fields and dose_fields.get("corrections") else {}),
                 **({"correction_reason": expense_fields["corrections"][-1]["reason"]}
                    if expense_fields and expense_fields.get("corrections") else {}),
+                **({"correction_reason": clinical_fields["corrections"][-1]["reason"]}
+                   if clinical_fields and clinical_fields.get("corrections") else {}),
             },
         )
         return updated

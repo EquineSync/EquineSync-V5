@@ -1,0 +1,110 @@
+// FF-06-R008-A: a corrected or marked vet record or injury shows its label and history, and Correct or Mark only
+// where the server says this person may. "The vet's finding is wrong" never becomes a barn edit.
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { CorrectionActions, CorrectionHistory, CorrectionLabel, FINDING_LINE, INJURY_FIELDS, VET_FIELDS, isRemoved } from "./ClinicalCorrection";
+import { api } from "../lib/api";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { post: jest.fn() }, fmtDate: (s) => s }));
+
+const vet = { id: "v1", horse_id: "h1", title: "Lameness exam", date: "2026-11-02", vet_name: "Dr Ames",
+  document_url: "https://files.example.test/exam.pdf", cost: 120, can_correct: true };
+
+beforeEach(() => { jest.clearAllMocks(); api.post.mockResolvedValue({ data: {} }); });
+
+test("each state reads in words", () => {
+  const { rerender } = render(<CorrectionLabel row={{ id: "a", correction_state: "corrected" }} />);
+  expect(screen.getByTestId("correction-label-a")).toHaveTextContent("Corrected");
+  rerender(<CorrectionLabel row={{ id: "a", correction_state: "entered_in_error" }} />);
+  expect(screen.getByTestId("correction-label-a")).toHaveTextContent("Entered in error");
+  rerender(<CorrectionLabel row={{ id: "a", correction_state: "duplicate" }} />);
+  expect(screen.getByTestId("correction-label-a")).toHaveTextContent("Duplicate");
+  rerender(<CorrectionLabel row={{ id: "a", correction_state: "wrong_horse" }} />);
+  expect(screen.getByTestId("correction-label-a")).toHaveTextContent("Recorded on the wrong horse");
+  rerender(<CorrectionLabel row={{ id: "a" }} />);
+  expect(screen.queryByTestId("correction-label-a")).toBeNull();
+});
+
+test("the history lists each earlier version: when, what changed, why and who", () => {
+  render(<CorrectionHistory row={{ id: "v1", corrections: [
+    { kind: "corrected", at: "2026-11-03", before: { title: "Lameness exam" }, after: { title: "Re-check" }, reason: "Typo", by_name: "Mia", by_role: "barn_manager" },
+    { kind: "duplicate", corrected_at: "2026-11-04", reason: "Twice", corrected_by_name: "Gus", corrected_by_role: "groom" }] }} fields={VET_FIELDS} />);
+  expect(screen.queryByTestId("correction-history-v1")).toBeNull();
+  fireEvent.click(screen.getByTestId("correction-history-toggle-v1"));
+  expect(screen.getByTestId("correction-entry-v1-0")).toHaveTextContent("2026-11-03 · Corrected · by Mia (barn manager)");
+  expect(screen.getByTestId("correction-entry-v1-0")).toHaveTextContent("Title: Lameness exam → Re-check");
+  expect(screen.getByTestId("correction-entry-v1-0")).toHaveTextContent("Reason: Typo");
+  expect(screen.getByTestId("correction-entry-v1-1")).toHaveTextContent("2026-11-04 · Duplicate · by Gus (groom)");
+});
+
+test("a share's history has no reason or person, and says neither", () => {
+  render(<CorrectionHistory row={{ id: "v1", corrections: [{ kind: "corrected", at: "2026-11-03", before: { title: "A" }, after: { title: "B" } }] }} fields={VET_FIELDS} />);
+  fireEvent.click(screen.getByTestId("correction-history-toggle-v1"));
+  const entry = screen.getByTestId("correction-entry-v1-0");
+  expect(entry).toHaveTextContent("Title: A → B");
+  expect(entry).not.toHaveTextContent("Reason");
+  expect(entry).not.toHaveTextContent("by ");
+});
+
+test("no Correct or Mark unless the server says this person may", () => {
+  render(<CorrectionActions row={{ ...vet, can_correct: false }} kind="vet-records" fields={VET_FIELDS} />);
+  expect(screen.queryByTestId("correct-v1")).toBeNull();
+  expect(screen.queryByTestId("mark-v1")).toBeNull();
+});
+
+test("the vet's finding is never a barn edit: it says to ask the vet, and sends nothing", () => {
+  render(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS} />);
+  fireEvent.click(screen.getByTestId("correct-v1"));
+  fireEvent.click(screen.getByTestId("correction-finding"));
+  expect(screen.getByTestId("correction-finding-line")).toHaveTextContent(FINDING_LINE);
+  expect(screen.queryByTestId("correction-form-v1")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a typed-wrong correction sends only what changed, the reason, the version and the document it was checked against", async () => {
+  const onSaved = jest.fn();
+  render(<CorrectionActions row={{ ...vet, correction_version: 2 }} kind="vet-records" fields={VET_FIELDS} onSaved={onSaved} />);
+  fireEvent.click(screen.getByTestId("correct-v1"));
+  fireEvent.click(screen.getByTestId("correction-typed-wrong"));
+  fireEvent.change(screen.getByTestId("correction-field-title"), { target: { value: "Lameness re-check" } });
+  fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "Typed the wrong visit" } });
+  fireEvent.click(screen.getByTestId("correction-on-file"));
+  fireEvent.click(screen.getByTestId("correction-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/correction", {
+    version: 2, changes: { title: "Lameness re-check" }, reason: "Typed the wrong visit", evidence_on_file: true, evidence_url: null }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+});
+
+test("an injury's correction goes straight to the form and asks for no document", async () => {
+  const injury = { id: "i1", horse_id: "h1", title: "Heel cut", status: "active", severity: "mild", can_correct: true };
+  render(<CorrectionActions row={injury} kind="injuries" fields={INJURY_FIELDS} />);
+  fireEvent.click(screen.getByTestId("correct-i1"));
+  expect(screen.queryByTestId("correction-ask-i1")).toBeNull();
+  expect(screen.queryByTestId("correction-evidence")).toBeNull();
+  fireEvent.change(screen.getByTestId("correction-field-severity"), { target: { value: "moderate" } });
+  fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "Wrong level" } });
+  fireEvent.click(screen.getByTestId("correction-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/injuries/i1/correction", {
+    version: 0, changes: { severity: "moderate" }, reason: "Wrong level" }));
+});
+
+test("marking sends the state, the reason and the replacement chosen from entries still in use", async () => {
+  const replacements = [vet, { id: "v2", title: "Dental float", date: "2026-11-05" }, { id: "v3", title: "Gone", correction_state: "duplicate" }];
+  render(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS} replacements={replacements} />);
+  fireEvent.click(screen.getByTestId("mark-v1"));
+  const options = Array.from(screen.getByTestId("marking-replacement").querySelectorAll("option")).map((o) => o.value);
+  expect(options).toEqual(["", "v2"]);   // never itself, never a marked one
+  fireEvent.change(screen.getByTestId("marking-state"), { target: { value: "wrong_horse" } });
+  fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Dasher's float" } });
+  fireEvent.change(screen.getByTestId("marking-replacement"), { target: { value: "v2" } });
+  fireEvent.click(screen.getByTestId("marking-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/marking", {
+    version: 0, state: "wrong_horse", reason: "Dasher's float", replaced_by: "v2" }));
+});
+
+test("a row the server sends as removed carries nothing but its label", () => {
+  expect(isRemoved({ id: "w", horse_id: "h1", correction_state: "wrong_horse" })).toBe(true);
+  expect(isRemoved({ id: "w", title: "Dental float", correction_state: "wrong_horse" })).toBe(false);   // staff's whole row
+  expect(isRemoved({ id: "x", title: "Exam" })).toBe(false);
+});

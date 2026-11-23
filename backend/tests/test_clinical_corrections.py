@@ -1,0 +1,576 @@
+"""FF-06-R008-A: the barn corrects a vet record or an injury it entered, keeping every earlier version.
+
+Behind HLC_FEATURES=clinical_corrections (core/clinical_corrections.py). Founder 14c and 14d (2026-11-09T01:54:27Z) and
+answer 19 (2026-11-09T12:08:37Z); the lead's rulings Q1-Q4 and four conditions, 22 Nov 2026:
+1. a row on the wrong horse reaches only barn staff with care access;
+2. the AI week reads current values only;
+3. provider reads show current values and the label, never the history's people or reasons;
+4. with the switch off, today's create-only behaviour is unchanged.
+A move, a sale or a share carries the label, kind, values and date, never the typed reason or any person.
+Real app and Mongo.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import clinical_corrections as cc, hlc_features
+from core.auth import create_token
+
+BARN = "barn_r008"
+OTHER = "barn_r008_b"
+VET = {"type": "exam", "title": "Lameness exam", "date": "2026-11-02", "vet_name": "Dr Ames",
+       "notes": "Left fore", "document_url": "https://files.example.test/exam.pdf", "cost": 120}
+INJURY = {"title": "Heel cut", "description": "Small cut", "status": "active", "severity": "mild"}
+
+
+def _headers(uid, role, barn=BARN):
+    return {"Authorization": f"Bearer {create_token(uid, role, barn)}"}
+
+
+def _person(uid, role, barn=BARN):
+    return {"id": uid, "email": f"{uid}@example.test", "full_name": uid.replace("_", " ").title(), "role": role,
+            "barn_id": barn, "email_verified": True, "account_status": "active", "role_status": "active",
+            "minor_status": "adult"}
+
+
+PEOPLE = {"manager": "barn_manager", "barn_owner": "barn_owner", "trainer_t": "trainer", "trainer_u": "trainer",
+          "groom_g": "groom", "groom_h": "groom", "owner_o": "horse_owner", "vet_p": "veterinarian"}
+
+
+@pytest.fixture
+def switched_on(monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+
+
+def _seed(db):
+    db.barns.insert_many([{"id": BARN, "name": "R008 Barn", "status": "active", "timezone": "America/Denver"},
+                          {"id": OTHER, "name": "Other Barn", "status": "active", "timezone": "America/Denver"}])
+    db.users.insert_many([_person(uid, role) for uid, role in PEOPLE.items()] + [_person("manager_x", "barn_manager", OTHER)])
+    db.horses.insert_many([
+        {"id": "h1", "barn_id": BARN, "name": "Comet", "status": "active", "owner_id": "owner_o", "trainer_id": "trainer_t"},
+        {"id": "h2", "barn_id": BARN, "name": "Dasher", "status": "active", "owner_id": "owner_o"}])
+
+
+def _as(uid):
+    return _headers(uid, PEOPLE.get(uid, "barn_manager"))
+
+
+def _vet(client, uid="groom_g", horse="h1", **over):
+    made = client.post("/api/vet-records", headers=_as(uid), json={"horse_id": horse, **VET, **over})
+    assert made.status_code == 200, made.text
+    return made.json()["id"]
+
+
+def _injury(client, uid="groom_g", horse="h1", **over):
+    made = client.post("/api/injuries", headers=_as(uid), json={"horse_id": horse, **INJURY, **over})
+    assert made.status_code == 200, made.text
+    return made.json()["id"]
+
+
+def _correct(client, uid, kind, rid, *, version=0, **body):
+    return client.post(f"/api/{kind}/{rid}/correction", headers=_as(uid), json={"version": version, **body})
+
+
+def _mark(client, uid, kind, rid, state, *, version=0, **body):
+    return client.post(f"/api/{kind}/{rid}/marking", headers=_as(uid), json={"state": state, "version": version, **body})
+
+
+# ---------------- Who may correct ----------------
+
+@pytest.mark.parametrize("uid,allowed", [
+    ("groom_g", True),        # recorded it
+    ("manager", True),        # barn management
+    ("barn_owner", True),     # barn management (answer 19)
+    ("trainer_t", True),      # the horse's trainer (answer 19)
+    ("groom_h", False),       # staff, but neither the recorder nor a care manager
+    ("trainer_u", False),     # a trainer, not this horse's
+    ("owner_o", False),       # owners never correct
+    ("vet_p", False),         # a provider
+])
+def test_the_recorder_or_a_care_manager_corrects_a_vet_record_and_nobody_else(client, isolated_app_database,
+                                                                             switched_on, uid, allowed):
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    answer = _correct(client, uid, "vet-records", rid, changes={"title": "Lameness re-check"},
+                      reason="Typed the wrong visit name", evidence_on_file=True)
+    if allowed:
+        assert answer.status_code == 200, answer.text
+        assert db.vet_records.find_one({"id": rid})["title"] == "Lameness re-check"
+    else:
+        assert answer.status_code in (403, 404), answer.text
+        assert db.vet_records.find_one({"id": rid})["title"] == "Lameness exam"
+
+
+def test_staff_at_another_barn_never_correct(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    answer = client.post(f"/api/vet-records/{rid}/correction", headers=_headers("manager_x", "barn_manager", OTHER),
+                         json={"version": 0, "changes": {"title": "X"}, "reason": "x", "evidence_on_file": True})
+    assert answer.status_code == 404, answer.text
+    assert db.vet_records.find_one({"id": rid})["title"] == "Lameness exam"
+
+
+def test_a_row_with_no_recorded_author_is_corrected_by_a_care_manager_only():
+    row = {"id": "v1", "barn_id": BARN, "horse_id": "h1"}
+    horse = {"id": "h1", "barn_id": BARN, "trainer_id": "trainer_t"}
+    groom = {"id": "groom_g", "role": "groom", "barn_id": BARN}
+    assert cc.refusal(groom, row, horse) == cc.NOT_YOURS
+    assert cc.refusal({**groom, "id": None}, {**row, "created_by_user_id": None}, horse) == cc.NOT_YOURS
+    assert cc.refusal({"id": "manager", "role": "barn_manager", "barn_id": BARN}, row, horse) is None
+    assert cc.refusal({"id": "trainer_t", "role": "trainer", "barn_id": BARN}, row, horse) is None
+    # a row another barn entered stays that barn's, even for this barn's management
+    assert cc.refusal({"id": "manager", "role": "barn_manager", "barn_id": BARN}, {**row, "barn_id": OTHER}, horse) \
+        == cc.NOT_YOURS
+
+
+# ---------------- A correction ----------------
+
+def test_a_correction_keeps_the_version_it_replaces_with_its_reason_evidence_and_who(client, isolated_app_database,
+                                                                                     switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    answer = _correct(client, "manager", "vet-records", rid, changes={"date": "2026-11-03", "cost": 140},
+                      reason="The invoice says the 3rd", evidence_on_file=True)
+    assert answer.status_code == 200, answer.text
+    row = db.vet_records.find_one({"id": rid}, {"_id": 0})
+    assert (row["date"], row["cost"], row["correction_state"], row["correction_version"]) == ("2026-11-03", 140, "corrected", 1)
+    entry = row["corrections"][0]
+    assert entry["kind"] == "corrected"
+    assert entry["before"] == {"date": "2026-11-02", "cost": 120} and entry["after"] == {"date": "2026-11-03", "cost": 140}
+    assert entry["reason"] == "The invoice says the 3rd"
+    assert (entry["evidence"], entry["evidence_url"]) == ("on_file", VET["document_url"])
+    assert (entry["corrected_by_user_id"], entry["corrected_by_role"]) == ("manager", "barn_manager")
+    assert entry["corrected_at"]
+    assert (row["created_by_user_id"], row["created_by_name"]) == ("groom_g", "Groom G")   # the author stays
+    # a second correction is kept as well, made from the version the person saw
+    again = _correct(client, "groom_g", "vet-records", rid, version=1, changes={"vet_name": "Dr Amos"},
+                     reason="Misspelt", evidence_url="https://files.example.test/invoice.pdf")
+    assert again.status_code == 200, again.text
+    row = db.vet_records.find_one({"id": rid}, {"_id": 0})
+    assert [e["after"] for e in row["corrections"]] == [{"date": "2026-11-03", "cost": 140}, {"vet_name": "Dr Amos"}]
+    assert row["correction_version"] == 2
+
+
+def test_a_vet_record_correction_needs_the_original_document_and_an_injury_one_doesnt(client, isolated_app_database,
+                                                                                       switched_on):
+    db = isolated_app_database
+    _seed(db)
+    no_file = _vet(client, document_url=None)
+    refused = _correct(client, "manager", "vet-records", no_file, changes={"title": "Re-check"}, reason="Typo",
+                       evidence_on_file=True)
+    assert refused.status_code == 422 and refused.json()["detail"] == cc.EVIDENCE_REQUIRED, refused.text
+    for bad in ("javascript:alert(1)", "//evil.example/x", "data:text/html,x"):
+        refused = _correct(client, "manager", "vet-records", no_file, changes={"title": "Re-check"}, reason="Typo",
+                           evidence_url=bad)
+        assert refused.status_code == 422 and refused.json()["detail"] == cc.EVIDENCE_LINK, bad
+    assert db.vet_records.find_one({"id": no_file}).get("corrections") is None
+    iid = _injury(client)
+    fixed = _correct(client, "groom_g", "injuries", iid, changes={"severity": "moderate"}, reason="Picked the wrong level")
+    assert fixed.status_code == 200, fixed.text
+    assert db.injuries.find_one({"id": iid})["severity"] == "moderate"
+
+
+@pytest.mark.parametrize("body,status,detail", [
+    ({"changes": {"title": "Re-check"}, "evidence_on_file": True}, 422, cc.REASON_REQUIRED),
+    ({"changes": {"title": "Re-check"}, "reason": "   ", "evidence_on_file": True}, 422, cc.REASON_REQUIRED),
+    ({"changes": {"title": "Re-check"}, "reason": "x" * 501, "evidence_on_file": True}, 422, cc.REASON_TOO_LONG),
+    ({"changes": {"title": "Lameness exam"}, "reason": "Same", "evidence_on_file": True}, 422, cc.NOTHING_CHANGED),
+    ({"changes": {"horse_id": "h2"}, "reason": "Wrong horse", "evidence_on_file": True}, 422, None),
+    ({"changes": {"title": "Re-check"}, "reason": "Typo", "evidence_on_file": True, "version": 3}, 409, cc.CHANGED),
+])
+def test_a_correction_needs_a_reason_a_change_a_known_field_and_the_version_seen(client, isolated_app_database,
+                                                                                  switched_on, body, status, detail):
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    body = {"version": 0, **body}
+    answer = client.post(f"/api/vet-records/{rid}/correction", headers=_as("manager"), json=body)
+    assert answer.status_code == status, answer.text
+    if detail:
+        assert answer.json()["detail"] == detail
+    row = db.vet_records.find_one({"id": rid})
+    assert row["title"] == "Lameness exam" and row["horse_id"] == "h1" and row.get("corrections") is None
+
+
+def test_two_corrections_from_the_same_version_never_stack(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    assert _correct(client, "manager", "injuries", rid, changes={"title": "Heel cut, left hind"}, reason="Which leg").status_code == 200
+    late = _correct(client, "groom_g", "injuries", rid, changes={"title": "Heel graze"}, reason="Smaller than written")
+    assert late.status_code == 409 and late.json()["detail"] == cc.CHANGED, late.text
+    row = db.injuries.find_one({"id": rid})
+    assert row["title"] == "Heel cut, left hind" and len(row["corrections"]) == 1
+
+
+# ---------------- Marking ----------------
+
+@pytest.mark.parametrize("state", ["entered_in_error", "duplicate", "wrong_horse"])
+def test_a_marked_entry_stays_labelled_with_its_replacement_and_cant_be_changed_again(client, isolated_app_database,
+                                                                                    switched_on, state):
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    replacement = _vet(client, horse="h2" if state == "wrong_horse" else "h1")
+    marked = _mark(client, "groom_g", "vet-records", rid, state, reason="Recorded twice by mistake", replaced_by=replacement)
+    assert marked.status_code == 200, marked.text
+    row = db.vet_records.find_one({"id": rid}, {"_id": 0})
+    assert (row["correction_state"], row["replaced_by"], row["title"]) == (state, replacement, "Lameness exam")
+    assert row["corrections"][0]["kind"] == state and row["corrections"][0]["reason"] == "Recorded twice by mistake"
+    again = _correct(client, "manager", "vet-records", rid, version=1, changes={"title": "X"}, reason="x", evidence_on_file=True)
+    assert again.status_code == 409 and "can't be corrected or marked again" in again.json()["detail"], again.text
+    assert _mark(client, "manager", "vet-records", rid, "duplicate", version=1, reason="x").status_code == 409
+
+
+def test_a_replacement_is_another_entry_in_use_at_this_barn(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    other_barn = "vet_other_barn"
+    db.vet_records.insert_one({"id": other_barn, "barn_id": OTHER, "horse_id": "hx", "title": "There"})
+    marked_one = _vet(client)
+    assert _mark(client, "manager", "vet-records", marked_one, "duplicate", reason="Twice").status_code == 200
+    for bad in (rid, other_barn, marked_one, "nothing_here", 7):
+        refused = _mark(client, "manager", "vet-records", rid, "duplicate", reason="Twice", replaced_by=bad)
+        assert refused.status_code == 422 and refused.json()["detail"] == cc.NOT_A_REPLACEMENT, (bad, refused.text)
+    assert _mark(client, "manager", "vet-records", rid, "struck", reason="x").status_code == 422
+    assert db.vet_records.find_one({"id": rid}).get("correction_state") is None
+
+
+# ---------------- Readers ----------------
+
+def _corrected_and_marked(client, db):
+    """h1 has a corrected vet record, a vet record marked as on the wrong horse, and a corrected injury."""
+    fixed = _vet(client)
+    assert _correct(client, "manager", "vet-records", fixed, changes={"title": "Lameness re-check"},
+                    reason="Typed the wrong visit, per Dr Ames", evidence_on_file=True).status_code == 200
+    wrong = _vet(client, title="Dental float")
+    right = _vet(client, horse="h2", title="Dental float")
+    assert _mark(client, "groom_g", "vet-records", wrong, "wrong_horse", reason="This was Dasher's float",
+                 replaced_by=right).status_code == 200
+    injury = _injury(client)
+    assert _correct(client, "trainer_t", "injuries", injury, changes={"status": "monitoring"},
+                    reason="Groom Hal saw it was healing").status_code == 200
+    return fixed, wrong, right, injury
+
+
+def test_staff_read_the_current_entry_its_label_and_its_whole_history_with_what_they_may_do(client, isolated_app_database,
+                                                                                           switched_on):
+    db = isolated_app_database
+    _seed(db)
+    fixed, wrong, _right, injury = _corrected_and_marked(client, db)
+    rows = {r["id"]: r for r in client.get("/api/vet-records?horse_id=h1", headers=_as("groom_g")).json()}
+    assert rows[fixed]["title"] == "Lameness re-check" and rows[fixed]["correction_state"] == "corrected"
+    assert rows[fixed]["corrections"][0]["reason"] == "Typed the wrong visit, per Dr Ames"
+    assert rows[fixed]["corrections"][0]["corrected_by_name"] == "Manager"
+    assert rows[wrong]["correction_state"] == "wrong_horse" and rows[wrong]["title"] == "Dental float"
+    assert (rows[fixed]["can_correct"], rows[wrong]["can_correct"]) == (True, False)
+    other_groom = {r["id"]: r for r in client.get("/api/vet-records?horse_id=h1", headers=_as("groom_h")).json()}
+    assert other_groom[fixed]["can_correct"] is False
+    injuries = {r["id"]: r for r in client.get("/api/injuries?horse_id=h1", headers=_as("manager")).json()}
+    assert injuries[injury]["status"] == "monitoring" and injuries[injury]["can_correct"] is True
+
+
+def test_the_owner_reads_the_current_entry_its_reasons_and_who_and_only_that_one_was_removed(client, isolated_app_database,
+                                                                                            switched_on):
+    db = isolated_app_database
+    _seed(db)
+    fixed, wrong, _right, _injury_id = _corrected_and_marked(client, db)
+    rows = {r["id"]: r for r in client.get("/api/vet-records?horse_id=h1", headers=_as("owner_o")).json()}
+    assert rows[fixed]["title"] == "Lameness re-check" and rows[fixed]["correction_state"] == "corrected"
+    entry = rows[fixed]["corrections"][0]
+    assert entry["reason"] == "Typed the wrong visit, per Dr Ames" and entry["before"] == {"title": "Lameness exam"}
+    assert (entry["by_name"], entry["by_role"]) == ("Manager", "barn_manager")   # 14d
+    assert "corrected_by_user_id" not in entry and "evidence_url" not in entry and "can_correct" not in rows[fixed]
+    assert rows[wrong] == {"id": wrong, "horse_id": "h1", "correction_state": "wrong_horse"}   # condition 1
+    summary = client.get("/api/horse-ledger/h1/owner-summary", headers=_as("owner_o"))
+    assert summary.status_code == 200, summary.text
+    assert "Dental float" not in summary.text and "This was Dasher" not in summary.text
+    shown = {r["id"]: r for r in summary.json()["visible_sections"]["health"]["vet_records_recent"]}
+    assert shown[fixed]["corrections"][0]["reason"] == "Typed the wrong visit, per Dr Ames"
+    assert shown[wrong] == {"id": wrong, "horse_id": "h1", "correction_state": "wrong_horse"}
+
+
+def test_without_historical_attribution_the_owner_reads_the_history_without_who(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections")
+    db = isolated_app_database
+    _seed(db)
+    fixed, _wrong, _right, _injury_id = _corrected_and_marked(client, db)
+    rows = {r["id"]: r for r in client.get("/api/vet-records?horse_id=h1", headers=_as("owner_o")).json()}
+    entry = rows[fixed]["corrections"][0]
+    assert entry["reason"] == "Typed the wrong visit, per Dr Ames" and "by_name" not in entry
+
+
+def _granted(db, horse_id):
+    from core import horse_ledger_grants as hlg
+
+    async def view():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            horse = await mongo[db.name].horses.find_one({"id": horse_id}, {"_id": 0})
+            return await hlg.compose_granted_view(mongo[db.name], horse, {"id": "g1", "category": "provider", "redactions": []})
+        finally:
+            mongo.close()
+    return asyncio.run(view())
+
+
+def test_a_share_carries_the_label_and_values_never_the_reason_or_who_and_nothing_on_the_wrong_horse(
+        client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    fixed, wrong, _right, injury = _corrected_and_marked(client, db)
+    shared = _granted(db, "h1")
+    vets = {r["id"]: r for r in shared["health"]["vet_records"]}
+    assert wrong not in vets and "Dental float" not in str(shared)
+    assert vets[fixed]["title"] == "Lameness re-check" and vets[fixed]["correction_state"] == "corrected"
+    assert vets[fixed]["corrections"] == [{"kind": "corrected", "at": vets[fixed]["corrections"][0]["at"],
+                                           "before": {"title": "Lameness exam"}, "after": {"title": "Lameness re-check"}}]
+    text = str(shared)
+    for private in ("Typed the wrong visit", "Groom Hal", "Manager", "corrected_by", "evidence", "replaced_by"):
+        assert private not in text, private
+    assert {r["id"]: r for r in shared["health"]["injuries"]}[injury]["status"] == "monitoring"
+
+
+def test_a_move_carries_the_label_and_values_never_the_reason_or_who_and_not_the_wrong_horse_row(
+        client, isolated_app_database, switched_on):
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db)
+    fixed, wrong, _right, injury = _corrected_and_marked(client, db)
+
+    async def move():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await horse_moves.carry_health_history(mongo[db.name], "h1", BARN, OTHER, now="2026-11-23T00:00:00+00:00",
+                                                          stamp={"carried_from_move_id": "mv1"})
+        finally:
+            mongo.close()
+    carried = asyncio.run(move())
+    assert carried["vet_records"] == 1 and carried["injuries"] == 1
+    there = db.vet_records.find_one({"barn_id": OTHER, "carried_origin_id": fixed}, {"_id": 0})
+    assert there["title"] == "Lameness re-check" and there["correction_state"] == "corrected"
+    assert there["corrections"] == [{"kind": "corrected", "at": there["corrections"][0]["at"],
+                                     "before": {"title": "Lameness exam"}, "after": {"title": "Lameness re-check"}}]
+    assert db.vet_records.count_documents({"barn_id": OTHER, "carried_origin_id": wrong}) == 0
+    moved_injury = db.injuries.find_one({"barn_id": OTHER, "carried_origin_id": injury}, {"_id": 0})
+    for row in (there, moved_injury):
+        text = str(row)
+        for private in ("Typed the wrong visit", "Groom Hal", "corrected_by", "evidence", "replaced_by"):
+            assert private not in text, private
+
+
+def test_the_ai_week_reads_current_values_only_and_no_marked_entry(client, isolated_app_database, switched_on):
+    from core import ai_horse_week
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    db = isolated_app_database
+    _seed(db)
+    fixed, wrong, _right, injury = _corrected_and_marked(client, db)
+    # Yesterday in the barn's own zone: inside the week however close to midnight the test runs.
+    yesterday = (datetime.now(ZoneInfo("America/Denver")).date() - timedelta(days=1)).isoformat()
+    db.vet_records.update_many({"horse_id": "h1"}, {"$set": {"date": yesterday}})
+    error = _injury(client, title="Kicked rail")
+    assert _mark(client, "manager", "injuries", error, "entered_in_error", reason="No injury").status_code == 200
+    owner = db.users.find_one({"id": "owner_o"}, {"_id": 0})
+
+    async def week():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await ai_horse_week.sources(mongo[db.name], owner, "h1")
+        finally:
+            mongo.close()
+    found = asyncio.run(week())
+    ids = {r["id"] for r in found["sources"]}
+    assert f"vet:{fixed}" in ids and f"injury:{injury}" in ids
+    assert f"vet:{wrong}" not in ids and f"injury:{error}" not in ids
+    text = str(found)
+    for private in ("Dental float", "Kicked rail", "Typed the wrong visit", "Groom Hal", "corrections", "Lameness exam"):
+        assert private not in text, private
+
+
+def _provider_grant(db):
+    db.horse_provider_assignments.insert_one({"id": "pa1", "status": "active", "provider_user_id": "vet_p",
+                                              "horse_id": "h1", "barn_id": BARN, "category": "vet"})
+
+
+def test_a_provider_reads_current_values_and_the_label_never_the_history_and_nothing_on_the_wrong_horse(
+        client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    fixed, wrong, _right, _injury_id = _corrected_and_marked(client, db)
+    _provider_grant(db)
+    listed = client.get("/api/vet-records?horse_id=h1", headers=_as("vet_p"))
+    assert listed.status_code == 200, listed.text
+    rows = {r["id"]: r for r in listed.json()}
+    assert wrong not in rows and rows[fixed]["title"] == "Lameness re-check" and rows[fixed]["correction_state"] == "corrected"
+    assert "corrections" not in rows[fixed]
+    center = client.get("/api/service-provider/operating-center", headers=_as("vet_p"))
+    assert center.status_code == 200, center.text
+    assert "Dental float" not in center.text and "Typed the wrong visit" not in center.text
+    from core import provider_reports
+    assert "correction_state" in provider_reports.CARE_COLUMNS
+
+
+def test_a_sales_critical_items_and_the_barns_injury_count_leave_out_marked_injuries(client, isolated_app_database,
+                                                                                     switched_on):
+    from core import horse_transfer_continuity as htc
+    db = isolated_app_database
+    _seed(db)
+    kept = _injury(client)
+    error = _injury(client, title="Kicked rail")
+    assert _mark(client, "manager", "injuries", error, "entered_in_error", reason="No injury").status_code == 200
+    horse = db.horses.find_one({"id": "h1"}, {"_id": 0})
+
+    async def items():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await htc.critical_items(mongo[db.name], horse)
+        finally:
+            mongo.close()
+    labels = {i["id"] for i in asyncio.run(items())}
+    assert f"injury:{kept}" in labels and f"injury:{error}" not in labels
+
+
+def test_a_merge_leaves_authorship_and_corrections_alone():
+    from core.horse_merge_run import rewrite_row
+    row = {"id": "v1", "horse_id": "h_dup", "created_by_user_id": "groom_g", "created_by_name": "Groom G",
+           "correction_state": "corrected", "corrections": [{"kind": "corrected", "corrected_by_user_id": "manager"}]}
+    changes = rewrite_row(row, ("horse_id", "horse_ids"), "h_dup", "h_keep")
+    assert [c["path"] for c in changes] == ["horse_id"]   # only the reference; nothing else on the row is read or rewritten
+
+
+# ---------------- Switch off ----------------
+
+def test_with_the_switch_off_records_are_create_only_and_read_as_before(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "historical_attribution")
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    iid = _injury(client)
+    for kind, row_id in (("vet-records", rid), ("injuries", iid)):
+        assert _correct(client, "manager", kind, row_id, changes={"title": "X"}, reason="x", evidence_on_file=True).status_code == 404
+        assert _mark(client, "manager", kind, row_id, "duplicate", reason="x").status_code == 404
+    rows = client.get("/api/vet-records?horse_id=h1", headers=_as("manager")).json()
+    assert [r["title"] for r in rows] == ["Lameness exam"] and "can_correct" not in rows[0]
+    assert "correction_state" not in rows[0] and "corrections" not in rows[0]
+
+
+def test_the_staff_ledger_shows_staff_the_whole_row_and_the_owner_only_that_one_was_removed(client, isolated_app_database,
+                                                                                          switched_on):
+    db = isolated_app_database
+    _seed(db)
+    fixed, wrong, _right, _injury_id = _corrected_and_marked(client, db)
+    staff = {r["id"]: r for r in client.get("/api/horse-ledger/h1", headers=_as("manager")).json()["health"]["vet_records_recent"]}
+    assert staff[wrong]["title"] == "Dental float" and staff[wrong]["corrections"][0]["reason"] == "This was Dasher's float"
+    page = client.get("/api/horse-ledger/h1", headers=_as("owner_o"))
+    assert page.status_code == 200, page.text
+    owner = {r["id"]: r for r in page.json()["health"]["vet_records_recent"]}
+    assert owner[wrong] == {"id": wrong, "horse_id": "h1", "correction_state": "wrong_horse"}
+    assert owner[fixed]["corrections"][0]["reason"] == "Typed the wrong visit, per Dr Ames"
+    assert "Dental float" not in page.text and "corrected_by_user_id" not in page.text
+
+
+def test_the_barns_active_injury_count_leaves_out_an_injury_marked_as_never_real(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    _injury(client)
+    error = _injury(client, title="Kicked rail")
+    counted = client.get("/api/dashboard/summary", headers=_as("manager"))
+    assert counted.status_code == 200, counted.text
+    assert counted.json()["active_injuries"] == 2
+    assert _mark(client, "manager", "injuries", error, "entered_in_error", reason="No injury").status_code == 200
+    assert client.get("/api/dashboard/summary", headers=_as("manager")).json()["active_injuries"] == 1
+
+
+def test_a_providers_care_report_leaves_out_the_wrong_horse_row_and_carries_the_label(client, isolated_app_database,
+                                                                                     switched_on):
+    from core import provider_reports
+    db = isolated_app_database
+    _seed(db)
+    fixed, wrong, _right, _injury_id = _corrected_and_marked(client, db)
+    _provider_grant(db)
+    provider = db.users.find_one({"id": "vet_p"}, {"_id": 0})
+
+    async def sheets():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await provider_reports.build_family_sheets(mongo[db.name], provider, "care")
+        finally:
+            mongo.close()
+    built, _meta = asyncio.run(sheets())
+    vets = next(s for s in built if "vet" in str(s).lower())
+    text = str(vets)
+    assert fixed in text and wrong not in text and "Dental float" not in text
+    assert "corrected" in text and "Typed the wrong visit" not in text and "corrections" not in text
+
+
+# ---------------- Feature modules (lead ruling L4) ----------------
+
+def _case(client, uid="groom_g", module="injury-tracking", **data):
+    body = {"horse_name": "Comet", "case_title": "Heel", "status": "open", **data} if module == "injury-tracking" else \
+        {"horse_name": "Comet", "document_type": "vet_report", "notes": "Annual", **data}
+    made = client.post(f"/api/feature-modules/{module}/records", headers=_as(uid), json={"data": body})
+    assert made.status_code in (200, 201), made.text
+    return made.json()
+
+
+def _patch(client, uid, record, module="injury-tracking", **body):
+    return client.patch(f"/api/feature-modules/{module}/records/{record['id']}", headers=_as(uid), json=body)
+
+
+@pytest.mark.parametrize("module", ["injury-tracking", "health-documents"])
+def test_a_health_module_change_is_a_correction_by_the_recorder_or_a_care_manager_with_a_reason(
+        client, isolated_app_database, switched_on, module):
+    db = isolated_app_database
+    _seed(db)
+    collection = "injury_lameness_cases" if module == "injury-tracking" else "health_documents"
+    record = _case(client, module=module)
+    change = {"notes": "Healing well"}
+    refused = _patch(client, "groom_h", record, module, data=change, reason="x", seen_updated_at=record["updated_at"])
+    assert refused.status_code == 403 and refused.json()["detail"] == cc.NOT_YOURS, refused.text
+    assert _patch(client, "trainer_u", record, module, data=change, reason="x",
+                  seen_updated_at=record["updated_at"]).status_code == 403
+    no_reason = _patch(client, "groom_g", record, module, data=change, seen_updated_at=record["updated_at"])
+    assert no_reason.status_code == 422 and no_reason.json()["detail"] == cc.REASON_REQUIRED, no_reason.text
+    unseen = _patch(client, "groom_g", record, module, data=change, reason="Update")
+    assert unseen.status_code == 409 and unseen.json()["detail"] == cc.CHANGED, unseen.text
+    assert db[collection].find_one({"id": record["id"]}).get("corrections") is None
+    done = _patch(client, "groom_g", record, module, data=change, reason="It's healing",
+                  seen_updated_at=record["updated_at"])
+    assert done.status_code == 200, done.text
+    row = db[collection].find_one({"id": record["id"]}, {"_id": 0})
+    assert row["data"]["notes"] == "Healing well" and row["correction_state"] == "corrected"
+    entry = row["corrections"][0]
+    assert (entry["kind"], entry["after"], entry["reason"], entry["corrected_by_user_id"]) == \
+        ("corrected", {"notes": "Healing well"}, "It's healing", "groom_g")
+    assert entry["before"] == {"notes": record["data"].get("notes")}
+    # the horse's trainer and barn management may too, from the version they saw
+    for uid in ("trainer_t", "manager"):
+        current = db[collection].find_one({"id": record["id"]}, {"_id": 0})
+        assert _patch(client, uid, record, module, data={"notes": f"Seen by {uid}"}, reason="Checked",
+                      seen_updated_at=current["updated_at"]).status_code == 200, uid
+    assert len(db[collection].find_one({"id": record["id"]})["corrections"]) == 3
+    listed = client.get(f"/api/feature-modules/{module}", headers=_as("groom_h")).json()
+    assert listed["corrections_enabled"] is True
+    assert {r["id"]: r["can_correct"] for r in listed["records"]}[record["id"]] is False
+
+
+def test_with_the_switch_off_a_health_module_record_is_overwritten_in_place_as_before(client, isolated_app_database,
+                                                                                    monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "historical_attribution")
+    db = isolated_app_database
+    _seed(db)
+    record = _case(client)
+    changed = _patch(client, "groom_h", record, data={"status": "resolved"})
+    assert changed.status_code == 200, changed.text
+    row = db.injury_lameness_cases.find_one({"id": record["id"]})
+    assert row["data"]["status"] == "resolved" and "corrections" not in row and "correction_state" not in row
+    listed = client.get("/api/feature-modules/injury-tracking", headers=_as("groom_h")).json()
+    assert "corrections_enabled" not in listed and "can_correct" not in listed["records"][0]

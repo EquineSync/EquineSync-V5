@@ -674,6 +674,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 {"_id": 0},
             )
         ], keep_barn=horse.get("barn_id"))
+        # FF-06-R008-A: staff read their barn's rows whole; the owner side reads them as core/clinical_corrections says.
+        from core import clinical_corrections
+        vet_records = await clinical_corrections.for_a_reader(db, user, vet_records)
+        injuries = await clinical_corrections.for_a_reader(db, user, injuries)
         wellness = [
             w async for w in db.wellness.find(
                 here, {"_id": 0},
@@ -2925,6 +2929,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             injuries = await authorship.with_attribution(db, "injuries", horse_id, injuries, keep_barn=keep)
         else:
             meds, vet_records, injuries = (without_author(rows, keep_barn=keep) for rows in (meds, vet_records, injuries))
+        # FF-06-R008-A: the current entry with its label and history; a row on the wrong horse reads as removed.
+        from core import clinical_corrections
+        owner_side = {horse_id} if await _reads_as_owner(user, horse) else set()
+        vet_records, injuries = (clinical_corrections.for_the_owner_side(
+            rows, owner_side=owner_side, names=authorship.historical_attribution_on()) for rows in (vet_records, injuries))
         wellness = await db.wellness.find(here, {"_id": 0}).sort("created_at", -1).to_list(10)
         visible_sections = {
             "identity": _build_identity(horse, False),

@@ -414,9 +414,14 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
     """A cleaned copy of the horse's health records for the barn it arrives at, with only what travels
     (``CARRIED_FIELDS``); the originals stay with the old barn. Shared by a facility move and a sale to another barn.
     ``stamp`` names what carried them (the move or the transfer)."""
+    from core import clinical_corrections
     carried: Dict[str, int] = {}
     for name, fields in CARRIED_FIELDS.items():
-        rows = await db[name].find({"horse_id": horse_id, "barn_id": source}, {"_id": 0}).to_list(5000)
+        # FF-06-R008-A: a row recorded on the wrong horse never travels with it (the lead, 22 Nov 2026).
+        corrected = name in clinical_corrections.FIELDS
+        rows = await db[name].find({"horse_id": horse_id, "barn_id": source,
+                                    **(clinical_corrections.NOT_ON_THE_WRONG_HORSE if corrected else {})},
+                                   {"_id": 0}).to_list(5000)
         copied = 0
         for old in rows:
             # Each copy remembers the record it began as, so a barn never
@@ -428,6 +433,8 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
                     {"_id": 0, "id": 1}):
                 continue
             new = {k: old[k] for k in fields if k in old}
+            if corrected:   # its label and each version's kind, values and date: never the reason, never a person
+                new.update(clinical_corrections.carried(old))
             new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
                         "created_at": old.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
             # 14d: the copy goes without its author; the owner still reads who recorded it (core/authorship.py). Kept

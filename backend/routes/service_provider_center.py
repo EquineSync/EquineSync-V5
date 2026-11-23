@@ -73,6 +73,7 @@ def _safe_vet(row: Dict[str, Any]) -> Dict[str, Any]:
         "title": row.get("title"),
         "date": row.get("date"),
         "vet_name": row.get("vet_name"),
+        "correction_state": row.get("correction_state"),   # FF-06-R008-A: the label, never the history
         "follow_up_due": row.get("follow_up_due"),
     }
 
@@ -130,7 +131,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         grants = await provider_grants(db, user)
         horses = [redact_for_grants(h, grants) for h in  # FD-27 identity redactions
                   await db.horses.find({**grant_horse_filter(grants), **NOT_MERGED}, {"_id": 0}).sort("name", 1).to_list(500)]
-        vet_records = await db.vet_records.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
+        from core.clinical_corrections import NOT_ON_THE_WRONG_HORSE   # FF-06-R008-A condition 1
+        vet_records = await db.vet_records.find({**grant_care_filter(grants), **NOT_ON_THE_WRONG_HORSE},
+                                                {"_id": 0}).sort("date", -1).to_list(50)
         farrier = await db.farrier_history.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         # Another provider's note (its title, category and dates are typed words too) shows only on a horse this
         # provider holds through a share the owner side issued (the founder, 31 Oct: "only shared at owner's
