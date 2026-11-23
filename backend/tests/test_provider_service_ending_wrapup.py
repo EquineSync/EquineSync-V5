@@ -160,7 +160,7 @@ def test_the_plans_provider_opens_a_service_ending_linked_to_their_plan(client, 
     assert db.horse_stays.count_documents({}) == 1
 
 
-@pytest.mark.parametrize("miss", ["other-provider", "other-horse", "not-agreed", "no-grant", "a-note",
+@pytest.mark.parametrize("miss", ["other-provider", "other-horse", "not-agreed", "sold", "no-grant", "a-note",
                                   "a-destination", "a-transfer", "physical", "bad-kind", "wrapup-off", "links-off"])
 def test_every_miss_by_a_provider_reads_as_it_does_today(client, isolated_app_database, monkeypatch, miss):
     switches(monkeypatch)
@@ -175,6 +175,9 @@ def test_every_miss_by_a_provider_reads_as_it_does_today(client, isolated_app_da
         plan = client.post("/api/service-provider/service-plans", headers=h(FARRIER), json={
             "horse_id": "sw-h2", "terms": TERMS, "effective_from": day(0), "ends_on": day(90)}).json()
         horse = "sw-h2"                                           # offered, not accepted
+    elif miss == "sold":                                          # ended by a sale; the assignment still reaches it
+        db.horses.update_one({"id": "sw-h1"}, {"$set": {"owner_id": "sw-someone-else"}})
+        assert client.get(f"/api/service-plans/{plan['id']}", headers=h(FARRIER)).json()["terminated"]
     elif miss == "no-grant":
         db.horse_provider_assignments.update_one({"id": "sw-a-sw-h1"}, {"$set": {"status": "revoked"}})
     elif miss == "a-note":
