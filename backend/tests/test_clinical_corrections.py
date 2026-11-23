@@ -1212,12 +1212,14 @@ def test_a_copy_is_never_made_from_an_entry_marked_on_the_wrong_horse_since_the_
     rid = _vet(client)
     read = db.vet_records.find_one({"id": rid}, {"_id": 0})   # what the move read
     assert _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's").status_code == 200
-    copy = {"id": "vet_copy_from_the_read", "horse_id": "h1", "barn_id": OTHER, "title": read["title"], "carried_origin_id": rid}
+    def build(entry):
+        return {"id": "vet_copy_from_the_read", "horse_id": "h1", "barn_id": OTHER, "title": entry["title"],
+                "carried_origin_id": entry["id"]}
 
     async def go():
         mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
         try:
-            return await cc.carry_copy(mongo[db.name], "vet_records", read, copy)
+            return await cc.carry_copy(mongo[db.name], "vet_records", read, build)
         finally:
             mongo.close()
     assert asyncio.run(go()) is False
@@ -1266,5 +1268,89 @@ def test_a_copy_its_own_barn_marked_on_the_wrong_horse_is_still_labelled_when_th
     db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": BARN}})   # back home
     assert _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's", version=_v(db, rid)).status_code == 200
     assert db.vet_records.find_one({"id": here["id"]}, {"_id": 0})[cc.REMOVED_COPY] is True
-    there = client.get("/api/vet-records", headers=_headers("manager_x", "barn_manager", OTHER)).json()
-    assert set({r["id"]: r for r in there}[here["id"]]) <= {"id", "horse_id", "correction_state", "can_correct"}
+    there = {r["id"]: r for r in client.get("/api/vet-records", headers=_headers("manager_x", "barn_manager", OTHER)).json()}
+    seen = there[here["id"]]   # CodeRabbit: what staff see, not only what's stored
+    assert (seen["id"], seen["horse_id"], seen["correction_state"]) == (here["id"], "h1", "wrong_horse")
+    assert set(seen) <= {"id", "horse_id", "correction_state", "can_correct"} and not seen.get("can_correct")
+
+
+def test_a_copy_is_made_from_the_entry_as_it_stands_when_copied_not_as_the_move_read_it(client, isolated_app_database,
+                                                                                         switched_on):
+    """The entry is read again inside the copy's own transaction, so a correction committed since the move read it is
+    the version that travels, never the one it replaced (a concurrent one write-conflicts and the copy is made again)."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    read = db.vet_records.find_one({"id": rid}, {"_id": 0})   # what the move read
+    assert _correct(client, "manager", "vet-records", rid, changes={"title": "Lameness re-check"}, reason="Wrong page",
+                    evidence_on_file=True).status_code == 200
+
+    def build(entry):
+        return {"id": "vet_copy_as_it_stands", "horse_id": "h1", "barn_id": OTHER, "title": entry["title"],
+                "carried_origin_id": entry["id"]}
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await cc.carry_copy(mongo[db.name], "vet_records", read, build)
+        finally:
+            mongo.close()
+    assert asyncio.run(go()) is True
+    assert db.vet_records.find_one({"id": "vet_copy_as_it_stands"})["title"] == "Lameness re-check"
+
+
+def test_a_moved_entry_reads_on_the_owner_side_as_one_never_corrected(client, isolated_app_database, switched_on):
+    """A move moves the entry's version on, but it has no history: the owner side reads it as before, with no empty
+    history and no version."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    _carry(db, OTHER)
+    row = db.vet_records.find_one({"id": rid}, {"_id": 0})
+    assert cc.version(row) == 1
+    owner = cc.for_the_owner_side([row], owner_side={"h1"}, names=True)[0]
+    assert "corrections" not in owner and "correction_version" not in owner and owner["title"] == "Lameness exam"
+
+
+def test_marking_a_copy_on_the_wrong_horse_moves_the_original_entrys_version_on(client, isolated_app_database,
+                                                                                switched_on):
+    """CodeRabbit (Major): a copy marked as on the wrong horse also writes the entry it was carried from (its version
+    moves on, nothing else), so a move carrying that entry never interleaves with the marking. The entry's own barn
+    keeps its row and history."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    _carry(db, OTHER)
+    before = db.vet_records.find_one({"id": rid}, {"_id": 0})
+    here = db.vet_records.find_one({"carried_origin_id": rid, "barn_id": OTHER}, {"_id": 0})
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": OTHER}})
+    assert client.post(f"/api/vet-records/{here['id']}/marking", headers=_headers("manager_x", "barn_manager", OTHER),
+                       json={"state": "wrong_horse", "version": 0, "reason": "Not ours"}).status_code == 200
+    after = db.vet_records.find_one({"id": rid}, {"_id": 0})
+    assert cc.version(after) == cc.version(before) + 1
+    assert {k: v for k, v in after.items() if k != "correction_version"} == \
+        {k: v for k, v in before.items() if k != "correction_version"}
+
+
+def test_a_copy_made_after_another_copy_was_found_on_the_wrong_horse_is_made_removed(client, isolated_app_database,
+                                                                                    switched_on):
+    """A copy marked as on the wrong horse at one barn, then the horse goes home and on to a third: the entry it carries
+    from home is another horse's record there too, so the new copy is made labelled and reads as removed to everyone
+    there, staff included."""
+    db = isolated_app_database
+    _seed(db)
+    db.barns.insert_one({"id": THIRD, "name": "Third Barn", "status": "active", "timezone": "America/Denver"})
+    rid = _vet(client)
+    _carry(db, OTHER)
+    here = db.vet_records.find_one({"carried_origin_id": rid, "barn_id": OTHER}, {"_id": 0})
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": OTHER}})
+    assert client.post(f"/api/vet-records/{here['id']}/marking", headers=_headers("manager_x", "barn_manager", OTHER),
+                       json={"state": "wrong_horse", "version": 0, "reason": "Not ours"}).status_code == 200
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": BARN}})   # home, then on to the third barn
+    _carry(db, THIRD)
+    made = db.vet_records.find_one({"carried_origin_id": rid, "barn_id": THIRD}, {"_id": 0})
+    assert made["correction_state"] == "wrong_horse" and made[cc.REMOVED_COPY] is True
+    db.users.insert_one(_person("manager_c", "barn_manager", THIRD))
+    seen = {r["id"]: r for r in client.get("/api/vet-records", headers=_headers("manager_c", "barn_manager", THIRD)).json()}
+    assert set(seen[made["id"]]) <= {"id", "horse_id", "correction_state", "can_correct"}
+    assert "correction_state" not in db.vet_records.find_one({"id": rid}, {"_id": 0})   # home keeps its own

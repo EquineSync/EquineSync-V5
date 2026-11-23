@@ -26,7 +26,7 @@ after it is turned off.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 from fastapi import HTTPException
 
@@ -270,6 +270,10 @@ async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields
                 raise HTTPException(422, NOT_A_REPLACEMENT)
         if label_copies:
             await db[collection].update_many(copies, label, session=session)
+            if row.get("carried_origin_id"):   # a copy: the entry it came from is written too (its version only), so
+                # a move carrying that entry, which writes it as well, never interleaves with this marking
+                await db[collection].update_one({"id": row["carried_origin_id"], "horse_id": row.get("horse_id")},
+                                                [{"$set": {"correction_version": _NEXT_VERSION}}], session=session)
         written = await db[collection].update_one(
             {**scope, **_at_version(expected)},
             {"$set": {**fields, "correction_version": expected + 1, "updated_at": now}, "$push": {"corrections": entry}},
@@ -286,20 +290,30 @@ async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields
     return await db[collection].find_one(scope, {"_id": 0})
 
 
-async def carry_copy(db, collection: str, entry: Dict[str, Any], copy: Dict[str, Any]) -> bool:
-    """A move or sale's copy of an entry, inserted in one transaction with a write on the entry itself: its version moves
-    on. A wrong-horse marking writes the entry too, so the two never interleave. A marking committed first leaves the
-    entry marked, and nothing is copied from a read made before it; a marking made from a read before the copy is
-    refused as changed, and made again it labels the copy. False when nothing was copied. Like the app's other
-    transactional writes, it needs a replica set."""
+async def carry_copy(db, collection: str, entry: Dict[str, Any], build: Callable[[Dict[str, Any]], Dict[str, Any]]) -> bool:
+    """A move or sale's copy of an entry (``build`` makes it from the entry), in one transaction that reads the entry
+    again and writes it: its version moves on. A correction or a wrong-horse marking writes the entry too, so neither
+    interleaves with the copy. One committed first is what the copy is made from (a marked entry isn't copied at all);
+    one made from a read before the copy is refused as changed, and a marking made again labels the copy. False when
+    nothing was copied. A copy of an entry another copy of which was found to be on the wrong horse is made labelled
+    (``REMOVED_COPY``). A wrong-horse marking of a copy writes the entry it came from, so that check never misses one
+    committing alongside. Like the app's other transactional writes, it needs a replica set."""
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
     scope = {"id": entry["id"], "barn_id": entry["barn_id"], **NOT_ON_THE_WRONG_HORSE}
 
     async def apply(session):
-        touched = await db[collection].update_one(scope, [{"$set": {"correction_version": _NEXT_VERSION}}], session=session)
-        if not touched.matched_count:
+        fresh = await db[collection].find_one(scope, {"_id": 0}, session=session)
+        if not fresh:   # marked on the wrong horse since the move read it
             return False
+        await db[collection].update_one(scope, [{"$set": {"correction_version": _NEXT_VERSION}}], session=session)
+        copy = build(fresh)
+        origin = copy.get("carried_origin_id")
+        if origin and await db[collection].find_one(
+                {"carried_origin_id": origin, "horse_id": copy.get("horse_id"), "correction_state": WRONG_HORSE},
+                {"_id": 0, "id": 1}, session=session):
+            # Another copy of it was found to be on the wrong horse: this one is another horse's record too.
+            copy.update({"correction_state": WRONG_HORSE, REMOVED_COPY: True})
         await db[collection].insert_one(copy, session=session)
         return True
 
@@ -343,8 +357,8 @@ def for_the_owner_side(rows: Iterable[Dict[str, Any]], *, owner_side: Set[str], 
         if row.get("correction_state") == WRONG_HORSE:
             out.append(removed(row))
             continue
-        if "corrections" not in row and "correction_version" not in row:
-            out.append({k: v for k, v in row.items() if k != "replaces"} if "replaces" in row else row)
+        if not row.get("corrections"):   # never corrected, though a move may have moved its version on
+            out.append({k: v for k, v in row.items() if k not in ("replaces", "correction_version")})
             continue
         mine = row.get("horse_id") in owner_side
         history = [_owner_entry(e, names=names) if mine else _people_free(e) for e in row.get("corrections") or []]

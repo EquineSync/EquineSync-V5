@@ -432,20 +432,23 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
                     {"horse_id": horse_id, "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
                     {"_id": 0, "id": 1}):
                 continue
-            new = {k: old[k] for k in fields if k in old}
-            if corrected:   # its label and each version's kind, values and date: never the reason, never a person
-                new.update(clinical_corrections.carried(old, fields))   # each version: only what the copy carries
-            new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
-                        "created_at": old.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
+            def copy_of(row: Dict[str, Any], *, name=name, fields=fields, corrected=corrected, origin=origin) -> Dict[str, Any]:
+                new = {k: row[k] for k in fields if k in row}
+                if corrected:   # its label and each version's kind, values and date: never the reason, never a person
+                    new.update(clinical_corrections.carried(row, fields))   # each version: only what the copy carries
+                new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
+                            "created_at": row.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
+                return new
             # 14d: the copy goes without its author; the owner still reads who recorded it (core/authorship.py). Kept
             # first, so a copy is never left without it: a repeat keeps the first.
             await authorship.keep_for_the_owner(db, name, horse_id, origin, old, now=now)
             if corrected and clinical_corrections.enabled():
-                # FF-06-R008-A: in one transaction with a write on the entry, so a wrong-horse marking never misses it.
-                if not await clinical_corrections.carry_copy(db, name, old, new):
+                # FF-06-R008-A: made in one transaction that reads the entry again and writes it, so a correction or a
+                # wrong-horse marking is never missed by the copy.
+                if not await clinical_corrections.carry_copy(db, name, old, copy_of):
                     continue   # marked on the wrong horse since it was read: it doesn't travel
             else:
-                await db[name].insert_one(new)
+                await db[name].insert_one(copy_of(old))
             copied += 1
         carried[name] = copied
     return carried
