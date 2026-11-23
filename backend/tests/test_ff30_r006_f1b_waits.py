@@ -480,6 +480,53 @@ def test_a_follow_ups_backoff_runs_from_when_it_failed(_require_mongo, monkeypat
     run_db(check)
 
 
+def test_a_consent_counted_before_switch_on_gets_verified_evidence_once_its_copy_is(on_mongo, ds, voids, monkeypatch):
+    # CodeRabbit on #1690: the same winner verified later carries signed_copy_verified, not callback_only; the consent
+    # itself is unchanged.
+    monkeypatch.setenv("COMMS_FEATURES", "docusign_send,signature_webhook_gate")         # switched off at first
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+        mom = await complete(db, mom, "2026-10-28T10:00:00Z")
+        before = await fanout.settle(db, collection=REQUESTS, child=mom)
+        assert (await db[REQUESTS].find_one({"id": "req-1"}))["provider_completion_evidence"] == "callback_only"
+        copies_on(monkeypatch)                                                           # switched on later
+        after = await fanout.settle(db, collection=REQUESTS, child=await mark(db, mom, "verified"))
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert parent["provider_completion_evidence"] == "signed_copy_verified" and after == before
+        await fanout.drain()
+    on_mongo(scenario)
+
+
+def test_a_send_still_going_out_leaves_a_signed_request_completed(on_mongo, ds, voids, monkeypatch):
+    # CodeRabbit on #1690: a guardian signs while the other copies are still being sent; the send's last write keeps
+    # its bookkeeping but never sets the request back to sent.
+    copies_on(monkeypatch)
+    from core import docusign_envelopes as envelopes
+    real_send, sends = envelopes.send, []
+
+    async def scenario(db, api):
+        await minor_setup(db)
+
+        async def sending(*args, **kwargs):
+            result = await real_send(*args, **kwargs)
+            sends.append(kwargs["doc"]["id"])
+            if len(sends) == 1:                       # the first copy went, and its guardian signs straight away
+                first = await complete(db, await db[REQUESTS].find_one({"id": sends[0]}, {"_id": 0}),
+                                       "2026-10-28T10:00:00Z")
+                await fanout.settle(db, collection=REQUESTS, child=first)
+                assert (await db[REQUESTS].find_one({"id": "req-1"}))["local_status"] == "completed"
+            return result
+        monkeypatch.setattr(envelopes, "send", sending)
+        sent = await send(api)
+        assert sent.status_code == 200, sent.text
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert parent["local_status"] == "completed" and len(parent[fanout.FANOUT_FIELD]["sent_user_ids"]) == 2
+    on_mongo(scenario)
+
+
 def test_with_the_switch_off_the_first_completed_copy_counts_as_before(on_mongo, ds, voids, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", "docusign_send,signature_webhook_gate")
 

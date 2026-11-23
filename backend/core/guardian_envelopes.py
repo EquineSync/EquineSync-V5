@@ -207,11 +207,17 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         await db[collection].update_one(
             {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False}},
             {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": guardians,
-                      f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now,
-                      "status": "sent", "local_status": "sent", "provider_status": "sent", "updated_at": now,
+                      f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now, "updated_at": now,
                       **extra_update},
              # Added to, never replaced: a concurrent send that saw a copy still being sent must not undo it.
              "$addToSet": {f"{FANOUT_FIELD}.sent_user_ids": {"$each": sent}}})
+        # Sent, unless a guardian signed meanwhile: with signed copies on, a request reads completed before its
+        # consent counts, and a send still going out must not set it back (CodeRabbit on #1690). Off, a request is
+        # completed only with its consent, which the filter above already excludes.
+        await db[collection].update_one(
+            {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False},
+             "local_status": {"$ne": "completed"}},
+            {"$set": {"status": "sent", "local_status": "sent", "provider_status": "sent"}})
         await _notify(db, user_ids=sent, parent=parent, event="guardian_copies_sent",
                       title=f"{title}: sent to each guardian",
                       summary="Each of the child's guardians has been sent this agreement to sign. "
@@ -379,6 +385,12 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             {"id": parent_id, "barn_id": barn_id,
              "$or": [{CONSENT_FIELD: {"$exists": False}}, {f"{CONSENT_FIELD}.order_key": {"$gt": key}}]},
             {"$set": update})
+        if gated:
+            # The same winner, counted before the switch went on, now has a verified copy (CodeRabbit on #1690).
+            await db[collection].update_one(
+                {"id": parent_id, "barn_id": barn_id, f"{CONSENT_FIELD}.row_id": first["id"],
+                 "provider_completion_evidence": {"$ne": copies.EVIDENCE}},
+                {"$set": {"provider_completion_evidence": copies.EVIDENCE}})
         parent = await db[collection].find_one({"id": parent_id, "barn_id": barn_id}, {"_id": 0}) or {}
     winner = (parent.get(CONSENT_FIELD) or {}).get("row_id")
     for row in rows:
