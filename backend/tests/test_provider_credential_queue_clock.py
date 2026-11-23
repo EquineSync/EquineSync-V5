@@ -182,7 +182,9 @@ class _UntouchableDb:
 @pytest.mark.parametrize("features", [None, "", "directory", "visit_requests,directory"])
 def test_with_the_switch_off_the_hourly_tick_returns_before_touching_the_database(monkeypatch, features):
     """The hourly loop runs live whenever DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES is unset, credentials switch or not:
-    with PROVIDER_FEATURES not naming credentials, run_tick answers before any read or write."""
+    with PROVIDER_FEATURES not naming credentials, run_tick answers before any read or write, through the handle it is
+    given or the application's own (core.db.db)."""
+    monkeypatch.setattr("core.db.db", _UntouchableDb())
     if features is None:
         monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
     else:
