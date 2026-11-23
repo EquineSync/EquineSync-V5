@@ -609,7 +609,9 @@ def _late_reply_around_the_answer(monkeypatch, db, row, *, after_the_hold):
                 late["started"] = True
                 write()
             result = await originals[name](coll, *args, **kwargs)
-            if in_answer and not late["started"] and after_the_hold and coll.name == "invoices":
+            update = args[1] if len(args) > 1 else kwargs.get("update")
+            holds = coll.name == "invoices" and "checkout_lookup_hold" in str((update or {}).get("$set"))
+            if holds and not late["started"] and after_the_hold:  # just after the hold, in a transaction or not
                 late["started"] = True
                 late["thread"] = threading.Thread(target=write)
                 late["thread"].start()
