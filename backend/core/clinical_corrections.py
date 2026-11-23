@@ -98,6 +98,11 @@ def _at_version(expected: int) -> Dict[str, Any]:
     return {"$or": [{"correction_version": {"$exists": False}}, {"correction_version": None}, {"correction_version": 0}]}
 
 
+def _same(a: Any, b: Any) -> bool:
+    """A blank and nothing are the same value: clearing a field that was already blank is no change."""
+    return a == b or (a in (None, "") and b in (None, ""))
+
+
 def _reason(text: Any) -> str:
     why = text.strip() if isinstance(text, str) else ""
     if not why:
@@ -161,7 +166,7 @@ async def correct(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]
     store's own input model. The row takes them, and the version it had is kept in ``corrections``."""
     _check(user, row, horse, expected_version)
     why = _reason(reason)
-    changes = {f: values[f] for f in FIELDS[collection] if f in values and values[f] != row.get(f)}
+    changes = {f: values[f] for f in FIELDS[collection] if f in values and not _same(values[f], row.get(f))}
     if not changes:
         raise HTTPException(422, NOTHING_CHANGED)
     evidence = _evidence(collection, row, evidence_url, evidence_on_file)

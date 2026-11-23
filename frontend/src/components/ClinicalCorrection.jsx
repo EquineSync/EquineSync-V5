@@ -104,7 +104,8 @@ function CorrectForm({ row: current, kind, fields, onDone, onCancel }) {
     fields.forEach(([k, , type]) => {
       const raw = values[k];
       const next = type === "number" ? (raw === "" ? null : Number(raw)) : (raw === "" ? null : raw);
-      if ((row[k] ?? null) !== next) changes[k] = next;
+      const before = row[k] === "" ? null : (row[k] ?? null);   // a blank and nothing are the same, as the server reads them
+      if (before !== next) changes[k] = next;
     });
     setBusy(true);
     try {

@@ -165,3 +165,38 @@ test("a save refused because the entry changed closes the form and reloads, so t
   const { toast } = require("sonner");
   expect(toast.error).toHaveBeenCalledWith("This entry changed since you opened it. Reload it and try again.");
 });
+
+test("a marking refused because the entry changed closes the form and reloads too", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "This entry changed since you opened it. Reload it and try again." } } });
+  const onSaved = jest.fn();
+  render(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS} onSaved={onSaved} />);
+  fireEvent.click(screen.getByTestId("mark-v1"));
+  fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Twice" } });
+  fireEvent.click(screen.getByTestId("marking-save"));
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  expect(screen.queryByTestId("marking-form-v1")).toBeNull();
+});
+
+test("a marking refused for another reason keeps the form and what was typed", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: "Choose the entry that replaces this one: another entry recorded at this barn and still in use." } } });
+  const onSaved = jest.fn();
+  render(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS} onSaved={onSaved} />);
+  fireEvent.click(screen.getByTestId("mark-v1"));
+  fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Twice" } });
+  fireEvent.click(screen.getByTestId("marking-save"));
+  const { toast } = require("sonner");
+  await waitFor(() => expect(toast.error).toHaveBeenCalled());
+  expect(onSaved).not.toHaveBeenCalled();
+  expect(screen.getByTestId("marking-reason")).toHaveValue("Twice");
+});
+
+test("a field stored blank isn't sent as a change when it wasn't edited", async () => {
+  render(<CorrectionActions row={{ ...vet, notes: "", vet_name: null }} kind="vet-records" fields={VET_FIELDS} />);
+  fireEvent.click(screen.getByTestId("correct-v1"));
+  fireEvent.click(screen.getByTestId("correction-typed-wrong"));
+  fireEvent.change(screen.getByTestId("correction-field-title"), { target: { value: "Re-check" } });
+  fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "Typo" } });
+  fireEvent.click(screen.getByTestId("correction-on-file"));
+  fireEvent.click(screen.getByTestId("correction-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/correction", expect.objectContaining({ changes: { title: "Re-check" } })));
+});

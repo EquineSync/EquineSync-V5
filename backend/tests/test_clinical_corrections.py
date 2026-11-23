@@ -797,3 +797,17 @@ def test_a_replacement_named_since_it_was_read_cant_be_marked_from_that_read(cli
     stale = _mark(client, "groom_g", "vet-records", b, "entered_in_error", version=0, reason="Never happened")
     assert stale.status_code == 409 and stale.json()["detail"] == cc.CHANGED, stale.text
     assert db.vet_records.find_one({"id": b}).get("correction_state") is None
+
+
+def test_a_blank_and_nothing_are_the_same_so_neither_is_recorded_as_a_correction(client, isolated_app_database,
+                                                                                   switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client, notes="")
+    only_blank = _correct(client, "manager", "vet-records", rid, changes={"notes": None}, reason="Clear it",
+                          evidence_on_file=True)
+    assert only_blank.status_code == 422 and only_blank.json()["detail"] == cc.NOTHING_CHANGED, only_blank.text
+    fixed = _correct(client, "manager", "vet-records", rid, changes={"notes": None, "title": "Re-check"}, reason="Typo",
+                     evidence_on_file=True)
+    assert fixed.status_code == 200, fixed.text
+    assert db.vet_records.find_one({"id": rid})["corrections"][0]["after"] == {"title": "Re-check"}
