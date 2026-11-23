@@ -142,3 +142,18 @@ test('horses that are not records are unreadable, though nothing would throw',as
  expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
  expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
 });
+
+// CodeRabbit (#1699), third pass: a task's shown fields in their own shape, and a horses answer that is a list.
+test.each([[{title:{}}],[{assignee_role:{}}],[{category:'__proto__'}],[{status:'constructor'}],[{scheduled_at:{}}]])(
+ 'a task whose shown field is in the wrong shape (%p) is unreadable, never a crash',async(bad)=>{
+ today=()=>Promise.resolve({data:{groups:{due_now:[{...tasks[0],...bad}]},counts:{}}});
+ await show();
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+});
+
+test('a horses answer of null is unreadable, never an empty barn',async()=>{
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?Promise.resolve({data:null})
+   :Promise.reject({response:{status:404}}));
+ await show();
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+});

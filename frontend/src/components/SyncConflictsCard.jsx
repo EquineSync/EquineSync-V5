@@ -12,6 +12,8 @@ import ReadProblem from "./ReadProblem";
 import WidgetReadNote from "./WidgetReadNote";
 
 const KIND_LABEL = { daily_check: "Daily check", medication_log: "Medication note", incident: "Incident report" };
+// A label only for a kind of its own, never one every object inherits ("__proto__"); else the kind as it came.
+const kindLabel = (kind) => (Object.prototype.hasOwnProperty.call(KIND_LABEL, kind) ? KIND_LABEL[kind] : kind);
 const RESOLVER_ROLES = new Set(["admin", "barn_owner", "barn_manager"]);  // barn_scope.is_barn_management
 // Its rows, each a record with its own id, or a failed read (never a row the card cannot show).
 const pick = listWhere((c) => isText(c.kind) && isText(c.item_label) && isTextList(c.differences) && isText(c.queued_at));
@@ -56,7 +58,7 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
         {items.map((c) => (
           <li key={c.id} data-testid={`sync-conflict-${c.id}`} className="rounded border border-equine-silver/15 bg-equine-black/30 px-3 py-2">
             <div className="text-[13px] text-equine-ivory">
-              {KIND_LABEL[c.kind] || c.kind}{c.item_label ? ` · ${c.item_label}` : ""}
+              {kindLabel(c.kind)}{c.item_label ? ` · ${c.item_label}` : ""}
             </div>
             <div className="text-[11.5px] text-equine-inkMuted mt-0.5">
               {c.incoming_written_id ? "Written and flagged as a possible duplicate. " : "Held, not written. "}

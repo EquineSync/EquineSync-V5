@@ -40,7 +40,12 @@ import { failureKind } from "../lib/readFailure";
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash: its
 // groups, each (where given) a list of task records with their own ids; and the horses, a list of records.
 const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-const isTask = (task) => isRecord(task) && typeof task.id === "string" && task.id.length > 0;
+// The fields the task card shows: its title and role as text; its category and status as keys (never one every object
+// inherits, such as "__proto__"), each or absent.
+const isText = (value) => value == null || typeof value === "string";
+const isKey = (value) => value == null || (typeof value === "string" && !(value in Object.prototype));
+const isTask = (task) => isRecord(task) && typeof task.id === "string" && task.id.length > 0
+  && isText(task.title) && isText(task.assignee_role) && isText(task.scheduled_at) && isKey(task.category) && isKey(task.status);
 const readableDay = (day) => isRecord(day) && isRecord(day.groups)
   && GROUP_ORDER.every((key) => day.groups[key] === undefined
     || (Array.isArray(day.groups[key]) && day.groups[key].every(isTask)));
@@ -106,7 +111,7 @@ export default function Today() {
       ]);
       if (!current()) return;
       if (!readableDay(todayRes?.data)) throw new Error("Today's tasks answered in a shape this page cannot read");
-      const horseRows = horsesRes?.data ?? [];
+      const horseRows = horsesRes?.data;   // a list, possibly empty; null or anything else is unreadable
       if (!Array.isArray(horseRows) || !horseRows.every(isRecord)) throw new Error("The horses answered in a shape this page cannot read");
       // Both are read before either is kept, so tasks are never shown against another read's horses.
       const map = {};

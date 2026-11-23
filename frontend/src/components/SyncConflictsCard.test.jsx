@@ -149,3 +149,12 @@ test.each([[{ differences: "dose" }], [{ item_label: {} }], [{ kind: 3 }], [{ qu
     render(<SyncConflictsCard />);
     expect(await screen.findByTestId("sync-conflicts-read-failed")).toBeInTheDocument();
   });
+
+// CodeRabbit (#1699), third pass: a kind the card has no label for is shown as it came, even one named like a property
+// every object has.
+test("an unknown kind, even one named __proto__, is shown as it came, never a crash", async () => {
+  useAuth.mockReturnValue({ user: { role: "admin" } });
+  api.get.mockResolvedValueOnce({ data: { items: [{ ...held, kind: "__proto__" }] } });
+  render(<SyncConflictsCard />);
+  expect(await screen.findByTestId("sync-conflict-sc_1")).toHaveTextContent("__proto__");
+});
