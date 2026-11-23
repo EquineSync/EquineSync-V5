@@ -39,9 +39,10 @@ def copies_on(monkeypatch):
     monkeypatch.setattr(copies, "_mode", lambda env=None: "sandbox")
 
 
-async def lease_request(db, **fields):
-    """The FF-07 lease request, completed and sent by EquineSync."""
-    gid = await _seed(db)
+async def lease_request(db, envelope="env-lease-1", **fields):
+    """The FF-07 lease request, completed and sent by EquineSync (with no envelope of its own: a minor's, whose
+    guardians each get a copy)."""
+    gid = await _seed(db, envelope=envelope)
     await db[REQUESTS].update_one({"id": "doc_req_lease"}, {"$set": {
         "status": "completed", "local_status": "completed",
         "docusign_send": {"state": "sent", "sent": {"signers": SIGNERS, "mode": "sandbox"}}, **fields}})
@@ -118,6 +119,46 @@ def test_a_lease_whose_copy_cannot_be_verified_never_starts(_require_mongo, monk
     run_db(check)
 
 
+@pytest.mark.parametrize("counted", ["pending", "verified", "another-request", "another-barn"])
+def test_a_minors_lease_starts_on_the_counted_guardian_copy_only_once_it_is_verified(_require_mongo, monkeypatch,
+                                                                                      leases, counted):
+    # The minor's agreement has no envelope of its own: its counted guardian copy carries the signed copy.
+    copies_on(monkeypatch)
+
+    async def check(db):
+        gid, parent = await lease_request(db, envelope=None)
+        child = fanout.child_row(parent, "guardian-1", ["guardian-1"])
+        if counted == "another-request":
+            child[fanout.PARENT_FIELD] = "someone-elses-request"        # a verified copy, but not this request's
+        if counted == "another-barn":
+            child["barn_id"] = "barn-2"                                 # this request's id, another barn's row
+        child["signed_copy"] = {"state": "pending" if counted == "pending" else "verified"}
+        await db[REQUESTS].insert_one(dict(child))
+        await db[REQUESTS].update_one({"id": parent["id"]}, {"$set": {fanout.CONSENT_FIELD: {"row_id": child["id"]}}})
+        parent = await db[REQUESTS].find_one({"id": parent["id"]}, {"_id": 0})
+        assert await lease_agreements.start_from_signed_request(db, parent) is (counted == "verified")
+        assert await lease_status(db, gid) == ("active" if counted == "verified" else "pending")
+    run_db(check)
+
+
+def test_a_failure_after_the_copy_is_verified_leaves_the_copy_verified(_require_mongo, monkeypatch, leases):
+    # What waited on the copy runs again on the next event or check; the verification itself stands.
+    copies_on(monkeypatch)
+    wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease")))
+
+    async def broken(db, request_id):
+        raise RuntimeError("lease store unavailable")
+    monkeypatch.setattr(lease_agreements, "start_linked_lease", broken)
+
+    async def check(db):
+        gid, row = await lease_request(db)
+        report = {}
+        assert await copies.fetch_and_verify(db, row, now=NOW, report=report) == copies.VERIFIED
+        assert (await db[REQUESTS].find_one({"id": row["id"]}))["signed_copy"]["state"] == copies.VERIFIED
+        assert "unrecorded" not in report and await lease_status(db, gid) == "pending"
+    run_db(check)
+
+
 def test_the_linked_lease_start_lives_in_core_and_finds_a_guardian_copys_request(_require_mongo, monkeypatch, leases):
     # Moved from routes/document_signatures.py so the check can start a lease; unchanged with the switch off.
     monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
@@ -153,6 +194,8 @@ def test_a_guardians_copy_counts_only_once_its_own_copy_is_verified(on_mongo, ds
         assert mom[fanout.ROLE_FIELD] == fanout.OPEN                                    # no winner yet
         consent = await fanout.settle(db, collection=REQUESTS, child=await mark(db, mom, "verified"))
         assert consent["row_id"] == mom["id"] and voids.calls == [dad["provider_envelope_id"]]
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert parent["provider_completion_evidence"] == "signed_copy_verified"       # not the callback alone
     on_mongo(scenario)
 
 
@@ -232,6 +275,24 @@ def test_a_copy_still_being_checked_keeps_the_request_open_when_the_other_guardi
     on_mongo(scenario)
 
 
+def test_a_copy_signed_first_but_heard_of_later_takes_the_consent_once_it_too_is_verified(on_mongo, ds, voids,
+                                                                                          monkeypatch):
+    # HLC's edge (23 Nov): guardian A signs first, but A's event arrives after B's. B's verified copy counts (and may
+    # start the lease); the consent moves to A only once A is verified, so each was verified when it counted.
+    copies_on(monkeypatch)
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+        dad = await mark(db, await complete(db, dad, "2026-10-28T10:05:00Z"), "verified")
+        assert (await fanout.settle(db, collection=REQUESTS, child=dad))["row_id"] == dad["id"]
+        mom = await complete(db, mom, "2026-10-28T10:00:00Z")                       # earlier, heard of later
+        assert (await fanout.settle(db, collection=REQUESTS, child=mom))["row_id"] == dad["id"]     # still checking
+        assert (await fanout.settle(db, collection=REQUESTS, child=await mark(db, mom, "verified")))["row_id"] == mom["id"]
+    on_mongo(scenario)
+
+
 def test_with_the_switch_off_the_first_completed_copy_counts_as_before(on_mongo, ds, voids, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", "docusign_send,signature_webhook_gate")
 
@@ -241,6 +302,7 @@ def test_with_the_switch_off_the_first_completed_copy_counts_as_before(on_mongo,
         dad, mom = await children(db)
         consent = await fanout.settle(db, collection=REQUESTS, child=await complete(db, mom, "2026-10-28T10:00:00Z"))
         assert consent["row_id"] == mom["id"]
+        assert (await db[REQUESTS].find_one({"id": "req-1"}))["provider_completion_evidence"] == "callback_only"
     on_mongo(scenario)
 
 

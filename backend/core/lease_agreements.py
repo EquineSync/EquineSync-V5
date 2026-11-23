@@ -163,7 +163,9 @@ async def grant_for_signature_request(db, user: Dict[str, Any], grant_id: str, s
 
 async def _signed_copy_verified(db, request_doc: Dict[str, Any]) -> bool:
     """FF-30-R006 F1b (lead FQ-1, 22 Nov 2026): with the signed-copies switch on, a lease starts only on a verified
-    signed copy: the request's own, or for a minor's agreement the counted guardian copy's. Off, always true."""
+    signed copy: the request's own, or for a minor's agreement the counted guardian copy's. A minor's request is never
+    sent itself (resolve_signers refuses it: minor_goes_to_guardians), so its counted guardian copy is the only one it
+    rests on (lead and HLC, 23 Nov). Off, always true."""
     from core import docusign_signed_copies as copies
     if not copies.enabled():
         return True
