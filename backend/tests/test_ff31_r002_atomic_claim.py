@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 import motor.motor_asyncio
+import pymongo.client_session
 import pytest
 from bson.binary import Binary
 from pymongo.errors import ConnectionFailure, OperationFailure
@@ -42,6 +43,9 @@ UNKNOWN = {"code": "message_send_unknown",
            "message": "We couldn't confirm this message was sent. Check Messages before sending it again."}
 BUSY = {"code": "attachment_busy",
         "message": "One of these files is being sent by another request. Try again in a minute."}
+NOT_SENT = {"code": "message_not_sent",
+            "message": "This message wasn't sent: it couldn't be stored just now. Try again in a moment."}
+ATTEMPTS, PAUSES = 4, (0.05, 0.15, 0.4)
 
 
 @pytest.fixture
@@ -162,12 +166,17 @@ def _end_dead_session(db, lsid):
 
 
 def _cancel_inserts(monkeypatch):
-    """The request is cancelled while the message is being stored (a worker shutting down, a client gone)."""
+    """The request's task is cancelled (a worker shutting down, a client gone) as the message is about to be stored:
+    a real cancellation, delivered at the insert's await, with the insert itself never sent."""
     original = motor.motor_asyncio.AsyncIOMotorCollection.insert_one
 
     def cancelled(self, document, *args, **kwargs):
         if self.name == "messages":
-            raise asyncio.CancelledError()
+            asyncio.current_task().cancel()
+
+            async def interrupted():
+                await asyncio.sleep(5)
+            return interrupted()
         return original(self, document, *args, **kwargs)
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", cancelled)
@@ -184,8 +193,9 @@ def test_a_process_that_dies_between_claim_and_insert_leaves_the_file_free_and_n
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
 
-    died = _die_between_claim_and_insert(att, switch_on=True)
+    died = {}
     try:
+        died = _die_between_claim_and_insert(att, switch_on=True)
         assert died["lsid"], "the claim and the insert ran in one session"
         assert db.message_attachments.find_one({"id": att})["message_id"] is None
         assert db.messages.count_documents({"id": "msg-never-stored"}) == 0
@@ -310,7 +320,7 @@ def test_a_send_that_loses_a_file_during_the_send_stores_nothing_and_frees_what_
 def test_a_file_held_by_another_unfinished_transaction_is_answered_busy_after_a_few_brief_tries(
         client, replica_set, monkeypatch):
     """Another transaction (a send still in progress, or a process that died holding it) has claimed the file but
-    not committed. The send retries a few times over well under a second, never in a tight loop, then says the file
+    not committed. The send tries a fixed number of times with short pauses, never in a tight loop, then says the file
     is busy; nothing is stored."""
     db = replica_set
     _seed(db)
@@ -324,19 +334,55 @@ def test_a_file_held_by_another_unfinished_transaction_is_answered_busy_after_a_
         db.message_attachments.update_one({"id": att}, {"$set": {"message_id": "msg-in-progress"}}, session=holder)
         try:
             started = time.monotonic()
-            busy = _send(client, admin, [att], subject="Busy")
+            busy = _send(client, admin, [att], subject="Busy", request_id="r2a-busy-file")
             took = time.monotonic() - started
         finally:
             holder.abort_transaction()
 
     assert busy.status_code == 409 and busy.json()["detail"] == BUSY
     claims = [c for c in calls if c[0] == "claim_or_stamp"]
-    assert 2 <= len(claims) <= 4 and all(c[2] for c in claims), claims  # a few tries, each inside a transaction
-    assert took < 10, took
+    assert len(claims) == ATTEMPTS and all(c[2] for c in claims), claims  # each try inside a transaction
+    assert sum(PAUSES) <= took < 10, took
     assert db.messages.count_documents({"subject": "Busy"}) == 0
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
+    # Nothing was stored, so the send command is declined and the draft can be sent again.
+    assert client.get("/api/messages/send-receipts/r2a-busy-file", headers=admin).json()["state"] == "rejected"
     # Once the other transaction ends, the file sends.
     assert _send(client, admin, [att]).status_code == 200
+
+
+def test_a_database_that_cannot_be_reached_is_answered_not_sent_at_once_without_retrying(
+        client, replica_set, monkeypatch, caplog):
+    """Inside a transaction the driver labels a network or server-selection error as transient. That is not a busy
+    file: the send is answered "not sent" after one try, not retried as if another request held the file."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    calls = _record_writes(monkeypatch)
+    original = motor.motor_asyncio.AsyncIOMotorCollection.insert_one
+
+    def unreachable(self, document, *args, **kwargs):
+        if self.name == "messages" and kwargs.get("session") is not None:
+            error = ConnectionFailure("connection to private-host-17:27017 closed")
+            error._add_error_label("TransientTransactionError")
+            raise error
+        return original(self, document, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", unreachable)
+    with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
+        answered = _send(client, admin, [att], subject="Unreachable", request_id="r2a-unreachable")
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", original)
+
+    assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+    assert len([c for c in calls if c[0] == "claim_or_stamp"]) == 1
+    assert db.messages.count_documents({"subject": "Unreachable"}) == 0
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+    assert client.get("/api/messages/send-receipts/r2a-unreachable", headers=admin).json()["state"] == "rejected"
+    logged = [r.getMessage() for r in caplog.records if "not stored" in r.getMessage()]
+    assert logged and "ConnectionFailure" in logged[0] and "TransientTransactionError" in logged[0]
+    assert "private-host-17" not in " ".join(logged)
 
 
 def test_a_commit_that_fails_transiently_is_tried_again_and_the_message_sends(client, replica_set, monkeypatch):
@@ -345,10 +391,11 @@ def test_a_commit_that_fails_transiently_is_tried_again_and_the_message_sends(cl
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    calls = _record_writes(monkeypatch)
     original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     failures = []
 
-    async def transient_once(self, *args, **kwargs):
+    async def conflict_once(self, *args, **kwargs):
         if not failures:
             failures.append(True)
             error = OperationFailure("the commit hit a write conflict", code=112)
@@ -356,20 +403,54 @@ def test_a_commit_that_fails_transiently_is_tried_again_and_the_message_sends(cl
             raise error  # nothing was committed; the transaction is aborted
         return await original(self, *args, **kwargs)
 
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", transient_once)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", conflict_once)
     sent = _send(client, admin, [att], subject="Retried")
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
 
+    assert failures == [True], "the injected commit failure fired"
+    assert len([c for c in calls if c[0] == "claim_or_stamp"]) == 2
     assert sent.status_code == 200, sent.text
     assert db.messages.count_documents({"subject": "Retried"}) == 1
     assert db.message_attachments.find_one({"id": att})["message_id"] == sent.json()["id"]
 
 
-def test_a_commit_whose_answer_is_lost_answers_unknown_and_leaves_the_send_command_pending(
+def test_a_commit_whose_answer_is_lost_but_applied_is_confirmed_from_the_store_and_the_send_completes(
+        client, replica_set, monkeypatch):
+    """The commit applies on the server but its answer never arrives, however often it is asked again. The send reads
+    the message back: it is there, so the send completes normally (its command too, which the staff conversation view
+    needs), rather than being left unknown."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+    asked = []
+
+    async def commit_then_lose_the_answer(self, *args, **kwargs):
+        asked.append(True)
+        await original(self, *args, **kwargs)
+        error = ConnectionFailure("connection closed after commit")
+        error._add_error_label("UnknownTransactionCommitResult")
+        raise error
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", commit_then_lose_the_answer)
+    sent = _send(client, admin, [att], subject="Answer lost", request_id="r2a-lost-answer")
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
+
+    assert len(asked) == 3, "the commit was asked again before reading the store"
+    assert sent.status_code == 200, sent.text
+    stored = db.messages.find_one({"subject": "Answer lost"})
+    assert stored["id"] == sent.json()["id"]
+    assert db.message_attachments.find_one({"id": att})["message_id"] == stored["id"]
+    command = db.message_send_commands.find_one({"_id": stored["send_command_key"]})
+    assert (command["state"], command["resource_id"]) == ("completed", stored["id"])
+
+
+def test_a_commit_whose_answer_is_lost_and_not_applied_answers_unknown_and_leaves_the_send_pending(
         client, replica_set, monkeypatch, caplog):
-    """The commit applies on the server but its answer never arrives. The send can't say it failed: it says it couldn't
-    confirm, the store is consistent (here the message and its file are both stored), and the send command stays
-    pending, so its receipt never reads 'declined'."""
+    """The commit's answer is lost and the message is not in the store. The send can't say it failed: it says it
+    couldn't confirm, and its command stays pending, so the receipt never reads 'declined'."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -377,34 +458,93 @@ def test_a_commit_whose_answer_is_lost_answers_unknown_and_leaves_the_send_comma
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
 
-    async def commit_then_lose_the_answer(self, *args, **kwargs):
-        await original(self, *args, **kwargs)
-        error = ConnectionFailure("connection closed after commit to private-host-17:27017")
+    async def lose_the_commit(self, *args, **kwargs):
+        error = ConnectionFailure("connection to private-host-17:27017 closed before commit")
         error._add_error_label("UnknownTransactionCommitResult")
         raise error
 
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", commit_then_lose_the_answer)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", lose_the_commit)
     with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
-        answered = _send(client, admin, [att], subject="Answer lost", request_id="r2a-lost-answer")
+        answered = _send(client, admin, [att], subject="Lost", request_id="r2a-lost-commit")
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
 
     assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
-    stored = db.messages.find_one({"subject": "Answer lost"})
-    assert stored is not None
-    assert db.message_attachments.find_one({"id": att})["message_id"] == stored["id"]
-    command = db.message_send_commands.find_one({"_id": stored["send_command_key"]})
-    assert command["state"] == "pending"
-    receipt = client.get("/api/messages/send-receipts/r2a-lost-answer", headers=admin)
-    assert receipt.status_code == 200 and receipt.json() == {"state": "completed", "result": {"id": stored["id"]}}
+    assert db.messages.count_documents({"subject": "Lost"}) == 0
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+    receipt = client.get("/api/messages/send-receipts/r2a-lost-commit", headers=admin).json()
+    assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
     logged = [r.getMessage() for r in caplog.records if "not confirmed" in r.getMessage()]
     assert logged and "ConnectionFailure" in logged[0] and "UnknownTransactionCommitResult" in logged[0]
     assert "private-host-17" not in " ".join(logged)
 
 
-def test_where_transactions_are_unavailable_the_send_answers_unknown_and_stores_nothing(
+def test_a_request_cancelled_while_its_commit_runs_leaves_the_session_alone_until_the_commit_ends(
+        client, replica_set, monkeypatch):
+    """The request's task is cancelled while its commit is on the wire (the commit runs on Motor's worker thread).
+    The session is never aborted or ended while that commit runs; it is ended once the commit finishes, and the
+    message and its file are then stored together."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    events, request = [], {}
+    original_insert = motor.motor_asyncio.AsyncIOMotorCollection.insert_one
+    original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+    original_abort = pymongo.client_session.ClientSession.abort_transaction
+    original_end = pymongo.client_session.ClientSession.end_session
+
+    def remember_the_request(self, document, *args, **kwargs):
+        if self.name == "messages":
+            request["task"] = asyncio.current_task()
+        return original_insert(self, document, *args, **kwargs)
+
+    async def commit_while_the_request_is_cancelled(self, *args, **kwargs):
+        if request.get("task") is not asyncio.current_task():
+            request["task"].cancel()
+            await asyncio.sleep(0.2)  # the cancellation reaches the request first
+        events.append("commit started")
+        try:
+            return await original_commit(self, *args, **kwargs)
+        finally:
+            events.append("commit finished")
+
+    def abort(self, *args, **kwargs):
+        events.append("abort")
+        return original_abort(self, *args, **kwargs)
+
+    def end(self, *args, **kwargs):
+        events.append("session ended")
+        return original_end(self, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", remember_the_request)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction",
+                        commit_while_the_request_is_cancelled)
+    monkeypatch.setattr(pymongo.client_session.ClientSession, "abort_transaction", abort)
+    monkeypatch.setattr(pymongo.client_session.ClientSession, "end_session", end)
+    with pytest.raises(BaseException) as raised:
+        _send(client, admin, [att], subject="Cancelled in commit")
+    assert "CancelledError" in type(raised.value).__name__
+    deadline = time.monotonic() + 15
+    while "session ended" not in events and time.monotonic() < deadline:
+        time.sleep(0.05)
+    for name, value in (("insert_one", original_insert),):
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, name, value)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original_commit)
+
+    assert "commit finished" in events and "session ended" in events, events
+    assert "abort" not in events, events
+    assert events.index("commit finished") < events.index("session ended"), events
+    stored = db.messages.find_one({"subject": "Cancelled in commit"})
+    assert stored is not None
+    assert db.message_attachments.find_one({"id": att})["message_id"] == stored["id"]
+
+
+def test_where_transactions_are_unavailable_the_send_answers_not_sent_and_stores_nothing(
         client, replica_set, monkeypatch, caplog):
-    """A standalone MongoDB refuses transactions: the send says its outcome needs checking, stores nothing, leaves the
-    files free, and logs the error's class and code only."""
+    """A standalone MongoDB refuses transactions before anything is written: the send says it wasn't sent, its command
+    is declined so the draft can be sent again, the files stay free, and the error's class and code are logged, never
+    its text."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -419,22 +559,24 @@ def test_where_transactions_are_unavailable_the_send_answers_unknown_and_stores_
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", standalone)
     with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
-        answered = _send(client, admin, [att], subject="Standalone")
+        answered = _send(client, admin, [att], subject="Standalone", request_id="r2a-standalone")
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", original)
 
     assert answered.status_code == 503
-    assert answered.json()["detail"] == UNKNOWN
+    assert answered.json()["detail"] == NOT_SENT
     assert db.messages.count_documents({"subject": "Standalone"}) == 0
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
-    logged = [r.getMessage() for r in caplog.records if "not confirmed" in r.getMessage()]
+    assert client.get("/api/messages/send-receipts/r2a-standalone", headers=admin).json()["state"] == "rejected"
+    logged = [r.getMessage() for r in caplog.records if "not stored" in r.getMessage()]
     assert logged and "OperationFailure" in logged[0] and "code=20" in logged[0]
     assert "replica set member" not in " ".join(logged)
 
 
 def test_the_claim_helper_only_binds_files_to_a_message():
-    """A bind without a message id would leave the files claimable by any later send."""
+    """A bind without a message id would leave the files claimable by any later send; any other field is refused."""
     from core.provider_messaging import claim_attachments
-    for bind in ({}, {"barn_id": BARN}, {"message_id": "", "barn_id": BARN}):
+    for bind in ({}, {"barn_id": BARN}, {"message_id": "", "barn_id": BARN},
+                 {"message_id": "msg-1", "inbox_root_id": "root-1"}, {"message_id": "msg-1", "status": "deleted"}):
         with pytest.raises(ValueError):
             asyncio.run(claim_attachments(None, {"id": "r2a_admin"}, ["att-1"], bind=bind, session=None))
 
@@ -482,6 +624,8 @@ def test_switch_off_path_is_unchanged_claim_insert_and_stamp_are_three_writes_ou
 
 def test_switch_off_path_is_unchanged_a_process_that_dies_between_claim_and_insert_strands_the_file(
         client, isolated_app_database):
+    """Pins today's crash window on purpose: with the switch off nothing changes. A later fix to the switch-off path
+    must change this test with it."""
     db = isolated_app_database
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -496,7 +640,8 @@ def test_switch_off_path_is_unchanged_a_process_that_dies_between_claim_and_inse
 
 def test_switch_off_path_is_unchanged_a_request_cancelled_between_claim_and_insert_strands_the_file(
         client, isolated_app_database, monkeypatch):
-    """Today's release runs only for an ``Exception``; a cancellation is not one, so the file stays bound."""
+    """Pins today's behaviour on purpose: the release runs only for an ``Exception``, and a cancellation is not one, so
+    the file stays bound. A later fix to the switch-off path must change this test with it."""
     db = isolated_app_database
     _seed(db)
     admin = _headers("r2a_admin", "admin")
