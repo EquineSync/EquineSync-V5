@@ -965,6 +965,14 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         if not provider_link:
             raise HTTPException(404, "Horse not found")
     if provider_link:
+        # A request they were answered with their existing wrap-up for (below) replays that answer, even once that
+        # case has closed (CodeRabbit). Scoped to this barn's departures, which the by-barn index covers.
+        mapped = await db[COLLECTION].find_one(
+            {"barn_id": barn_id, "kind": DEPARTURE, "horse_id": horse_id,
+             "request_log": {"$elemMatch": {"request_id": request_id, "op": "create", "by_user_id": user.get("id")}}},
+            {"_id": 0, "id": 1})
+        if mapped:
+            return await _provider_case(db, user, mapped["id"])
         link = provider_link
         plan = _plan_fields(departure_type, planned_date, None, None)
     elif _acts(roles) & {MANAGEMENT, OWNER}:
@@ -1011,6 +1019,8 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
                 {"horse_id": horse_id, "barn_id": barn_id, "kind": DEPARTURE, "status": OPEN,
                  "engagement.kind": provider_link["kind"], "engagement.id": provider_link["id"]}, {"_id": 0})
             if mine:   # unless it is the wrap-up for their own plan, opened under another request (HLC review)
+                await db[COLLECTION].update_one({"id": mine["id"], "request_log.request_id": {"$ne": request_id}},
+                                                {"$push": {"request_log": _log(request_id, "create", user)}})
                 return provider_projection(mine)
             raise HTTPException(404, "Horse not found") from None
         raise HTTPException(409, f"This horse already has an open departure from this barn. {_still_open()}") from None

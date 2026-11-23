@@ -219,6 +219,24 @@ def test_opening_again_under_a_new_request_returns_their_own_wrap_up(client, iso
     assert again.json() == first and db.horse_stays.count_documents({}) == 1
 
 
+def test_a_second_request_answered_with_their_wrap_up_replays_it_even_after_a_cancel(client, isolated_app_database,
+                                                                                    enabled):
+    """R1 opens A; R2 is answered with A. Once A is cancelled, a retry of R2 still answers with A and opens nothing
+    (CodeRabbit)."""
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    first = open_ending(client, plan).json()
+    second = open_ending(client, plan, rid="sw-open-0011")
+    assert second.status_code == 200 and second.json()["id"] == first["id"]
+    stay = client.get(f"/api/horse-stays/{first['id']}", headers=h(OWNER)).json()
+    assert client.post(f"/api/horse-stays/{first['id']}/finish", headers=h(OWNER), json={
+        "request_id": "sw-fin-0005", "version": stay["version"], "outcome": "cancelled", "reason": "x"}).status_code == 200
+    retry = open_ending(client, plan, rid="sw-open-0011")
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["id"] == first["id"] and retry.json()["status"] == "cancelled"
+    assert db.horse_stays.count_documents({}) == 1
+
+
 def test_a_replay_returns_the_case_that_request_opened(client, isolated_app_database, enabled):
     """Not the plan's latest case: theirs was cancelled and management opened another for the same plan (HLC)."""
     db = seed(isolated_app_database)
