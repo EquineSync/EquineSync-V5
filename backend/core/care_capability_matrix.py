@@ -611,7 +611,8 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/editor-commands/care_editor_incident/preserve",
               "POST /api/editor-commands/care_editor_incident/resolve"),
            "report: any signed-in barn member; escalate and evidence: staff (incident:escalate, "
-           "incident:evidence); resolve and preserve: admin, barn_manager or trainer (incident:resolve)",
+           "incident:evidence); resolve and preserve: admin, barn_manager or trainer (incident:resolve); "
+           "never on a horse whose owner removed the person (FD-27)",
            ("incidents", "incident_evidence", "notifications")),
     Action("incident_care_exception", "FF-41", ("FF-41-R002",),
            "Record the care an incident stopped as not done, with the reason", CURRENT,

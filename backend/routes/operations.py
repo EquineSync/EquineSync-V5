@@ -52,7 +52,7 @@ from core.minor_safety import (
     student_workflow_scope,
 )
 from core.permissions import require, require_capability
-from core.horse_scope import fenced_horse_ids, horse_read_filter
+from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
 from core.leasee_grants import asks_from_an_owner_record, is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
@@ -2936,12 +2936,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     async def _incident_reader_clause(user: Dict[str, Any]) -> Dict[str, Any]:
         """Audit finding 5 (2 Oct 2026): staff read the barn's incidents; anyone
-        else reads the ones they reported or that concern their own horse."""
+        else reads the ones they reported or that concern their own horse.
+        FD-27 (FF-41-R001, #1700): never an incident about a horse whose owner
+        removed the reader, for the list and every route that reads one first."""
+        fence = await fence_clause(db, user, "horse_id")
         if barn_scope.is_barn_staff(user):
-            return {}
+            return fence
         uid = user.get("id")
         own = await barn_scope.own_horse_ids(db, user, resolve_barn_id(user))
-        return {"$or": [{"reported_by_user_id": uid}, {"horse_id": {"$in": own}}]}
+        return {"$or": [{"reported_by_user_id": uid}, {"horse_id": {"$in": own}}], **fence}
 
     async def _incident_or_404(incident_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         row = await db.incidents.find_one(barn_filter(user, {"id": incident_id, **(await _incident_reader_clause(user))}), {"_id": 0})
@@ -3095,6 +3098,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         })
         from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts
         managers = await member_ids(db, resolve_barn_id(user), ["admin", "barn_manager"])
+        if row.get("horse_id"):  # FD-27: never a notice about a horse whose owner removed the reader
+            from core.horse_ledger_grants import FENCE_FIELDS, is_removed_custodian
+            horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, **FENCE_FIELDS}) or {}
+            managers = [uid for uid in managers if not is_removed_custodian({"id": uid}, horse)]
         from core.community_help import notify_users
         told = await notify_users(
             db, [uid for uid in managers if uid != user["id"]],

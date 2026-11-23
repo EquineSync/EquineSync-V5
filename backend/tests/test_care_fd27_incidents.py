@@ -1,0 +1,195 @@
+"""FD-27 on incidents (FF-41-R001 PR 1, plan #1700): a custodian the horse's owner removed sees nothing about that
+horse's incidents and acts on none of them. That covers the list, the single read, every incident write, the incident
+editor's source and save, and the escalation notice. An incident naming no horse, or another horse, reads as before,
+and so does everyone the owner did not remove. A removed custodian can still report what they saw: a safety report is
+never refused. Real app and MongoDB."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from core.auth import create_token
+
+BARN = "barn_fd27i"
+USERS = {"mgr_removed": "barn_manager", "mgr_other": "barn_manager", "groom_removed": "groom",
+         "groom_other": "groom", "owner_f": "horse_owner"}
+
+
+def h(user):
+    return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}"}
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Fence Barn I", "status": "active", "timezone": "UTC"})
+    for uid, role in USERS.items():
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": role,
+                             "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.horses.insert_many([
+        {"id": "h_fenced", "barn_id": BARN, "name": "Fenced", "owner_user_id": "owner_f",
+         "removed_custodian_user_ids": ["mgr_removed", "groom_removed"]},
+        {"id": "h_open", "barn_id": BARN, "name": "Open"}])
+    now = datetime.now(timezone.utc).isoformat()
+    db.incidents.insert_many([
+        {"id": "i_fenced", "barn_id": BARN, "horse_id": "h_fenced", "horse_name": "Fenced", "type": "injury",
+         "title": "Kick in the field", "description": "Swelling on the near hind", "status": "open",
+         "occurred_at": now, "escalations": [], "reported_by_user_id": "mgr_other"},
+        {"id": "i_open", "barn_id": BARN, "horse_id": "h_open", "horse_name": "Open", "type": "injury",
+         "title": "Cut", "description": "Small cut", "status": "open", "occurred_at": now, "escalations": [],
+         "reported_by_user_id": "mgr_other"},
+        {"id": "i_yard", "barn_id": BARN, "horse_id": None, "type": "facility", "title": "Gate latch broken",
+         "description": "Latch", "status": "open", "occurred_at": now, "escalations": [],
+         "reported_by_user_id": "mgr_other"}])
+    return db
+
+
+def ids(rows):
+    return sorted(r["id"] for r in rows)
+
+
+@pytest.mark.parametrize("user", ["mgr_removed", "groom_removed"])
+def test_a_removed_custodian_lists_no_incident_about_that_horse(client, db, user):
+    r = client.get("/api/incidents", headers=h(user))
+    assert r.status_code == 200, r.text
+    assert ids(r.json()) == ["i_open", "i_yard"]
+    assert "Kick" not in r.text and "h_fenced" not in r.text
+
+
+@pytest.mark.parametrize("user", ["mgr_other", "groom_other"])
+def test_everyone_the_owner_did_not_remove_lists_incidents_as_before(client, db, user):
+    r = client.get("/api/incidents", headers=h(user))
+    assert r.status_code == 200, r.text
+    assert ids(r.json()) == ["i_fenced", "i_open", "i_yard"]
+
+
+def test_the_owner_still_reads_their_own_horses_incident(client, db):
+    r = client.get("/api/incidents", headers=h("owner_f"))
+    assert r.status_code == 200, r.text
+    assert ids(r.json()) == ["i_fenced"]
+    one = client.get("/api/incidents/i_fenced", headers=h("owner_f"))
+    assert one.status_code == 200 and one.json()["title"] == "Kick in the field", one.text
+
+
+def test_a_removed_custodian_reads_no_incident_about_that_horse_by_id(client, db):
+    r = client.get("/api/incidents/i_fenced", headers=h("mgr_removed"))
+    assert r.status_code == 404 and r.json()["detail"] == "Incident not found", r.text
+    assert "Kick" not in r.text
+    assert client.get("/api/incidents/i_open", headers=h("mgr_removed")).status_code == 200
+    assert client.get("/api/incidents/i_fenced", headers=h("mgr_other")).status_code == 200
+
+
+WRITES = [
+    ("escalate", {"level": "manager", "note": "Please look"}),
+    ("evidence", {"kind": "statement", "text": "I saw it"}),
+    ("preserve", None),
+    ("resolve", {"resolution": "Vet seen"}),
+]
+
+
+@pytest.mark.parametrize("action,body", WRITES, ids=[w[0] for w in WRITES])
+def test_a_removed_custodian_acts_on_no_incident_about_that_horse(client, db, action, body):
+    before = db.incidents.find_one({"id": "i_fenced"}, {"_id": 0})
+    kwargs = {"json": body} if body is not None else {}
+    r = client.post(f"/api/incidents/i_fenced/{action}", headers=h("mgr_removed"), **kwargs)
+    assert r.status_code == 404 and r.json()["detail"] == "Incident not found", r.text
+    assert db.incidents.find_one({"id": "i_fenced"}, {"_id": 0}) == before
+    assert db.incident_evidence.count_documents({"incident_id": "i_fenced"}) == 0
+    assert db.notifications.count_documents({}) == 0
+    # The same person acts on another horse's incident as before.
+    ok = client.post(f"/api/incidents/i_open/{action}", headers=h("mgr_removed"), **kwargs)
+    assert ok.status_code == 200, ok.text
+
+
+def test_a_removed_custodian_records_no_care_exception_on_that_horses_incident(client, db):
+    now = datetime.now(timezone.utc).isoformat()
+    db.tasks.insert_one({"id": "t_open", "tenant_id": "default", "barn_id": BARN, "title": "Hay", "category": "feed",
+                         "status": "scheduled", "scheduled_at": now, "window_start": now, "window_end": now,
+                         "linked_horse_ids": ["h_open"]})
+    r = client.post("/api/incidents/i_fenced/care-exceptions", headers=h("mgr_removed"),
+                    json={"task_id": "t_open", "reason": "Stopped by the incident"})
+    assert r.status_code == 404 and r.json()["detail"] == "Incident not found", r.text
+    assert db.incident_care_exceptions.count_documents({}) == 0
+    assert db.tasks.find_one({"id": "t_open"})["status"] == "scheduled"
+
+
+def test_the_incident_editor_opens_no_source_for_that_horses_incident(client, db):
+    path = "/api/editor-sources/care_editor_incident"
+    refused = client.get(path, headers=h("mgr_removed"), params={"subject_id": "i_fenced"})
+    assert refused.status_code == 404, refused.text
+    assert "Kick" not in refused.text
+    assert client.get(path, headers=h("mgr_removed"), params={"subject_id": "i_open"}).status_code == 200
+    assert client.get(path, headers=h("mgr_other"), params={"subject_id": "i_fenced"}).status_code == 200
+
+
+def test_the_incident_editor_saves_nothing_on_that_horses_incident(client, db):
+    from core.recovery_care_editors import SOURCE_VERSION
+    now = datetime.now(timezone.utc).isoformat()
+    db.tasks.insert_one({"id": "t_open", "tenant_id": "default", "barn_id": BARN, "title": "Hay", "category": "feed",
+                         "status": "scheduled", "scheduled_at": now, "window_start": now, "window_end": now,
+                         "linked_horse_ids": ["h_open"]})
+    def command(action, data, rid):
+        return client.post(f"/api/editor-commands/care_editor_incident/{action}", headers=h("mgr_removed"), json={
+            "request_id": rid, "context": {"subject_id": "i_fenced", "record_id": None,
+                                           "source_version": SOURCE_VERSION},
+            "base_version": "0" * 64, "data": data})
+    # Refused as unavailable, before anything about the incident's horse is compared or claimed.
+    for action, data, rid in (("care_exception", {"task_id": "t_open", "reason": "Stopped by it"}, "fd27i-care-1"),
+                              ("escalate", {"level": "manager", "note": "Look"}, "fd27i-esc-1")):
+        r = command(action, data, rid)
+        assert r.status_code == 404 and r.json()["detail"]["code"] == "care_editor_context_unavailable", r.text
+        assert "horse" not in r.text
+    assert db.incidents.find_one({"id": "i_fenced"})["escalations"] == []
+    assert db.incident_care_exceptions.count_documents({}) == 0 and db.notifications.count_documents({}) == 0
+
+
+def test_the_care_exception_preflight_refuses_that_horses_incident_as_not_there(client, db):
+    """The preflight gives the route's own refusals before the editor's claim, so it reads the incident as the route
+    does: for a removed custodian, a 404 before the task is compared with the incident's horse."""
+    from fastapi import HTTPException
+    from core.care_editor_commands import _care_exception_preflight
+    from core.db import db as app_db
+    now = datetime.now(timezone.utc).isoformat()
+    db.tasks.insert_one({"id": "t_open", "tenant_id": "default", "barn_id": BARN, "title": "Hay", "category": "feed",
+                         "status": "scheduled", "scheduled_at": now, "window_start": now, "window_end": now,
+                         "linked_horse_ids": ["h_open"]})
+    removed = {"id": "mgr_removed", "role": "barn_manager", "barn_id": BARN}
+    other = {"id": "mgr_other", "role": "barn_manager", "barn_id": BARN}
+
+    async def run(user):
+        try:
+            await _care_exception_preflight(app_db, user, "i_fenced", "t_open")
+        except HTTPException as refusal:
+            return refusal.status_code, refusal.detail
+        return 200, None
+    assert client.portal.call(run, removed) == (404, "Incident not found")
+    assert client.portal.call(run, other) == (409, "That task isn't for this incident's horse")
+
+
+def test_the_escalation_notice_never_tells_a_removed_custodian_about_that_horse(client, db):
+    r = client.post("/api/incidents/i_fenced/escalate", headers=h("groom_other"),
+                    json={"level": "manager", "note": "Swelling is worse"})
+    assert r.status_code == 200, r.text
+    told = sorted(n["user_id"] for n in db.notifications.find({"event_type": "incident.escalated"}, {"_id": 0}))
+    assert told == ["mgr_other"], told
+    assert r.json()["managers_notified"] == 1
+    # Another horse's escalation still tells both managers.
+    client.post("/api/incidents/i_open/escalate", headers=h("groom_other"), json={"level": "manager", "note": "Cut"})
+    told = sorted(n["user_id"] for n in db.notifications.find({"event_type": "incident.escalated",
+                                                                "event_id": "i_open"}, {"_id": 0}))
+    assert told == ["mgr_other", "mgr_removed"], told
+
+
+def test_a_removed_custodian_can_still_report_what_they_saw(client, db):
+    r = client.post("/api/incidents", headers=h("mgr_removed"), json={
+        "horse_id": "h_fenced", "type": "loose_horse", "title": "Loose horse", "description": "Out on the lane",
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+        "loose_horse": {"last_seen_location": "Lane", "containment": "loose"}})
+    assert r.status_code == 200, r.text
+    assert r.json()["horse_name"] is None  # the report names no horse the reporter can't read
+    stored = db.incidents.find_one({"id": r.json()["id"]}, {"_id": 0})
+    assert stored["horse_id"] == "h_fenced" and stored["reported_by_user_id"] == "mgr_removed"
+    # It stands for everyone else; the removed custodian, like any reader of that horse's records, no longer sees it.
+    assert r.json()["id"] in ids(client.get("/api/incidents", headers=h("mgr_other")).json())
+    assert r.json()["id"] not in ids(client.get("/api/incidents", headers=h("mgr_removed")).json())
