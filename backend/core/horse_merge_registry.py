@@ -122,6 +122,10 @@ HOLDS: Dict[str, Dict] = {
     # FF-06-R007: a request waiting on the duplicate could never be decided or withdrawn once it is merged away. The
     # merge's own transaction refuses it too (routes/horses.merge_horse), after meeting a save on the horse's serial.
     "horse_identity_requests": {"message": "This profile has a change request waiting for the owner", "open": {"status": "pending"}},
+    # FF-06-R008-B: a correction request waiting on the duplicate is about an entry a merge moves, and it was asked of the
+    # people who may correct it as it stood; decided, withdrawn or unresolved ones are records of what was asked and stay.
+    "clinical_correction_requests": {"message": "This profile has a correction request waiting for a decision",
+                                     "open": {"status": "pending"}},
 }
 # Held on both profiles, a person has to end one: a clinical or training call.
 ACTIVE_ON_BOTH: Dict[str, Tuple[str, Dict]] = {

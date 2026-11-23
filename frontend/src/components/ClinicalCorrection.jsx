@@ -94,8 +94,10 @@ const inputType = (type, value) => (type === "date" && value && !/^\d{4}-\d{2}-\
 // FF-06-R008-B: opened from the owner side's request (``request``), it starts from what they asked, cites their file, and
 // answers the request as it saves.
 const asked = (request, k, fallback) => (request?.changes && k in request.changes ? request.changes[k] ?? "" : fallback);
-export const requestFilePath = (request, file) =>
-  `/api/clinical-correction-requests/${encodeURIComponent(request.id)}/evidence/${encodeURIComponent(file.id)}`;
+// The file's route as the api client reads it (its base is already /api), and as an app path R008-A keeps as evidence.
+export const requestFileRoute = (request, file) =>
+  `/clinical-correction-requests/${encodeURIComponent(request.id)}/evidence/${encodeURIComponent(file.id)}`;
+export const requestFilePath = (request, file) => `/api${requestFileRoute(request, file)}`;
 
 export function CorrectForm({ row: current, kind, fields, onDone, onCancel, request }) {
   const [row] = useState(() => current);

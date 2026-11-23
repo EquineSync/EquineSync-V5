@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { putToIntent, sha256Hex } from "../lib/uploads";
-import { CORRECTION_LABELS, CorrectForm, INJURY_FIELDS, MARKS, MarkForm, VET_FIELDS, requestFilePath } from "./ClinicalCorrection";
+import { CORRECTION_LABELS, CorrectForm, INJURY_FIELDS, MARKS, MarkForm, VET_FIELDS, requestFileRoute } from "./ClinicalCorrection";
 
 // FF-06-R008-B: the owner side asks for a correction of a vet record, an injury or a provider's result
 // (core/clinical_correction_requests.py). The server says whether this person may ask (can_ask) and what each request's
@@ -16,7 +16,6 @@ const KIND_CHOICES = {
   injuries: [["typed_wrong", "It was typed wrong"], ["marking", "It shouldn't be on the record as it is"]],
 };
 const FIELDS = { vet_records: VET_FIELDS, injuries: INJURY_FIELDS };
-const OPEN = ["pending", "unresolved"];
 
 const detail = (err, fallback) => {
   const d = err?.response?.data?.detail;
@@ -35,7 +34,7 @@ async function uploadEvidence(file) {
 
 async function openFile(request, file) {
   try {
-    const got = await api.get(requestFilePath(request, file), { responseType: "blob" });
+    const got = await api.get(requestFileRoute(request, file), { responseType: "blob" });
     const url = URL.createObjectURL(got.data);
     const link = document.createElement("a");
     link.href = url;
@@ -181,21 +180,27 @@ function AskForm({ row, collection, resultVersion, horseId, onDone, onCancel }) 
   );
 }
 
-// "Ask for a correction" on an entry the owner side reads, or the request already open on it.
+// "Ask for a correction" on an entry the owner side reads, or the request waiting on it. One nobody here can review
+// shows its words and leaves the entry open to another request (say, "typed wrong" after "the vet's finding is wrong").
+// An entry already marked can't be changed, so nothing is offered on it.
 export function AskForCorrection({ row, collection, resultVersion }) {
   const ctx = useContext(AskContext);
   const [open, setOpen] = useState(false);
-  if (!ctx?.canAsk || !row?.id) return null;
-  const current = ctx.mine.find((r) => r.record_id === row.id && r.collection === collection && OPEN.includes(r.status));
-  if (current) return <AskedLine request={current} onChanged={ctx.reload} />;
-  if (!open) {
-    return (
-      <button type="button" className="mt-1.5 text-[12px] text-equine-navy underline min-h-11 px-1" onClick={() => setOpen(true)}
-        data-testid={`correction-ask-${row.id}`}>Ask for a correction</button>
-    );
-  }
-  return <AskForm row={row} collection={collection} resultVersion={resultVersion} horseId={ctx.horseId}
-    onDone={() => { setOpen(false); ctx.reload(); }} onCancel={() => setOpen(false)} />;
+  if (!ctx?.canAsk || !row?.id || MARKS.includes(row.correction_state)) return null;
+  const mine = ctx.mine.filter((r) => r.record_id === row.id && r.collection === collection);
+  const waiting = mine.find((r) => r.status === "pending");
+  if (waiting) return <AskedLine request={waiting} onChanged={ctx.reload} />;
+  const unresolved = mine.find((r) => r.status === "unresolved");
+  return (
+    <>
+      {unresolved && <AskedLine request={unresolved} onChanged={ctx.reload} />}
+      {open
+        ? <AskForm row={row} collection={collection} resultVersion={resultVersion} horseId={ctx.horseId}
+          onDone={() => { setOpen(false); ctx.reload(); }} onCancel={() => setOpen(false)} />
+        : <button type="button" className="mt-1.5 text-[12px] text-equine-navy underline min-h-11 px-1" onClick={() => setOpen(true)}
+          data-testid={`correction-ask-${row.id}`}>{unresolved ? "Ask for another correction" : "Ask for a correction"}</button>}
+    </>
+  );
 }
 
 // ---------------- The barn's staff ----------------

@@ -7,7 +7,7 @@ core/clinical_correction_requests.py. A barn entry's request is accepted through
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, List, Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -18,20 +18,22 @@ from core import clinical_correction_requests as ccr
 PRIVATE = {"Cache-Control": "no-store, private"}
 
 
+# Every field is read as sent and checked by core/clinical_correction_requests.py after its switch, so with the switch
+# off a malformed body is a 404 like any other.
 class AskIn(BaseModel):
-    collection: Optional[str] = None
-    record_id: Optional[str] = None
-    kind: Optional[str] = None
-    changes: Optional[Any] = None
-    state: Optional[str] = None
-    result_version: Optional[Any] = None
-    reason: Optional[str] = None
-    attachment_ids: Optional[List[Any]] = None
-    operation_id: Optional[Any] = None
+    collection: Any = None
+    record_id: Any = None
+    kind: Any = None
+    changes: Any = None
+    state: Any = None
+    result_version: Any = None
+    reason: Any = None
+    attachment_ids: Any = None
+    operation_id: Any = None
 
 
 class DeclineIn(BaseModel):
-    explanation: Optional[str] = None
+    explanation: Any = None
 
 
 class AnswerIn(BaseModel):

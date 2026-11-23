@@ -48,8 +48,8 @@ test("the owner asks with only what changed, and then reads the request instead 
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   const [url, body] = api.post.mock.calls[0];
   expect(url).toBe("/horses/h1/clinical-correction-requests");
-  expect(body).toMatchObject({ collection: "injuries", record_id: "i1", kind: "typed_wrong", changes: { title: "Heel bruise" },
-    reason: "It was a bruise" });
+  expect(body).toMatchObject({ collection: "injuries", record_id: "i1", kind: "typed_wrong", reason: "It was a bruise" });
+  expect(body.changes).toEqual({ title: "Heel bruise" });   // only what changed
   expect(body.operation_id).toMatch(/^[A-Za-z0-9_-]{8,80}$/);
   expect(await screen.findByTestId("correction-asked-i1")).toHaveTextContent("Correction asked · Waiting for the barn");
   fireEvent.click(screen.getByTestId("correction-withdraw-ccr_1"));
@@ -167,4 +167,31 @@ test("on the owner's health section, each vet record and injury may be asked abo
   expect(screen.queryByTestId("correction-ask-m1")).toBeNull();
   fireEvent.click(screen.getByTestId("correction-ask-v1"));
   expect(screen.getByTestId("correction-ask-kind")).toHaveTextContent("The vet's finding is wrong");
+});
+
+test("a request's file opens through the api client's own route, as the server serves it", async () => {
+  URL.createObjectURL = jest.fn(() => "blob:evidence");
+  URL.revokeObjectURL = jest.fn();
+  staff([forStaff]);
+  api.get.mockImplementation((url) => (url === "/clinical-correction-requests" ? Promise.resolve({ data: { requests: [forStaff] } })
+    : Promise.resolve({ data: new Blob(["%PDF"]) })));
+  fireEvent.click(await screen.findByTestId("correction-request-file-att_1"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/clinical-correction-requests/ccr_1/evidence/att_1", { responseType: "blob" }));
+  expect(URL.createObjectURL).toHaveBeenCalled();
+});
+
+test("a request nobody can review shows its words and leaves the entry open to another request", async () => {
+  const finding = { ...waiting, status: "unresolved", kind: "finding", words: "The vet who wrote this isn't on EquineSync" };
+  owner(<AskForCorrection row={injury} collection="injuries" />, async () => ({ data: { can_ask: true, requests: [finding] } }));
+  expect(await screen.findByTestId("correction-asked-i1")).toHaveTextContent("isn't on EquineSync");
+  expect(screen.queryByTestId("correction-withdraw-ccr_1")).toBeNull();
+  expect(screen.getByTestId("correction-ask-i1")).toHaveTextContent("Ask for another correction");
+});
+
+test("nothing is offered on an entry already marked, which can't be changed", async () => {
+  owner(<AskForCorrection row={{ ...injury, correction_state: "duplicate" }} collection="injuries" />,
+    async () => ({ data: { can_ask: true, requests: [] } }));
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.queryByTestId("correction-ask-i1")).toBeNull();
 });

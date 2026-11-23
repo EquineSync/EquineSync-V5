@@ -82,6 +82,8 @@ def test_every_route_is_404_with_the_switch_off(client, isolated_app_database, m
     monkeypatch.setenv(hlc_features.ENV_VAR, "historical_attribution")
     rid = _injury(client)
     assert _ask(client, **_typed(rid)).status_code == 404
+    assert _ask(client, **_typed(rid, attachment_ids="x", reason=5)).status_code == 404   # a malformed body too
+    assert _decline(client, "manager", "x", explanation=5).status_code == 404
     assert _for_horse(client, "owner_o").status_code == 404
     assert _for_horse(client, "manager").status_code == 404
     assert client.get("/api/me/clinical-correction-requests", headers=_as("owner_o")).status_code == 404
@@ -299,6 +301,7 @@ def test_a_marking_answers_a_request_and_says_so(client, isolated_app_database, 
     saved = db[ccr.COLLECTION].find_one({"id": request_id})
     assert (saved["status"], saved["decision"]["result"]) == (ccr.APPLIED, cc.ENTERED_IN_ERROR)
     assert _mine(client)[request_id]["words"] == "Marked as entered in error."
+    assert _told(db, ANSWERED, request_id) == {"owner_o"}
 
 
 def test_a_request_on_an_entry_changed_since_it_was_asked_goes_stale_and_is_never_applied(client, isolated_app_database,
@@ -328,6 +331,12 @@ def test_accepting_after_a_change_the_request_never_heard_of_makes_it_stale(clie
     rid = _injury(client)
     request_id = _asked(client, rid)
     db.injuries.update_one({"id": rid}, {"$set": {"correction_version": 1}})
+    assert _mine(client)[request_id]["words"] == ccr.CHANGED_SINCE_WORDS   # its owner reads it at once
+    # Staff who may not correct it are refused first, and leave the request as it was.
+    refused = _correct(client, "groom_h", "injuries", rid, version=1, changes={"title": "Heel bruise"}, reason="x",
+                       request_id=request_id)
+    assert refused.status_code == 403, refused.text
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.PENDING
     late = _correct(client, "manager", "injuries", rid, version=1, changes={"title": "Heel bruise"}, reason="x",
                     request_id=request_id)
     assert late.status_code == 409 and late.json()["detail"] == ccr.STALE_FOR_THE_DECIDER, late.text
@@ -371,6 +380,8 @@ def test_declining_needs_an_explanation_and_the_owner_reads_it(client, isolated_
     assert _decline(client, "manager", request_id, explanation=" ").status_code == 422
     assert _decline(client, "groom_h", request_id).status_code == 404   # staff, but it isn't theirs to read
     assert _decline(client, "owner_o", request_id).status_code == 403   # they read it, and don't decide it
+    assert client.post(f"/api/clinical-correction-requests/{request_id}/answer", headers=_as("manager"),
+                       json={"version": 1}).status_code == 404   # a provider's answer, not the barn's
     done = _decline(client, "trainer_t", request_id)
     assert done.status_code == 200, done.text
     saved = db[ccr.COLLECTION].find_one({"id": request_id})
@@ -494,6 +505,8 @@ def test_with_no_active_grant_a_provider_result_request_is_unresolved_and_a_laps
     db, visit_id = provider_world
     request_id = _ask_provider(client, visit_id).json()["request"]["id"]
     db.horse_provider_assignments.update_many({"horse_id": "pv-h1"}, {"$set": {"status": "ended"}})
+    mine = client.get("/api/me/clinical-correction-requests", headers=_pv("pv-owner-1", "horse_owner")).json()
+    assert mine["requests"][0]["words"] == ccr.PROVIDER_GONE_WORDS   # 14c: shown as unresolved, not as waiting
     url = f"/api/clinical-correction-requests/{request_id}/decline"
     assert client.post(url, headers=_pv(VET, "veterinarian"), json={"explanation": "No"}).status_code == 404
     db[ccr.COLLECTION].update_one({"id": request_id}, {"$set": {"status": ccr.WITHDRAWN}})
@@ -552,6 +565,11 @@ class _Holding(storage.LocalDevStorage):
         return b"%PDF-1.4 the owner's notes"
 
 
+class _Missing(storage.LocalDevStorage):
+    async def fetch(self, key):
+        raise RuntimeError("NoSuchKey")
+
+
 def test_evidence_is_served_privately_to_the_requests_own_people_and_every_read_is_audited(
         client, isolated_app_database, switched_on, monkeypatch):
     db = isolated_app_database
@@ -575,6 +593,8 @@ def test_evidence_is_served_privately_to_the_requests_own_people_and_every_read_
     reads = list(db.audit_log.find({"action": "clinical_correction_request.evidence.read"}))
     assert sorted(r["actor_user_id"] for r in reads) == ["manager", "owner_o"]
     monkeypatch.setattr(storage, "_provider", storage.LocalDevStorage())   # a store that can't read
+    assert client.get(url, headers=_as("owner_o")).status_code == 503
+    monkeypatch.setattr(storage, "_provider", _Missing())   # an object the store doesn't hold
     assert client.get(url, headers=_as("owner_o")).status_code == 503
 
 
@@ -600,8 +620,10 @@ def test_the_receipt_stays_after_the_owner_side_stops_reading_the_horse_without_
     db.users.insert_one(_person("owner_q", "horse_owner"))
     rid = _injury(client)
     request_id = _asked(client, rid)
-    assert _decline(client, "manager", request_id).status_code == 200
     db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "owner_q"}})   # sold
+    assert _decline(client, "manager", request_id).status_code == 200
+    (notice,) = db.notifications.find({"event_type": ANSWERED, "user_id": "owner_o"})
+    assert notice["summary"] == ccr.DECLINED_LIMITED_WORDS and "Comet" not in notice["title"]   # no more than the receipt
     receipt = _mine(client)[request_id]
     assert receipt["limited"] is True and receipt["status"] == ccr.DECLINED and receipt["reason"]
     assert receipt["words"] == ccr.DECLINED_LIMITED_WORDS and "explanation" not in receipt
@@ -622,3 +644,68 @@ def test_a_waiting_request_whose_horse_has_moved_says_so_and_nobody_can_apply_it
     assert _decline(client, "manager", request_id).status_code == 404
     assert client.get("/api/clinical-correction-requests", headers=_as("manager")).json()["requests"] == []
     assert client.post(f"/api/clinical-correction-requests/{request_id}/withdraw", headers=_as("owner_o")).status_code == 200
+
+
+def test_a_member_of_staff_who_works_at_the_barn_by_a_membership_is_told_and_decides(client, isolated_app_database,
+                                                                                    switched_on):
+    """R008-A reads a person with the barn and role they hold where they're working (core/active_barn.py), so a trainer
+    whose home is another barn decides for a horse they train here, and is told of it."""
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one(_person("trainer_m", "trainer", OTHER))
+    db.account_memberships.insert_one({"id": "m-trainer_m", "user_id": "trainer_m", "account_id": BARN, "barn_id": BARN,
+                                       "account_type": "facility", "role": "trainer", "role_status": "active",
+                                       "membership_status": "active"})
+    db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Blitz", "status": "active", "owner_id": "owner_o",
+                          "trainer_id": "trainer_m"})
+    rid = _injury(client, uid="manager", horse="h3")
+    request_id = _asked(client, rid, horse="h3")
+    assert "trainer_m" in _told(db, ASKED, request_id)
+    here = {"Authorization": _headers("trainer_m", "trainer", OTHER)["Authorization"], "X-Active-Barn": BARN}
+    done = client.post(f"/api/clinical-correction-requests/{request_id}/decline", headers=here,
+                       json={"explanation": "It was a cut"})
+    assert done.status_code == 200, done.text
+
+
+def test_a_request_answered_otherwise_than_asked_says_so(client, isolated_app_database, switched_on):
+    """The reviewer decides what the entry says: their receipt never says more than happened."""
+    db = isolated_app_database
+    _seed(db)
+    rid, other = _injury(client), _injury(client, title="Hock scrape")
+    request_id = _asked(client, rid)   # asked: the title should read "Heel bruise"
+    assert _correct(client, "manager", "injuries", rid, changes={"description": "Small cut, left heel"},
+                    reason="Only the heel was wrong", request_id=request_id).status_code == 200
+    assert _mine(client)[request_id]["words"] == ccr.CORRECTED_WORDS + ccr.NOT_AS_ASKED
+    marked = _asked(client, other)
+    assert _mark(client, "manager", "injuries", other, "duplicate", reason="Entered twice",
+                 request_id=marked).status_code == 200
+    assert _mine(client)[marked]["words"] == "Marked as a duplicate." + ccr.NOT_AS_ASKED
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["decision"]["as_asked"] is False
+
+
+def test_a_request_saved_but_not_told_to_anyone_says_so(client, isolated_app_database, switched_on, monkeypatch):
+    """14b: saving, notifying and deciding are separate. A request whose notice wasn't sent still stands, and says so."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("notices down")
+    monkeypatch.setattr(ccr, "_tell", down)
+    made = _ask(client, **_typed(rid))
+    assert made.status_code == 201, made.text
+    assert made.json()["request"]["words"] == ccr.WAITING_FOR_THE_BARN + ccr.NOT_TOLD
+    saved = db[ccr.COLLECTION].find_one({"id": made.json()["request"]["id"]})
+    assert saved["status"] == ccr.PENDING and saved["notification"]["reason"] == "delivery_failed"
+
+
+def test_a_former_owners_receipt_never_shows_what_the_horses_records_showed_since(client, provider_world):
+    from test_provider_visits import result
+    db, visit_id = provider_world
+    request_id = _ask_provider(client, visit_id).json()["request"]["id"]
+    revision = db.provider_visits.find_one({"id": visit_id})["revision"]
+    assert result(client, visit_id, revision, corrects_version=1, notes="Flu booster only").status_code == 200
+    db.horses.update_one({"id": "pv-h1"}, {"$set": {"owner_id": "pv-owner-2"}})   # sold
+    (receipt,) = client.get("/api/me/clinical-correction-requests", headers=_pv("pv-owner-1", "horse_owner")).json()["requests"]
+    assert receipt["id"] == request_id and receipt["limited"] is True
+    assert "newer_result" not in receipt and receipt["words"] == ccr.WITH_THE_PROVIDER

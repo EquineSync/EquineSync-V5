@@ -71,6 +71,10 @@ WITH_THE_PROVIDER = "With the provider"
 NEWER_RESULT = "A newer result was recorded on {day}; your request is still open."
 CORRECTED_WORDS = "Corrected."
 MARKED_WORDS = "Marked as {label}."
+NOT_AS_ASKED = " It wasn't changed exactly as you asked: the entry's history shows what was changed, and why."
+CHANGED_SINCE_WORDS = ("That entry has changed since you asked, so your request can't be applied as it is. The barn may "
+                       "decline it, or you can withdraw it and ask again.")
+NOT_TOLD = " It's saved, but nobody who can review it has been told yet: let them know it's waiting."
 PROVIDER_ANSWERED = "Corrected: the provider recorded a new result on {day}."
 DECLINED_WORDS = "Not changed. {explanation}"
 DECLINED_LIMITED_WORDS = "Not changed."
@@ -182,9 +186,14 @@ async def _users(db, query: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def barn_deciders(db, row: Dict[str, Any], horse: Dict[str, Any]) -> List[str]:
-    """Everyone R008-A lets correct this entry, but anyone the owner side removed (FD-27)."""
-    people = await _users(db, {"barn_id": horse.get("barn_id")})
-    return sorted(u["id"] for u in people if cc.refusal(u, row, horse) is None and not _fenced(u, horse))
+    """Everyone R008-A lets correct this entry, but anyone the owner side removed (FD-27): each read with the role they
+    hold at the horse's barn, home or by a membership, as they would be when they work there (core/active_barn.py)."""
+    from core import barn_members
+    barn = horse.get("barn_id")
+    here = await barn_members.members(db, barn, barn_members.ANY_ROLE)
+    people = await _users(db, {"id": {"$in": sorted(here)}}) if here else []
+    return sorted(u["id"] for u in people if not _fenced(u, horse)
+                  and cc.refusal({**u, "barn_id": barn, "role": here[u["id"]]}, row, horse) is None)
 
 
 async def _provider_with_grant(db, provider_user_id: Any, horse_id: str) -> Optional[Dict[str, Any]]:
@@ -386,9 +395,12 @@ async def _notify_deciders(db, row: Dict[str, Any], horse: Dict[str, Any], *, no
 async def _tell_the_requester(db, row: Dict[str, Any], *, now: str) -> None:
     """The decision's own notice, kept apart from it: a failure never undoes the decision."""
     try:
+        # Someone who no longer reads the horse as its owner side is told no more than their receipt says.
+        limited = await _limited(db, row)
+        horse = "a horse you can no longer open" if limited else (row.get("horse_name") or "your horse")
         told = await _tell(db, row, user_ids=[row["requested_by_user_id"]], event=ANSWERED,
-                           title=f"Your correction request for {row.get('horse_name') or 'your horse'} was answered",
-                           summary=_words(row, limited=False), link=lambda _u: MY_REQUESTS, now=now)
+                           title=f"Your correction request for {horse} was answered",
+                           summary=_words(row, limited=limited), link=lambda _u: MY_REQUESTS, now=now)
         state = {"state": NOTIFIED, "at": now} if told else {"state": NOT_NOTIFIED, "reason": "requester_unreachable",
                                                              "at": now}
     except Exception:  # noqa: BLE001
@@ -399,17 +411,32 @@ async def _tell_the_requester(db, row: Dict[str, Any], *, now: str) -> None:
 
 # ---------------- What each reader sees ----------------
 
-def _words(row: Dict[str, Any], *, limited: bool, newer: Optional[Dict[str, Any]] = None, moved: bool = False) -> str:
+def _waiting(row: Dict[str, Any], newer: Optional[Dict[str, Any]], state: str) -> str:
+    """A waiting request, as its requester reads it. ``state``: why it can't be decided as asked, if it can't."""
+    if state == "gone":
+        return PROVIDER_GONE_WORDS
+    if state == "moved":
+        return MOVED_WORDS
+    if state == "changed":
+        return CHANGED_SINCE_WORDS
+    if row.get("route") == PROVIDER:
+        words = NEWER_RESULT.format(day=str(newer.get("recorded_at") or "")[:10]) if newer else WITH_THE_PROVIDER
+    else:
+        words = WAITING_FOR_THE_BARN
+    told = (row.get("notification") or {}).get("state")
+    return words + (NOT_TOLD if told == NOT_NOTIFIED else "")
+
+
+def _words(row: Dict[str, Any], *, limited: bool, newer: Optional[Dict[str, Any]] = None, state: str = "") -> str:
     status, decision = row.get("status"), row.get("decision") or {}
     if status == PENDING:
-        if row.get("route") == PROVIDER:
-            return NEWER_RESULT.format(day=str(newer.get("recorded_at") or "")[:10]) if newer else WITH_THE_PROVIDER
-        return MOVED_WORDS if moved else WAITING_FOR_THE_BARN
+        return _waiting(row, newer, state)
     if status == APPLIED:
         if row.get("route") == PROVIDER:
             return PROVIDER_ANSWERED.format(day=str(decision.get("answered_at") or "")[:10])
         result = decision.get("result")
-        return MARKED_WORDS.format(label=cc.LABELS[result]) if result in cc.LABELS else CORRECTED_WORDS
+        words = MARKED_WORDS.format(label=cc.LABELS[result]) if result in cc.LABELS else CORRECTED_WORDS
+        return words + ("" if decision.get("as_asked", True) or limited else NOT_AS_ASKED)
     if status == DECLINED:
         return DECLINED_LIMITED_WORDS if limited else DECLINED_WORDS.format(explanation=decision.get("explanation"))
     if status == UNRESOLVED:
@@ -432,18 +459,30 @@ async def _newer(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-async def _moved(db, row: Dict[str, Any]) -> bool:
-    """A waiting barn request whose horse has left the barn that entered the entry: R008-A lets nobody apply it now."""
-    if row.get("route") != BARN or row.get("status") != PENDING:
-        return False
+async def _blocked(db, row: Dict[str, Any]) -> str:
+    """Why a waiting request can't be decided as asked, read now: its provider no longer holds a grant on the horse
+    ("gone"), its horse has left the barn that entered the entry ("moved"), or the entry changed since ("changed", 14a,
+    however it changed: a move's copy writes its version too). Empty when it can."""
+    if row.get("status") != PENDING:
+        return ""
+    if row.get("route") == PROVIDER:
+        provider = (row.get("decider_user_ids") or [None])[0]
+        return "" if await _provider_with_grant(db, provider, row["horse_id"]) else "gone"
+    if row.get("route") != BARN:
+        return ""
     entry, horse = await _entry_and_horse(db, row)
-    return bool(entry and horse) and entry.get("barn_id") != horse.get("barn_id")
+    if not entry or not horse:
+        return ""
+    if entry.get("barn_id") != horse.get("barn_id"):
+        return "moved"
+    return "changed" if cc.version(entry) != row.get("record_version") else ""
 
 
 async def _shown(db, row: Dict[str, Any], *, limited: bool) -> Dict[str, Any]:
-    newer = await _newer(db, row)
+    # A limited receipt says nothing the horse's records have shown since: no newer result, no move, no change.
+    newer = None if limited else await _newer(db, row)
     decision = row.get("decision") or {}
-    words = _words(row, limited=limited, newer=newer, moved=await _moved(db, row))
+    words = _words(row, limited=limited, newer=newer, state="" if limited else await _blocked(db, row))
     out = {**{k: row.get(k) for k in SHOWN if row.get(k) is not None and not (limited and k == "horse_name")},
            "attachments": [dict(a) for a in row.get("attachments") or []], "words": words,
            "decided_at": decision.get("at"), "limited": limited}
@@ -454,12 +493,22 @@ async def _shown(db, row: Dict[str, Any], *, limited: bool) -> Dict[str, Any]:
     return out
 
 
+async def _limited(db, row: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether the requester no longer reads the horse as its owner side."""
+    from core.authorship import reads_as_owner
+    if user is None:
+        found = await _users(db, {"id": row.get("requested_by_user_id")})
+        if not found:
+            return True
+        user = found[0]
+    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
+    return not horse or not await reads_as_owner(db, user, horse)
+
+
 async def for_requester(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
     """The requester's receipt. Once they no longer read the horse as its owner side, a limited one: what they asked,
     why and what came of it, without the barn's or the provider's words."""
-    from core.authorship import reads_as_owner
-    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
-    return await _shown(db, row, limited=not horse or not await reads_as_owner(db, user, horse))
+    return await _shown(db, row, limited=await _limited(db, row, user))
 
 
 async def _entry_and_horse(db, row: Dict[str, Any]):
@@ -632,13 +681,20 @@ async def to_apply(db, user: Dict[str, Any], collection: str, entry: Dict[str, A
     return row
 
 
-def answered_in(db, request: Dict[str, Any], user: Dict[str, Any], *, result: str,
-                now: str) -> Callable[[Any], Awaitable[None]]:
+def as_asked(request: Dict[str, Any], result: str, entry: Dict[str, Any]) -> bool:
+    """Whether the entry now reads as the owner asked: every value they asked for, or the marking they asked for."""
+    if request.get("kind") == TYPED_WRONG:
+        return result == cc.CORRECTED and all(cc._same(entry.get(k), v) for k, v in (request.get("changes") or {}).items())
+    return request.get("kind") == MARKING and result == request.get("state")
+
+
+def answered_in(db, request: Dict[str, Any], user: Dict[str, Any], *, result: str, now: str,
+                asked: bool = True) -> Callable[[Any], Awaitable[None]]:
     """The request's answer, written inside the correction's own transaction: a request no longer waiting rolls the
-    correction back."""
+    correction back. ``asked``: whether it was done as the owner asked, so their receipt never says more than happened."""
     async def apply(session) -> None:
         done = await db[COLLECTION].update_one({"id": request["id"], "status": PENDING}, {"$set": {
-            "status": APPLIED, "decision": _decision(user, now, result=result), "updated_at": now,
+            "status": APPLIED, "decision": _decision(user, now, result=result, as_asked=asked), "updated_at": now,
             "outcome_notice": {"state": "sending", "at": now}}}, session=session)
         if not done.matched_count:
             raise HTTPException(409, NOT_WAITING)
@@ -682,7 +738,11 @@ async def evidence(db, user: Dict[str, Any], request_id: str, attachment_id: str
                                                   "status": "uploaded"}, {"_id": 0})
     if not held:
         raise HTTPException(404, "File not found")
-    content = await get_provider().fetch(held["storage_key"])
+    try:
+        content = await get_provider().fetch(held["storage_key"])
+    except Exception:  # noqa: BLE001 - a store that can't read it now (an object never stored, a blip): not a 500
+        log.exception("clinical correction request: evidence fetch failed")
+        content = None
     if content is None:
         raise HTTPException(503, FILE_UNREADABLE)
     await audit.record_required(action="clinical_correction_request.evidence.read", user=user, request=request,

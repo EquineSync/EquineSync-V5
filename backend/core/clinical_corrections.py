@@ -193,7 +193,7 @@ async def correct(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]
     if request is None:
         return await _write(db, collection, row, fields, entry, expected_version, now)
     return await _write_in_transaction(db, collection, row, fields, entry, expected_version, now, target=None,
-                                       label_copies=False, also=_answer(db, request, user, CORRECTED, now),
+                                       label_copies=False, also=_answer(db, request, user, CORRECTED, now, {**row, **changes}),
                                        not_saved=CORRECTION_NOT_SAVED)
 
 
@@ -202,9 +202,10 @@ def _asked(request: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {"request_id": request["id"], "asked_reason": request.get("reason")} if request else {}
 
 
-def _answer(db, request: Dict[str, Any], user: Dict[str, Any], result: str, now: str):
+def _answer(db, request: Dict[str, Any], user: Dict[str, Any], result: str, now: str, entry: Dict[str, Any]):
     from core import clinical_correction_requests as requests   # imports this module
-    return requests.answered_in(db, request, user, result=result, now=now)
+    return requests.answered_in(db, request, user, result=result, now=now,
+                                asked=requests.as_asked(request, result, entry))
 
 
 async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], horse: Optional[Dict[str, Any]], *,
@@ -229,7 +230,7 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
     target = await _check_replacement(db, user, collection, row, state, link) if link else None
     return await _write_in_transaction(db, collection, row, fields, entry, expected_version, now, target=target,
                                        label_copies=state == WRONG_HORSE,
-                                       also=_answer(db, request, user, state, now) if request else None)
+                                       also=_answer(db, request, user, state, now, row) if request else None)
 
 
 async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], state: str,

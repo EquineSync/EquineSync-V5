@@ -67,3 +67,13 @@ test('a waiting receipt the owner was not told about says so',async()=>{
   expect(told).toHaveTextContent('Request saved. The owner has not been notified.');
   expect(told).toHaveTextContent("The notice couldn't be sent. Try again.");
 });
+
+test("FF-06-R008-B: the corrections asked for are listed below, each with its status in words", async () => {
+  api.get.mockImplementation((url) => Promise.resolve(url === '/me/identity-requests' ? {data:{items:[whole]}}
+    : {data:{requests:[{id:'ccr_1',collection:'vet_records',horse_name:'Comet',reason:'The invoice',created_at:'2026-11-23',
+      status:'unresolved',words:"The vet who wrote this isn't on EquineSync"}]}}));
+  open('/my-requests?request=ccr_1');
+  expect(await screen.findByTestId('clinical-receipt-ccr_1')).toHaveTextContent('A vet record · Comet');
+  expect(screen.getByTestId('clinical-receipt-words-ccr_1')).toHaveTextContent("isn't on EquineSync");
+  expect(screen.getByTestId('identity-receipt-hir_1')).toBeInTheDocument();
+});
