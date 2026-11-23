@@ -100,10 +100,10 @@ def test_year_0_is_left_to_python_and_never_paged_through(client, isolated_app_d
 
 def test_representative_waits_agree_with_python_on_the_first_page(client, isolated_app_database, monkeypatch,
                                                                     step_ups):
-    """600 waiting claims across three weeks of working days, in every shape a writer stores or a hand might: pc.iso
-    with and without microseconds, a Z, another offset, a date alone, a stored date, and created_at alone. The database
-    reads every one as Python does, so a single page agrees, nothing is left for Python, and the list is Python's own
-    order of the longest 500 waits."""
+    """600 waiting claims an hour or so apart from 2 to 30 Nov 2026 (weekends included), in every shape a writer stores
+    or a hand might: pc.iso with and without a fraction, a Z with milliseconds, another offset, a date alone (on three
+    dates, so many tie), a stored date, and created_at alone. The database reads every one as Python does, so a single
+    page agrees, nothing is left for Python, and the list is Python's own order of the longest 500 waits."""
     from core import provider_credentials as pc
     monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
     db = tpc.seed(isolated_app_database)
