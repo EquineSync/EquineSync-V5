@@ -30,7 +30,7 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.authorship import AUTHOR_FIELDS, SNAPSHOT_FIELDS, author_snapshot, strip_snapshot, without_snapshot  # FF-06-R008, 14d
 from core.authorship import authors_for_the_owner_side
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
-from core import clinical_corrections, dose_corrections, medication_orders
+from core import clinical_correction_requests, clinical_corrections, dose_corrections, medication_orders
 from core.medication_orders import MedicationIn  # moved to the one order path; kept importable here
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
@@ -149,6 +149,7 @@ class ClinicalCorrectionIn(BaseModel):
     reason: Optional[str] = None
     evidence_url: Optional[str] = None
     evidence_on_file: bool = False
+    request_id: Optional[str] = None   # FF-06-R008-B: the owner side's request this answers
 
 
 class ClinicalMarkingIn(BaseModel):
@@ -157,6 +158,7 @@ class ClinicalMarkingIn(BaseModel):
     state: str
     reason: Optional[str] = None
     replaced_by: Any = None
+    request_id: Optional[str] = None   # FF-06-R008-B
 
 
 class WellnessIn(BaseModel):
@@ -992,17 +994,29 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             checked = _CLINICAL_MODELS[collection](horse_id=row.get("horse_id") or "", **{**current, **body.changes}).model_dump()
         except ValueError as exc:
             raise HTTPException(422, f"That correction can't be saved: {exc}") from None
+        now = _iso(_now_utc())
+        request = await _answering(user, collection, row, horse, body.request_id, now)
         saved = await clinical_corrections.correct(
             db, user, collection, row, horse, values={f: checked[f] for f in body.changes}, reason=body.reason,
             evidence_url=body.evidence_url, evidence_on_file=body.evidence_on_file, expected_version=body.version,
-            now=_iso(_now_utc()))
+            now=now, request=request)
+        await clinical_correction_requests.after_change(db, collection, saved, answered=request, now=now)
         return await _clinical_answer(user, saved)
+
+    async def _answering(user, collection, row, horse, request_id, now):
+        """FF-06-R008-B: the request a correction or marking answers, still waiting on the entry as it was."""
+        if request_id is None:
+            return None
+        return await clinical_correction_requests.to_apply(db, user, collection, row, horse, request_id, now=now)
 
     async def _mark_clinical(collection: str, record_id: str, body: ClinicalMarkingIn, user):
         row, horse = await _clinical_row(user, collection, record_id)
+        now = _iso(_now_utc())
+        request = await _answering(user, collection, row, horse, body.request_id, now)
         saved = await clinical_corrections.mark(db, user, collection, row, horse, state=body.state, reason=body.reason,
                                                 replaced_by=body.replaced_by, expected_version=body.version,
-                                                now=_iso(_now_utc()))
+                                                now=now, request=request)
+        await clinical_correction_requests.after_change(db, collection, saved, answered=request, now=now)
         return await _clinical_answer(user, saved)
 
     @router.post("/vet-records/{record_id}/correction")

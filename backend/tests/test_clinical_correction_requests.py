@@ -1,0 +1,608 @@
+"""FF-06-R008-B: the owner side asks for a correction of a clinical entry, and its source decides.
+
+Behind HLC_FEATURES=clinical_corrections, with R008-A (core/clinical_correction_requests.py). Founder 14a, 14b, 14c and
+14d (2026-11-09T01:54:27Z) and answer 19 (2026-11-09T12:08:37Z); the design the lead agreed on 23 Nov 2026 (#1693), with
+the lead's answers read at 2026-11-23T20:39Z:
+- only the owner side asks (an owner, or a guardian for a minor owner), on an entry it reads;
+- a barn entry goes to whoever may correct it there (R008-A's rule), never to anyone the owner side removed (FD-27);
+- "the vet's finding is wrong" is unresolved at once, with words, and stays in My Requests;
+- a provider's result goes to that provider while their grant stands; a newer result alone never answers it;
+- accepting writes the correction and answers the request in one transaction; a changed entry makes it stale;
+- evidence is a message-attachment upload the request claims, read privately, with an audit row for each read.
+Real app and Mongo.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+
+import storage
+from core import clinical_correction_requests as ccr, clinical_corrections as cc, hlc_features
+from test_clinical_corrections import (  # noqa: F401  (switched_on is a fixture)
+    BARN, OTHER, PEOPLE, _as, _correct, _headers, _injury, _mark, _person, _seed, _vet, switched_on,
+)
+
+ASKED = "clinical_correction.requested"
+ANSWERED = "clinical_correction.answered"
+PDF = {"filename": "photo-notes.pdf", "mime_type": "application/pdf", "byte_size": 2048}
+
+
+def _ask(client, uid="owner_o", horse="h1", **body):
+    return client.post(f"/api/horses/{horse}/clinical-correction-requests", headers=_as(uid), json=body)
+
+
+def _typed(rid, collection="injuries", **over):
+    return {"collection": collection, "record_id": rid, "kind": "typed_wrong", "changes": {"title": "Heel bruise"},
+            "reason": "It was a bruise, not a cut", **over}
+
+
+def _asked(client, rid, collection="injuries", uid="owner_o", horse="h1", **over):
+    made = _ask(client, uid, horse, **_typed(rid, collection, **over))
+    assert made.status_code == 201, made.text
+    return made.json()["request"]["id"]
+
+
+def _mine(client, uid="owner_o"):
+    answer = client.get("/api/me/clinical-correction-requests", headers=_as(uid))
+    assert answer.status_code == 200, answer.text
+    return {r["id"]: r for r in answer.json()["requests"]}
+
+
+def _for_horse(client, uid, horse="h1"):
+    return client.get(f"/api/horses/{horse}/clinical-correction-requests", headers=_as(uid))
+
+
+def _told(db, event, request_id):
+    return {n["user_id"] for n in db.notifications.find({"event_type": event, "event_id": f"clinical_request:{request_id}"})}
+
+
+def _decline(client, uid, request_id, explanation="The photo shows the cut was there"):
+    return client.post(f"/api/clinical-correction-requests/{request_id}/decline", headers=_as(uid),
+                       json={"explanation": explanation})
+
+
+def _upload(client, uid="owner_o", confirm=True):
+    made = client.post("/api/messages/attachments/upload-intent", headers=_as(uid), json=PDF)
+    assert made.status_code == 201, made.text
+    att = made.json()["attachment"]["id"]
+    if confirm:
+        done = client.post(f"/api/messages/attachments/{att}/confirm", headers=_as(uid), json={"byte_size": PDF["byte_size"]})
+        assert done.status_code == 200, done.text
+    return att
+
+
+# ---------------- The switch ----------------
+
+def test_every_route_is_404_with_the_switch_off(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    monkeypatch.setenv(hlc_features.ENV_VAR, "historical_attribution")
+    rid = _injury(client)
+    assert _ask(client, **_typed(rid)).status_code == 404
+    assert _for_horse(client, "owner_o").status_code == 404
+    assert _for_horse(client, "manager").status_code == 404
+    assert client.get("/api/me/clinical-correction-requests", headers=_as("owner_o")).status_code == 404
+    assert client.get("/api/clinical-correction-requests", headers=_as("manager")).status_code == 404
+    for path in ("decline", "withdraw", "answer"):
+        assert client.post(f"/api/clinical-correction-requests/x/{path}", headers=_as("owner_o"), json={}).status_code == 404
+    assert client.get("/api/clinical-correction-requests/x/evidence/y", headers=_as("owner_o")).status_code == 404
+    assert _correct(client, "manager", "injuries", rid, changes={"title": "X"}, reason="x",
+                    request_id="x").status_code == 404
+    assert db[ccr.COLLECTION].count_documents({}) == 0
+
+
+# ---------------- Who asks, and who is told ----------------
+
+def test_the_owner_asks_about_an_injury_and_everyone_who_may_correct_it_is_told(client, isolated_app_database,
+                                                                               switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)   # recorded by groom_g, on Comet (trainer_t's)
+    made = _ask(client, **_typed(rid))
+    assert made.status_code == 201, made.text
+    request = made.json()["request"]
+    assert (request["status"], request["words"]) == (ccr.PENDING, ccr.WAITING_FOR_THE_BARN)
+    assert request["changes"] == {"title": "Heel bruise"} and request["reason"] == "It was a bruise, not a cut"
+    # The recorder, barn management and the horse's trainer: answer 19's care managers.
+    assert _told(db, ASKED, request["id"]) == {"groom_g", "manager", "barn_owner", "trainer_t"}
+    row = db[ccr.COLLECTION].find_one({"id": request["id"]})
+    assert row["requested_as"] == "owner" and row["record_version"] == 0 and row["route"] == "barn"
+    assert row["notification"]["state"] == "notified"
+    assert "decider_user_ids" not in request and "notification" not in request   # the owner reads the outcome, not who
+
+
+@pytest.mark.parametrize("uid,code", [
+    ("manager", 403),     # staff correct entries themselves (R008-A); they don't ask
+    ("groom_g", 403),
+    ("vet_p", 403),       # a provider
+    ("owner_q", 404),     # an owner, but not of this horse
+    ("manager_x", 403),   # another barn's staff: refused before any horse is read
+])
+def test_only_the_owner_side_asks(client, isolated_app_database, switched_on, uid, code):
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one(_person("owner_q", "horse_owner"))
+    PEOPLE_HERE = {**PEOPLE, "owner_q": "horse_owner", "manager_x": "barn_manager"}
+    rid = _injury(client)
+    barn = OTHER if uid == "manager_x" else BARN
+    answer = client.post("/api/horses/h1/clinical-correction-requests", headers=_headers(uid, PEOPLE_HERE[uid], barn),
+                         json=_typed(rid))
+    assert answer.status_code == code, answer.text
+    assert db[ccr.COLLECTION].count_documents({}) == 0
+
+
+def test_a_guardian_asks_for_a_minor_owner(client, isolated_app_database, switched_on):
+    from test_c103_minor_owner_writes import _headers as c103_headers, _seed as c103_seed
+    db = isolated_app_database
+    c103_seed(db, client)
+    made = client.post("/api/vet-records", headers=c103_headers("manager", "barn_manager"),
+                       json={"horse_id": "h_minor", "type": "exam", "title": "Wellness exam", "date": "2026-11-02",
+                             "vet_name": "Dr Ames"})
+    assert made.status_code == 200, made.text
+    asked = client.post("/api/horses/h_minor/clinical-correction-requests", headers=c103_headers("guardian", "parent"),
+                        json={"collection": "vet_records", "record_id": made.json()["id"], "kind": "typed_wrong",
+                              "changes": {"date": "2026-11-03"}, "reason": "The exam was on the 3rd"})
+    assert asked.status_code == 201, asked.text
+    assert db[ccr.COLLECTION].find_one({"id": asked.json()["request"]["id"]})["requested_as"] == "guardian"
+    refused = client.post("/api/horses/h_minor/clinical-correction-requests", headers=c103_headers("stranger", "parent"),
+                          json={"collection": "vet_records", "record_id": made.json()["id"], "kind": "typed_wrong",
+                                "changes": {"date": "2026-11-03"}, "reason": "x"})
+    assert refused.status_code == 404, refused.text
+
+
+def test_a_member_of_staff_the_owner_removed_is_never_told_never_reads_and_never_decides(client, isolated_app_database,
+                                                                                       switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)   # groom_g recorded it
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["groom_g", "trainer_t"]}})
+    request_id = _asked(client, rid)
+    assert _told(db, ASKED, request_id) == {"manager", "barn_owner"}
+    assert _for_horse(client, "groom_g").status_code == 404
+    assert _decline(client, "groom_g", request_id).status_code == 404
+    assert _correct(client, "groom_g", "injuries", rid, changes={"title": "Heel bruise"}, reason="x",
+                    request_id=request_id).status_code == 404
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.PENDING
+
+
+def test_with_nobody_at_the_barn_who_may_correct_it_the_request_is_kept_unresolved(client, isolated_app_database,
+                                                                                 switched_on):
+    """14c: "If no authorized reviewer is available, retain the request and show it as unresolved"."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client, uid="manager")
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["manager", "barn_owner", "trainer_t"]}})
+    made = _ask(client, **_typed(rid))
+    assert made.status_code == 201, made.text
+    assert (made.json()["request"]["status"], made.json()["request"]["words"]) == (ccr.UNRESOLVED, ccr.NO_REVIEWER)
+    assert _told(db, ASKED, made.json()["request"]["id"]) == set()
+
+
+def test_what_the_owner_may_ask_about(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid, vet = _injury(client), _vet(client)
+    assert _ask(client, **_typed(rid, changes={"title": INJURY_TITLE})).status_code == 422          # nothing changes
+    assert _ask(client, **_typed(rid, changes={"horse_id": "h2"})).status_code == 422             # not a field it asks
+    assert _ask(client, **_typed(rid, reason="  ")).status_code == 422                             # say why
+    assert _ask(client, **_typed(rid, reason="x" * 501)).status_code == 422
+    assert _ask(client, **_typed(rid, kind="marking", state="lost")).status_code == 422            # not a marking
+    assert _ask(client, **_typed(rid, kind="finding")).status_code == 422                          # an injury has no vet
+    assert _ask(client, **_typed(rid, collection="medication_logs")).status_code == 422            # Care's (#1694)
+    assert _ask(client, **_typed("nope")).status_code == 404
+    assert _ask(client, horse="h2", **_typed(rid)).status_code == 404                              # on another horse
+    assert _mark(client, "manager", "vet-records", vet, "wrong_horse", reason="Dasher's exam").status_code == 200
+    assert _ask(client, **_typed(vet, "vet_records", changes={"title": "Exam"})).status_code == 404   # reads as removed
+    assert db[ccr.COLLECTION].count_documents({}) == 0
+
+
+INJURY_TITLE = "Heel cut"
+
+
+def test_one_waiting_request_per_entry_per_person_and_the_same_operation_id_is_the_saved_request(
+        client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid, other = _injury(client), _injury(client, title="Hock scrape")
+    first = _ask(client, **_typed(rid, operation_id="ask-0000-0001"))
+    again = _ask(client, **_typed(rid, operation_id="ask-0000-0001"))
+    assert (first.status_code, again.status_code) == (201, 200), again.text
+    assert first.json()["request"]["id"] == again.json()["request"]["id"]
+    assert db[ccr.COLLECTION].count_documents({}) == 1
+    assert _ask(client, **_typed(other, operation_id="ask-0000-0001")).status_code == 409   # used for another entry
+    assert _ask(client, **_typed(rid, reason="Asking twice")).status_code == 409              # one waiting at a time
+    assert _ask(client, **_typed(rid, operation_id="bad id!")).status_code == 422
+    assert db[ccr.COLLECTION].count_documents({}) == 1
+
+
+# ---------------- Deciding ----------------
+
+def test_staff_who_decide_read_the_request_whole_and_others_read_none(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    seen = _for_horse(client, "manager")
+    assert seen.status_code == 200, seen.text
+    (item,) = seen.json()["requests"]
+    assert item["id"] == request_id and item["can_decide"] is True and seen.json()["can_ask"] is False
+    assert (item["requested_by_name"], item["requested_as"]) == ("Owner O", "owner")
+    assert item["changes"] == {"title": "Heel bruise"} and item["changed_since"] is False
+    assert _for_horse(client, "groom_h").json()["requests"] == []   # staff, but not someone who may correct it
+    owner = _for_horse(client, "owner_o").json()
+    assert owner["can_ask"] is True and [r["id"] for r in owner["requests"]] == [request_id]
+    assert "requested_by_name" not in owner["requests"][0] and "can_decide" not in owner["requests"][0]
+
+
+def test_staff_list_the_barns_open_requests_they_may_decide_in_one_read(client, isolated_app_database, switched_on):
+    """The barn's care screens list many horses' entries at once: one read gives each member of staff the waiting and
+    unresolved requests they would see on each horse, and nothing else."""
+    db = isolated_app_database
+    _seed(db)
+    on_comet, on_dasher, vet = _injury(client), _injury(client, horse="h2"), _vet(client)
+    first, second = _asked(client, on_comet), _asked(client, on_dasher, horse="h2")
+    finding = _ask(client, collection="vet_records", record_id=vet, kind="finding", reason="Wrong horse seen").json()
+    answered = _asked(client, _injury(client, title="Hock scrape"))
+    assert _decline(client, "manager", answered).status_code == 200
+
+    def listed(uid):
+        answer = client.get("/api/clinical-correction-requests", headers=_as(uid))
+        assert answer.status_code == 200, answer.text
+        return {r["id"] for r in answer.json()["requests"]}
+    assert listed("manager") == {first, second, finding["request"]["id"]}
+    assert listed("trainer_t") == {first, finding["request"]["id"]}   # Comet's trainer; Dasher has none
+    assert listed("groom_h") == set()
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["manager"]}})
+    assert listed("manager") == {second}
+    assert client.get("/api/clinical-correction-requests", headers=_as("owner_o")).status_code == 404
+
+
+def test_accepting_corrects_the_entry_and_answers_the_request_in_one_write(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    done = _correct(client, "manager", "injuries", rid, changes={"title": "Heel bruise"},
+                    reason="The owner's photo shows a bruise", request_id=request_id)
+    assert done.status_code == 200, done.text
+    row = db.injuries.find_one({"id": rid})
+    assert row["title"] == "Heel bruise" and cc.version(row) == 1
+    entry = row["corrections"][-1]
+    assert entry["request_id"] == request_id and entry["reason"] == "The owner's photo shows a bruise"
+    assert entry["asked_reason"] == "It was a bruise, not a cut"   # the owner's words, quoted
+    saved = db[ccr.COLLECTION].find_one({"id": request_id})
+    assert saved["status"] == ccr.APPLIED and saved["decision"]["by_user_id"] == "manager"
+    assert saved["decision"]["result"] == cc.CORRECTED
+    assert _mine(client)[request_id]["words"] == ccr.CORRECTED_WORDS
+    assert _told(db, ANSWERED, request_id) == {"owner_o"}
+    assert saved["outcome_notice"]["state"] == "notified"
+    # Answered once: a second use of it is refused and writes nothing.
+    again = _correct(client, "groom_g", "injuries", rid, version=1, changes={"title": "Heel graze"}, reason="x",
+                     request_id=request_id)
+    assert again.status_code == 409, again.text
+    assert db.injuries.find_one({"id": rid})["title"] == "Heel bruise"
+
+
+def test_a_marking_answers_a_request_and_says_so(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid, kind="marking", state="entered_in_error", changes=None,
+                        reason="Comet never had this injury")
+    done = _mark(client, "trainer_t", "injuries", rid, "entered_in_error", reason="Checked with the groom",
+                 request_id=request_id)
+    assert done.status_code == 200, done.text
+    assert db.injuries.find_one({"id": rid})["corrections"][-1]["request_id"] == request_id
+    saved = db[ccr.COLLECTION].find_one({"id": request_id})
+    assert (saved["status"], saved["decision"]["result"]) == (ccr.APPLIED, cc.ENTERED_IN_ERROR)
+    assert _mine(client)[request_id]["words"] == "Marked as entered in error."
+
+
+def test_a_request_on_an_entry_changed_since_it_was_asked_goes_stale_and_is_never_applied(client, isolated_app_database,
+                                                                                         switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    # Another correction of the entry: the request is stale at once, and its owner is told.
+    assert _correct(client, "groom_g", "injuries", rid, changes={"description": "Small cut, left heel"},
+                    reason="Which heel").status_code == 200
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.STALE
+    assert _mine(client)[request_id]["words"] == ccr.STALE_WORDS
+    assert _told(db, ANSWERED, request_id) == {"owner_o"}
+    late = _correct(client, "manager", "injuries", rid, version=1, changes={"title": "Heel bruise"}, reason="x",
+                    request_id=request_id)
+    assert late.status_code == 409, late.text
+    assert db.injuries.find_one({"id": rid})["title"] == INJURY_TITLE
+    # The owner may ask again, about the entry as it is now.
+    assert _ask(client, **_typed(rid, reason="Still a bruise")).status_code == 201
+
+
+def test_accepting_after_a_change_the_request_never_heard_of_makes_it_stale(client, isolated_app_database, switched_on):
+    """14a: renewed review. However the entry moved on (a move's copy writes its version too), applying it is refused."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    db.injuries.update_one({"id": rid}, {"$set": {"correction_version": 1}})
+    late = _correct(client, "manager", "injuries", rid, version=1, changes={"title": "Heel bruise"}, reason="x",
+                    request_id=request_id)
+    assert late.status_code == 409 and late.json()["detail"] == ccr.STALE_FOR_THE_DECIDER, late.text
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.STALE
+    assert db.injuries.find_one({"id": rid})["title"] == INJURY_TITLE
+
+
+def test_a_request_answered_while_the_correction_was_being_made_writes_nothing(client, isolated_app_database,
+                                                                              switched_on):
+    """The correction and the request's answer commit together: a request no longer waiting rolls the correction back."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    request = db[ccr.COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    db[ccr.COLLECTION].update_one({"id": request_id}, {"$set": {"status": ccr.WITHDRAWN}})   # meanwhile
+    row = db.injuries.find_one({"id": rid}, {"_id": 0})
+    horse = db.horses.find_one({"id": "h1"}, {"_id": 0})
+    manager = db.users.find_one({"id": "manager"}, {"_id": 0})
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await cc.correct(mongo[db.name], manager, "injuries", row, horse, values={"title": "Heel bruise"},
+                             reason="Photo", expected_version=0, now="2026-11-23T00:00:00+00:00",
+                             request=request)
+            return 200
+        except Exception as exc:   # noqa: BLE001
+            return getattr(exc, "status_code", 500)
+        finally:
+            mongo.close()
+    assert asyncio.run(go()) == 409
+    assert db.injuries.find_one({"id": rid})["title"] == INJURY_TITLE and cc.version(db.injuries.find_one({"id": rid})) == 0
+
+
+def test_declining_needs_an_explanation_and_the_owner_reads_it(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    assert _decline(client, "manager", request_id, explanation=" ").status_code == 422
+    assert _decline(client, "groom_h", request_id).status_code == 404   # staff, but it isn't theirs to read
+    assert _decline(client, "owner_o", request_id).status_code == 403   # they read it, and don't decide it
+    done = _decline(client, "trainer_t", request_id)
+    assert done.status_code == 200, done.text
+    saved = db[ccr.COLLECTION].find_one({"id": request_id})
+    assert saved["status"] == ccr.DECLINED and saved["decision"]["by_user_id"] == "trainer_t"
+    assert _mine(client)[request_id]["words"] == "Not changed. The photo shows the cut was there"
+    assert db.injuries.find_one({"id": rid})["title"] == INJURY_TITLE
+    assert _told(db, ANSWERED, request_id) == {"owner_o"}
+    assert _decline(client, "manager", request_id).status_code == 409   # answered once
+
+
+def test_the_owner_withdraws_a_waiting_request_and_then_it_can_never_be_applied(client, isolated_app_database,
+                                                                               switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    assert client.post(f"/api/clinical-correction-requests/{request_id}/withdraw", headers=_as("manager")).status_code == 404
+    done = client.post(f"/api/clinical-correction-requests/{request_id}/withdraw", headers=_as("owner_o"))
+    assert done.status_code == 200 and done.json()["request"]["words"] == ccr.WITHDRAWN_WORDS, done.text
+    assert client.post(f"/api/clinical-correction-requests/{request_id}/withdraw", headers=_as("owner_o")).status_code == 409
+    late = _correct(client, "manager", "injuries", rid, changes={"title": "Heel bruise"}, reason="x",
+                    request_id=request_id)
+    assert late.status_code == 409, late.text
+    assert db.injuries.find_one({"id": rid})["title"] == INJURY_TITLE
+
+
+# ---------------- The vet's finding ----------------
+
+def test_a_vet_finding_request_is_unresolved_at_once_with_its_words_and_stays_in_my_requests(client,
+                                                                                            isolated_app_database,
+                                                                                            switched_on):
+    db = isolated_app_database
+    _seed(db)
+    vet = _vet(client)
+    made = _ask(client, collection="vet_records", record_id=vet, kind="finding",
+                reason="Comet wasn't lame; the vet saw the wrong horse")
+    assert made.status_code == 201, made.text
+    request = made.json()["request"]
+    assert (request["status"], request["words"]) == (ccr.UNRESOLVED, ccr.VET_FINDING_WORDS)
+    assert _told(db, ASKED, request["id"]) == set()
+    assert _mine(client)[request["id"]]["words"] == ccr.VET_FINDING_WORDS
+    (listed,) = _for_horse(client, "manager").json()["requests"]   # the care managers see it, with nothing to do
+    assert listed["id"] == request["id"] and listed["can_decide"] is False
+    assert _decline(client, "manager", request["id"]).status_code == 409
+    assert _correct(client, "manager", "vet-records", vet, changes={"title": "Exam"}, reason="x", evidence_on_file=True,
+                    request_id=request["id"]).status_code == 409
+    assert db.vet_records.find_one({"id": vet})["title"] == "Lameness exam"
+
+
+# ---------------- A provider's result ----------------
+
+@pytest.fixture
+def provider_world(client, isolated_app_database, monkeypatch):
+    from test_provider_visits import plan, result, seed
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits")
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections")
+    db = seed(isolated_app_database)
+    visit = plan(client).json()
+    assert result(client, visit["id"], visit["revision"]).status_code == 200
+    return db, visit["id"]
+
+
+def _pv(uid, role):
+    from test_provider_visits import headers
+    return headers(uid, role)
+
+
+def _ask_provider(client, visit_id, version=1, uid="pv-owner-1", **over):
+    return client.post("/api/horses/pv-h1/clinical-correction-requests", headers=_pv(uid, "horse_owner"),
+                       json={"collection": "provider_visits", "record_id": visit_id, "result_version": version,
+                             "reason": "Bella had her flu shot last month, not today", **over})
+
+
+def test_a_provider_result_request_goes_to_its_provider_and_a_newer_result_alone_never_answers_it(client,
+                                                                                                provider_world):
+    from test_provider_visits import VET, result
+    db, visit_id = provider_world
+    made = _ask_provider(client, visit_id)
+    assert made.status_code == 201, made.text
+    request = made.json()["request"]
+    assert (request["status"], request["words"]) == (ccr.PENDING, ccr.WITH_THE_PROVIDER)
+    assert _told(db, ASKED, request["id"]) == {VET}
+    assert _ask_provider(client, visit_id, version=2, reason="x").status_code == 409   # not the result they read
+    # The provider records a newer result: 14a's renewed review, and the request still waits for their answer.
+    revision = db.provider_visits.find_one({"id": visit_id})["revision"]
+    assert result(client, visit_id, revision, corrects_version=1, notes="Flu booster only").status_code == 200
+    mine = client.get("/api/me/clinical-correction-requests", headers=_pv("pv-owner-1", "horse_owner")).json()
+    (open_one,) = mine["requests"]
+    assert open_one["status"] == ccr.PENDING and open_one["newer_result"]["version"] == 2
+    day = db.provider_visits.find_one({"id": visit_id})["results"][-1]["recorded_at"][:10]
+    assert open_one["words"] == f"A newer result was recorded on {day}; your request is still open."
+    # Answered only by the provider linking the result that answers it.
+    url = f"/api/clinical-correction-requests/{request['id']}/answer"
+    assert client.post(url, headers=_pv("pv-manager", "barn_manager"), json={"version": 2}).status_code == 404
+    assert client.post(url, headers=_pv(VET, "veterinarian"), json={"version": 1}).status_code == 422   # the one asked
+    assert client.post(url, headers=_pv(VET, "veterinarian"), json={"version": 3}).status_code == 422   # not recorded
+    done = client.post(url, headers=_pv(VET, "veterinarian"), json={"version": 2})
+    assert done.status_code == 200, done.text
+    saved = db[ccr.COLLECTION].find_one({"id": request["id"]})
+    assert saved["status"] == ccr.APPLIED and saved["decision"]["answered_by_version"] == 2
+    assert _told(db, ANSWERED, request["id"]) == {"pv-owner-1"}
+
+
+def test_the_provider_declines_with_an_explanation_and_sees_only_their_own_requests(client, provider_world):
+    from test_provider_visits import VET
+    db, visit_id = provider_world
+    request_id = _ask_provider(client, visit_id).json()["request"]["id"]
+    listed = client.get("/api/horses/pv-h1/clinical-correction-requests", headers=_pv(VET, "veterinarian"))
+    assert listed.status_code == 200 and [r["id"] for r in listed.json()["requests"]] == [request_id], listed.text
+    url = f"/api/clinical-correction-requests/{request_id}/decline"
+    assert client.post(url, headers=_pv(VET, "veterinarian"), json={"explanation": ""}).status_code == 422
+    assert client.post(url, headers=_pv("pv-manager", "barn_manager"), json={"explanation": "No"}).status_code == 404
+    done = client.post(url, headers=_pv(VET, "veterinarian"), json={"explanation": "My records show it was given today"})
+    assert done.status_code == 200, done.text
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.DECLINED
+
+
+def test_with_no_active_grant_a_provider_result_request_is_unresolved_and_a_lapsed_one_cant_be_decided(client,
+                                                                                                     provider_world):
+    from test_provider_visits import VET
+    db, visit_id = provider_world
+    request_id = _ask_provider(client, visit_id).json()["request"]["id"]
+    db.horse_provider_assignments.update_many({"horse_id": "pv-h1"}, {"$set": {"status": "ended"}})
+    url = f"/api/clinical-correction-requests/{request_id}/decline"
+    assert client.post(url, headers=_pv(VET, "veterinarian"), json={"explanation": "No"}).status_code == 404
+    db[ccr.COLLECTION].update_one({"id": request_id}, {"$set": {"status": ccr.WITHDRAWN}})
+    made = _ask_provider(client, visit_id, reason="Asking again")
+    assert made.status_code == 201, made.text
+    assert (made.json()["request"]["status"], made.json()["request"]["words"]) == (ccr.UNRESOLVED, ccr.PROVIDER_GONE_WORDS)
+
+
+# ---------------- Evidence ----------------
+
+def test_a_request_claims_only_the_owners_own_finished_unused_files(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    mine, unfinished, theirs, sent = (_upload(client), _upload(client, confirm=False), _upload(client, "manager"),
+                                      _upload(client))
+    db.message_attachments.update_one({"id": sent}, {"$set": {"message_id": "msg_1"}})
+    for bad in (unfinished, theirs, sent, "nope"):
+        refused = _ask(client, **_typed(rid, attachment_ids=[mine, bad]))
+        assert refused.status_code == 422, refused.text
+        assert db.message_attachments.find_one({"id": mine}).get("correction_request_id") is None   # released
+    request_id = _asked(client, rid, attachment_ids=[mine])
+    assert db.message_attachments.find_one({"id": mine})["correction_request_id"] == request_id
+    other = _injury(client, title="Hock scrape")
+    assert _ask(client, **_typed(other, attachment_ids=[mine])).status_code == 422   # one request's file only
+    assert _mine(client)[request_id]["attachments"] == [{"id": mine, "filename": PDF["filename"],
+                                                        "mime_type": PDF["mime_type"]}]
+
+
+def test_a_file_a_request_holds_is_never_sent_in_a_message(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    att = _upload(client, "manager")
+    db.message_attachments.update_one({"id": att}, {"$set": {"correction_request_id": "ccr_1"}})
+    sent = client.post("/api/messages", headers=_as("manager"),
+                       json={"subject": "Farrier", "body": "Friday", "attachment_ids": [att]})
+    assert sent.status_code == 422, sent.text
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+
+
+def test_a_failed_save_releases_the_files_it_claimed(client, isolated_app_database, switched_on, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    rid, att = _injury(client), _upload(client)
+
+    async def broken(db, row):
+        raise RuntimeError("store down")
+    monkeypatch.setattr(ccr, "_store", broken)
+    with pytest.raises(RuntimeError):
+        _ask(client, **_typed(rid, attachment_ids=[att]))
+    assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
+
+
+class _Holding(storage.LocalDevStorage):
+    async def fetch(self, key):
+        return b"%PDF-1.4 the owner's notes"
+
+
+def test_evidence_is_served_privately_to_the_requests_own_people_and_every_read_is_audited(
+        client, isolated_app_database, switched_on, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one(_person("owner_q", "horse_owner"))
+    rid, att, stray = _injury(client), _upload(client), _upload(client)
+    request_id = _asked(client, rid, attachment_ids=[att])
+    monkeypatch.setattr(storage, "_provider", _Holding())
+    url = f"/api/clinical-correction-requests/{request_id}/evidence/{att}"
+    for uid in ("owner_o", "manager"):   # the requester, and someone who decides it
+        read = client.get(url, headers=_as(uid))
+        assert read.status_code == 200, read.text
+        assert read.content == b"%PDF-1.4 the owner's notes"
+        assert read.headers["cache-control"] == "no-store, private"
+        assert read.headers["content-disposition"].startswith("attachment;")
+        assert read.headers["content-type"].startswith("application/pdf")
+    for uid, role in (("groom_h", "groom"), ("owner_q", "horse_owner")):
+        assert client.get(url, headers=_headers(uid, role)).status_code == 404
+    assert client.get(f"/api/clinical-correction-requests/{request_id}/evidence/{stray}",
+                      headers=_as("owner_o")).status_code == 404   # not this request's
+    reads = list(db.audit_log.find({"action": "clinical_correction_request.evidence.read"}))
+    assert sorted(r["actor_user_id"] for r in reads) == ["manager", "owner_o"]
+    monkeypatch.setattr(storage, "_provider", storage.LocalDevStorage())   # a store that can't read
+    assert client.get(url, headers=_as("owner_o")).status_code == 503
+
+
+def test_an_accepted_correction_cites_the_requests_file_as_its_evidence(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    vet, att = _vet(client), _upload(client)
+    request_id = _asked(client, vet, "vet_records", attachment_ids=[att], changes={"title": "Lameness re-check"},
+                        reason="The invoice says re-check")
+    path = f"/api/clinical-correction-requests/{request_id}/evidence/{att}"
+    done = _correct(client, "manager", "vet-records", vet, changes={"title": "Lameness re-check"},
+                    reason="Matches the invoice", evidence_url=path, request_id=request_id)
+    assert done.status_code == 200, done.text
+    assert db.vet_records.find_one({"id": vet})["corrections"][-1]["evidence_url"] == path
+
+
+# ---------------- The receipt ----------------
+
+def test_the_receipt_stays_after_the_owner_side_stops_reading_the_horse_without_the_barns_words(
+        client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one(_person("owner_q", "horse_owner"))
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    assert _decline(client, "manager", request_id).status_code == 200
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "owner_q"}})   # sold
+    receipt = _mine(client)[request_id]
+    assert receipt["limited"] is True and receipt["status"] == ccr.DECLINED and receipt["reason"]
+    assert receipt["words"] == ccr.DECLINED_LIMITED_WORDS and "explanation" not in receipt
+    assert _for_horse(client, "owner_o").status_code == 404

@@ -1,0 +1,690 @@
+"""core/clinical_correction_requests.py: the owner side asks for a correction of a clinical entry (FF-06-R008-B).
+
+Behind ``HLC_FEATURES=clinical_corrections``, with R008-A (core/clinical_corrections.py).
+
+Founder 14c (2026-11-09T01:54:27Z): "Owners can request corrections, supply evidence, and dispute entries. Horse
+ownership should not authorize rewriting another professional's clinical judgment. If no authorized reviewer is
+available, retain the request and show it as unresolved". "Review authority should follow the source of the record".
+14a: "If the underlying field changes while a request is pending, require renewed review before applying that
+request." 14b: a durable receipt in "My Requests"; "Saving, notifying, and deciding are separate statuses."
+
+Who asks: the owner side only (``authorship.reads_as_owner``: an owner, or a guardian for a minor owner), about a vet
+record, an injury or a provider visit's result on a horse they own.
+
+Who decides, by source:
+- a barn entry (an injury, or a vet record's transcription: "typed wrong", or a marking): whoever R008-A lets correct
+  it (``clinical_corrections.refusal``: the recorder, barn management or the horse's trainer, at the barn that entered
+  it), never anyone the owner side removed (FD-27). They accept it through R008-A's own correction or marking, with the
+  request's id, and both commit in one transaction; or they decline it with an explanation.
+- "the vet's finding is wrong": nobody here. A vet record names its vet in text, with no account, so the request is
+  unresolved at once and says why.
+- a provider's result: the provider who recorded it, while their grant on the horse stands; otherwise unresolved. A
+  newer result alone never answers it (the lead, 2026-11-23T20:39Z): it is answered only when the provider links the
+  result that answers it, or declines with an explanation.
+
+A barn request goes stale when its entry changes before it is applied (any correction or marking moves the entry's
+version on), and is never applied then. ``status`` is the decision; ``notification`` (were the deciders told) and
+``outcome_notice`` (was the requester told) are kept apart from it, as FF-06-R007 does.
+
+Evidence is the message-attachment upload (intent, PUT, confirm once). The request claims the requester's own
+finished files no message or other request holds, before it is stored, and releases them if it isn't. They are read
+only through this module's private read, by the request's own people, with an audit row for each read.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+
+from core import barn_scope, clinical_corrections as cc
+from core.helpers import new_id
+
+log = logging.getLogger(__name__)
+
+COLLECTION = "clinical_correction_requests"
+PENDING, APPLIED, DECLINED, STALE, UNRESOLVED, WITHDRAWN = (
+    "pending", "applied", "declined", "stale", "unresolved", "withdrawn")
+TYPED_WRONG, MARKING, FINDING, RESULT = "typed_wrong", "marking", "finding", "result"
+BARN, PROVIDER, NOBODY = "barn", "provider", "nobody"   # who decides it
+VET_NOT_HERE, PROVIDER_GONE, NO_REVIEWER_HERE = "vet_not_on_equinesync", "provider_without_grant", "no_reviewer"
+NOTIFIED, NOT_NOTIFIED = "notified", "not_notified"
+BARN_ROWS = ("vet_records", "injuries")
+PROVIDER_ROWS = "provider_visits"
+ASKABLE = (*BARN_ROWS, PROVIDER_ROWS)
+KINDS = {"vet_records": (TYPED_WRONG, MARKING, FINDING), "injuries": (TYPED_WRONG, MARKING)}
+VALUE_LIMIT = 4000
+ATTACHMENT_LIMIT = 5
+MY_REQUESTS = "/my-requests"
+ASKED, ANSWERED = "clinical_correction.requested", "clinical_correction.answered"
+CATEGORY = "clinical_correction"
+_OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+ENDED_ACCOUNTS = ("deleted", "disabled", "suspended", "closed", "inactive")
+
+# What the person who asked reads.
+WAITING_FOR_THE_BARN = "Waiting for the barn"
+WITH_THE_PROVIDER = "With the provider"
+NEWER_RESULT = "A newer result was recorded on {day}; your request is still open."
+CORRECTED_WORDS = "Corrected."
+MARKED_WORDS = "Marked as {label}."
+PROVIDER_ANSWERED = "Corrected: the provider recorded a new result on {day}."
+DECLINED_WORDS = "Not changed. {explanation}"
+DECLINED_LIMITED_WORDS = "Not changed."
+STALE_WORDS = "Not applied, because that entry has changed since you asked."
+WITHDRAWN_WORDS = "Withdrawn."
+VET_FINDING_WORDS = ("The vet who wrote this isn't on EquineSync, so nobody here can change their finding. Ask their "
+                     "practice for an amended report; the barn can then record it.")
+PROVIDER_GONE_WORDS = ("The provider who recorded this no longer works with this horse on EquineSync, so nobody here can "
+                       "change their result. Ask them directly; a new provider can record their own assessment.")
+NO_REVIEWER = ("Nobody who may correct this entry can review it on EquineSync, so your request is kept here, "
+               "unresolved.")
+UNRESOLVED_WORDS = {VET_NOT_HERE: VET_FINDING_WORDS, PROVIDER_GONE: PROVIDER_GONE_WORDS, NO_REVIEWER_HERE: NO_REVIEWER}
+
+# Refusals.
+OWNERS_ASK = "The horse's owner asks for a correction here. Staff and providers correct their own entries."
+NOT_ASKABLE = "Ask about a vet record, an injury or a provider's visit result."
+NOT_A_KIND = "Say what's wrong: it was typed wrong, it should be marked, or (for a vet record) the vet's finding is wrong."
+NOTHING_ASKED = "Say how the entry should read: at least one of its details, changed."
+NOT_ASKED_FIELD = "Only these can be asked about: {fields}."
+VALUE_TOO_LONG = f"Keep each detail to {VALUE_LIMIT} characters."
+RESULT_CHANGED = "This result changed since you opened it. Reload it and try again."
+ALREADY_ASKED = "You already asked about this entry, and it's still waiting. Withdraw it to ask again."
+OPERATION_USED = "That operation id was used for another request."
+BAD_OPERATION = "operation_id must be 8 to 80 letters, digits, '-' or '_'."
+FILES_NOT_USABLE = "A file wasn't found, hasn't finished uploading, or is already used."
+TOO_MANY_FILES = f"Add up to {ATTACHMENT_LIMIT} files."
+NOT_YOURS_TO_DECIDE = "The barn, or the provider who recorded it, decides this request."
+NOT_WAITING = "This request was already answered or withdrawn."
+NOBODY_DECIDES = "Nobody here can review this request."
+EXPLANATION_REQUIRED = "Say why it isn't being changed: the owner reads it."
+NOT_AN_ANSWER = "Link the newer result you recorded that answers this request."
+STALE_FOR_THE_DECIDER = ("This entry changed since the owner asked, so their request can't be applied. They've been "
+                         "told, and may ask again.")
+NOT_SAVED = "The request wasn't answered. Reload it and try again."
+FILE_UNREADABLE = "This file can't be opened right now. Try again later."
+NOT_FOUND = "Request not found"
+
+
+def enabled() -> bool:
+    return cc.enabled()
+
+
+def _gate() -> None:
+    if not enabled():
+        raise HTTPException(404, "Not found")
+
+
+async def _ensure_indexes(db) -> None:
+    """Idempotent. One waiting request per person per entry, and one request per operation id."""
+    await db[COLLECTION].create_index(
+        [("requested_by_user_id", 1), ("operation_id", 1)], unique=True, name="uniq_clinical_request_operation",
+        partialFilterExpression={"operation_id": {"$type": "string"}})
+    await db[COLLECTION].create_index(
+        [("requested_by_user_id", 1), ("collection", 1), ("record_id", 1), ("horse_id", 1)], unique=True,
+        name="uniq_clinical_request_waiting", partialFilterExpression={"status": PENDING})
+    await db[COLLECTION].create_index([("horse_id", 1), ("created_at", -1)], name="clinical_requests_by_horse")
+
+
+def _is_staff_or_provider(user: Dict[str, Any]) -> bool:
+    from core.provider_access import is_provider_user
+    return barn_scope.is_barn_staff(user) or is_provider_user(user)
+
+
+def _fenced(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """FD-27: the owner side removed this person from the horse."""
+    from core.horse_ledger_grants import REMOVED_FIELD
+    from core.leasee_grants import is_owner_of
+    return user.get("id") in (horse.get(REMOVED_FIELD) or []) and not is_owner_of(user, horse)
+
+
+def _operation(value: Any) -> Optional[str]:
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or not _OPERATION.fullmatch(value):
+        raise HTTPException(422, BAD_OPERATION)
+    return value
+
+
+def _explanation(text: Any) -> str:
+    why = text.strip() if isinstance(text, str) else ""
+    if not why:
+        raise HTTPException(422, EXPLANATION_REQUIRED)
+    if len(why) > cc.REASON_LIMIT:
+        raise HTTPException(422, cc.REASON_TOO_LONG)
+    return why
+
+
+def _changes(collection: str, row: Dict[str, Any], changes: Any) -> Dict[str, Any]:
+    """How the owner says the entry should read: details the barn entered, at least one different from now."""
+    fields = cc.FIELDS[collection]
+    if not isinstance(changes, dict) or not changes:
+        raise HTTPException(422, NOTHING_ASKED)
+    if set(changes) - set(fields):
+        raise HTTPException(422, NOT_ASKED_FIELD.format(fields=", ".join(f.replace("_", " ") for f in fields)))
+    for value in changes.values():
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (str, int, float))):
+            raise HTTPException(422, NOTHING_ASKED)
+        if isinstance(value, str) and len(value) > VALUE_LIMIT:
+            raise HTTPException(422, VALUE_TOO_LONG)
+    asked = {f: v for f, v in changes.items() if not cc._same(v, row.get(f))}
+    if not asked:
+        raise HTTPException(422, NOTHING_ASKED)
+    return asked
+
+
+async def _users(db, query: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return await db.users.find({**query, "account_status": {"$nin": list(ENDED_ACCOUNTS)}, "disabled": {"$ne": True}},
+                               {"_id": 0, "password_hash": 0}).to_list(500)
+
+
+async def barn_deciders(db, row: Dict[str, Any], horse: Dict[str, Any]) -> List[str]:
+    """Everyone R008-A lets correct this entry, but anyone the owner side removed (FD-27)."""
+    people = await _users(db, {"barn_id": horse.get("barn_id")})
+    return sorted(u["id"] for u in people if cc.refusal(u, row, horse) is None and not _fenced(u, horse))
+
+
+async def _provider_with_grant(db, provider_user_id: Any, horse_id: str) -> Optional[Dict[str, Any]]:
+    from core.provider_access import require_provider_horse_access
+    if not isinstance(provider_user_id, str) or not provider_user_id:
+        return None
+    found = await _users(db, {"id": provider_user_id})
+    if not found:
+        return None
+    provider = found[0]
+    try:
+        await require_provider_horse_access(db, provider, horse_id)
+    except HTTPException:
+        return None
+    return provider
+
+
+def _latest(visit: Dict[str, Any], horse_id: str) -> Optional[Dict[str, Any]]:
+    mine = [r for r in visit.get("results") or [] if r.get("horse_id") == horse_id]
+    return max(mine, key=lambda r: r.get("version") or 0) if mine else None
+
+
+async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any) -> List[Dict[str, Any]]:
+    """The requester's own finished files, held by no message and no other request, claimed in one write before the
+    request is stored (FF-31-R002's claim). A file is one request's or one message's, never both."""
+    if ids in (None, []):
+        return []
+    if not isinstance(ids, list) or not all(isinstance(i, str) and i for i in ids):
+        raise HTTPException(422, FILES_NOT_USABLE)
+    wanted = sorted(set(ids))
+    if len(wanted) > ATTACHMENT_LIMIT:
+        raise HTTPException(422, TOO_MANY_FILES)
+    claimable = {"id": {"$in": wanted}, "uploader_user_id": user["id"], "status": "uploaded",
+                 "message_id": None, "inbox_root_id": None, "storage_provider": {"$ne": "protected_recovery"}}
+    claimed = await db.message_attachments.update_many({**claimable, "correction_request_id": None},
+                                                       {"$set": {"correction_request_id": request_id}})
+    if claimed.modified_count != len(wanted):
+        await _release(db, request_id)
+        raise HTTPException(422, FILES_NOT_USABLE)
+    rows = await db.message_attachments.find({"correction_request_id": request_id},
+                                             {"_id": 0, "id": 1, "filename": 1, "mime_type": 1}).to_list(len(wanted))
+    return sorted(rows, key=lambda r: wanted.index(r["id"]))
+
+
+async def _release(db, request_id: str) -> None:
+    await db.message_attachments.update_many({"correction_request_id": request_id},
+                                             {"$set": {"correction_request_id": None}})
+
+
+async def _store(db, row: Dict[str, Any]) -> None:
+    await db[COLLECTION].insert_one(dict(row))
+
+
+async def _replayed(db, user: Dict[str, Any], operation_id: Optional[str], collection: str, record_id: str,
+                    horse_id: str) -> Optional[Dict[str, Any]]:
+    if not operation_id:
+        return None
+    saved = await db[COLLECTION].find_one({"requested_by_user_id": user["id"], "operation_id": operation_id}, {"_id": 0})
+    if saved and (saved.get("collection"), saved.get("record_id"), saved.get("horse_id")) != (collection, record_id,
+                                                                                               horse_id):
+        raise HTTPException(409, OPERATION_USED)
+    return saved
+
+
+async def ask(db, user: Dict[str, Any], horse_id: str, body: Dict[str, Any], *, now: str) -> tuple:
+    """Returns (request as its requester reads it, created)."""
+    _gate()
+    if _is_staff_or_provider(user):
+        raise HTTPException(403, OWNERS_ASK)
+    from core.authorship import reads_as_owner
+    from core.horse_ledger_grants import owns_in_own_right
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    if not horse or not await reads_as_owner(db, user, horse):
+        raise HTTPException(404, "Horse not found")
+    collection, record_id = body.get("collection"), body.get("record_id")
+    if collection not in ASKABLE or not isinstance(record_id, str) or not record_id:
+        raise HTTPException(422, NOT_ASKABLE)
+    reason = cc._reason(body.get("reason"))
+    operation_id = _operation(body.get("operation_id"))
+    await _ensure_indexes(db)
+    saved = await _replayed(db, user, operation_id, collection, record_id, horse_id)
+    if saved:
+        return await for_requester(db, user, saved), False
+    row: Dict[str, Any] = {
+        "id": new_id(), "horse_id": horse_id, "horse_name": horse.get("name"), "collection": collection,
+        "record_id": record_id, "reason": reason, "requested_by_user_id": user["id"],
+        "requested_by_name": user.get("full_name") or None,
+        "requested_as": "owner" if await owns_in_own_right(db, user, horse) else "guardian",
+        "operation_id": operation_id, "status": PENDING, "created_at": now, "updated_at": now}
+    if collection == PROVIDER_ROWS:
+        row.update(await _provider_part(db, horse, record_id, body.get("result_version")))
+    else:
+        row.update(await _barn_part(db, horse, collection, record_id, body))
+    if row["status"] == PENDING and await db[COLLECTION].find_one(
+            {"requested_by_user_id": user["id"], "collection": collection, "record_id": record_id, "horse_id": horse_id,
+             "status": PENDING}, {"_id": 1}):
+        raise HTTPException(409, ALREADY_ASKED)
+    files = await _claim(db, user, row["id"], body.get("attachment_ids"))
+    row.update(attachment_ids=[f["id"] for f in files], attachments=files)
+    try:
+        await _store(db, row)
+    except DuplicateKeyError:
+        await _release(db, row["id"])
+        saved = await _replayed(db, user, operation_id, collection, record_id, horse_id)
+        if saved:
+            return await for_requester(db, user, saved), False
+        raise HTTPException(409, ALREADY_ASKED) from None
+    except BaseException:
+        await _release(db, row["id"])
+        raise
+    if row["status"] == PENDING:
+        row["notification"] = await _notify_deciders(db, row, horse, now=now)
+    return await for_requester(db, user, row), True
+
+
+async def _barn_part(db, horse: Dict[str, Any], collection: str, record_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    entry = await db[collection].find_one({"id": record_id, "horse_id": horse["id"]}, {"_id": 0})
+    if not entry or entry.get("correction_state") == cc.WRONG_HORSE or entry.get(cc.REMOVED_COPY):
+        raise HTTPException(404, "Record not found")   # read as removed, or not this horse's
+    if entry.get("correction_state") in cc.MARKED:
+        raise HTTPException(409, cc.MARKED_ALREADY.format(label=cc.LABELS[entry["correction_state"]]))
+    kind = body.get("kind")
+    if kind not in KINDS[collection]:
+        raise HTTPException(422, NOT_A_KIND)
+    part: Dict[str, Any] = {"kind": kind, "barn_id": entry.get("barn_id"), "record_version": cc.version(entry)}
+    if kind == TYPED_WRONG:
+        part["changes"] = _changes(collection, entry, body.get("changes"))
+    elif kind == MARKING:
+        if body.get("state") not in cc.MARKED:
+            raise HTTPException(422, cc.NOT_A_MARK)
+        part["state"] = body["state"]
+    if kind == FINDING:
+        return {**part, "route": NOBODY, "status": UNRESOLVED, "unresolved_because": VET_NOT_HERE}
+    deciders = await barn_deciders(db, entry, horse)
+    if not deciders:
+        return {**part, "route": NOBODY, "status": UNRESOLVED, "unresolved_because": NO_REVIEWER_HERE}
+    return {**part, "route": BARN, "decider_user_ids": deciders}
+
+
+async def _provider_part(db, horse: Dict[str, Any], visit_id: str, result_version: Any) -> Dict[str, Any]:
+    visit = await db[PROVIDER_ROWS].find_one({"id": visit_id, "horse_ids": horse["id"]}, {"_id": 0})
+    latest = _latest(visit, horse["id"]) if visit else None
+    if not latest:
+        raise HTTPException(404, "Result not found")
+    if result_version != latest.get("version") or isinstance(result_version, bool):
+        raise HTTPException(409, RESULT_CHANGED)
+    part = {"kind": RESULT, "barn_id": visit.get("barn_id"), "record_version": latest["version"],
+            "result_version": latest["version"], "service": visit.get("service")}
+    provider = await _provider_with_grant(db, visit.get("provider_user_id"), horse["id"])
+    if not provider:
+        return {**part, "route": NOBODY, "status": UNRESOLVED, "unresolved_because": PROVIDER_GONE}
+    return {**part, "route": PROVIDER, "decider_user_ids": [provider["id"]]}
+
+
+# ---------------- Telling people ----------------
+
+def _what(row: Dict[str, Any]) -> str:
+    if row.get("collection") == PROVIDER_ROWS:
+        return f"a visit result ({row.get('service') or 'a visit'})"
+    return "a vet record" if row.get("collection") == "vet_records" else "an injury"
+
+
+async def _tell(db, row: Dict[str, Any], *, user_ids: List[str], event: str, title: str, summary: str,
+                link: Callable[[str], str], now: str) -> List[str]:
+    """A bell notice to each person, through the minor rules (hlc_notices.routed). Once per person per event."""
+    from core import hlc_notices, in_app_notices
+    routed = await hlc_notices.routed(db, barn_id=row.get("barn_id"), user_ids=user_ids)
+    key = f"clinical_request:{row['id']}"
+    for uid, as_guardian in routed:
+        await in_app_notices.update_one(db, {"id": f"{key}:{event}:{uid}"}, {"$setOnInsert": {
+            "id": f"{key}:{event}:{uid}", "user_id": uid, "barn_id": row.get("barn_id"), "event_id": key,
+            "event_type": event, "category": CATEGORY,
+            "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title[:200],
+            "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary[:300],
+            "link": link(uid), "link_label": "Open", "subject_horse_ids": [row["horse_id"]], "occurred_at": now,
+            "read_at": None, "created_at": now}}, upsert=True, already_routed=True)
+    return [uid for uid, _ in routed]
+
+
+async def _notify_deciders(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
+    """Saving and notifying are separate (14b): the request stands whatever happens here."""
+    who = "A guardian of the owner" if row.get("requested_as") == "guardian" else "The owner"
+    provider = row.get("route") == PROVIDER
+    try:
+        told = await _tell(
+            db, row, user_ids=row.get("decider_user_ids") or [], event=ASKED,
+            title=f"{horse.get('name') or 'A horse'}: a correction was asked for",
+            summary=f"{who} ({row.get('requested_by_name') or 'owner'}) asked about {_what(row)}: {row['reason']}",
+            link=(lambda _u: "/dashboard/service-provider") if provider else (
+                lambda _u: f"/horses/{row['horse_id']}?tab=health"), now=now)
+        state = {"state": NOTIFIED, "at": now} if told else {"state": NOT_NOTIFIED, "reason": "no_decider", "at": now}
+    except Exception:  # noqa: BLE001 - the request is saved; it says it wasn't sent
+        log.exception("clinical correction request: telling the deciders failed")
+        state = {"state": NOT_NOTIFIED, "reason": "delivery_failed", "at": now}
+    await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"notification": state}})
+    return state
+
+
+async def _tell_the_requester(db, row: Dict[str, Any], *, now: str) -> None:
+    """The decision's own notice, kept apart from it: a failure never undoes the decision."""
+    try:
+        told = await _tell(db, row, user_ids=[row["requested_by_user_id"]], event=ANSWERED,
+                           title=f"Your correction request for {row.get('horse_name') or 'your horse'} was answered",
+                           summary=_words(row, limited=False), link=lambda _u: MY_REQUESTS, now=now)
+        state = {"state": NOTIFIED, "at": now} if told else {"state": NOT_NOTIFIED, "reason": "requester_unreachable",
+                                                             "at": now}
+    except Exception:  # noqa: BLE001
+        log.exception("clinical correction request: telling the requester failed")
+        state = {"state": NOT_NOTIFIED, "reason": "delivery_failed", "at": now}
+    await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"outcome_notice": state}})
+
+
+# ---------------- What each reader sees ----------------
+
+def _words(row: Dict[str, Any], *, limited: bool, newer: Optional[Dict[str, Any]] = None) -> str:
+    status, decision = row.get("status"), row.get("decision") or {}
+    if status == PENDING:
+        if row.get("route") == PROVIDER:
+            return NEWER_RESULT.format(day=str(newer.get("recorded_at") or "")[:10]) if newer else WITH_THE_PROVIDER
+        return WAITING_FOR_THE_BARN
+    if status == APPLIED:
+        if row.get("route") == PROVIDER:
+            return PROVIDER_ANSWERED.format(day=str(decision.get("answered_at") or "")[:10])
+        result = decision.get("result")
+        return MARKED_WORDS.format(label=cc.LABELS[result]) if result in cc.LABELS else CORRECTED_WORDS
+    if status == DECLINED:
+        return DECLINED_LIMITED_WORDS if limited else DECLINED_WORDS.format(explanation=decision.get("explanation"))
+    if status == UNRESOLVED:
+        return UNRESOLVED_WORDS.get(row.get("unresolved_because"), NO_REVIEWER)
+    return STALE_WORDS if status == STALE else WITHDRAWN_WORDS
+
+
+SHOWN = ("id", "horse_id", "horse_name", "collection", "record_id", "result_version", "kind", "changes", "state",
+         "reason", "status", "created_at", "updated_at")
+
+
+async def _newer(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A waiting provider request whose result has a newer version: 14a's renewed review, not an answer."""
+    if row.get("route") != PROVIDER or row.get("status") != PENDING:
+        return None
+    visit = await db[PROVIDER_ROWS].find_one({"id": row["record_id"]}, {"_id": 0, "results": 1})
+    latest = _latest(visit or {}, row["horse_id"])
+    if latest and (latest.get("version") or 0) > (row.get("result_version") or 0):
+        return {"version": latest["version"], "recorded_at": latest.get("recorded_at")}
+    return None
+
+
+async def _shown(db, row: Dict[str, Any], *, limited: bool) -> Dict[str, Any]:
+    newer = await _newer(db, row)
+    decision = row.get("decision") or {}
+    out = {**{k: row.get(k) for k in SHOWN if row.get(k) is not None},
+           "attachments": [dict(a) for a in row.get("attachments") or []], "words": _words(row, limited=limited,
+                                                                                         newer=newer),
+           "decided_at": decision.get("at"), "limited": limited}
+    if newer:
+        out["newer_result"] = newer
+    if not limited and row.get("status") == DECLINED:
+        out["explanation"] = decision.get("explanation")
+    return out
+
+
+async def for_requester(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
+    """The requester's receipt. Once they no longer read the horse as its owner side, a limited one: what they asked,
+    why and what came of it, without the barn's or the provider's words."""
+    from core.authorship import reads_as_owner
+    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
+    return await _shown(db, row, limited=not horse or not await reads_as_owner(db, user, horse))
+
+
+async def _entry_and_horse(db, row: Dict[str, Any]):
+    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
+    entry = await db[row["collection"]].find_one({"id": row.get("record_id")}, {"_id": 0}) \
+        if row.get("collection") in BARN_ROWS else None
+    return entry, horse
+
+
+async def sees_as_decider(db, user: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """Staff who may correct the entry (never anyone the owner side removed) read a barn request, or one nobody here can
+    review; the provider it went to reads theirs while their grant stands."""
+    if row.get("route") == PROVIDER:
+        return user.get("id") in (row.get("decider_user_ids") or []) and \
+            await _provider_with_grant(db, user.get("id"), row["horse_id"]) is not None
+    if row.get("collection") not in BARN_ROWS or not barn_scope.is_barn_staff(user):
+        return False
+    entry, horse = await _entry_and_horse(db, row)
+    return bool(entry and horse and not _fenced(user, horse) and cc.refusal(user, entry, horse) is None)
+
+
+async def for_decider(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
+    out = await _shown(db, row, limited=False)
+    out.update(requested_by_name=row.get("requested_by_name"), requested_as=row.get("requested_as"),
+               record_version=row.get("record_version"),
+               can_decide=row.get("status") == PENDING and row.get("route") in (BARN, PROVIDER))
+    if row.get("collection") in BARN_ROWS:
+        entry, _horse = await _entry_and_horse(db, row)
+        out["changed_since"] = bool(entry) and cc.version(entry) != row.get("record_version")
+    return out
+
+
+async def for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
+    """The horse's requests, as this reader may see them. The owner side reads its own, and whether it may ask."""
+    _gate()
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    if not horse:
+        raise HTTPException(404, "Horse not found")
+    rows = await db[COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    from core.provider_access import is_provider_user, require_provider_horse_access
+    if barn_scope.is_barn_staff(user):
+        if user.get("barn_id") != horse.get("barn_id") or _fenced(user, horse):
+            raise HTTPException(404, "Horse not found")
+        return {"can_ask": False, "requests": [await for_decider(db, user, r) for r in rows
+                                               if await sees_as_decider(db, user, r)]}
+    if is_provider_user(user):
+        await require_provider_horse_access(db, user, horse_id)
+        return {"can_ask": False, "requests": [await for_decider(db, user, r) for r in rows
+                                               if r.get("route") == PROVIDER and await sees_as_decider(db, user, r)]}
+    from core.authorship import reads_as_owner
+    if not await reads_as_owner(db, user, horse):
+        raise HTTPException(404, "Horse not found")
+    return {"can_ask": True, "requests": [await _shown(db, r, limited=False) for r in rows
+                                          if r.get("requested_by_user_id") == user.get("id")]}
+
+
+async def for_staff(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The barn's waiting and unresolved requests on its own entries that this member of staff would see on each horse:
+    one read for a screen listing many horses."""
+    _gate()
+    if not barn_scope.is_barn_staff(user):
+        raise HTTPException(404, "Not found")
+    rows = await db[COLLECTION].find({"barn_id": user.get("barn_id"), "collection": {"$in": list(BARN_ROWS)},
+                                      "status": {"$in": [PENDING, UNRESOLVED]}}, {"_id": 0}) \
+        .sort("created_at", -1).to_list(500)
+    return [await for_decider(db, user, r) for r in rows if await sees_as_decider(db, user, r)]
+
+
+async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """My Requests: every request this person asked, newest first, on any horse."""
+    _gate()
+    rows = await db[COLLECTION].find({"requested_by_user_id": user.get("id")}, {"_id": 0}) \
+        .sort("created_at", -1).to_list(200)
+    return [await for_requester(db, user, r) for r in rows]
+
+
+# ---------------- Deciding ----------------
+
+async def _readable(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
+    """The request, for someone who reads it: its requester, or whoever it went to. Anyone else: not found."""
+    _gate()
+    row = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, NOT_FOUND)
+    if row.get("requested_by_user_id") == user.get("id"):
+        return row
+    if not await sees_as_decider(db, user, row):
+        raise HTTPException(404, NOT_FOUND)
+    return row
+
+
+async def _deciding(db, user: Dict[str, Any], request_id: str, route: Optional[str] = None) -> Dict[str, Any]:
+    row = await _readable(db, user, request_id)
+    if row.get("requested_by_user_id") == user.get("id"):
+        raise HTTPException(403, NOT_YOURS_TO_DECIDE)
+    if row.get("route") == NOBODY:
+        raise HTTPException(409, NOBODY_DECIDES)
+    if route and row.get("route") != route:
+        raise HTTPException(404, NOT_FOUND)
+    if row.get("status") != PENDING:
+        raise HTTPException(409, NOT_WAITING)
+    return row
+
+
+def _decision(user: Dict[str, Any], now: str, **more) -> Dict[str, Any]:
+    return {"by_user_id": user.get("id"), "by_name": user.get("full_name") or None, "by_role": user.get("role") or None,
+            "at": now, **more}
+
+
+async def _close(db, row: Dict[str, Any], status: str, decision: Dict[str, Any], *, now: str) -> Dict[str, Any]:
+    done = await db[COLLECTION].update_one({"id": row["id"], "status": PENDING}, {"$set": {
+        "status": status, "decision": decision, "updated_at": now, "outcome_notice": {"state": "sending", "at": now}}})
+    if not done.matched_count:
+        raise HTTPException(409, NOT_WAITING)
+    saved = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+    await _tell_the_requester(db, saved, now=now)
+    return saved
+
+
+async def decline(db, user: Dict[str, Any], request_id: str, explanation: Any, *, now: str) -> Dict[str, Any]:
+    row = await _deciding(db, user, request_id)
+    why = _explanation(explanation)
+    return await for_decider(db, user, await _close(db, row, DECLINED, _decision(user, now, explanation=why), now=now))
+
+
+async def answer(db, user: Dict[str, Any], request_id: str, version: Any, *, now: str) -> Dict[str, Any]:
+    """The provider links the newer result they recorded that answers the request."""
+    row = await _deciding(db, user, request_id, route=PROVIDER)
+    visit = await db[PROVIDER_ROWS].find_one({"id": row["record_id"]}, {"_id": 0, "results": 1})
+    linked = [r for r in (visit or {}).get("results") or [] if r.get("horse_id") == row["horse_id"]
+              and r.get("version") == version and not isinstance(version, bool)]
+    if not linked or version <= (row.get("result_version") or 0):
+        raise HTTPException(422, NOT_AN_ANSWER)
+    decision = _decision(user, now, answered_by_version=version, answered_at=linked[0].get("recorded_at") or now)
+    return await for_decider(db, user, await _close(db, row, APPLIED, decision, now=now))
+
+
+async def withdraw(db, user: Dict[str, Any], request_id: str, *, now: str) -> Dict[str, Any]:
+    _gate()
+    row = await db[COLLECTION].find_one({"id": request_id, "requested_by_user_id": user.get("id")}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, NOT_FOUND)
+    done = await db[COLLECTION].update_one({"id": request_id, "status": PENDING},
+                                           {"$set": {"status": WITHDRAWN, "updated_at": now, "withdrawn_at": now}})
+    if not done.matched_count:
+        raise HTTPException(409, NOT_WAITING)
+    return await for_requester(db, user, await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
+
+
+# ---------------- Accepting through R008-A ----------------
+
+async def to_apply(db, user: Dict[str, Any], collection: str, entry: Dict[str, Any], horse: Optional[Dict[str, Any]],
+                   request_id: Any, *, now: str) -> Dict[str, Any]:
+    """The request a correction or marking of ``entry`` answers. It must still wait, and the entry must be as it was when
+    asked (14a): otherwise it goes stale, its requester is told, and nothing is written."""
+    refused = cc.refusal(user, entry, horse)
+    if refused:
+        raise HTTPException(403, refused)
+    row = await db[COLLECTION].find_one({"id": request_id, "collection": collection, "record_id": entry["id"]},
+                                        {"_id": 0}) if isinstance(request_id, str) else None
+    if not row:
+        raise HTTPException(404, NOT_FOUND)
+    if row.get("route") != BARN:
+        raise HTTPException(409, NOBODY_DECIDES)
+    if row.get("status") != PENDING:
+        raise HTTPException(409, NOT_WAITING)
+    if cc.version(entry) != row.get("record_version"):
+        await went_stale(db, [row], now=now)
+        raise HTTPException(409, STALE_FOR_THE_DECIDER)
+    return row
+
+
+def answered_in(db, request: Dict[str, Any], user: Dict[str, Any], *, result: str,
+                now: str) -> Callable[[Any], Awaitable[None]]:
+    """The request's answer, written inside the correction's own transaction: a request no longer waiting rolls the
+    correction back."""
+    async def apply(session) -> None:
+        done = await db[COLLECTION].update_one({"id": request["id"], "status": PENDING}, {"$set": {
+            "status": APPLIED, "decision": _decision(user, now, result=result), "updated_at": now,
+            "outcome_notice": {"state": "sending", "at": now}}}, session=session)
+        if not done.matched_count:
+            raise HTTPException(409, NOT_WAITING)
+    return apply
+
+
+async def went_stale(db, rows: List[Dict[str, Any]], *, now: str) -> None:
+    for row in rows:
+        done = await db[COLLECTION].update_one({"id": row["id"], "status": PENDING}, {"$set": {
+            "status": STALE, "updated_at": now, "outcome_notice": {"state": "sending", "at": now}}})
+        if done.matched_count:
+            await _tell_the_requester(db, {**row, "status": STALE}, now=now)
+
+
+async def after_change(db, collection: str, entry: Dict[str, Any], *, answered: Optional[Dict[str, Any]],
+                       now: str) -> None:
+    """After a correction or marking of ``entry``: the request it answered tells its requester; every other request
+    still waiting on the entry as it was is stale (14a)."""
+    if answered:
+        saved = await db[COLLECTION].find_one({"id": answered["id"]}, {"_id": 0})
+        if saved:
+            await _tell_the_requester(db, saved, now=now)
+    waiting = await db[COLLECTION].find({"collection": collection, "record_id": entry["id"], "status": PENDING,
+                                         "record_version": {"$ne": cc.version(entry)}}, {"_id": 0}).to_list(200)
+    await went_stale(db, waiting, now=now)
+
+
+# ---------------- Evidence ----------------
+
+async def evidence(db, user: Dict[str, Any], request_id: str, attachment_id: str, *, request=None):
+    """A file the request holds, served by the API itself (never a link to the store), to the request's own people,
+    with an audit row acknowledged before anything is sent."""
+    from fastapi.responses import Response
+    from urllib.parse import quote
+    from core import audit
+    from storage import get_provider
+    row = await _readable(db, user, request_id)
+    if attachment_id not in (row.get("attachment_ids") or []):
+        raise HTTPException(404, "File not found")
+    held = await db.message_attachments.find_one({"id": attachment_id, "correction_request_id": request_id,
+                                                  "status": "uploaded"}, {"_id": 0})
+    if not held:
+        raise HTTPException(404, "File not found")
+    content = await get_provider().fetch(held["storage_key"])
+    if content is None:
+        raise HTTPException(503, FILE_UNREADABLE)
+    await audit.record_required(action="clinical_correction_request.evidence.read", user=user, request=request,
+                                barn_id=row.get("barn_id"), resource_type="clinical_correction_request",
+                                resource_id=request_id, metadata={"attachment_id": attachment_id,
+                                                                  "mime_type": held.get("mime_type")}, _db=db)
+    name = held.get("filename") or "evidence"
+    return Response(content, media_type=held.get("mime_type") or "application/octet-stream",
+                    headers={"Cache-Control": "no-store, private",
+                             "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name)})
+
+
+def evidence_path(request_id: str, attachment_id: str) -> str:
+    """The request's own read path: an app path, which R008-A's evidence link accepts."""
+    return f"/api/clinical-correction-requests/{request_id}/evidence/{attachment_id}"

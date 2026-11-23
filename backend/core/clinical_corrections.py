@@ -26,7 +26,7 @@ after it is turned off.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Set
 
 from fastapi import HTTPException
 
@@ -79,6 +79,7 @@ SAME_HORSE_ONLY = ("A correction can't change which horse this record is about. 
 NOT_WHO_IT_IS_FOR = ("A correction changes what this record says. It can't change the horse or the people the record "
                      "is linked to. Archive it and record it again.")
 MARKING_NOT_SAVED = "The marking wasn't saved. Reload the entry and try again."
+CORRECTION_NOT_SAVED = "The correction wasn't saved. Reload the entry and try again."
 LABELS = {ENTERED_IN_ERROR: "entered in error", DUPLICATE: "a duplicate", WRONG_HORSE: "recorded on the wrong horse"}
 
 
@@ -176,9 +177,10 @@ async def _write(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any
 
 async def correct(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], horse: Optional[Dict[str, Any]], *,
                   values: Dict[str, Any], reason: Any, evidence_url: Any = None, evidence_on_file: Any = False,
-                  expected_version: Any, now: str) -> Dict[str, Any]:
+                  expected_version: Any, now: str, request: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """A "typed wrong" correction. ``values`` holds the correctable fields as they should read, already checked by the
-    store's own input model. The row takes them, and the version it had is kept in ``corrections``."""
+    store's own input model. The row takes them, and the version it had is kept in ``corrections``. ``request`` is the
+    owner side's request it answers (R008-B), answered in the same transaction."""
     _check(user, row, horse, expected_version)
     why = _reason(reason)
     changes = {f: values[f] for f in FIELDS[collection] if f in values and not _same(values[f], row.get(f))}
@@ -186,14 +188,30 @@ async def correct(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]
         raise HTTPException(422, NOTHING_CHANGED)
     evidence = _evidence(collection, row, evidence_url, evidence_on_file)
     entry = {"id": new_id(), "kind": CORRECTED, "before": {f: row.get(f) for f in changes}, "after": changes,
-             "reason": why, **evidence, **_by(user, now)}
-    return await _write(db, collection, row, {**changes, "correction_state": CORRECTED}, entry, expected_version, now)
+             "reason": why, **evidence, **_by(user, now), **_asked(request)}
+    fields = {**changes, "correction_state": CORRECTED}
+    if request is None:
+        return await _write(db, collection, row, fields, entry, expected_version, now)
+    return await _write_in_transaction(db, collection, row, fields, entry, expected_version, now, target=None,
+                                       label_copies=False, also=_answer(db, request, user, CORRECTED, now),
+                                       not_saved=CORRECTION_NOT_SAVED)
+
+
+def _asked(request: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """An entry made from a request names it, and quotes the owner's reason beside the reviewer's own."""
+    return {"request_id": request["id"], "asked_reason": request.get("reason")} if request else {}
+
+
+def _answer(db, request: Dict[str, Any], user: Dict[str, Any], result: str, now: str):
+    from core import clinical_correction_requests as requests   # imports this module
+    return requests.answered_in(db, request, user, result=result, now=now)
 
 
 async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], horse: Optional[Dict[str, Any]], *,
-               state: Any, reason: Any, replaced_by: Any = None, expected_version: Any, now: str) -> Dict[str, Any]:
+               state: Any, reason: Any, replaced_by: Any = None, expected_version: Any, now: str,
+               request: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Entered in error, a duplicate, or recorded on the wrong horse. The row stays, labelled, with its history, and may
-    link the entry that replaces it."""
+    link the entry that replaces it. ``request``, as for ``correct``."""
     if state not in MARKED:
         raise HTTPException(422, NOT_A_MARK)
     _check(user, row, horse, expected_version)
@@ -203,13 +221,15 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
         if not isinstance(replaced_by, str) or replaced_by == row["id"]:
             raise HTTPException(422, NOT_A_REPLACEMENT)
         link = replaced_by
-    entry = {"id": new_id(), "kind": state, "reason": why, **({"replaced_by": link} if link else {}), **_by(user, now)}
+    entry = {"id": new_id(), "kind": state, "reason": why, **({"replaced_by": link} if link else {}), **_by(user, now),
+             **_asked(request)}
     fields = {"correction_state": state, **({"replaced_by": link} if link else {})}
-    if not link and state != WRONG_HORSE:
+    if not link and state != WRONG_HORSE and request is None:
         return await _write(db, collection, row, fields, entry, expected_version, now)
     target = await _check_replacement(db, user, collection, row, state, link) if link else None
     return await _write_in_transaction(db, collection, row, fields, entry, expected_version, now, target=target,
-                                       label_copies=state == WRONG_HORSE)
+                                       label_copies=state == WRONG_HORSE,
+                                       also=_answer(db, request, user, state, now) if request else None)
 
 
 async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], state: str,
@@ -235,9 +255,11 @@ async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dic
 
 
 async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any], entry: Dict[str, Any],
-                                expected: int, now: str, *, target: Optional[Dict[str, Any]],
-                                label_copies: bool) -> Dict[str, Any]:
+                                expected: int, now: str, *, target: Optional[Dict[str, Any]], label_copies: bool,
+                                also: Optional[Callable[[Any], Awaitable[None]]] = None,
+                                not_saved: str = MARKING_NOT_SAVED) -> Dict[str, Any]:
     """A marking that also writes other rows, all in its own transaction, so either all of it commits or none does.
+    ``also`` writes one more thing in it after this row (R008-B: the request a correction or marking answers).
 
     A replacement (``target``) is claimed: it must still be in use, at this barn, when the marking commits. It records
     what it replaces (``replaces``), and its version moves on, so a correction or marking of it made from a read before
@@ -280,13 +302,15 @@ async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields
             session=session)
         if not written.matched_count:
             raise HTTPException(409, CHANGED)
+        if also is not None:
+            await also(session)
 
     try:
         async with await db.client.start_session() as session:
             await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
                                            write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
     except PyMongoError:
-        raise HTTPException(409, MARKING_NOT_SAVED) from None
+        raise HTTPException(409, not_saved) from None
     return await db[collection].find_one(scope, {"_id": 0})
 
 

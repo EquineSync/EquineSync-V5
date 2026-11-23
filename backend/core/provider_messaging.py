@@ -282,7 +282,9 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         # stored, and only those still unsent, so two sends racing for one
         # file cannot both list it; the loser releases what it claimed.
         claimable = {"id": {"$in": attachment_ids}, "uploader_user_id": user["id"], "status": "uploaded"}
-        claimed = await db.message_attachments.update_many({**claimable, "message_id": None, "inbox_root_id": None},
+        # FF-06-R008-B: nor a file a clinical correction request holds as its evidence.
+        claimed = await db.message_attachments.update_many({**claimable, "message_id": None, "inbox_root_id": None,
+                                                            "correction_request_id": None},
                                                            {"$set": {"message_id": doc["id"]}})
         if getattr(claimed, "modified_count", 0) != len(set(attachment_ids)):
             await db.message_attachments.update_many({**claimable, "message_id": doc["id"]}, {"$set": {"message_id": None}})
