@@ -716,7 +716,7 @@ def test_a_number_no_answer_can_hold_is_refused_before_anything_is_saved(client,
     db = isolated_app_database
     _seed(db)
     rid = _vet(client)
-    for bad in ("Infinity", "NaN", "-Infinity"):
+    for bad in ("Infinity", "NaN", "-Infinity", "1" + "0" * 400):
         body = ('{"collection": "vet_records", "record_id": "%s", "kind": "typed_wrong", "changes": {"cost": %s}, '
                 '"reason": "The invoice says otherwise"}' % (rid, bad))
         refused = client.post("/api/horses/h1/clinical-correction-requests", content=body,

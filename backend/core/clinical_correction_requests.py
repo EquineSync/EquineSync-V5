@@ -176,6 +176,8 @@ def _changes(collection: str, row: Dict[str, Any], changes: Any) -> Dict[str, An
             raise HTTPException(422, NOTHING_ASKED)
         if isinstance(value, float) and not math.isfinite(value):   # JSON parses Infinity and NaN; no answer can hold them
             raise HTTPException(422, NOTHING_ASKED)
+        if isinstance(value, int) and not -2 ** 63 <= value < 2 ** 63:   # nor a whole number the store can't hold
+            raise HTTPException(422, NOTHING_ASKED)
         if isinstance(value, str) and len(value) > VALUE_LIMIT:
             raise HTTPException(422, VALUE_TOO_LONG)
     asked = {f: v for f, v in changes.items() if not cc._same(v, row.get(f))}
