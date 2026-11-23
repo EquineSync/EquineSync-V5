@@ -25,6 +25,8 @@ jest.mock("../components/FounderWalkthrough", () => ({
   __esModule: true, default: () => null, walkthroughSeen: () => true,
 }));
 jest.mock("../components/FacilityReadinessPanel", () => () => null);
+// R003-3: the viewer's own day reads its own sources (its tests are in components/dashboard); this file is the care read.
+jest.mock("../components/dashboard/TodayForYou", () => () => null);
 jest.mock("../components/dashboard/SetupConciergeCard", () => () => null);
 
 const START = "2026-10-21T12:00:00.000Z";

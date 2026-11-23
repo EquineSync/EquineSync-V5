@@ -73,6 +73,7 @@ from notifications import (
 from routes.notification_reads import build_router as build_notification_reads_router
 from routes.broadcast_audiences import build_router as build_broadcast_audiences_router
 from routes.broadcasts import build_router as build_broadcasts_router
+from routes.message_summary import build_router as build_message_summary_router
 from routes.public_leads import build_router as build_public_leads_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
@@ -655,6 +656,11 @@ api_router.include_router(
 )
 api_router.include_router(
     build_broadcasts_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-01-R003 (R003-3): the operating center's messages to you not yet acknowledged.
+api_router.include_router(
+    build_message_summary_router(db, get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 

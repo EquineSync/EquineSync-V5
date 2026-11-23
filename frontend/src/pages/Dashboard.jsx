@@ -16,6 +16,7 @@ import FacilityReadinessPanel from "../components/FacilityReadinessPanel";
 import ActionTile from "../components/dashboard/ActionTile";
 import AlertsCard from "../components/dashboard/AlertsCard";
 import { OperationsCard, UpcomingCareCard } from "../components/dashboard/SmallCards";
+import TodayForYou from "../components/dashboard/TodayForYou";
 import OperationalProofPanel from "../components/OperationalProofPanel";
 import FounderWalkthrough, { walkthroughSeen } from "../components/FounderWalkthrough";
 import LastSyncedBadge from "../components/today/LastSyncedBadge";
@@ -329,6 +330,9 @@ function DashboardWorkspace({ actorId, barnId }) {
           testid="tile-stall"
         />
       </div>
+
+      {/* FF-01-R003 (R003-3): the viewer's own day, each read from its own source with its due state. */}
+      <TodayForYou />
 
       {/* SECTION 2 · Daily care workflows */}
       <SectionEyebrow>Daily Care · Workflows</SectionEyebrow>

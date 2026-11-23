@@ -24,6 +24,9 @@ const START = "2026-10-21T12:00:00.000Z";
 const task = (id, status, scheduled_at, extra = {}) => ({ id, title: `Synthetic ${id}`, category: "farrier", status, scheduled_at, ...extra });
 let items;
 let matching;   // the server's count of every open visit of the same read, when it gives one
+// R003-3: the barn's day, with one task assigned to the manager viewing.
+const TODAY = { timezone: "UTC", local_date: "2026-10-21", groups: { due_now: [
+  { id: "mine", title: "Synthetic mine", status: "due", scheduled_at: START, assignee_user_id: "synthetic-manager" }] } };
 const settle = async () => { await act(async () => {}); };
 
 beforeEach(() => {
@@ -44,6 +47,10 @@ beforeEach(() => {
       billing: { state: "unavailable", words: "Payout setup not finished", source: "stripe_connect", as_of: START },
       documents: { state: "unavailable", words: "Not set up", source: "docusign", as_of: START },
       permissions: { state: "unavailable", words: "Not tracked yet", source: "platform", as_of: START } }, counts: {} } });
+    // R003-3: the viewer's own day.
+    if (path === "/tasks/today") return Promise.resolve({ data: TODAY });
+    if (path === "/lessons") return Promise.resolve({ data: [] });
+    if (path === "/messages/unread-summary") return Promise.resolve({ data: { count: 0, latest: [], as_of: START } });
     throw new Error(`Unexpected GET ${path}`);
   });
 });
@@ -166,6 +173,9 @@ test("Today first: the day's work comes before the setup card, the proof panel a
       billing: { state: "unavailable", words: "Payout setup not finished", source: "stripe_connect", as_of: START },
       documents: { state: "unavailable", words: "Not set up", source: "docusign", as_of: START },
       permissions: { state: "unavailable", words: "Not tracked yet", source: "platform", as_of: START } }, counts: {} } });
+    if (path === "/tasks/today") return Promise.resolve({ data: TODAY });
+    if (path === "/lessons") return Promise.resolve({ data: [] });
+    if (path === "/messages/unread-summary") return Promise.resolve({ data: { count: 0, latest: [], as_of: START } });
     throw new Error(`Unexpected GET ${path}`);
   });
   await show();
@@ -173,10 +183,15 @@ test("Today first: the day's work comes before the setup card, the proof panel a
   const today = screen.getByText("Right Now · Immediate Tasks");
   const care = screen.getByTestId("upcoming-care-card");
   const attention = screen.getByText("Attention · Alerts");
+  // R003-3: the viewer's own day is part of Today, before setup and readiness.
+  const mine = screen.getByTestId("today-for-you");
+  expect(within(mine).getByTestId("assigned-task-mine")).toHaveTextContent("Due now");
+  expect(after(today, mine)).toBe(true);
   for (const later of [screen.getByTestId("setup-checklist-card"), screen.getByTestId("facility-proof-snapshot"),
     screen.getByTestId("facility-readiness-panel")]) {
     expect(after(today, later)).toBe(true);
     expect(after(care, later)).toBe(true);
+    expect(after(mine, later)).toBe(true);
   }
   const ownerNeeded = screen.getByTestId("dashboard-owner-needed");
   expect(after(attention, ownerNeeded)).toBe(true);

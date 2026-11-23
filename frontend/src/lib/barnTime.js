@@ -15,3 +15,16 @@ export const barnTime = (value, zone, format = LESSON_TIME, missing = "Time to b
   }
   return date.toLocaleString([], { ...format, timeZoneName: "short" });
 };
+
+// A moment's calendar date in the barn's zone, as YYYY-MM-DD (null when it cannot be read): what "today" means at the
+// barn, never on the viewer's clock (FF-01-R003).
+export const barnDate = (value, zone) => {
+  const date = new Date(value);
+  // No zone, no barn date: never the viewer's own calendar in its place.
+  if (!value || !zone || Number.isNaN(date.valueOf())) return null;
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+  } catch {
+    return null;
+  }
+};

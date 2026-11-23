@@ -79,6 +79,44 @@ def _trainer_owned_filter(user: Dict[str, Any]) -> Dict[str, Any]:
     return barn_filter(user, {"$or": [{"trainer_id": user.get("id")}, {"trainer_user_id": user.get("id")}]})
 
 
+def _on_local_day(value: Any, local_day: date, zone) -> bool:
+    """Whether a stored lesson start falls on the barn's local day (FF-01-R003). As core.own_lessons.with_offset reads
+    it: a date alone is that date, a naive time is the barn's own, and an aware time is turned into the barn's zone."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    text = value.strip()
+    try:
+        if len(text) <= 10:
+            return date.fromisoformat(text) == local_day
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=zone)
+    return moment.astimezone(zone).date() == local_day
+
+
+# A day is written YYYY-MM-DD and nothing else (date.fromisoformat would also take 20261123 and a week date).
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _barn_start(text: str, zone) -> str:
+    """start_at for a lesson of the day (one _on_local_day kept): the start as the barn reads it, in the one form a
+    screen parses. A date alone is that date, YYYY-MM-DD. A naive time gets the barn's offset, as
+    core.own_lessons.with_offset gives it. Every time is written out by isoformat(), so a start stored in ISO's basic
+    form or with a space for the T (LessonIn takes both) reads on any browser. A start that cannot be read is sent as
+    stored."""
+    try:
+        if len(text) <= 10:
+            return date.fromisoformat(text).isoformat()
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=zone)
+    return moment.isoformat()
+
+
 def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
     """Retired participant records cannot authorize a new substitution."""
     return bool(row and not row.get("deleted_at") and not row.get("archived_at")
@@ -653,7 +691,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # ---------------- Lessons ----------------
 
     @router.get("/lessons")
-    async def list_lessons(response: Response, user=Depends(get_current_user)):
+    async def list_lessons(response: Response, day: Optional[str] = None, user=Depends(get_current_user)):
         if not barn_scope.is_barn_staff(user):
             # Audit finding 3 (2 Oct 2026): a family sees the lessons of the riders it may act for, never the barn's
             # whole schedule. FF-15-R010 (lead, 3 Nov): the same riders, allowlisted projection and order as
@@ -672,7 +710,53 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if _is_trainer(user):
             ids = await _trainer_ids_for(user)  # own, plus the trainers they cover
             q = barn_filter(user, {"$or": [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]})
-        rows = await list_collection("lessons", q, sort_field="start_time")
+        # FD-27 (FF-01-R003, lead 23 Nov 2026): a lesson names its horse, a substitute and the horse actually ridden;
+        # none may be a horse whose owner removed this reader (as the barn board, routes/dashboard.py). Top-level keys,
+        # one per field, so the query is unchanged for everyone the fence does not reach.
+        from core.horse_scope import fence_clause
+        fence = await fence_clause(db, user, "horse_id")
+        if fence:
+            fenced = fence["horse_id"]["$nin"]
+            q = {**q, **{field: {"$nin": fenced} for field in ("horse_id", "substitute_horse_id", "actual_horse_id")}}
+        # FF-01-R003 (lead, 23 Nov 2026): an optional barn-local day. A coarse start_time window by the written date,
+        # then the exact local day: without it the list is the newest 500, which can miss today. Offsets run from -12:00
+        # to +14:00, so an aware start's written date can be two days from the barn's: the window is [day-2, day+3), as a
+        # dashed date and, for ISO's basic form (which LessonIn also takes), as the same days' compact dates. Both are
+        # string ranges, so a row with no start, or one not text, is never read.
+        local_day = zone = None
+        if day is not None:
+            try:
+                if not _DAY.fullmatch(day):
+                    raise ValueError(day)
+                local_day = date.fromisoformat(day)
+                first, last = local_day - timedelta(days=2), local_day + timedelta(days=3)
+                window = {"$gte": first.isoformat(), "$lt": last.isoformat()}
+                basic = {"$type": "string", "$gte": first.isoformat().replace("-", ""),
+                         "$lt": last.isoformat().replace("-", "")}
+            except (ValueError, OverflowError):
+                raise HTTPException(422, "day must be a date, YYYY-MM-DD")
+            from core import barn_clock
+            zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
+            q = {"$and": [q, {"$or": [{"start_time": window}, {"start_time": basic}]}]}
+        if local_day is None:
+            rows = await list_collection("lessons", q, sort_field="start_time")
+        else:
+            # The day is chosen as the window is read, newest first as the list is, before the list's 500 (the day after
+            # sorts first), and the read stops at the day's 500th lesson rather than loading the whole window.
+            from core.helpers import LIST_LIMIT
+            rows = []
+            cursor = db.lessons.find(q, {"_id": 0}).sort("start_time", -1)
+            try:
+                async for row in cursor:
+                    if _on_local_day(row.get("start_time"), local_day, zone):
+                        rows.append(row)
+                        if len(rows) == LIST_LIMIT:
+                            break
+            finally:
+                await cursor.close()
+            # The start as the barn reads it (a naive time gets the barn's offset), so a screen never reads it in its own.
+            for row in rows:
+                row["start_at"] = _barn_start(row["start_time"].strip(), zone)   # _on_local_day kept only strings
         from core import lesson_coverage_safety as coverage
         from core import lesson_outcome
         for row in rows:

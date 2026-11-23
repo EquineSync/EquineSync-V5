@@ -25,6 +25,8 @@ jest.mock("../components/FounderWalkthrough", () => ({
   __esModule: true, default: () => <div data-testid="summary-walkthrough" />, walkthroughSeen: () => true,
 }));
 jest.mock("../components/FacilityReadinessPanel", () => () => <div data-testid="summary-readiness" />);
+// R003-3: the viewer's own day reads its own sources (its tests are in components/dashboard); this file is the overview.
+jest.mock("../components/dashboard/TodayForYou", () => () => null);
 jest.mock("../components/dashboard/SetupConciergeCard", () => () => <div data-testid="summary-setup" />);
 jest.mock("../components/dashboard/EmptyBarnCard", () => () => <div data-testid="summary-empty-barn" />);
 jest.mock("../components/OperationalProofPanel", () => () => <div data-testid="summary-proof" />);
