@@ -24,11 +24,11 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
   const [busy, setBusy] = useState(false);
   const config = useMemo(() => (horseId ? { params: { horse_id: horseId } } : undefined), [horseId]);
   const [read, load] = useWidgetRead("/care/rehab-flags", pick, config);
-  // The lane is on when the server answered (even in a shape this cannot read) or refused a reader who may not review
-  // (403); off on a 404 or a failed read, as before.
+  // The lane is on when the server answered, or refused a reader who may not review (403); off on a 404 or any failed
+  // read, a dropped connection or an answer this cannot read included, as before.
   useEffect(() => {
     if (!onAvailable || read.status === "loading") return;
-    onAvailable(read.status === "answered" || (read.status === "failed" && read.code === undefined) || read.code === 403);
+    onAvailable(read.status === "answered" || read.code === 403);
   }, [read, onAvailable]);
   const items = read.rows || [];
   if (read.status === "loading" || read.status === "refused" || (read.status === "answered" && items.length === 0)) return null;

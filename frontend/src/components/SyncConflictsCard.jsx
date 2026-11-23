@@ -42,9 +42,11 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
         <div className="label-eyebrow">{title}</div>
         <span className="text-[11px] text-equine-inkMuted" data-testid="sync-conflicts-count">{items.length}</span>
       </div>
-      <p className="text-[12.5px] text-equine-inkMuted mb-3">
-        These field notes arrived while a matching record already existed. They were not saved twice; choose what to keep.
-      </p>
+      {read.rows && (
+        <p className="text-[12.5px] text-equine-inkMuted mb-3">
+          These field notes arrived while a matching record already existed. They were not saved twice; choose what to keep.
+        </p>
+      )}
       {read.status === "failed" && !read.rows && (
         <ReadProblem kind="failed" what="Held writes" testid="sync-conflicts" onRetry={load} retrying={read.retrying} />
       )}

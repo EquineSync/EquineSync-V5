@@ -95,7 +95,9 @@ export function useMyInstructionReviews(enabled = true) {
       .then((r) => {
         if (mine !== seq.current) return;
         const items = Array.isArray(r?.data?.items) ? r.data.items : null;
-        setState(items ? { available: true, items, byHorse: reviewsByHorse(items), answered: true } : { ...NONE, unchecked: true });
+        // An answer this cannot read is a failed check: it keeps the last answer, as any other failure does.
+        setState((previous) => (items ? { available: true, items, byHorse: reviewsByHorse(items), answered: true }
+          : previous.answered ? previous : { ...NONE, unchecked: true }));
       })
       .catch((e) => {
         if (mine !== seq.current) return;

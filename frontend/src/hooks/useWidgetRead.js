@@ -8,8 +8,9 @@ import { failureKind } from "../lib/readFailure";
 // - A failed refresh never wipes the rows shown: they stay, with the time they are from.
 // - An answer `pick` cannot read (it returns null) is a failed read, never "none".
 // Only the newest read is applied. `config` is passed to the request only when given; it must be stable (memoised).
-const failedFrom = (previous) => ({
-  status: "failed", at: new Date().toISOString(), rows: previous.rows || null,
+// A new path or config (another horse) starts again from loading, so one horse's rows are never shown as another's.
+const failedFrom = (previous, at) => ({
+  status: "failed", at, rows: previous.rows || null,
   since: previous.status === "answered" ? previous.at : previous.since || null,
 });
 
@@ -23,15 +24,18 @@ export default function useWidgetRead(path, pick, config) {
       (response) => {
         if (mine !== seq.current) return;
         const rows = pick(response?.data);
-        setRead((previous) => (rows ? { status: "answered", rows, at: new Date().toISOString() } : failedFrom(previous)));
+        const at = new Date().toISOString();
+        setRead((previous) => (rows ? { status: "answered", rows, at } : failedFrom(previous, at)));
       },
       (error) => {
         if (mine !== seq.current) return;
+        const at = new Date().toISOString();
         setRead((previous) => (failureKind(error) === "refused"
-          ? { status: "refused", code: error?.response?.status } : { ...failedFrom(previous), code: error?.response?.status }));
+          ? { status: "refused", code: error?.response?.status } : { ...failedFrom(previous, at), code: error?.response?.status }));
       });
   }, [path, pick, config]);
   useEffect(() => {
+    setRead({ status: "loading" });
     load();
     return () => { seq.current += 1; };   // a read still on its way is never applied after the widget leaves
   }, [load]);

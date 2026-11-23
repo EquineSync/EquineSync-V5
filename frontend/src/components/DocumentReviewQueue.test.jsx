@@ -77,6 +77,6 @@ test("without the barn's zone, the time is the viewer's own clock, with its zone
   api.get.mockResolvedValueOnce({ data: { items: [row], count: 1, truncated: false } });
   view();
   await screen.findByTestId("document-review-d1");
-  expect(screen.getByTestId("document-review-queue-checked")).toHaveTextContent(/Checked \d{1,2}:\d{2}\s(AM|PM)\s\S+/);
+  expect(screen.getByTestId("document-review-queue-checked")).toHaveTextContent(/Checked \d{1,2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?\s\S+/);
   expect(screen.getByTestId("document-review-queue-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
 });

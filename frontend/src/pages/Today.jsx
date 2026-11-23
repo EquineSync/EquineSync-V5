@@ -87,8 +87,13 @@ export default function Today() {
     feedReviews.current.get(task.id)?.ready === true &&
     feedReviews.current.get(task.id)?.binding === feedInstructionBinding(task,scope.user,scope.barnId)
   );
+  // FF-01-R006 (R006-1b): only the newest task read is applied, so an older refresh that fails after a newer one answered
+  // never marks fresh tasks as out of date.
+  const readSeq = useRef(0);
   const reload = useCallback(async () => {
-    const current = capture(); if (!current()) return;
+    const scoped = capture(); if (!scoped()) return;
+    const mine = ++readSeq.current;
+    const current = () => scoped() && mine === readSeq.current;
     setLoading(true);
     try {
       const [todayRes, horsesRes] = await Promise.all([
@@ -108,7 +113,7 @@ export default function Today() {
       // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date; a refused one removes them.
       if (current()) {
         const kind = failureKind(e);
-        if (kind === "refused") { setData(null); setHorses({}); }
+        if (kind === "refused") { setData(null); setHorses({}); setLastSyncedAt(null); }
         setReadFailed(kind);
       }
     } finally {

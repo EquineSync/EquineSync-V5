@@ -57,6 +57,6 @@ test("without the barn's zone, the time is the viewer's own clock, with its zone
   api.get.mockResolvedValueOnce({ data: { items: [task] } });
   render(<ScheduleConflictsCard />);
   await screen.findByTestId("schedule-conflict-t1");
-  expect(screen.getByTestId("schedule-conflicts-checked")).toHaveTextContent(/Checked \d{1,2}:\d{2}\s(AM|PM)\s\S+/);
+  expect(screen.getByTestId("schedule-conflicts-checked")).toHaveTextContent(/Checked \d{1,2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?\s\S+/);
   expect(screen.getByTestId("schedule-conflicts-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
 });

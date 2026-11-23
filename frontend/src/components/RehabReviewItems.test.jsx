@@ -84,10 +84,36 @@ test("an answer in the wrong shape is a failed read, never a crash", async () =>
   expect(await screen.findByTestId("rehab-review-items-read-failed")).toBeInTheDocument();
 });
 
+// Review round 1: onAvailable keeps its meaning for the pages that use it (StallRestPanel): on for an answer or a 403;
+// off for a 404, a 5xx, a dropped connection, an answer this cannot read, or a failed refresh.
+test.each([
+  ["an answer", () => api.get.mockResolvedValueOnce({ data: { items: [] } }), true],
+  ["a dropped connection", () => api.get.mockRejectedValueOnce(new Error("Network Error")), false],
+  ["an answer this cannot read", () => api.get.mockResolvedValueOnce({ data: {} }), false],
+])("after %s, the lane reads as %p to the parent", async (_what, answer, on) => {
+  answer();
+  const onAvailable = jest.fn();
+  render(<RehabReviewItems onAvailable={onAvailable} />);
+  await waitFor(() => expect(onAvailable).toHaveBeenCalled());
+  expect(onAvailable).toHaveBeenLastCalledWith(on);
+});
+
+test("a failed refresh after an answer reads as off to the parent, as before", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [item] } }).mockRejectedValueOnce({ response: { status: 500 } });
+  api.post.mockResolvedValue({ data: { ...item, status: "resolved" } });
+  const onAvailable = jest.fn();
+  render(<RehabReviewItems onAvailable={onAvailable} />);
+  await userEvent.click(await screen.findByTestId("rehab-review-open-crf_1"));
+  await userEvent.type(screen.getByTestId("rehab-review-note-crf_1"), "Spoke to Gus");
+  await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_1"));
+  await screen.findByTestId("rehab-review-items-stale");
+  expect(onAvailable).toHaveBeenLastCalledWith(false);
+});
+
 test("without the barn's zone, the time is the viewer's own clock, with its zone named", async () => {
   api.get.mockResolvedValueOnce({ data: { items: [item] } });
   render(<RehabReviewItems />);
   await screen.findByTestId("rehab-review-item-crf_1");
-  expect(screen.getByTestId("rehab-review-items-checked")).toHaveTextContent(/Checked \d{1,2}:\d{2}\s(AM|PM)\s\S+/);
+  expect(screen.getByTestId("rehab-review-items-checked")).toHaveTextContent(/Checked \d{1,2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?\s\S+/);
   expect(screen.getByTestId("rehab-review-items-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
 });

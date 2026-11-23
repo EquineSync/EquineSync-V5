@@ -116,6 +116,19 @@ test('a failed read of held instructions says so, and a completion says it may s
  fireEvent.click(screen.getByTestId('complete-btn-muck'));
  await waitFor(()=>expect(toast.success).toHaveBeenCalledWith('Muck out Comet: completion saved for synchronization',expect.anything()));
 });
+test('a later answer that cannot be read keeps the last one: the hold stands and nothing says unchecked',async()=>{
+ let calls=0;
+ mine=()=>(++calls===1?Promise.resolve({data:{items:[{horse_id:'comet',horse_name:'Comet',version:2,urgent:true,changes:[]}]}})
+   :Promise.resolve({data:{}}));
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
+ await screen.findByTestId('task-instruction-review-comet');
+ await act(async()=>{window.dispatchEvent(new Event('focus'));});   // the page reads the reviews again
+ await waitFor(()=>expect(calls).toBe(2));
+ expect(screen.queryByTestId('instruction-reviews-unchecked')).not.toBeInTheDocument();
+ fireEvent.click(screen.getByTestId('complete-btn-muck'));
+ await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Care instructions for Comet changed urgently')));
+ expect(enqueueComplete).not.toHaveBeenCalled();
+});
 test('a bulk completion sent while held instructions could not be checked says they may still be refused',async()=>{
  mine=()=>Promise.reject({response:{status:500}});
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });

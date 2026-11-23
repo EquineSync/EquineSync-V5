@@ -72,6 +72,31 @@ test('a failed refresh keeps the tasks, marked as possibly out of date',async()=
  expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All 1');
 });
 
+// Review round 1.
+test('an older refresh that fails after a newer one answered never marks the fresh tasks out of date',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ let rejectOlder;
+ today=()=>new Promise((_resolve,reject)=>{rejectOlder=reject;});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});   // the older refresh
+ today=()=>Promise.resolve(answer);
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'},
+                                       {id:'q2',state:'synced',task_id:'y',kind:'single'}]);});   // the newer one answers
+ await act(async()=>{rejectOlder({response:{status:500}});});
+ expect(screen.queryByTestId('today-tasks-read-stale')).not.toBeInTheDocument();
+ expect(screen.getByTestId('complete-btn-gate')).toBeInTheDocument();
+});
+
+test('a refused refresh removes the tasks and says so',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:403}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-refused')).toHaveTextContent("Today's tasks aren't available to you.");
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+});
+
 test('while the first read is on its way, the chip is Unavailable too',async()=>{
  today=()=>new Promise(()=>{});
  await show();

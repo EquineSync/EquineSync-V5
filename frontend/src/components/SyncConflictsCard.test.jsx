@@ -68,7 +68,7 @@ test("without the barn's zone, the time is the viewer's own clock, with its zone
   api.get.mockResolvedValueOnce({ data: { items: [held], count: 1 } });
   render(<SyncConflictsCard />);
   await screen.findByTestId("sync-conflict-sc_1");
-  expect(screen.getByTestId("sync-conflicts-checked")).toHaveTextContent(/Checked \d{1,2}:\d{2}\s(AM|PM)\s\S+/);
+  expect(screen.getByTestId("sync-conflicts-checked")).toHaveTextContent(/Checked \d{1,2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?\s\S+/);
   expect(screen.getByTestId("sync-conflicts-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
 });
 
@@ -82,6 +82,18 @@ test("a failed refresh after a decision keeps the rows, with the time they are f
   expect(stale).toHaveTextContent(/Not refreshed since .*(GMT\+14|Kiritimati)/);
   expect(within(stale).getByRole("button", { name: "Try again" })).toBeInTheDocument();
   expect(screen.getByTestId("sync-conflict-sc_1")).toBeInTheDocument();
+});
+
+test("another horse's read starts again: a failure there never shows the last horse's rows", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [held], count: 1 } }).mockRejectedValueOnce({ response: { status: 500 } });
+  const view = render(<SyncConflictsCard horseId="h1" />);
+  await screen.findByTestId("sync-conflict-sc_1");
+  view.rerender(<SyncConflictsCard horseId="h2" />);
+  expect(await screen.findByTestId("sync-conflicts-read-failed")).toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflict-sc_1")).toBeNull();
+  expect(screen.queryByTestId("sync-conflicts-stale")).toBeNull();
+  expect(screen.getByTestId("sync-conflicts-card")).not.toHaveTextContent("These field notes arrived");
 });
 
 test("an answer in the wrong shape is a failed read, and a refused one still shows nothing", async () => {

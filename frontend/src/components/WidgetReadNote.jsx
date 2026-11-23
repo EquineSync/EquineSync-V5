@@ -10,7 +10,10 @@ export default function WidgetReadNote({ read, timezone, testid, onRetry }) {
   if (read.status === "failed" && read.rows) {
     return (
       <div role="alert" className="mt-2 text-[12px] text-equine-clay flex items-center gap-3 flex-wrap" data-testid={`${testid}-stale`}>
-        <span>Not refreshed since <time dateTime={read.since}>{barnTime(read.since, timezone, TIME, "")}</time>.</span>
+        <span>
+          Not refreshed since <time dateTime={read.since}>{barnTime(read.since, timezone, TIME, "")}</time>.
+          {" "}Checked <time dateTime={read.at}>{barnTime(read.at, timezone, TIME, "")}</time>.
+        </span>
         <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry} disabled={read.retrying}
           aria-busy={read.retrying || undefined}>
           {read.retrying ? "Trying again…" : "Try again"}
