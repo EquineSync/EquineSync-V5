@@ -5,8 +5,8 @@ The table is a record. Nothing decides a request from it yet; H1 to H3 wire it
 route by route. These tests read the matrix CSV, its companion document, the
 portal's section map and the app's route list. They start nothing.
 
-Each test imports the table itself, so a missing or broken table fails every
-test here by name instead of stopping collection."""
+The tests that read the table import it themselves, so a missing or broken table
+fails them by name instead of stopping collection."""
 from __future__ import annotations
 
 import csv
@@ -23,6 +23,7 @@ COMPANION = DOCS / "APG-01_PERMISSION_MATRIX_D02_D05.md"
 
 CODES = {"SA": "super_admin", "PA": "platform_admin", "SUP": "support_admin",
          "BA": "billing_admin", "AUD": "read_only_auditor"}
+CODE = {role: code for code, role in CODES.items()}
 ROLE = re.compile(r"\b(SA|PA|SUP|BA|AUD)\b")
 ROUTE = re.compile(r"`((?:GET|POST|PUT|PATCH|DELETE) /api/[^`]+)`")
 
@@ -133,20 +134,72 @@ def test_money_actions_run_as_the_founder_only_with_billing_admin_eligible_later
         assert e.execute == {"super_admin"} and e.eligible == {"billing_admin"}, path
 
 
-def test_a_section_read_runs_for_exactly_the_section_the_portal_shows(rows):
+# The section a read follows: the one its matrix `surface` names, except the routes listed here.
+SURFACE_SECTION = {
+    "portal.dashboard": "dashboard", "portal.users": "users", "portal.facilities": "facilities",
+    "portal.horses": "horses", "portal.subscriptions": "subscriptions", "portal.billing": "billing",
+    "portal.audit": "audit_logs", "portal.support": "support", "portal.alerts": "alerts",
+    "portal.reports": "reports", "portal.integrations": "integrations", "portal.settings": "settings",
+    "portal.assist": "assist", "legacy.billing": "billing", "billing.actions": "billing",
+}
+SECTION_EXCEPTIONS = {
+    "GET /api/admin/portal/platform-roles": "platform_roles",
+    "GET /api/admin/portal/approvals": "approvals",
+    "GET /api/admin/portal/assist/features": "features",  # assist.FEATURES_ROLES
+    "GET /api/admin/portal/assist/naming": "features",  # assist.FEATURES_ROLES
+    "GET /api/admin/portal/reports/export.csv": None,  # its own export allowlist, reports.REPORTS_CSV_ROLES
+    "GET /api/admin/barns": None,  # the barn list: no section of its own
+    "GET /api/admin/billing/operations/{operation_id}": "billing",  # its row: "billing section read"
+}
+READS = ("section_read", "configuration_read", "financial_receipt_read", "export_read")
+
+
+def _section(r):
+    if r["method"] != "GET" or r["d02_authority_class"] not in READS:
+        return None
+    return SECTION_EXCEPTIONS.get(_key(r), SURFACE_SECTION.get(r["surface"]))
+
+
+def test_a_read_follows_the_section_its_surface_names_and_runs_for_exactly_that_section(rows):
     from routes.admin_portal._helpers import SECTION_CAPABILITIES
 
     table = _table().AUTHORITY
     for r in rows:
         if not _gated(r):
             continue
-        a = table[_key(r)]
-        if r["surface"].startswith("portal.") and r["d02_authority_class"] == "section_read":
-            assert a.section is not None, _key(r)  # every portal section read names its section
-        if a.section is not None:
-            assert a.section in SECTION_CAPABILITIES, (_key(r), a.section)
-            assert a.execute == frozenset(SECTION_CAPABILITIES[a.section]), (_key(r), a.section)
-            assert r["method"] == "GET", _key(r)
+        a, want = table[_key(r)], _section(r)
+        assert a.section == want, (_key(r), a.section, want)
+        if want is not None:
+            assert want in SECTION_CAPABILITIES, (_key(r), want)
+            assert a.execute == frozenset(SECTION_CAPABILITIES[want]), (_key(r), want)
+
+
+def test_a_route_with_a_dry_run_names_what_its_dry_run_loses(rows):
+    every = frozenset(CODES.values())
+    dry_runs = [r for r in rows if _gated(r) and "apply:" in r["current_allowed"]]
+    assert [_key(r) for r in dry_runs] == ["POST /api/admin/retention/run"]
+    for r in dry_runs:
+        today = r["current_allowed"].split("apply:")[0]
+        lost = (every if "any platform" in today else _roles(today)) - _expected(r)["execute"]
+        said = _change(r).partition("dry run")[2]
+        if lost:
+            assert "remove" in said and all(re.search(rf"\b{CODE[role]}\b", said) for role in lost), \
+                (_key(r), sorted(lost), _change(r))
+        else:
+            assert "unchanged" in said, (_key(r), _change(r))
+
+
+def test_a_route_the_matrix_keeps_out_of_production_says_so_in_its_target(rows):
+    """The table reads "non-production only" from the target, so a route the matrix refuses in production must say
+    so there: today the seed and tenant reset."""
+    kept_out = [_key(r) for r in rows if _gated(r) and re.search(
+        r"\b(?:403|404|blocked|prohibited) in prod", " ".join((r["current_allowed"], r["apg00_proposed_target"],
+                                                               r["reconciliation"])))]
+    assert sorted(kept_out) == ["POST /api/admin/tenant-reset", "POST /api/seed"]
+    by = {_key(r): r for r in rows}
+    for key in kept_out:
+        assert "non-production only" in by[key]["d02_target_allowed"], (key, by[key]["d02_target_allowed"])
+        assert _table().AUTHORITY[key].non_production_only, key
 
 
 def test_every_entry_is_a_route_the_app_serves_and_a_retired_row_is_served_by_nothing(rows):

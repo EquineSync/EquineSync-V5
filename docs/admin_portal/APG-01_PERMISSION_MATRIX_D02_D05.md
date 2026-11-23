@@ -7,11 +7,23 @@ Records step, 22 October 2026 (Codex REWORK R-483-01 … 04 and notes N-483-01 /
 **Amendment, 15 November 2026 (Founder Q24-1).** The Founder, 15 Nov 2026 11:45:42Z: "Q24-1 platform only". Platform and super admins decide a provider credential; support admins see the queue but don't decide. The credential decision row now reads SA PA (current and target): `support_admin` reads the queue and a credential's detail (`QUEUE_ROLES`) and no longer decides (`DECIDER_ROLES`, #1522, main 07727fcd; the decide line is `routes/provider_credentials.py:194` there). See note 14. The matrix has no provider directory rows, so nothing else changes.
 
 **Amendment, 23 November 2026 (FF-42-R001 H0, design note #1673).** Records only: no gate changes.
-- `POST /api/admin/users/{user_id}/grant-facility-access` is retired. No handler serves it (`backend/routes/admin_billing.py:438` records the retirement), so its row is no longer a change. Where it is named below, that is history.
+- `POST /api/admin/users/{user_id}/grant-facility-access` is retired. No handler serves it (`backend/routes/admin_billing.py:438` records the retirement), and neither the step-up nor the audit inventory lists it. Its row says so and is no longer a change. Where it is named below, that is history.
 - Legal-hold placement is built: super-admin only since the lead's ruling of 15 November (`backend/routes/retention.py:35`). Its row now records SA as built.
 - The KYC resync and the barn-credit give-back, added on 9 November, are changes too. The 22 October table's 61 counted grant-facility-access and legal-hold placement. With those two out and these two in, the change list below again has 61 rows, but a different 61, and it names every route.
-- `source` is refreshed to `main` `983e9bb` from the app's own route table: each route's handler at its decorator line. The provider-invoices run and the trainer-package resync cite their gate, from the decorator to the step-up. The admin editor commands and sources cite their functions instead of lines, as the notification rows already did, and the SMS proof alias cites its handler. The KYC resync and give-back rows and the P01-E4 / P01-E6 rows keep their earlier citations.
-- `backend/core/platform_authority.py` records, for every route P01-H gates, who may run it now, who is eligible for a later D-04 delegation, who sees a narrower scope, and the section a section read follows. It enforces nothing yet. `backend/tests/test_platform_authority_records.py` holds it to this matrix, to the portal's section map and to the app's routes.
+- Two rows now say what their other columns already did:
+  - Tenant reset's target reads "SA (non-production only)", as its reconciliation (D-05: prohibited in production) and rule 5 say.
+  - The retention run's change reads "apply: remove PA; dry run: remove SUP BA AUD". Any platform role may run the dry run today; the target, kept from APG-00, is SA PA.
+- Six rows were added after 22 October:
+  - the two comp routes (28 October);
+  - the KYC resync and the barn-credit give-back (9 November);
+  - the digest and weekly-recap run-now (#1152).
+- `current_allowed` stays as recorded, except for grant-facility-access and legal-hold placement, read at `main` `983e9bb`.
+- `source` is refreshed to `main` `983e9bb` from the app's own route table: each route's handler at its decorator line.
+  - The provider-invoices run and the trainer-package resync cite their gate, from the decorator to the step-up.
+  - The P01-E4 / P01-E6 rows cite their handler and the core function behind it.
+  - The admin editor commands and sources cite their functions instead of lines, as the notification rows already did, and the SMS proof alias cites its handler.
+  - Four billing rows keep their earlier citations: the KYC override, the KYC resync and the KYC reminders, whose lines are stale, and the barn-credit give-back, whose line is still right.
+- `backend/core/platform_authority.py` records, for every route P01-H gates, the target: who may run it once P01-H enforces it, who is eligible for a later D-04 delegation, who sees a narrower scope, and the section a read follows. It enforces nothing yet. `backend/tests/test_platform_authority_records.py` holds it to this matrix, to the portal's section map and to the app's routes.
 
 The matrix is `APG-01_PERMISSION_MATRIX_D02_D05.csv` (**143 rows**, plain LF, no BOM). It supersedes the `proposed_target_allowed` column of `APG-00_ROUTE_ROLE_ACTION_MATRIX.csv` as the target role policy; that file stays as the APG-00 baseline and the source of the `current_allowed` facts. Every row of the APG-00 matrix (100) is carried, plus the routes the Founder's D-08a table names that the APG-00 matrix lacked (the 22 admin editor commands, receipts and sources, the recovery inventory and rewrap, the operation receipt read), plus every other route on the P01-E audit inventory or the D-03 step-up inventory (the operation reconcile, the two P01-E editor aliases, the three notification entry points), plus the five outside-router follow-ups, plus the provider credential decision (Founder decision 25 Oct 2026, below). All 77 D-08a rows are present; the generator and the invariant test `backend/tests/test_permission_matrix_records.py` check that the matrix covers the whole `core/audit_policy.ALL_CLASSIFIED` set and the whole `core/privileged_session` step-up inventory, and that the policy examples below hold in the CSV.
 
@@ -63,7 +75,7 @@ These are the rows P01-H owns whose `p01h_change_from_current` is a role or gate
 | Money actions (rule 3, F-PM-3) | PA removed; BA stays eligible but at zero under D-04 until a recorded delegation, so the Founder's SA executes | `POST /api/admin/billing/subscriptions/{subscription_id}/refund`; `POST /api/admin/billing/subscriptions/{subscription_id}/void`; `POST /api/admin/billing/subscriptions/{subscription_id}/credit`; `POST /api/admin/billing/provider-invoices/{invoice_id}/void`; `POST /api/admin/billing/provider-invoices/{invoice_id}/refund`; `POST /api/admin/billing/operations/{operation_id}/reconcile` |
 | Financial repair (rule 4) | Founder-only execution: PA BA removed; any eligibility for a later delegation stays as each row records it | `POST /api/admin/billing/payouts/backfill`; `POST /api/admin/billing/resync`; `POST /api/admin/billing/subscriptions/{subscription_id}/resync`; `POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync`; `POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back`; `POST /api/admin/provider-invoices/run`; `POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync` |
 | Financial policy and batches (rules 5, 6) | super-admin only: PA BA removed | `POST /api/admin/billing/dunning/tick`; `PUT /api/admin/billing/providers/{user_id}/fee-tier`; `PUT /api/admin/billing/practices/{practice_id}/fee-tier`; `PUT /api/admin/billing/barns/{barn_id}/platform-fee`; `POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override` |
-| Retention apply (rule 5) | apply super-admin only (PA removed); the dry run keeps SA PA | `POST /api/admin/retention/run` |
+| Retention apply (rule 5) | apply super-admin only (PA removed); the dry run, open to any platform role today, keeps the target's SA PA (SUP BA AUD removed) | `POST /api/admin/retention/run` |
 | KYC and reminders (rule 7) | KYC review and KYC reminders lose PA; care reminders loses BA and the dead `ops_admin` entry | `POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review`; `POST /api/admin/billing/kyc/reminders/run`; `POST /api/admin/care-reminders/run` |
 | **Total** | | **61** |
 
@@ -71,7 +83,8 @@ Not counted:
 - **Built before P01-H:** legal-hold placement (`POST /api/admin/retention/legal-holds`) has been super-admin only since the lead's ruling of 15 November (`backend/routes/retention.py:35`). Its row records that as built.
 - **Retired:** `POST /api/admin/users/{user_id}/grant-facility-access` has no handler, so there is nothing to gate.
 - **A scope, not a role change:** BA reads its own `admin.billing.*` audit rows on the audit-log list and its detail.
-- **Not P01-H's:** the five product routes and platform branches, and the rows other packets own (#1152, P01-E4, P01-E6, FF-27-R002).
+- **Nothing to gate:** the five product routes and platform branches, which are P01-H rows with no change.
+- **Another packet's:** the rows #1152, P01-E4, P01-E6 and FF-27-R002 own.
 
 The tests APG-00 named as locking the wider behaviour (`test_admin_portal_admin4.py:96-110`, the batch-1 fixtures, `test_platform_role_isolation.py`) change deliberately in P01-H, never by bypass; `test_admin_portal_route_lock_guard.py` extends to every platform route (F-06-11).
 

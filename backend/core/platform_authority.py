@@ -1,24 +1,31 @@
 """Who may run each platform route: APG-01's P01-H in one table (FF-42-R001, design note #1673).
 
-Each entry is keyed METHOD path exactly as in
-docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv and records, from that
-matrix:
+Each entry is keyed ``METHOD path`` exactly as in
+``docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv`` and records that
+matrix's target, before any D-04 delegation:
 
-- execute: the platform roles that may run the route now;
-- apply: where the route has a dry run, the roles that may apply;
-- eligible: the roles a later recorded D-04 delegation may add (ADM-031). This
-  grants nothing: no delegation exists, so these roles do not run the route;
-- scoped: roles that pass but see a narrower scope, which the route applies;
-- section: for a section read, the SECTION_CAPABILITIES key it follows, so
-  the map the portal shows is the map the server enforces;
-- non_production_only: the route refuses in production whoever calls it.
+- ``execute``: the platform roles that may run the route once P01-H enforces it.
+  For the 61 rows the matrix lists as changes, that is not today's gate;
+- ``apply``: where the matrix gives a route's apply step roles of its own (the
+  retention run), the roles that may apply;
+- ``eligible``: the roles a later recorded D-04 delegation may add (ADM-031), as
+  each row records them. This grants nothing: no delegation exists, so these
+  roles do not run the route. Three repair rows record none;
+- ``scoped``: roles that pass but see a narrower scope, which the route applies;
+- ``section``: for a read, the ``SECTION_CAPABILITIES`` key it follows, so the map
+  the portal shows is the map the server enforces;
+- ``non_production_only``: the matrix keeps the route out of production (the
+  seed and tenant reset).
 
-It covers every route P01-H gates. Product routes, a retired route and rows that
-other packets own are not in it.
+Conditions the matrix adds beyond roles stay with each route: a step-up, a
+hold's own release authority, a case reason, a dry run with no apply authority.
+
+It covers every route P01-H gates. P01-H's product routes, which it doesn't
+gate, the retired route and rows other packets own are not in it.
 
 H0 records only: no route decides a request from this table yet. H1 to H3 replace
 each route's own role set with it, group by group. Until then each route keeps
-the gate it has, and backend/tests/test_platform_authority_records.py holds this
+the gate it has, and ``backend/tests/test_platform_authority_records.py`` holds this
 table, the matrix and its companion document to one another.
 """
 from __future__ import annotations
@@ -117,7 +124,7 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     "GET /api/admin/review-queue/history": _a("SA PA SUP"),
     "POST /api/admin/review-queue/{user_id}/approve": _a("SA"),
     "POST /api/admin/review-queue/{user_id}/reject": _a("SA"),
-    "POST /api/admin/tenant-reset": _a("SA"),
+    "POST /api/admin/tenant-reset": _a("SA", non_production_only=True),
     "POST /api/seed": _a("SA", non_production_only=True),
     "GET /api/admin/retention/policy": _a("SA PA SUP BA AUD"),
     "GET /api/admin/retention/runs": _a("SA PA AUD"),
