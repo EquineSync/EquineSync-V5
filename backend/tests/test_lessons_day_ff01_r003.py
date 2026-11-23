@@ -141,6 +141,18 @@ def test_the_next_days_lessons_never_crowd_out_the_day(client, seeded):
     assert "late_on_day" in _ids(client, _person(seeded), day=DAY)
 
 
+def test_a_lesson_with_no_start_is_never_read_for_a_day(client, seeded, monkeypatch):
+    """The lead (23 Nov 2026), on 624e0686: the basic-form branch reads only starts that are text, so a row with a null
+    or missing start (no_start) is not read on every day request only to be dropped, and the day stays right."""
+    import routes.operations as operations
+    seeded.lessons.insert_one({"id": "null_start", "barn_id": BARN, "start_time": None})
+    read, real = [], operations._on_local_day
+    monkeypatch.setattr(operations, "_on_local_day", lambda value, *rest: read.append(value) or real(value, *rest))
+    assert _ids(client, _person(seeded), day=DAY) == [
+        "date_only", "fenced_on_day", "late_on_day", "naive_early", "naive_local", "trainer_on_day", "utc_next_date"]
+    assert read and all(isinstance(value, str) for value in read), read
+
+
 def test_a_day_lists_at_most_the_lists_500(client, seeded):
     seeded.lessons.insert_many([{"id": f"busy{n:03d}", "barn_id": BARN, "start_time": "2026-11-23T12:00:00"}
                                 for n in range(500)])

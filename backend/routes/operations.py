@@ -727,7 +727,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(422, "day must be a date, YYYY-MM-DD")
             from core import barn_clock
             zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
-            q = {"$and": [q, {"$or": [{"start_time": window}, {"start_time": {"$not": {"$regex": _DASHED_DATE.pattern}}}]}]}
+            # Text only on the basic-form branch: a row with no start, or one not text, is never read just to be dropped.
+            basic = {"start_time": {"$type": "string", "$not": {"$regex": _DASHED_DATE.pattern}}}
+            q = {"$and": [q, {"$or": [{"start_time": window}, basic]}]}
         # A day read is three days of one barn, so the day is chosen before the list's 500 (the day after sorts first).
         from core.helpers import LIST_LIMIT
         rows = await list_collection("lessons", q, sort_field="start_time", limit=None if local_day is not None else LIST_LIMIT)
