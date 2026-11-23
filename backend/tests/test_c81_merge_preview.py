@@ -62,6 +62,8 @@ def test_it_counts_what_moves_by_every_kind_of_field_and_only_in_this_barn(clien
     ("horse_provider_assignments", {"barn_id": BARN, "horse_id": "h_dup", "status": "active"}, "open_horse_provider_assignments"),
     ("custodian_removal_requests", {"barn_id": BARN, "horse_id": "h_dup", "status": "pending_owner_approval"}, "open_custodian_removal_requests"),
     ("safety_stops", {"barn_id": BARN, "subject_id": "h_dup", "status": "hard_stop"}, "open_safety_stops"),
+    # FF-06-R007: a change request waiting for the owner could never be decided or withdrawn once merged away.
+    ("horse_identity_requests", {"barn_id": BARN, "horse_id": "h_dup", "status": "pending"}, "open_horse_identity_requests"),
 ])
 def test_authority_and_open_processes_on_the_duplicate_refuse_and_the_merge_is_stopped(client, isolated_app_database, collection, row, code):
     db = isolated_app_database
