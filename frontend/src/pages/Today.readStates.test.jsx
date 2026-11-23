@@ -157,3 +157,21 @@ test('a horses answer of null is unreadable, never an empty barn',async()=>{
  await show();
  expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
 });
+
+// CodeRabbit (#1699), fourth pass.
+test.each([[{linked_horse_ids:{}}],[{linked_horse_ids:[7]}]])('a task whose horses are not a list of ids (%p) is unreadable, never a crash',async(bad)=>{
+ today=()=>Promise.resolve({data:{groups:{due_now:[{...tasks[0],...bad}]},counts:{}}});
+ await show();
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+});
+
+test('a refusal from either read wins over the other failing: the tasks are removed, never kept as stale',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:500}});
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?Promise.reject({response:{status:403}})
+   :Promise.reject({response:{status:404}}));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+});

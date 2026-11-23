@@ -44,8 +44,10 @@ const isRecord = (value) => Boolean(value) && typeof value === "object" && !Arra
 // inherits, such as "__proto__"), each or absent.
 const isText = (value) => value == null || typeof value === "string";
 const isKey = (value) => value == null || (typeof value === "string" && !(value in Object.prototype));
+const isIdList = (value) => value == null || (Array.isArray(value) && value.every((id) => typeof id === "string"));
 const isTask = (task) => isRecord(task) && typeof task.id === "string" && task.id.length > 0
-  && isText(task.title) && isText(task.assignee_role) && isText(task.scheduled_at) && isKey(task.category) && isKey(task.status);
+  && isText(task.title) && isText(task.assignee_role) && isText(task.scheduled_at) && isKey(task.category) && isKey(task.status)
+  && isIdList(task.linked_horse_ids);
 const readableDay = (day) => isRecord(day) && isRecord(day.groups)
   && GROUP_ORDER.every((key) => day.groups[key] === undefined
     || (Array.isArray(day.groups[key]) && day.groups[key].every(isTask)));
@@ -105,11 +107,15 @@ export default function Today() {
     const current = () => scoped() && mine === readSeq.current;
     setLoading(true);
     try {
-      const [todayRes, horsesRes] = await Promise.all([
+      const settled = await Promise.allSettled([
         api.get("/tasks/today", requestConfig),
         api.get("/horses", withMergedHorses(requestConfig)),
       ]);
       if (!current()) return;
+      // A refusal from either read wins over the other failing, so a refused read always removes what it may not show.
+      const rejected = settled.filter((outcome) => outcome.status === "rejected").map((outcome) => outcome.reason);
+      if (rejected.length) throw rejected.find((reason) => failureKind(reason) === "refused") || rejected[0];
+      const [todayRes, horsesRes] = settled.map((outcome) => outcome.value);
       if (!readableDay(todayRes?.data)) throw new Error("Today's tasks answered in a shape this page cannot read");
       const horseRows = horsesRes?.data;   // a list, possibly empty; null or anything else is unreadable
       if (!Array.isArray(horseRows) || !horseRows.every(isRecord)) throw new Error("The horses answered in a shape this page cannot read");
