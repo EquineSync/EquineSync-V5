@@ -100,7 +100,16 @@ test('FF-06-R008-B: a failed corrections read says so with a retry, and never re
     :Promise.resolve({data:{requests:[{id:'ccr_3',collection:'vet_records',reason:'Invoice',created_at:'2026-11-23',status:'pending',words:'Waiting for the barn'}]}})));
   open();
   const failedRead=await screen.findByTestId('clinical-receipts-failed');
+  expect(screen.queryByTestId('my-requests-empty')).toBeNull();   // never "none asked" beside "could not be loaded"
   fail=false;
   fireEvent.click(within(failedRead).getByText('Try again'));
   expect(await screen.findByTestId('clinical-receipt-ccr_3')).toBeInTheDocument();
+});
+
+test('FF-06-R008-B: with no identity requests and a failed corrections read, it never says none were asked',async()=>{
+  byUrl(()=>Promise.resolve({data:{items:[]}}),()=>Promise.reject({response:{status:503}}));
+  open();
+  await screen.findByTestId('clinical-receipts-failed');
+  await new Promise((resolve)=>setTimeout(resolve,0));
+  expect(screen.queryByTestId('my-requests-empty')).toBeNull();
 });

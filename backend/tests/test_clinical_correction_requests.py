@@ -886,6 +886,9 @@ def test_my_requests_keeps_every_open_request_and_says_when_older_closed_ones_we
     _seed(db)
     open_id = _asked(client, _injury(client))
     db[ccr.COLLECTION].update_one({"id": open_id}, {"$set": {"created_at": "2020-01-01T00:00:00+00:00"}})   # oldest
+    vet = _vet(client)
+    unresolved = _ask(client, collection="vet_records", record_id=vet, kind="finding", reason="Wrong horse seen").json()
+    db[ccr.COLLECTION].update_one({"id": unresolved["request"]["id"]}, {"$set": {"created_at": "2020-01-02T00:00:00+00:00"}})
     base = db[ccr.COLLECTION].find_one({"id": open_id}, {"_id": 0})
     db[ccr.COLLECTION].insert_many([{**base, "id": f"ccr_closed_{n}", "status": ccr.WITHDRAWN, "operation_id": None,
                                      "created_at": f"2026-11-{1 + n // 24:02d}T{n % 24:02d}:00:00+00:00"}
@@ -894,6 +897,7 @@ def test_my_requests_keeps_every_open_request_and_says_when_older_closed_ones_we
     ids = [r["id"] for r in answer["requests"]]
     assert open_id in ids and answer["truncated"] is True
     assert len(ids) == ccr.RECEIPT_LIMIT + 1
+    assert unresolved["request"]["id"] not in ids   # kept unresolved, it can't be withdrawn: it goes with the rest
 
 
 def test_a_change_never_makes_a_request_asked_of_a_newer_version_stale(client, isolated_app_database, switched_on):
@@ -959,3 +963,35 @@ def test_with_the_switch_off_even_a_body_that_isnt_json_is_a_404(client, isolate
     monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections")
     assert client.post("/api/horses/h1/clinical-correction-requests", content="{not json", headers=bad).status_code == 422
     assert client.post("/api/horses/h1/clinical-correction-requests", content="[1]", headers=bad).status_code == 422
+
+
+
+def test_asking_again_what_nobody_here_can_review_is_the_request_already_kept(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    vet = _vet(client)
+    first = _ask(client, collection="vet_records", record_id=vet, kind="finding", reason="Wrong horse seen")
+    again = _ask(client, collection="vet_records", record_id=vet, kind="finding", reason="Still the wrong horse")
+    assert (first.status_code, again.status_code) == (201, 200), again.text
+    assert again.json()["request"]["id"] == first.json()["request"]["id"]
+    assert db[ccr.COLLECTION].count_documents({}) == 1
+    typed = _ask(client, **_typed(vet, "vet_records", changes={"title": "Exam"}))   # another question: its own request
+    assert typed.status_code == 201, typed.text
+
+
+def test_an_ask_answered_meanwhile_reads_as_answered_not_stale(client, isolated_app_database, switched_on, monkeypatch):
+    """A reviewer quicker than the ask's own recheck: the answer stands, and the ask says so."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    real = ccr._store
+
+    async def declined_meanwhile(db_, row):
+        await real(db_, row)
+        await db_[ccr.COLLECTION].update_one({"id": row["id"]}, {"$set": {"status": ccr.DECLINED, "decision": {
+            "explanation": "It was a cut", "at": "2026-11-23T00:00:00+00:00"}}})
+        await db_.injuries.update_one({"id": rid}, {"$set": {"correction_version": 1}})
+    monkeypatch.setattr(ccr, "_store", declined_meanwhile)
+    made = _ask(client, **_typed(rid))
+    assert made.status_code == 201, made.text
+    assert made.json()["request"]["status"] == ccr.DECLINED

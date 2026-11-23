@@ -352,7 +352,8 @@ export function ClinicalRequestReceipts({ wanted, onCount }) {
     })();
     return () => { live = false; };
   }, [attempt]);
-  useEffect(() => { if (items) onCount?.(items.length); }, [items, onCount]);
+  // A failed read reports no count: the page never says "none asked" beside "could not be loaded".
+  useEffect(() => { if (items) onCount?.(failed ? null : items.length); }, [items, failed, onCount]);
   useEffect(() => {
     if (!wanted || !items?.length) return;
     document.querySelector(`[data-testid="clinical-receipt-${CSS.escape(wanted)}"]`)?.scrollIntoView?.({ block: "center" });

@@ -296,6 +296,13 @@ async def ask(db, user: Dict[str, Any], horse_id: str, body: Dict[str, Any], *, 
         row.update(await _provider_part(db, horse, record_id, body.get("result_version")))
     else:
         row.update(await _barn_part(db, horse, collection, record_id, body))
+    if row["status"] == UNRESOLVED:   # nobody here can review it: asking the same again is the one already kept
+        kept = await db[COLLECTION].find_one(
+            {"requested_by_user_id": user["id"], "collection": collection, "record_id": record_id, "horse_id": horse_id,
+             "kind": row.get("kind"), "status": UNRESOLVED, "unresolved_because": row.get("unresolved_because")},
+            {"_id": 0})
+        if kept:
+            return await for_requester(db, user, kept), False
     try:
         await _save(db, user, row, body.get("attachment_ids"))
     except (HTTPException, DuplicateKeyError) as refused:
@@ -308,7 +315,8 @@ async def ask(db, user: Dict[str, Any], horse_id: str, body: Dict[str, Any], *, 
         raise
     if row["status"] == PENDING and await _changed_while_saving(db, row):
         await went_stale(db, [row], now=now)   # 14a: asked of an entry a correction moved on while this was saved
-        row["status"] = STALE
+        # As stored: a decision that landed first (a reviewer quicker than this read) stands, and is what it says.
+        row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or {**row, "status": STALE}
     elif row["status"] == PENDING:
         row["notification"] = await _notify_deciders(db, row, horse, now=now)
     return await for_requester(db, user, row), True
@@ -662,14 +670,13 @@ RECEIPT_LIMIT = 200
 
 
 async def mine(db, user: Dict[str, Any]) -> tuple:
-    """My Requests: (receipts, newest first, on any horse; whether older closed ones were left off). Every request still
-    open (waiting, or kept unresolved) is always listed, so one never drops off while it can be withdrawn or asked
-    again; the closed ones are the newest ``RECEIPT_LIMIT``."""
+    """My Requests: (receipts, newest first, on any horse; whether older ones were left off). Every waiting request is
+    always listed, so one never drops off while it can be withdrawn (one per person per entry, so they're bounded);
+    the rest (decided, withdrawn, stale, or kept unresolved) are the newest ``RECEIPT_LIMIT``."""
     _gate()
     mine_only = {"requested_by_user_id": user.get("id")}
-    open_rows = await db[COLLECTION].find({**mine_only, "status": {"$in": [PENDING, UNRESOLVED]}}, {"_id": 0}) \
-        .to_list(None)
-    closed = await db[COLLECTION].find({**mine_only, "status": {"$nin": [PENDING, UNRESOLVED]}}, {"_id": 0}) \
+    open_rows = await db[COLLECTION].find({**mine_only, "status": PENDING}, {"_id": 0}).to_list(None)
+    closed = await db[COLLECTION].find({**mine_only, "status": {"$ne": PENDING}}, {"_id": 0}) \
         .sort("created_at", -1).to_list(RECEIPT_LIMIT + 1)
     rows = sorted(open_rows + closed[:RECEIPT_LIMIT], key=lambda r: str(r.get("created_at") or ""), reverse=True)
     return [await for_requester(db, user, r) for r in rows], len(closed) > RECEIPT_LIMIT
