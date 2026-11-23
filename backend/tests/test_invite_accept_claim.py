@@ -625,6 +625,45 @@ def test_a_write_error_labelled_retryable_keeps_its_claim(client, isolated_app_d
     assert db.invites.find_one({"id": invite_id})["status"] == "accepting"
 
 
+def test_the_settle_on_the_way_out_has_its_own_bound(client, isolated_app_database, monkeypatch):
+    """The settle that runs as a request ends is bounded too, so a database that stops answering can't hold the request
+    open past its claim. A settle cut off this way leaves the claim to lapse."""
+    import time
+
+    import anyio
+    import core.db
+
+    monkeypatch.setattr(invite_acceptance, "SETTLE_SECONDS", 0.2, raising=False)
+    db = isolated_app_database
+    _world(db)
+    invite_id, _ = _invite(client)
+    row = db.invites.find_one({"id": invite_id}, {"_id": 0})
+    real = core.db.db.invites
+
+    class Invites:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        async def find_one(self, filter, *args, **kwargs):
+            if filter.get("status") == invite_acceptance.ACCEPTING:   # the settle's read, and the database stops
+                await anyio.sleep(12)
+            return await real.find_one(filter, *args, **kwargs)
+
+    async def refused_then_settled():
+        started = time.monotonic()
+        try:
+            async with invite_acceptance.Acceptance(_DbWith(Invites())) as acceptance:
+                await acceptance.claim(row)
+                raise RuntimeError("refused before granting")
+        except RuntimeError:
+            pass
+        return time.monotonic() - started
+
+    elapsed = client.portal.call(refused_then_settled)
+    assert elapsed < 6, elapsed
+    assert db.invites.find_one({"id": invite_id})["status"] == "accepting"   # left to lapse, settled later
+
+
 def _lapse(db, invite_id):
     """The claim's time runs out, as it would CLAIM_SECONDS after its last renewal."""
     db.invites.update_one({"id": invite_id},
@@ -1029,6 +1068,8 @@ def test_an_acceptance_never_outlives_its_claim(client, isolated_app_database, m
         _accept(client, token)
 
     assert delays == [invite_acceptance.REQUEST_SECONDS] and invite_acceptance.REQUEST_SECONDS < invite_acceptance.CLAIM_SECONDS
+    # the settle on the way out has its own bound, and the two together fit inside the claim
+    assert invite_acceptance.REQUEST_SECONDS + invite_acceptance.SETTLE_SECONDS <= invite_acceptance.CLAIM_SECONDS
     assert wrote == [] and db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN}) == 0
     _settled_accepted(db, invite_id, db.users.find_one({"email": EMAIL})["id"])   # its account is in the barn
 
@@ -1428,6 +1469,27 @@ def test_the_page_answers_its_own_link_as_it_now_stands_after_its_expiry_write(c
     monkeypatch.setattr(invite_acceptance, "expire", pending_then_revoked)
     answer = client.get(f"/api/invites/verify?token={token}")
     assert answer.status_code == 410 and answer.json()["detail"] == "This invitation is revoked", answer.text
+
+
+def test_the_page_answers_a_replaced_link_as_no_link_even_while_the_new_one_is_being_accepted(client,
+                                                                                               isolated_app_database,
+                                                                                               monkeypatch):
+    """The page reads an expired invitation; before its expiry write, the barn resends it and the new link is claimed.
+    The old link is no link at all (404), not an invitation being accepted."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+
+    async def resent_then_claimed(*args, **kwargs):
+        now = datetime.now(timezone.utc)
+        db.invites.update_one({"id": invite_id}, {"$set": {"token_hash": "resent-link", "status": "accepting",
+            "accept_claim": {"id": "new-link", "at": now, "until": now + timedelta(seconds=300)}}})
+        return "accepting"
+
+    monkeypatch.setattr(invite_acceptance, "expire", resent_then_claimed)
+    answer = client.get(f"/api/invites/verify?token={token}")
+    assert answer.status_code == 404 and answer.json()["detail"] == "Invalid invitation link", answer.text
 
 
 def test_the_invitation_page_never_marks_a_revoked_invitation_expired(client, isolated_app_database, monkeypatch):

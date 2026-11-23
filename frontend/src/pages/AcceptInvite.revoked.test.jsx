@@ -160,11 +160,13 @@ test("a late success for the old link never signs this page in or leaves the new
 });
 
 test("a late answer belongs to the opening of the link it was sent from, even when that link is opened again", async () => {
-  // Old, then new, then old again while the first submit is still out: its answer was the first opening's.
+  // Old, then new, then old again while the first submit is still out: its answer was the first opening's. A second
+  // submit on the reopened link is still out when it comes back, and the first answer must not end it.
   api.get.mockImplementation(() => Promise.resolve(OPEN_INVITE));
-  let refuseFirst;
+  const refusals = [];
   api.post.mockImplementation(() => new Promise((_, reject) => {
-    refuseFirst = () => reject({ response: { status: 401, data: { detail: "Invalid email or password" } } }); }));
+    refusals.push(() => reject({ response: { status: 401, data: { detail: "Invalid email or password" } } })); }));
+  const refuseFirst = () => refusals[0]();
   function Open({ to }) { const go = useNavigate(); return <button onClick={() => go(`/accept-invite?token=${to}`)}>{`open ${to}`}</button>; }
   render(<MemoryRouter initialEntries={["/accept-invite?token=old"]}><Routes>
     <Route path="/accept-invite" element={<><Open to="new" /><Open to="old" /><AcceptInvite /></>} />
@@ -176,7 +178,29 @@ test("a late answer belongs to the opening of the link it was sent from, even wh
   await screen.findByTestId("accept-form");
   fireEvent.click(screen.getByText("open old"));
   await screen.findByTestId("accept-form");
+  fireEvent.change(screen.getByTestId("accept-password"), { target: { value: "longenough1" } });
+  fireEvent.change(screen.getByTestId("accept-confirm"), { target: { value: "longenough1" } });
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  expect(screen.getByTestId("accept-submit").disabled).toBe(true);
   await act(async () => { refuseFirst(); });
   expect(toast.error).not.toHaveBeenCalled();
+  expect(screen.getByTestId("accept-submit").disabled).toBe(true);   // the second submit is still out
+  await act(async () => { refusals[1](); });
+  expect(toast.error).toHaveBeenCalledWith("Invalid email or password");
   expect(screen.getByTestId("accept-submit").disabled).toBe(false);
+});
+
+test("a late success after the page was left never signs in or navigates", async () => {
+  api.get.mockImplementation(() => Promise.resolve(OPEN_INVITE));
+  let acceptLate;
+  api.post.mockImplementation(() => new Promise((resolve) => {
+    acceptLate = () => resolve({ data: { token: "t", refresh_token: "r", user: { id: "u" } } }); }));
+  const { unmount } = show();
+  fireEvent.change(await screen.findByTestId("accept-password"), { target: { value: "longenough1" } });
+  fireEvent.change(screen.getByTestId("accept-confirm"), { target: { value: "longenough1" } });
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  unmount();
+  await act(async () => { acceptLate(); });
+  expect(tokens.set).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
 });

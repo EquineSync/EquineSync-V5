@@ -23,13 +23,14 @@ export default function AcceptInvite() {
   const [birthdate, setBirthdate] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const { setSession } = useAuth();
-  // FF-04-R001: each opening of a link on this page, counted before it is painted, so an answer that comes back for an
-  // earlier opening (even of the same link) is that opening's, and is ignored.
+  // FF-04-R001: each opening of a link on this page is numbered, and ends (before the next is painted) when the link
+  // changes or the page is left, so an answer that comes back for an earlier opening (even of the same link) is that
+  // opening's, and is ignored.
   const opening = useRef(0);
   useLayoutEffect(() => {   // each link starts clean, before it is painted
-    opening.current += 1;
     setInvite(null); setError(""); setAskAgain(false);
     setSubmitting(false); setPassword(""); setConfirm(""); setBirthdate("");
+    return () => { opening.current += 1; };
   }, [token]);
 
   useEffect(() => {

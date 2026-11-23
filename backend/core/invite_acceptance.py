@@ -28,7 +28,8 @@ So an invitation never ends revoked, pending or expired with access granted: it 
 it is pending, revoked or expired with zero grants. A claim left by a process that stopped lapses after
 ``CLAIM_SECONDS`` and is settled the same way by the next request that meets it: the invitee's, or the barn's list,
 editor, revoke or resend (``release_lapsed``). A request never outlives its claim: accept runs under a
-``REQUEST_SECONDS`` bound shorter than the claim, and each ``granting()`` call renews the claim, so no other request
+``REQUEST_SECONDS`` bound, and the settle on its way out under ``SETTLE_SECONDS``, together no longer than the claim;
+each ``granting()`` call renews the claim, so no other request
 can settle a claim while its holder may still write; a settle by anyone else matches the claim only as it read it
 lapsed, so a renewal meanwhile keeps it its holder's. The settle on the way out is shielded from cancellation.
 
@@ -54,6 +55,7 @@ ACCEPTING = "accepting"
 CLAIM_FIELD = "accept_claim"
 CLAIM_SECONDS = 300   # an acceptance takes well under a second; this only bounds a claim left by a stopped process
 REQUEST_SECONDS = 240   # accept is stopped before its claim could lapse, and then settles its own claim
+SETTLE_SECONDS = CLAIM_SECONDS - REQUEST_SECONDS   # that settle's own bound: request and settle fit inside the claim
 
 # The answer to an accept that can't go ahead: revoked, already accepted, being accepted, or its claim lost. One
 # answer for all of them, as #1616 asks (a failed claim answers as a revoked invitation does). Someone who already
@@ -275,7 +277,9 @@ class Acceptance:
         if exc_type is None and self._granting:
             logger.warning("invite_acceptance: invitation %s left after granting without its last write", self.invite_id)
         try:
-            with anyio.CancelScope(shield=True):   # a cancelled request still settles its claim
+            # A cancelled request still settles its claim (the shield), within its own bound: a database that stops
+            # answering can't hold the request past its claim, which then lapses and is settled by the next request.
+            with anyio.CancelScope(shield=True), anyio.fail_after(SETTLE_SECONDS):
                 # What was written decides: accepted (incomplete) if granting was recorded and left access behind;
                 # left to lapse if a grant write was sent and may still land; otherwise pending again (a refusal, a
                 # claim whose write landed without its acknowledgement, or a grant write never sent or refused).
