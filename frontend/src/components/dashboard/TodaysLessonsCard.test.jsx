@@ -228,6 +228,17 @@ test("a failed lessons read shows when it was tried, and keeps it while trying a
   expect(screen.getByTestId("todays-lessons-as-of")).toHaveTextContent(/Checked \d/);
 });
 
+test("a barn day answered without its date, tried again, keeps its failed state and time while the retry is out", async () => {
+  let dayCalls = 0;
+  dayAnswer = () => (++dayCalls === 1 ? Promise.resolve({ data: { groups: {} } }) : new Promise(() => {}));
+  show();
+  await settle();
+  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  await settle();
+  expect(within(card()).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  expect(screen.getByTestId("todays-lessons-as-of")).toHaveTextContent(/Checked \d/);
+});
+
 test("a failed barn day read shows when it was tried on the lessons card", async () => {
   dayAnswer = () => Promise.reject({ response: { status: 500 } });
   show();

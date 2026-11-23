@@ -143,6 +143,17 @@ test.each([[[{}]], [[{ id: "x", assignee_user_id: "me" }]], [[{ status: "due", a
     expect(screen.getByTestId("assigned-as-of")).toHaveTextContent(/Checked \d/);
   });
 
+test("a malformed tasks answer tried again keeps its failed state and its time while the retry is out", async () => {
+  let calls = 0;
+  answer(() => (++calls === 1 ? Promise.resolve({ data: { groups: [] } }) : new Promise(() => {})));
+  show();
+  await settle();
+  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  await settle();
+  expect(within(card()).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  expect(screen.getByTestId("assigned-as-of")).toHaveTextContent(/Checked \d/);
+});
+
 test("a failed tasks read shows when it was tried, and keeps it while trying again", async () => {
   let calls = 0;
   answer(() => (++calls === 1 ? Promise.reject({ response: { status: 500 } }) : new Promise(() => {})));

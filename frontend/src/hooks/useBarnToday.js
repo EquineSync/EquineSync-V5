@@ -15,7 +15,9 @@ export default function useBarnToday() {
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
     const current = capture();
-    setRead((previous) => (previous.status === "failed" ? { ...previous, retrying: true } : { status: "loading" }));
+    // A retry keeps the read it retries (failed, or answered in a shape a card refused) with its time, marked retrying;
+    // the first read, and one after a change of person or barn, start from loading (neither has a time).
+    setRead((previous) => (previous.at ? { ...previous, retrying: true } : { status: "loading" }));
     api.get("/tasks/today", requestConfig)
       .then((response) => { if (current()) setRead({ status: "answered", data: response?.data, at: new Date().toISOString() }); })
       .catch((error) => {
