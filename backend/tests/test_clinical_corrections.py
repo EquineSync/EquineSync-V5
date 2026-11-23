@@ -717,3 +717,27 @@ def test_the_module_list_tells_the_horses_trainer_they_may_correct_its_records(c
     listed = {r["id"]: r["can_correct"] for r in
               client.get("/api/feature-modules/injury-tracking", headers=_as("trainer_t")).json()["records"]}
     assert (listed[record["id"]], listed[other["id"]]) == (True, False)
+
+
+def test_the_module_list_reads_the_barns_horses_once_for_a_trainer_whatever_its_length(client, isolated_app_database,
+                                                                                      switched_on, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    for title in ("Heel", "Hock", "Back"):
+        _case(client, case_title=title)
+    real = cc.live_horses
+    calls = []
+
+    async def counted(db_, barn_id):
+        calls.append(barn_id)
+        return await real(db_, barn_id)
+    monkeypatch.setattr(cc, "live_horses", counted)
+    listed = client.get("/api/feature-modules/injury-tracking", headers=_as("trainer_t")).json()["records"]
+    assert len(listed) == 3 and all(r["can_correct"] for r in listed)
+    assert calls == [BARN]   # once for the list, never once per record
+
+
+def test_a_module_reader_never_reads_a_correction_version():
+    rows = cc.for_a_module_reader([{"id": "r1", "correction_version": 2, "data": {}},
+                                   {"id": "r2", "correction_version": 1, "corrections": [{"kind": "corrected", "reason": "x"}]}])
+    assert all("correction_version" not in r for r in rows)

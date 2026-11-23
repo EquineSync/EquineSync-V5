@@ -260,7 +260,7 @@ def for_a_module_reader(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     date. A module record names its horse by text, so no reader there is known to be its owner side: never the reason,
     never a person."""
     return [{**{k: v for k, v in row.items() if k not in ("corrections", "correction_version")},
-             "corrections": [_people_free(e) for e in row["corrections"]]} if row.get("corrections") else row
+             **({"corrections": [_people_free(e) for e in row["corrections"]]} if row.get("corrections") else {})}
             for row in rows]
 
 
@@ -317,7 +317,7 @@ async def live_horses(db, barn_id: str) -> List[Dict[str, Any]]:
     """The barn's live horses, with what ``_named`` and ``is_assigned_trainer`` read."""
     from core.leasee_grants import TRAINER_FIELDS
     return await db.horses.find({"barn_id": barn_id, "lifecycle_state": {"$ne": "merged"}},
-                                {"_id": 0, "id": 1, "name": 1, "barn_name": 1, **{f: 1 for f in TRAINER_FIELDS}}).to_list(5000)
+                                {"_id": 0, "id": 1, "name": 1, "barn_name": 1, **{f: 1 for f in TRAINER_FIELDS}}).to_list(None)
 
 
 async def module_refusal(db, user: Dict[str, Any], record: Dict[str, Any], *,
