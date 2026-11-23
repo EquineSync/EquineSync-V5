@@ -7,10 +7,12 @@ from pymongo.errors import DuplicateKeyError
 from core.tenancy import resolve_barn_id
 
 # FF-31-R002 PR A (only with COMMS_FEATURES=attachment_atomic_claim; core.provider_messaging): the refusal code of a
-# send whose outcome could not be confirmed, which leaves its command pending, and of a send known to have stored
-# nothing, whose command is declined with that reason so its receipt says so.
+# send whose outcome could not be confirmed, which leaves its command pending, and the codes of a send known to have
+# stored nothing (not sent, or a file busy), whose command is declined with that reason so its receipt says so.
 OUTCOME_UNKNOWN = 'message_send_unknown'
 OUTCOME_NOT_SENT = 'message_not_sent'
+OUTCOME_BUSY = 'attachment_busy'
+NOT_STORED = frozenset({OUTCOME_NOT_SENT, OUTCOME_BUSY})
 NOT_STORED_RECEIPT = "This send didn't go through and nothing was stored. You can send it again."
 
 
@@ -71,7 +73,7 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
         if code == OUTCOME_UNKNOWN:
             raise  # FF-31-R002 PR A: the message may have been stored, so the command stays pending, never "declined"
         rejected = {'state': 'rejected', 'status_code': error.status_code}
-        if code == OUTCOME_NOT_SENT:
+        if code in NOT_STORED:
             rejected['reason'] = 'not_stored'
         await db.message_send_commands.update_one({'_id': key}, {'$set': rejected})
         raise

@@ -183,7 +183,9 @@ def _watch_the_request(monkeypatch):
 
 def _watch_the_transaction_session(monkeypatch, watch):
     """Record aborts and ends of the transaction's own session only (``watch["lsid"]``), never the driver's implicit
-    sessions, which every plain read or write also ends."""
+    sessions, which every plain read or write also ends. Motor binds pymongo's session methods when it builds its
+    classes, so its asynchronous abort is watched on Motor's class, and the synchronous ones on pymongo's."""
+    original_async_abort = motor.motor_asyncio.AsyncIOMotorClientSession.abort_transaction
     original_abort = pymongo.client_session.ClientSession.abort_transaction
     original_end = pymongo.client_session.ClientSession.end_session
 
@@ -191,6 +193,11 @@ def _watch_the_transaction_session(monkeypatch, watch):
         server_session = getattr(session, "_server_session", None)
         return (not session._implicit and server_session is not None and watch.get("lsid")
                 and server_session.session_id["id"].hex() == watch["lsid"])
+
+    async def async_abort(self, *args, **kwargs):
+        if ours(self.delegate):
+            watch["events"].append("abort")
+        return await original_async_abort(self, *args, **kwargs)
 
     def abort(self, *args, **kwargs):
         if ours(self):
@@ -202,6 +209,7 @@ def _watch_the_transaction_session(monkeypatch, watch):
             watch["events"].append("session ended")
         return original_end(self, *args, **kwargs)
 
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "abort_transaction", async_abort)
     monkeypatch.setattr(pymongo.client_session.ClientSession, "abort_transaction", abort)
     monkeypatch.setattr(pymongo.client_session.ClientSession, "end_session", end)
 
@@ -458,8 +466,8 @@ def test_a_file_held_by_another_unfinished_transaction_is_answered_busy_after_a_
     assert sum(PAUSES) <= took < 10, took
     assert db.messages.count_documents({"subject": "Busy"}) == 0
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
-    # Nothing was stored, so the send command is declined and the draft can be sent again.
-    assert client.get("/api/messages/send-receipts/r2a-busy-file", headers=admin).json()["state"] == "rejected"
+    # Nothing was stored, so the send command is declined, its receipt says so, and the draft can be sent again.
+    assert client.get("/api/messages/send-receipts/r2a-busy-file", headers=admin).json() == NOT_STORED_RECEIPT
     # Once the other transaction ends, the file sends.
     assert _send(client, admin, [att]).status_code == 200
 
@@ -652,7 +660,7 @@ def test_a_request_cancelled_while_its_commit_runs_leaves_the_session_alone_unti
     _watch_the_transaction_session(monkeypatch, watch)
     with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
         with pytest.raises(BaseException) as raised:
-            _send(client, admin, [att], subject="Cancelled in commit")
+            _send(client, admin, [att], subject="Cancelled in commit", request_id="r2a-cancelled-commit")
         assert "CancelledError" in type(raised.value).__name__
         assert _wait_for(lambda: "session ended" in watch["events"]), watch
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original_commit)
@@ -664,6 +672,12 @@ def test_a_request_cancelled_while_its_commit_runs_leaves_the_session_alone_unti
     assert stored is not None
     assert db.message_attachments.find_one({"id": att})["message_id"] == stored["id"]
     assert any("stored after its request was cancelled" in r.getMessage() for r in caplog.records)
+    # The send command completed with the message, in the same transaction, so the receipt and the staff
+    # conversation view (which needs a completed command) see it although the request never finished.
+    command = db.message_send_commands.find_one({"_id": stored["send_command_key"]})
+    assert (command["state"], command["resource_id"]) == ("completed", stored["id"])
+    receipt = client.get("/api/messages/send-receipts/r2a-cancelled-commit", headers=admin).json()
+    assert receipt == {"state": "completed", "result": {"id": stored["id"]}}
 
 
 def test_where_transactions_are_unavailable_the_send_answers_not_sent_and_stores_nothing(
@@ -704,7 +718,98 @@ def test_the_claim_helper_only_binds_files_to_a_message():
     for bind in ({}, {"barn_id": BARN}, {"message_id": "", "barn_id": BARN},
                  {"message_id": "msg-1", "inbox_root_id": "root-1"}, {"message_id": "msg-1", "status": "deleted"}):
         with pytest.raises(ValueError):
-            asyncio.run(claim_attachments(None, {"id": "r2a_admin"}, ["att-1"], bind=bind, session=None))
+            asyncio.run(claim_attachments(None, {"id": "r2a_admin"}, ["att-1"], bind=bind, session=_InTransaction()))
+    for session in (None, _InTransaction(False)):
+        with pytest.raises(ValueError):
+            asyncio.run(claim_attachments(None, {"id": "r2a_admin"}, ["att-1"], bind={"message_id": "msg-1"},
+                                          session=session))
+
+
+class _InTransaction:
+    def __init__(self, in_transaction=True):
+        self.in_transaction = in_transaction
+
+
+def test_a_commit_lost_on_the_wire_leaves_the_file_held_until_the_server_ends_the_transaction(
+        client, replica_set, monkeypatch):
+    """The realistic lost commit: the driver sent it (its session now reads committed) and the connection died. The
+    send can't confirm it, never aborts a commit it may have sent, and a resend is told the file is busy until the
+    server ends the open transaction; then the file sends."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    lost = {}
+    original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+
+    async def lost_on_the_wire(self, *args, **kwargs):
+        from pymongo.client_session import _TxnState
+        session = self.delegate
+        lost["lsid"] = session._server_session.session_id["id"].hex()
+        session._transaction.state = _TxnState.COMMITTED  # the driver sent the commit
+        session._server_session.mark_dirty()  # a network error: the driver discards this server session
+        error = ConnectionFailure("connection lost during commit")
+        error._add_error_label("UnknownTransactionCommitResult")
+        raise error
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", lost_on_the_wire)
+    try:
+        answered = _send(client, admin, [att], subject="Lost on the wire", request_id="r2a-lost-wire")
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
+        assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
+        assert client.get("/api/messages/send-receipts/r2a-lost-wire", headers=admin).json()["state"] == "pending"
+        resend = _send(client, admin, [att], subject="Resent too soon")
+        assert resend.status_code == 409 and resend.json()["detail"] == BUSY
+    finally:
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
+        _end_dead_session(db, lost.get("lsid"))  # the server ends it by itself after the transaction's lifetime
+    assert db.messages.count_documents({"subject": "Lost on the wire"}) == 0
+    assert _send(client, admin, [att]).status_code == 200
+
+
+def test_a_commit_that_ran_out_of_time_is_not_asked_again(client, replica_set, monkeypatch):
+    """A commit refused for exceeding its time limit (code 50) is not retried; the store is read instead."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+    asked = []
+
+    async def out_of_time(self, *args, **kwargs):
+        asked.append(True)
+        error = OperationFailure("operation exceeded time limit", code=50)
+        error._add_error_label("UnknownTransactionCommitResult")
+        raise error
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", out_of_time)
+    answered = _send(client, admin, [att], subject="Out of time")
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
+
+    assert asked == [True]
+    assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
+
+
+def test_a_session_that_cannot_be_started_is_answered_not_sent(client, replica_set, monkeypatch):
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    async def no_server(self, *args, **kwargs):
+        raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClient, "start_session", no_server)
+    answered = _send(client, admin, [att], subject="No server", request_id="r2a-no-server")
+    monkeypatch.undo()
+
+    assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+    assert client.get("/api/messages/send-receipts/r2a-no-server", headers=admin).json() == NOT_STORED_RECEIPT
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
 
 
 def test_every_safeguarding_gate_runs_before_the_transaction_stores_the_message():
@@ -782,3 +887,22 @@ def test_switch_off_path_is_unchanged_a_request_cancelled_between_claim_and_inse
     stranded = db.message_attachments.find_one({"id": att})["message_id"]
     assert stranded is not None
     assert db.messages.count_documents({"id": stranded}) == 0
+
+
+def test_switch_off_path_is_unchanged_a_refused_send_is_declined_with_the_usual_receipt(
+        client, isolated_app_database, monkeypatch):
+    """A send refused on today's path records its command as declined with no reason, and its receipt keeps today's
+    wording."""
+    db = isolated_app_database
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    refused = _send(client, admin, ["att-that-does-not-exist"], subject="Refused", request_id="r2a-refused-off")
+    assert refused.status_code == 422
+    command = db.message_send_commands.find_one({"actor_id": "r2a_admin"}, {"_id": 0})
+    assert {k: command.get(k) for k in ("state", "status_code", "reason", "resource_id")} == {
+        "state": "rejected", "status_code": 422, "reason": None, "resource_id": None}
+    assert set(command) == {"barn_id", "actor_id", "fingerprint", "state", "status_code"}
+    assert client.get("/api/messages/send-receipts/r2a-refused-off", headers=admin).json() == {
+        "state": "rejected",
+        "message": "The send was declined. Review the current recipient and guardian requirements before sending again."}

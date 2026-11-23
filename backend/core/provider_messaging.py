@@ -25,7 +25,7 @@ from fastapi import HTTPException, Request
 from core import audit
 from core import comms_features
 from core import minor_block_notice as block_notice
-from core.communication_commands import OUTCOME_NOT_SENT, OUTCOME_UNKNOWN
+from core.communication_commands import OUTCOME_BUSY, OUTCOME_NOT_SENT, OUTCOME_UNKNOWN
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
     route_minors_named_as_guardians,
@@ -209,7 +209,7 @@ MESSAGE_NOT_SENT = {"code": OUTCOME_NOT_SENT,
                     "message": "This message wasn't sent: it couldn't be stored just now. Try again in a moment."}
 # Another unfinished transaction holds one of the files (a send in progress, or a process that died holding it, which
 # the server ends after the transaction's lifetime, 60 s by default). Nothing was stored.
-ATTACHMENT_BUSY = {"code": "attachment_busy",
+ATTACHMENT_BUSY = {"code": OUTCOME_BUSY,
                    "message": "One of these files is being sent by another request. Try again in a minute."}
 # Tries of the claim-and-insert transaction while another transaction holds a file (a write conflict), and the pauses
 # between them: about 0.6 s in all, so a file held by a dead process is answered as busy, never retried in a tight
@@ -235,11 +235,13 @@ async def claim_attachments(db, user: Dict[str, Any], attachment_ids: List[str],
     """FF-31-R002 PR A: bind the sender's own confirmed, unsent files to one message, inside the caller's transaction.
 
     ``bind`` is what the files are stamped with: the message's id (required, since a file without one stays claimable
-    by any later send) and optionally its barn; nothing else. Raises 422 unless every file was claimed; the caller's
-    transaction then aborts, so a partial claim is never committed and nothing has to be released. A file bound to a
-    protected participant reply (``inbox_root_id``) is never claimed here."""
+    by any later send) and optionally its barn; nothing else. ``session`` must be in a transaction. Raises 422 unless
+    every file was claimed; the caller's transaction then aborts, so a partial claim is never committed and nothing has
+    to be released. A file bound to a protected participant reply (``inbox_root_id``) is never claimed here."""
     if not bind.get("message_id") or set(bind) - _BIND_FIELDS:
         raise ValueError("claim_attachments binds files to a message: bind takes the message's id and its barn only")
+    if session is None or not session.in_transaction:
+        raise ValueError("claim_attachments runs inside the caller's transaction, which aborts a partial claim")
     claimable = {"id": {"$in": attachment_ids}, "uploader_user_id": user["id"], "status": "uploaded",
                  "message_id": None, "inbox_root_id": None}
     claimed = await db.message_attachments.update_many(claimable, {"$set": dict(bind)}, session=session)
@@ -288,6 +290,7 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
     the sender's answer. Motor runs each operation on a worker thread that a cancellation does not stop, so a cancelled
     request only sets ``stop``: the operation in flight finishes, the transaction stops at its next step, and its
     session is aborted and ended here, never while an operation is still using it."""
+    import asyncio
     from pymongo.errors import PyMongoError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
@@ -297,8 +300,11 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
     except PyMongoError as exc:
         _log_database_error(doc, "not stored", exc)
         raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
+    left_to_the_server = False
     try:
         try:
+            if stop.is_set():
+                return None
             session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
                                       max_commit_time_ms=10000)
             await claim_attachments(db, user, attachment_ids, bind={"message_id": doc["id"], "barn_id": doc.get("barn_id")},
@@ -306,6 +312,13 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
             if stop.is_set():
                 return None
             await db.messages.insert_one(doc, session=session)
+            if doc.get("send_command_key"):
+                # The send command completes with the message, so a message stored after its request was cancelled,
+                # or whose commit's answer was lost, still reads as sent (the receipt and the staff conversation view
+                # need a completed command).
+                await db.message_send_commands.update_one(
+                    {"_id": doc["send_command_key"]}, {"$set": {"state": "completed", "resource_id": doc["id"]}},
+                    session=session)
             if stop.is_set():
                 return None
         except PyMongoError as exc:
@@ -329,25 +342,42 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
             _log_database_error(doc, "not confirmed", exc)
             raise HTTPException(503, dict(MESSAGE_SEND_UNKNOWN)) from None
         if stop.is_set():
-            # Stored together with its files, but the request is gone: its notices and outcomes were not recorded.
+            # Stored together with its files and its completed send command, but the request is gone: its notices and
+            # outcomes were not recorded.
             logger.warning("message %s was stored after its request was cancelled; its notices were not sent", doc["id"])
         return True
+    except asyncio.CancelledError:
+        # Only the event loop cancels this task (at shutdown); an operation may still be running on the session, so it
+        # is left to the server, which ends its transaction after the transaction's lifetime (60 s by default).
+        left_to_the_server = True
+        logger.warning("message %s: its transaction was cancelled and is left to the server to end", doc["id"])
+        raise
     finally:
-        await _end_session(session)
+        if not left_to_the_server:
+            await _end_session(session)
 
 
-def _retrieved(done) -> None:
-    # An outcome nobody awaits any more (the request was cancelled) is read here, so asyncio never logs it with the
-    # database error's text.
-    if not done.cancelled():
-        done.exception()
+# Transaction tasks that are still running, kept referenced until they end: one outlives its request when the request
+# is cancelled, and the event loop keeps only weak references to tasks.
+_TRANSACTIONS: set = set()
+
+
+def _ended(stop, done) -> None:
+    _TRANSACTIONS.discard(done)
+    # An outcome is always read here, so asyncio never logs it with a database error's text. One nobody awaits any
+    # more (the request was cancelled) is logged by its class only.
+    error = None if done.cancelled() else done.exception()
+    if error is not None and stop.is_set():
+        logger.warning("a message transaction ended after its request was cancelled: %s", type(error).__name__)
 
 
 async def _try_to_store(db, user: Dict[str, Any], doc: Dict[str, Any], attachment_ids: List[str]) -> Optional[bool]:
     import asyncio
+    from functools import partial
     stop = asyncio.Event()
     work = asyncio.ensure_future(_transaction(db, user, doc, attachment_ids, stop))
-    work.add_done_callback(_retrieved)
+    _TRANSACTIONS.add(work)
+    work.add_done_callback(partial(_ended, stop))
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
