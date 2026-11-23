@@ -79,6 +79,23 @@ def _trainer_owned_filter(user: Dict[str, Any]) -> Dict[str, Any]:
     return barn_filter(user, {"$or": [{"trainer_id": user.get("id")}, {"trainer_user_id": user.get("id")}]})
 
 
+def _on_local_day(value: Any, local_day: date, zone) -> bool:
+    """Whether a stored lesson start falls on the barn's local day (FF-01-R003). As core.own_lessons.with_offset reads
+    it: a date alone is that date, a naive time is the barn's own, and an aware time is turned into the barn's zone."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    text = value.strip()
+    try:
+        if len(text) <= 10:
+            return date.fromisoformat(text) == local_day
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=zone)
+    return moment.astimezone(zone).date() == local_day
+
+
 def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
     """Retired participant records cannot authorize a new substitution."""
     return bool(row and not row.get("deleted_at") and not row.get("archived_at")
@@ -653,7 +670,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # ---------------- Lessons ----------------
 
     @router.get("/lessons")
-    async def list_lessons(response: Response, user=Depends(get_current_user)):
+    async def list_lessons(response: Response, day: Optional[str] = None, user=Depends(get_current_user)):
         if not barn_scope.is_barn_staff(user):
             # Audit finding 3 (2 Oct 2026): a family sees the lessons of the riders it may act for, never the barn's
             # whole schedule. FF-15-R010 (lead, 3 Nov): the same riders, allowlisted projection and order as
@@ -680,7 +697,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if fence:
             fenced = fence["horse_id"]["$nin"]
             q = {**q, **{field: {"$nin": fenced} for field in ("horse_id", "substitute_horse_id", "actual_horse_id")}}
+        # FF-01-R003 (lead, 23 Nov 2026): an optional barn-local day. A coarse start_time window (every stored form
+        # begins with its date), then the exact local day: without it the list is the newest 500, which can miss today.
+        local_day = zone = None
+        if day is not None:
+            try:
+                local_day = date.fromisoformat(day)
+            except ValueError:
+                raise HTTPException(422, "day must be a date, YYYY-MM-DD")
+            from core import barn_clock
+            zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
+            q = {**q, "start_time": {"$gte": (local_day - timedelta(days=1)).isoformat(),
+                                     "$lt": (local_day + timedelta(days=2)).isoformat()}}
         rows = await list_collection("lessons", q, sort_field="start_time")
+        if local_day is not None:
+            rows = [row for row in rows if _on_local_day(row.get("start_time"), local_day, zone)]
         from core import lesson_coverage_safety as coverage
         from core import lesson_outcome
         for row in rows:
