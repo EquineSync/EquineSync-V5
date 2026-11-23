@@ -1274,15 +1274,21 @@ def test_a_fenced_cancel_rechecks_the_start_before_writing(ctx, monkeypatch):
     assert not c.stored(lesson).get("cancelled") and c.db[USES].count_documents({}) == 0
 
 
-def test_a_horse_agreement_without_an_id_is_still_out_of_coverage(ctx):
+@pytest.mark.parametrize("with_package", [True, False])
+def test_a_horse_agreement_without_an_id_is_still_out_of_coverage(ctx, with_package):
     """CodeRabbit on #1642: with the switch on, a horse version is out of a lesson's coverage whatever its id, so a
-    missing id there isn't a review."""
+    missing id there isn't a review: not in the allowance (no package), nor in needs_review, which runs only when a
+    package credit is used (the 063d7747 mutant run: without a package, nothing reached needs_review's skip)."""
     c = ctx
     horse = _horse(c)
+    purchase = c.package(credits=4) if with_package else None
     c.db.trainer_billing_agreements.update_many({"versions.0.beneficiary.kind": "horse"}, {"$unset": {"versions.0.beneficiary.id": ""}})
     lesson = c.lesson("2026-03-02T10:00:00-06:00", horse_id=horse)
+    assert "completion_review" not in {row["id"]: row for row in ok(c.call("GET", "/lessons"))}[lesson]
     ok(c.complete(lesson))
     assert not {"allowance_use_id", "allowance_state"} & set(c.stored(lesson))
+    if purchase:
+        assert c.db.trainer_package_purchases.find_one({"id": purchase})["lesson_credits_remaining"] == 3
 
 
 def test_a_late_cancel_with_a_substitute_trainer_needs_review(ctx, monkeypatch):
