@@ -134,6 +134,8 @@ def test_a_revoke_after_the_status_check_but_before_the_claim_leaves_it_revoked_
 
 
 def test_a_revoked_invitation_and_a_failed_claim_give_the_same_answer(client, isolated_app_database):
+    """The revoked half: a revoked link gets NO_LONGER_VALID. The failed-claim half (a revoke landing just before the
+    claim) is the test above, which asserts the same answer."""
     db = isolated_app_database
     _world(db)
     invite_id, token = _invite(client)
@@ -581,6 +583,110 @@ def test_a_stopped_claim_that_recorded_granting_but_wrote_nothing_is_the_barns_a
     _granted_nothing(db, invite_id)
 
 
+def test_a_link_replaced_while_its_stopped_claim_was_settled_is_never_claimed(client, isolated_app_database, monkeypatch):
+    """Accept meets a claim a stopped process left; while it settles that claim, the barn resends the invitation (a new
+    link). The old link must not then be claimed on the new link's behalf: accept answers as for an unknown link."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    _stopped(db, invite_id, lapsed=True)
+    original = invite_acceptance.settle
+
+    async def resent_meanwhile(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        db.invites.update_one({"id": invite_id}, {"$set": {"token_hash": "resent-link"}})
+        return result
+
+    monkeypatch.setattr(invite_acceptance, "settle", resent_meanwhile)
+    answer = _accept(client, token)
+
+    assert answer.status_code == 404, answer.text
+    stored = db.invites.find_one({"id": invite_id})
+    assert (stored["status"], stored["token_hash"]) == ("pending", "resent-link")
+    _granted_nothing(db, invite_id)
+
+
+def test_the_page_never_shows_a_resent_invitation_to_the_old_link(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    _stopped(db, invite_id, lapsed=True)
+    original = invite_acceptance.settle
+
+    async def resent_meanwhile(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        db.invites.update_one({"id": invite_id}, {"$set": {"token_hash": "resent-link"}})
+        return result
+
+    monkeypatch.setattr(invite_acceptance, "settle", resent_meanwhile)
+    assert client.get(f"/api/invites/verify?token={token}").status_code == 404
+
+
+def test_an_acceptance_never_outlives_its_claim(client, isolated_app_database, monkeypatch):
+    """A request is stopped before its claim could lapse (here the bound is shortened and a grant step stalls), and
+    its claim is settled at once on what it wrote. No other request can settle the claim while this one may still
+    write, because this one never runs that long."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    monkeypatch.setattr(invite_acceptance, "REQUEST_SECONDS", 0.5)
+    original, wrote = invites_route.upsert_invite_membership, []
+
+    async def stalls(*args, **kwargs):
+        await asyncio.sleep(5)
+        wrote.append(1)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(invites_route, "upsert_invite_membership", stalls)
+    with pytest.raises(TimeoutError):
+        _accept(client, token)
+
+    assert wrote == [] and db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN}) == 0
+    _settled_accepted(db, invite_id, db.users.find_one({"email": EMAIL})["id"])   # its account is in the barn
+
+
+def test_one_claim_that_cant_be_settled_never_breaks_the_barns_list(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db)
+    first, _ = _invite(client)
+    second, _ = _invite(client, email="second-r001@example.com")
+    _stopped(db, first, lapsed=True)
+    _stopped(db, second, lapsed=True)
+    original = invite_acceptance.settle_lapsed
+
+    async def first_fails(db_, row):
+        if row["id"] == first:
+            raise RuntimeError("could not settle")
+        return await original(db_, row)
+
+    monkeypatch.setattr(invite_acceptance, "settle_lapsed", first_fails)
+    listed = client.get("/api/invites", headers=MANAGER)
+
+    assert listed.status_code == 200, listed.text
+    statuses = {r["id"]: r["status"] for r in listed.json()}
+    assert statuses == {first: "accepting", second: "pending"}
+
+
+def test_the_page_says_being_accepted_when_an_acceptance_claims_it_mid_check(client, isolated_app_database, monkeypatch):
+    """The page reads an expired invitation; before its expiry write, an acceptance claims it. The page says it is
+    being accepted, never "This invitation is accepting"."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+    original, calls = invites_route._now_utc, []
+
+    def claimed_meanwhile():
+        if not calls:
+            _claim_lands_now(db, invite_id)
+        calls.append(1)
+        return original()
+
+    monkeypatch.setattr(invites_route, "_now_utc", claimed_meanwhile)
+    answer = client.get(f"/api/invites/verify?token={token}")
+    assert answer.status_code == 409 and answer.json()["detail"] == invite_acceptance.BEING_ACCEPTED_HERE, answer.text
+
+
 def test_a_lapsed_claim_that_granted_nothing_is_the_barns_to_withdraw_again(client, isolated_app_database):
     """A process stopped after claiming and before granting anything. Once the claim lapses, the invitation is the
     barn's again: revoke works, leaving zero grants."""
@@ -804,8 +910,8 @@ def test_the_claim_is_renewed_as_granting_begins(client, isolated_app_database, 
 
 
 def test_the_last_write_marks_accepted_only_under_its_own_claim(client, isolated_app_database, monkeypatch):
-    """If this attempt's claim is no longer the one on the invitation (it lapsed and another attempt took it over),
-    its last write changes nothing and it answers as a failed claim. On main that write matched the id alone."""
+    """A guard on the last write's filter. The claim is swapped mid-way (no live path does this now; a request never
+    outlives its claim), and the last write must then change nothing. On main that write matched the id alone."""
     db = isolated_app_database
     _world(db)
     invite_id, token = _invite(client)

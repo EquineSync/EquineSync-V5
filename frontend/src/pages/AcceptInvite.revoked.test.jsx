@@ -14,7 +14,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, token
 
 const ASK = "If you've already joined, sign in. If not, ask the person who invited you to send a new invitation.";
 const NO_LONGER_VALID = { code: "invitation_no_longer_valid",
-  message: "This invitation can't be used now. If you've already joined, sign in. If not, try again in a few minutes, or ask the person who invited you to send a new one." };
+  message: "This invitation can't be used now. If you've already joined, sign in. If not, ask the person who invited you to send a new one." };   // as backend/core/invite_acceptance.py sends it
 const show = () => render(<MemoryRouter initialEntries={["/accept-invite?token=t1"]}><AcceptInvite /></MemoryRouter>);
 const refused = (status, detail) => Promise.reject({ response: { status, data: { detail } } });
 

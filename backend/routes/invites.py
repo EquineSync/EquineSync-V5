@@ -29,6 +29,7 @@ from core.invitation_operations import RESPONSE_PROJECTION
 from core.config import is_production
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 from core import invite_acceptance
+import anyio
 
 
 class InviteCreate(BaseModel):
@@ -386,6 +387,8 @@ def build_router(
             if not row:
                 raise HTTPException(404, "Invalid invitation link")
             row = await invite_acceptance.settle_lapsed(db, row)   # a claim left by a stopped process is settled first
+            if not row:   # a resend replaced this link meanwhile
+                raise HTTPException(404, "Invalid invitation link")
             inv = {k: v for k, v in row.items() if RESPONSE_PROJECTION.get(k, 1) != 0}
             if inv.get("status") != "pending":
                 raise invite_acceptance.closed_answer(inv.get("status"))
@@ -395,8 +398,9 @@ def build_router(
                     exp = exp.replace(tzinfo=timezone.utc)
                 if exp < _now_utc():   # FF-04-R001: never over a revoke or a resend
                     status = await invite_acceptance.expire(db, inv["id"], inv["expires_at"])
-                    raise HTTPException(410, "This invitation has expired" if status in (None, "expired", "pending")
-                                        else f"This invitation is {status}")
+                    if status in (None, "expired", "pending"):
+                        raise HTTPException(410, "This invitation has expired")
+                    raise invite_acceptance.closed_answer(status)   # revoked, accepted, or claimed meanwhile
             except KeyError:
                 pass
             barn = await find_barn_doc(
@@ -415,13 +419,16 @@ def build_router(
         async def accept_invite(body: InviteAccept, request: Request):
             # FF-04-R001: the claim taken below is settled on every way out (given back, or accepted incomplete).
             async with invite_acceptance.Acceptance(db) as acceptance:
-                return await _accept_invite(body, request, acceptance)
+                with anyio.fail_after(invite_acceptance.REQUEST_SECONDS):   # never outlives its claim
+                    return await _accept_invite(body, request, acceptance)
 
         async def _accept_invite(body: InviteAccept, request: Request, acceptance):
             inv = await db.invites.find_one({"token_hash": hash_token(body.token)})
             if not inv:
                 raise HTTPException(404, "Invalid invitation")
             inv = await invite_acceptance.settle_lapsed(db, inv)   # FF-04-R001: a stopped process's claim, first
+            if not inv:   # a resend replaced this link meanwhile
+                raise HTTPException(404, "Invalid invitation")
             if inv.get("status") != "pending":   # one answer for every link that can't be accepted
                 raise HTTPException(410, invite_acceptance.NO_LONGER_VALID)
             # FF-04-R001: before the account, the membership or any grant is written; every check below reads the claim.
@@ -529,7 +536,7 @@ def build_router(
                         raise HTTPException(409, "Your age was recorded meanwhile. Accept the invitation again.")
                     accepted_user = {**accepted_user, **rider_age}
 
-            await acceptance.granting(accepted_user["id"])   # FF-04-R001: from here a failure is settled as accepted
+            await acceptance.granting(accepted_user["id"])   # FF-04-R001: from here a failure is settled on what it wrote
             # FD-2026-10-05-47: an account added by a barn belongs to that barn.
             # An existing account already in a barn is never overwritten (the
             # BN4 rule above stands). One that signed up on its own and is
