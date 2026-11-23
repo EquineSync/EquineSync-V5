@@ -169,6 +169,28 @@ def test_nothing_is_sent_while_the_switch_is_off_or_nothing_waits(isolated_app_d
     assert _notices(db) == []
 
 
+class _UntouchableDb:
+    """A database stand-in that fails on any use, so a tick that touches the database at all fails the test."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"the tick touched the database ({name}) with the credentials switch off")
+
+    def __getitem__(self, name):
+        raise AssertionError(f"the tick touched the database ([{name!r}]) with the credentials switch off")
+
+
+@pytest.mark.parametrize("features", [None, "", "directory", "visit_requests,directory"])
+def test_with_the_switch_off_the_hourly_tick_returns_before_touching_the_database(monkeypatch, features):
+    """The hourly loop runs live whenever DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES is unset, credentials switch or not:
+    with PROVIDER_FEATURES not naming credentials, run_tick answers before any read or write."""
+    if features is None:
+        monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    else:
+        monkeypatch.setenv("PROVIDER_FEATURES", features)
+    outcome = asyncio.run(qn.run_tick(_UntouchableDb(), now=ny(2026, 11, 16, 9, 0)))
+    assert outcome == {"skipped": "switch_off", "sent": 0}
+
+
 def test_each_decider_is_told_once_a_day_and_support_admins_are_not(isolated_app_database, monkeypatch):
     monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
     db = isolated_app_database
