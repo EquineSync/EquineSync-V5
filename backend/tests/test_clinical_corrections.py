@@ -874,3 +874,35 @@ def test_a_replacement_records_the_id_it_replaces_as_written(client, isolated_ap
     marked = _mark(client, "manager", "vet-records", "$title", "duplicate", reason="Twice", replaced_by=b)
     assert marked.status_code == 200, marked.text
     assert db.vet_records.find_one({"id": b})["replaces"] == ["$title"]
+
+
+def test_two_markings_of_one_entry_naming_one_replacement_claim_it_once(client, isolated_app_database, switched_on):
+    """Both read A before either marks it. The later is refused as changed, and its claim on B rolls back with it, so B
+    names A once and its version moves on once."""
+    from fastapi import HTTPException
+    db = isolated_app_database
+    _seed(db)
+    a, b = _vet(client), _vet(client, title="Dental float")
+    row = db.vet_records.find_one({"id": a}, {"_id": 0})
+    manager = db.users.find_one({"id": "manager"}, {"_id": 0})
+    horse = db.horses.find_one({"id": "h1"}, {"_id": 0})
+
+    async def both():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            async def one():
+                try:
+                    await cc.mark(mongo[db.name], manager, "vet_records", row, horse, state="duplicate",
+                                  reason="Recorded twice", replaced_by=b, expected_version=0,
+                                  now="2026-11-23T00:00:00+00:00")
+                    return 200
+                except HTTPException as exc:
+                    return exc.status_code
+            return await asyncio.gather(one(), one())
+        finally:
+            mongo.close()
+    answers = asyncio.run(both())
+    assert sorted(answers) == [200, 409], answers
+    kept = db.vet_records.find_one({"id": b})
+    assert (kept["replaces"], kept["correction_version"]) == ([a], 1)
+    assert len(db.vet_records.find_one({"id": a})["corrections"]) == 1
