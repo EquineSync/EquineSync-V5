@@ -91,7 +91,7 @@ test('FF-06-R008-B: with no identity requests but corrections asked for, the pag
   await waitFor(()=>expect(screen.queryByTestId('my-requests-empty')).toBeNull());
   await new Promise((resolve)=>setTimeout(resolve,0));
   expect(screen.queryByTestId('my-requests-empty')).toBeNull();
-  expect(screen.getByTestId('clinical-receipts-truncated')).toHaveTextContent('Every open request is listed');
+  expect(screen.getByTestId('clinical-receipts-truncated')).toHaveTextContent('Every waiting request is listed');
 });
 
 test('FF-06-R008-B: a failed corrections read says so with a retry, and never reads as none asked',async()=>{

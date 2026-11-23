@@ -299,7 +299,8 @@ async def ask(db, user: Dict[str, Any], horse_id: str, body: Dict[str, Any], *, 
     if row["status"] == UNRESOLVED:   # nobody here can review it: asking the same again is the one already kept
         kept = await db[COLLECTION].find_one(
             {"requested_by_user_id": user["id"], "collection": collection, "record_id": record_id, "horse_id": horse_id,
-             "kind": row.get("kind"), "status": UNRESOLVED, "unresolved_because": row.get("unresolved_because")},
+             "kind": row.get("kind"), "changes": row.get("changes"), "state": row.get("state"),   # the same question
+             "status": UNRESOLVED, "unresolved_because": row.get("unresolved_because")},
             {"_id": 0})
         if kept:
             return await for_requester(db, user, kept), False

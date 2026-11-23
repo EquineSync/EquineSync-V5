@@ -373,7 +373,7 @@ export function ClinicalRequestReceipts({ wanted, onCount }) {
           </li>
         ))}
       </ul>
-      {more && <p className="text-sm text-equine-inkMuted" data-testid="clinical-receipts-truncated">Every open request is listed; only your most recent closed ones are shown.</p>}
+      {more && <p className="text-sm text-equine-inkMuted" data-testid="clinical-receipts-truncated">Every waiting request is listed; of the rest, only your most recent are shown.</p>}
     </section>
   );
 }

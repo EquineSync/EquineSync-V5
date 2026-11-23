@@ -995,3 +995,19 @@ def test_an_ask_answered_meanwhile_reads_as_answered_not_stale(client, isolated_
     made = _ask(client, **_typed(rid))
     assert made.status_code == 201, made.text
     assert made.json()["request"]["status"] == ccr.DECLINED
+
+
+
+def test_asking_another_question_of_an_entry_nobody_can_review_is_its_own_request(client, isolated_app_database,
+                                                                                  switched_on):
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client, uid="manager")
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["manager", "barn_owner", "trainer_t"]}})
+    first = _ask(client, **_typed(rid, changes={"title": "Heel bruise"}))
+    other = _ask(client, **_typed(rid, changes={"title": "Heel graze"}))
+    marking = _ask(client, **_typed(rid, kind="marking", state="duplicate", changes=None))
+    same = _ask(client, **_typed(rid, changes={"title": "Heel bruise"}, reason="Asking again"))
+    assert (first.status_code, other.status_code, marking.status_code, same.status_code) == (201, 201, 201, 200)
+    assert same.json()["request"]["id"] == first.json()["request"]["id"]
+    assert db[ccr.COLLECTION].count_documents({"status": ccr.UNRESOLVED}) == 3
