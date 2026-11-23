@@ -897,16 +897,10 @@ def build_webhook_router(*, db=None) -> APIRouter:
         return {"accepted": True, "matched": True, "status": webhook_gate.current_status(doc), "outcome": outcome}
 
     async def _start_linked_lease(request_id: str) -> None:
-        """FF-07-R002: a completed lease agreement starts its lease. Read after the status (and any guardian
-        settlement) is written, so it sees the request as stored; repeated events change nothing."""
-        stored = await database[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
-        if stored and stored.get(guardian_envelopes.PARENT_FIELD):
-            # A guardian's copy of a minor's agreement: its request (settled just before this) names the lease.
-            stored = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
-                {"id": stored[guardian_envelopes.PARENT_FIELD], "barn_id": stored.get("barn_id")}, {"_id": 0})
-        if stored and stored.get("leasee_grant_id"):
-            from core import lease_agreements
-            await lease_agreements.start_from_signed_request(database, stored)
+        """FF-07-R002: a completed lease agreement starts its lease (core/lease_agreements.start_linked_lease, moved
+        there for FF-30-R006 F1b so the signed-copy check can call it too)."""
+        from core import lease_agreements
+        await lease_agreements.start_linked_lease(database, request_id)
 
     @router.post("/document-signatures/docusign/webhook")
     async def docusign_connect_webhook(request: Request):

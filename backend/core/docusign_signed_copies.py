@@ -249,7 +249,8 @@ class _Adapter(HTTPAdapter):
 
 def _abort(watch: _Watch, box: Dict[str, Any]) -> None:
     """The watchdog, at the deadline: every socket the read connected is shut down. Only when it holds none (a test's
-    fake response, or a read that has just ended and closed them) is the response's own shut down through urllib3,
+    fake response, a read that has just ended and closed them, or one still looking up the name or connecting, which
+    ``hold`` then shuts at once; review at 460b6703) is the response's own shut down through urllib3,
     which keeps the socket's shutdown even once http.client has let the connection go (review at 4c22f533); a held
     socket is shut under the watch's lock, so never once the read has closed it (review at 0763a87b). Anything read
     after this is refused."""
@@ -528,8 +529,11 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             logger.warning("signed copy check for document request %s failed: %s", row["id"], type(exc).__name__)
             code = "unexpected"
         else:
-            return await _write(db, row, {"state": VERIFIED, **kept, "attempts": attempts,
-                                          "fetched_at": at.isoformat()}, at, claim)
+            state = await _write(db, row, {"state": VERIFIED, **kept, "attempts": attempts,
+                                           "fetched_at": at.isoformat()}, at, claim)
+            if state == VERIFIED:
+                await _after_verified(db, row)
+            return state
         if attempts >= MAX_ATTEMPTS:
             return await _write(db, row, {"state": FAILED, "attempts": attempts, "last_error": code,
                                           "failed_at": at.isoformat()}, at, claim)
@@ -541,6 +545,19 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         if report is not None:
             report["unrecorded"] = True
         return None
+
+
+async def _after_verified(db, row: Dict[str, Any]) -> None:
+    """FF-30-R006 F1b (lead FQ-1): what waited on the copy goes ahead, through the functions the webhook calls: the
+    request's guardian copies are settled and its lease is started. Both change nothing when repeated. Never raises:
+    the copy is recorded, and the next event or check runs them again."""
+    from core import guardian_envelopes, lease_agreements
+    try:
+        await guardian_envelopes.settle_after_status(db, row)
+        await lease_agreements.start_linked_lease(db, row["id"])
+    except Exception as exc:  # noqa: BLE001 - its text may hold a provider value
+        logger.warning("signed copy for document request %s verified, but what waited on it did not run: %s",
+                       row.get("id"), type(exc).__name__)
 
 
 async def mark_pending(db, doc: Dict[str, Any], *, now: Optional[datetime] = None) -> None:
@@ -570,18 +587,23 @@ async def drain() -> None:
 
 async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optional[datetime] = None,
                     limit: int = RETRY_LIMIT) -> Dict[str, int]:
-    """The hourly retry: pending copies whose time has come, oldest first, at most ``limit``. Reads nothing with the
-    switch off. Says how many were selected, how many checks ran, how many results could not be recorded, and the
-    states reached (CodeRabbit on #1668: a copy another check holds is selected, not checked)."""
-    counts = {"selected": 0, "ran": 0, "unrecorded": 0, VERIFIED: 0, PENDING: 0, FAILED: 0, MISMATCH: 0}
+    """The hourly retry: pending copies whose time has come, oldest first, at most ``limit``, and completed envelopes
+    EquineSync sent that were never marked (their mark failed and DocuSign never sent the event again; F1b). Reads
+    nothing with the switch off. Says how many were selected, how many checks ran, how many results could not be
+    recorded, how many waited for the next pass, and the states reached (CodeRabbit on #1668: a copy another check
+    holds is selected, not checked)."""
+    counts = {"selected": 0, "ran": 0, "unrecorded": 0, "deferred": 0,
+              VERIFIED: 0, PENDING: 0, FAILED: 0, MISMATCH: 0}
     if not enabled(env):
         return counts
     at = _now(now)
     rows = await db[DOCUMENT_REQUESTS_COLLECTION].find(
-        {f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}}, {"_id": 0}
-    ).sort(f"{FIELD}.next_at", 1).to_list(limit)
+        {"$or": [{f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}},
+                 {"local_status": "completed", "docusign_send.state": "sent",
+                  "provider_envelope_id": {"$nin": [None, ""]}, f"{FIELD}.state": {"$exists": False}}]}, {"_id": 0}
+    ).sort([(f"{FIELD}.next_at", 1), ("updated_at", 1)]).to_list(limit)
     counts["selected"] = len(rows)
-    for row in rows:
+    for done, row in enumerate(rows, start=1):
         report: Dict[str, bool] = {}
         # Each check takes its own time (None in production), so a long pass never claims with a time already past.
         state = await fetch_and_verify(db, row, env=env, now=now, report=report)
@@ -591,6 +613,7 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
             counts[state] += 1
         if report.get("store_timed_out"):
             # Its write may still hold one of the shared workers the store writes on: the rest wait for the next
-            # pass rather than pile more up (review at 8a08740d).
+            # pass rather than pile more up (review at 8a08740d), and the count says so (review at 460b6703).
+            counts["deferred"] = len(rows) - done
             break
     return counts

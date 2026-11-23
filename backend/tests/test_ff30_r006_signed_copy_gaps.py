@@ -15,7 +15,7 @@ def test_a_signer_with_a_signing_time_but_not_completed_is_never_verified(on_db,
     signers = [
         {"recipientId": "1", "routingOrder": "1", "status": "completed", "signedDateTime": "2026-11-22T17:50:00Z"},
         {"recipientId": "2", "routingOrder": "2", "status": "signed", "signedDateTime": "2026-11-22T17:59:00Z"}]
-    docusign, store = wire(monkeypatch, FakeDocuSign(envelope_json=envelope(recipients={"signers": signers})))
+    _, store = wire(monkeypatch, FakeDocuSign(envelope_json=envelope(recipients={"signers": signers})))
 
     async def scenario(db):
         await db[REQUESTS].insert_one(request_row())

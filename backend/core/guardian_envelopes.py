@@ -339,15 +339,29 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     rows = await db[collection].find({PARENT_FIELD: parent_id, "barn_id": barn_id}, {"_id": 0}).to_list(50)
     not_counted = {r["id"] for r in rows if r.get("local_status") == "completed"
                    and not await _still_verified(db, parent, r.get("guardian_user_id"))}
-    completed = sorted((r for r in rows if r.get("local_status") == "completed" and r["id"] not in not_counted),
-                       key=_completion_key)
+    # FF-30-R006 F1b (lead FQ-1): with the signed-copies switch on, a copy counts only once its own signed copy is
+    # verified. One that cannot be verified never counts, and it isn't its guardian's doing, so they aren't told.
+    from core import docusign_signed_copies as copies
+    gated = copies.enabled()
+    unverifiable = {r["id"] for r in rows if gated and r.get("local_status") == "completed" and r["id"] not in not_counted
+                    and (r.get(copies.FIELD) or {}).get("state") in (copies.FAILED, copies.MISMATCH)}
+    completed = sorted((r for r in rows if r.get("local_status") == "completed" and r["id"] not in not_counted
+                        and r["id"] not in unverifiable), key=_completion_key)
+    awaiting = bool(gated and completed)
+    if gated:
+        # The first in completion order counts once verified; while it is still being checked none counts yet, so
+        # the consent never moves to a later copy and back.
+        completed = completed[:1] if completed and (completed[0].get(copies.FIELD) or {}).get("state") == copies.VERIFIED \
+            else []
+        awaiting = awaiting and not completed
     if completed:
         first = completed[0]
         key = _completion_key(first)
         consent = {"guardian_user_id": first.get("guardian_user_id"), "row_id": first["id"],
                    "completed_at": first.get("provider_event_at") or first.get("provider_status_changed_at"), "order_key": key, "recorded_at": _now()}
         update = {CONSENT_FIELD: consent, "status": "completed", "local_status": "completed", "provider_status": "completed",
-                  "provider_completion_evidence": "callback_only", "updated_at": consent["recorded_at"]}
+                  "provider_completion_evidence": copies.EVIDENCE if gated else "callback_only",
+                  "updated_at": consent["recorded_at"]}
         if first.get(receipts.ENVELOPE_FIELD):
             update[receipts.ENVELOPE_FIELD] = first[receipts.ENVELOPE_FIELD]
         # Only ever towards an earlier completion: concurrent settles agree.
@@ -358,8 +372,8 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
         parent = await db[collection].find_one({"id": parent_id, "barn_id": barn_id}, {"_id": 0}) or {}
     winner = (parent.get(CONSENT_FIELD) or {}).get("row_id")
     for row in rows:
-        role = COUNTED if row["id"] == winner else NOT_COUNTED if row["id"] in not_counted else \
-            SUPERSEDED if row.get("local_status") == "completed" else \
+        role = COUNTED if row["id"] == winner else NOT_COUNTED if row["id"] in not_counted | unverifiable else \
+            (SUPERSEDED if winner or not gated else OPEN) if row.get("local_status") == "completed" else \
             VOIDED if row.get("local_status") in TERMINAL else OPEN
         fields = {ROLE_FIELD: role} if row.get(ROLE_FIELD) != role else {}
         if row.get("local_status") in TERMINAL and (row.get(VOID_FIELD) or {}).get("state") not in (None, *FINAL_VOID_STATES):
@@ -374,11 +388,15 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
                       summary="You signed this agreement, but you are not currently a verified guardian for the child, "
                               "so the barn cannot count your signature. The barn has been told.")
     if not winner:
-        if rows and all(r.get("local_status") in TERMINAL for r in rows):
+        # A copy whose signed copy is still being checked may yet count: nothing is concluded while one is.
+        if rows and all(r.get("local_status") in TERMINAL for r in rows) and not awaiting:
             if not_counted:
                 # A guardian signed, but not as a current verified guardian: staff decide.
                 update = {"provider_attention": True, "guardian_attention": "signed_without_current_guardian_link",
                           "updated_at": _now()}
+            elif unverifiable:
+                # Signed, but no signed copy could be verified: staff, never the guardian's own page (F1b).
+                update = {"guardian_attention": "signed_copy_not_verified", "updated_at": _now()}
             else:
                 statuses = {r.get("local_status") for r in rows}
                 outcome = "declined" if "declined" in statuses else "expired" if "expired" in statuses else "voided"
