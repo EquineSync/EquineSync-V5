@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, Request
 
 from core import audit
+from core import comms_features
 from core import minor_block_notice as block_notice
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
@@ -195,6 +196,46 @@ async def require_sender_for_minors(db, actor: Dict[str, Any], doc: Dict[str, An
                                                   minors=minor_sender_policy.minors_among(resolved, actor.get("id")), request=request)
 
 
+ATTACHMENT_NOT_CLAIMABLE = "An attachment was not found, not finished uploading, or already sent"
+# FF-31-R002 PR A: the transaction's outcome could not be confirmed (no replica set, or the commit's answer was lost),
+# so the sender is told to look before sending again rather than that the message failed.
+MESSAGE_SEND_UNKNOWN = {"code": "message_send_unknown",
+                        "message": "We couldn't confirm this message was sent. Check Messages before sending it again."}
+
+
+async def claim_attachments(db, user: Dict[str, Any], attachment_ids: List[str], *, bind: Dict[str, Any], session) -> None:
+    """FF-31-R002 PR A: bind the sender's own confirmed, unsent files to one record, inside the caller's transaction.
+
+    ``bind`` is what the files are stamped with (for a message: its id and barn). Raises 422 unless every file was
+    claimed; the caller's transaction then aborts, so a partial claim is never committed and nothing has to be
+    released. A file bound to a protected participant reply (``inbox_root_id``) is never claimed here."""
+    claimable = {"id": {"$in": attachment_ids}, "uploader_user_id": user["id"], "status": "uploaded",
+                 "message_id": None, "inbox_root_id": None}
+    claimed = await db.message_attachments.update_many(claimable, {"$set": dict(bind)}, session=session)
+    if claimed.modified_count != len(set(attachment_ids)):
+        raise HTTPException(422, ATTACHMENT_NOT_CLAIMABLE)
+
+
+async def _store_with_attachments(db, user: Dict[str, Any], doc: Dict[str, Any], attachment_ids: List[str]) -> None:
+    """COMMS_FEATURES=attachment_atomic_claim: the claim (with the barn stamp) and the message insert commit together
+    or not at all, so a process that dies between them leaves the files free and no message stored."""
+    from pymongo.errors import PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+
+    async def apply(session):
+        await claim_attachments(db, user, attachment_ids, bind={"message_id": doc["id"], "barn_id": doc.get("barn_id")},
+                                session=session)
+        await db.messages.insert_one(doc, session=session)
+
+    try:
+        async with await db.client.start_session() as session:
+            await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                           write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    except PyMongoError:
+        raise HTTPException(503, dict(MESSAGE_SEND_UNKNOWN)) from None
+
+
 async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request: Optional[Request], *,
                           new_id, barn_id: Optional[str] = None) -> Dict[str, Any]:
     """The one send path: gates, recipient rules, delivery record, insert.
@@ -277,7 +318,9 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         doc["barn_id"] = barn_id
     else:
         stamp_barn(user, doc)
-    if attachment_ids:
+    if attachment_ids and comms_features.enabled(comms_features.ATTACHMENT_ATOMIC_CLAIM):
+        await _store_with_attachments(db, user, doc, attachment_ids)
+    elif attachment_ids:
         # FF-31-R002: claim the attachments for this message before it is
         # stored, and only those still unsent, so two sends racing for one
         # file cannot both list it; the loser releases what it claimed.
