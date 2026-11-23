@@ -151,6 +151,13 @@ JOBS: Tuple[JobSpec, ...] = (
             "revoking its Gmail connection, when the deletion's own step failed (FF-43-R002: the deletion preview "
             "promises it).",
             "Identity owner", (DATA_DELETE, DATA_WRITE, PROVIDER_CALL), "hourly after an 11 min warm-up"),
+    JobSpec("provider_credential_queue_notices", "_provider_credential_queue_notice_loop",
+            "DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES", True,
+            "One in-app notice a day to each platform or super admin while provider credentials wait for review, "
+            "with how many are overdue after 3 working days (founder Q24-2); no-op unless PROVIDER_FEATURES names "
+            "credentials.",
+            "Provider owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 13 min warm-up",
+            timezone="America/New_York"),
     JobSpec("provider_succession_handover", "_provider_succession_handover_loop",
             "DISABLE_PROVIDER_SUCCESSION_HANDOVER", True,
             "Ends each departing provider's own grants once their handover date has come (FF-46-R009 C.4); "
