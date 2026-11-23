@@ -278,6 +278,8 @@ export default function AppShell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchState, setSearchState] = useState({ query: "", generation: 0, loading: false, error: false, failedAll: false, records: [] });
   const searchGeneration = useRef(0);
+  // The authority the current query was typed (or restored) under: a query is kept for the return only under it.
+  const queryAuthority = useRef(null);
   const { user, loading } = useAuth();
   const navigate = useNavigate();
   const searchBoxRef = useRef(null);
@@ -427,6 +429,7 @@ export default function AppShell() {
   const changeSearch = (value) => {
     // Invalidate before effects run, including A -> B -> A and same-query reopen.
     const generation = ++searchGeneration.current;
+    queryAuthority.current = searchAuthoritySnapshot();
     const query = normalize(value.trim());
     const refused = query.length >= MIN_SEARCH_LENGTH && hasSources && !canSearchEntities;
     setSearchState({ query, generation, contextKey, loading: query.length >= MIN_SEARCH_LENGTH && canSearchEntities && hasSources,
@@ -456,10 +459,11 @@ export default function AppShell() {
   // because no message search exists; it becomes "Search messages" when one does.
   const openMessages = () => {
     // As opening a result: the query is kept for the return to this exact history entry (memory only, never the URL),
-    // and only under the authority it was typed under; an unannounced change keeps nothing.
+    // and only under the authority it was typed under (CodeRabbit on #1679: once the shell renders a new barn, its
+    // render-time authority is the new one, so the query's own is compared); a change keeps nothing.
     const next = searchAuthoritySnapshot();
-    if (next === authority) keepSearchForReturn({ entryKey: location.key, query: searchValue, user });
-    else observeAuthority.current(next);
+    if (next !== authority) observeAuthority.current(next);
+    else if (next === queryAuthority.current) keepSearchForReturn({ entryKey: location.key, query: searchValue, user });
     navigate("/messaging");
     closeSearch();
   };

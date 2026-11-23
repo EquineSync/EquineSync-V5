@@ -292,6 +292,20 @@ test("Messages keeps the query for this history entry, and not at all if the bar
   kept.mockRestore();
 });
 
+test("a query typed under one barn is never kept under another, even after the shell renders the new barn", async () => {
+  // CodeRabbit on #1679: once the shell re-renders, its authority is the new barn's, but the query was typed earlier.
+  const searchReturn = require("../lib/searchReturn");
+  const kept = jest.spyOn(searchReturn, "keepSearchForReturn");
+  const view = open("groom");
+  await search("Valencia");
+  mockActiveBarn = "barn-b";
+  view.rerender(shell());
+  await act(async () => {});
+  fireEvent.click(screen.getByTestId("global-search-open-messages"));
+  expect(kept).not.toHaveBeenCalled();
+  kept.mockRestore();
+});
+
 test("an owner who must pay first searches pages only, with no Messages link and nothing that failed", async () => {
   answers = Object.fromEntries(SEARCH_PATHS.map((path) => [path, Object.assign(new Error("402"), { response: { status: 402 } })]));
   open("horse_owner", { payment_required: true });
