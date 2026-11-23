@@ -7,13 +7,14 @@
 import React, { useMemo, useState } from "react";
 import { api, fmtDateTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
-import useWidgetRead from "../hooks/useWidgetRead";
+import useWidgetRead, { listOf } from "../hooks/useWidgetRead";
 import ReadProblem from "./ReadProblem";
 import WidgetReadNote from "./WidgetReadNote";
 
 const KIND_LABEL = { daily_check: "Daily check", medication_log: "Medication note", incident: "Incident report" };
 const RESOLVER_ROLES = new Set(["admin", "barn_owner", "barn_manager"]);  // barn_scope.is_barn_management
-const pick = (data) => (Array.isArray(data?.items) ? data.items : null);
+// Its rows, each a record with its own id, or a failed read (never a row the card cannot show).
+const pick = listOf;
 
 export default function SyncConflictsCard({ horseId = null, title = "Held for review", timezone }) {
   const { user } = useAuth();

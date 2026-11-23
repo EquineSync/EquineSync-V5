@@ -1,6 +1,6 @@
 // WS-D4: held writes are shown for review; only barn management (admin, barn owner, barn manager) can decide.
 import React from "react";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDateTime: (s) => s }));
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
@@ -50,6 +50,8 @@ test("nothing renders when nothing is held", async () => {
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): a failed read never reads as "nothing held", a failed refresh never
 // wipes the rows shown, and each read says when it was made on the barn's clock (Kiritimati, GMT+14 or "Kiritimati Time": no test machine's).
 const BARN_ZONE = "Pacific/Kiritimati";
+// The viewer's own zone, as lib/barnTime names it (shortGeneric, else short): what the fallback must show.
+const viewerZone = () => { for (const name of ["shortGeneric", "short"]) { try { return new Intl.DateTimeFormat([], { timeZoneName: name }).formatToParts(new Date()).find((part) => part.type === "timeZoneName").value; } catch { /* the next name */ } } return ""; };
 
 test("a failed first read says so with Try again and when it was tried, in barn time", async () => {
   useAuth.mockReturnValue({ user: { role: "barn_manager" } });
@@ -69,7 +71,7 @@ test("without the barn's zone, the time is the viewer's own clock, with its zone
   render(<SyncConflictsCard />);
   await screen.findByTestId("sync-conflict-sc_1");
   expect(screen.getByTestId("sync-conflicts-checked")).toHaveTextContent(/Checked \d{1,2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?\s\S+/);
-  expect(screen.getByTestId("sync-conflicts-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
+  expect(screen.getByTestId("sync-conflicts-checked")).toHaveTextContent(viewerZone());
 });
 
 test("a failed refresh after a decision keeps the rows, with the time they are from and Try again", async () => {
@@ -109,4 +111,32 @@ test("an answer in the wrong shape is a failed read, and a refused one still sho
   await waitFor(() => expect(api.get.mock.calls.length).toBe(before + 1));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(container).toBeEmptyDOMElement();
+});
+
+// CodeRabbit (#1699).
+test("a row in the wrong shape is a failed read, never a crash", async () => {
+  useAuth.mockReturnValue({ user: { role: "admin" } });
+  api.get.mockResolvedValueOnce({ data: { items: [null] } });
+  render(<SyncConflictsCard />);
+  expect(await screen.findByTestId("sync-conflicts-read-failed")).toBeInTheDocument();
+});
+
+test("a refresh after a decision on the last horse never replaces the next horse's rows", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  const other = { ...held, id: "sc_2", item_label: "Wormer" };
+  let answerNext;
+  let decided;
+  api.get.mockImplementation((path, config) => (config?.params?.horse_id === "h2"
+    ? new Promise((resolve) => { answerNext = resolve; })
+    : Promise.resolve({ data: { items: [held], count: 1 } })));
+  api.post.mockImplementation(() => new Promise((resolve) => { decided = resolve; }));
+  const view = render(<SyncConflictsCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  view.rerender(<SyncConflictsCard horseId="h2" />);
+  await act(async () => { decided({ data: { status: "resolved" } }); });   // the decision on h1 lands after the switch
+  await act(async () => { answerNext({ data: { items: [other], count: 1 } }); });
+  expect(await screen.findByTestId("sync-conflict-sc_2")).toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflict-sc_1")).toBeNull();
+  api.get.mockReset();
+  api.post.mockReset();
 });

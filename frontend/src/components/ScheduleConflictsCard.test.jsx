@@ -8,6 +8,8 @@ import { api } from "../lib/api";
 import ScheduleConflictsCard from "./ScheduleConflictsCard";
 
 const BARN_ZONE = "Pacific/Kiritimati";
+// The viewer's own zone, as lib/barnTime names it (shortGeneric, else short): what the fallback must show.
+const viewerZone = () => { for (const name of ["shortGeneric", "short"]) { try { return new Intl.DateTimeFormat([], { timeZoneName: name }).formatToParts(new Date()).find((part) => part.type === "timeZoneName").value; } catch { /* the next name */ } } return ""; };
 const task = { id: "t1", title: "Farrier for Comet", scheduled_at: "2026-11-23T17:00:00Z",
   schedule_conflict_details: { overlaps: [{ id: "o1" }] }, schedule_conflict_override_reason: "Only slot today",
   schedule_conflict_override_by_name: "Ada", schedule_conflict_state: "review_required" };
@@ -58,5 +60,12 @@ test("without the barn's zone, the time is the viewer's own clock, with its zone
   render(<ScheduleConflictsCard />);
   await screen.findByTestId("schedule-conflict-t1");
   expect(screen.getByTestId("schedule-conflicts-checked")).toHaveTextContent(/Checked \d{1,2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?\s\S+/);
-  expect(screen.getByTestId("schedule-conflicts-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
+  expect(screen.getByTestId("schedule-conflicts-checked")).toHaveTextContent(viewerZone());
+});
+
+// CodeRabbit (#1699).
+test("a row in the wrong shape is a failed read, never a crash", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [null] } });
+  render(<ScheduleConflictsCard />);
+  expect(await screen.findByTestId("schedule-conflicts-read-failed")).toBeInTheDocument();
 });

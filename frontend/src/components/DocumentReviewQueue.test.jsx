@@ -50,6 +50,8 @@ test("a long queue says only the oldest are shown, with the full count", async (
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): a 5xx says "could not be loaded" with Try again (a 403 or 404 still
 // shows nothing, above); each read says when it was made on the barn's clock (Kiritimati, GMT+14 or "Kiritimati Time": no test machine's).
 const BARN_ZONE = "Pacific/Kiritimati";
+// The viewer's own zone, as lib/barnTime names it (shortGeneric, else short): what the fallback must show.
+const viewerZone = () => { for (const name of ["shortGeneric", "short"]) { try { return new Intl.DateTimeFormat([], { timeZoneName: name }).formatToParts(new Date()).find((part) => part.type === "timeZoneName").value; } catch { /* the next name */ } } return ""; };
 const inBarn = () => render(<MemoryRouter><DocumentReviewQueue timezone={BARN_ZONE} /></MemoryRouter>);
 
 test("a failed read says so with Try again and when it was tried, in barn time", async () => {
@@ -65,7 +67,7 @@ test("a failed read says so with Try again and when it was tried, in barn time",
   expect(screen.getByTestId("document-review-queue-checked")).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
 });
 
-test.each([[{ items: "x", count: 1 }], [{ items: [row] }], [[]]])("an answer in the wrong shape %p is a failed read", async (data) => {
+test.each([[{ items: "x", count: 1 }], [{ items: [row] }], [[]], [{ items: [null], count: 1 }], [{ items: [{ title: "No id" }], count: 1 }]])("an answer in the wrong shape %p is a failed read", async (data) => {
   api.get.mockReset();
   api.get.mockResolvedValueOnce({ data });
   view();
@@ -78,5 +80,5 @@ test("without the barn's zone, the time is the viewer's own clock, with its zone
   view();
   await screen.findByTestId("document-review-d1");
   expect(screen.getByTestId("document-review-queue-checked")).toHaveTextContent(/Checked \d{1,2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?\s\S+/);
-  expect(screen.getByTestId("document-review-queue-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
+  expect(screen.getByTestId("document-review-queue-checked")).toHaveTextContent(viewerZone());
 });

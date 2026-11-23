@@ -5,12 +5,13 @@
 import React from "react";
 import { CalendarX2 } from "lucide-react";
 import { fmtDate, fmtTime } from "../lib/api";
-import useWidgetRead from "../hooks/useWidgetRead";
+import useWidgetRead, { listOf } from "../hooks/useWidgetRead";
 import ReadProblem from "./ReadProblem";
 import WidgetReadNote from "./WidgetReadNote";
 import { Card, StatusPill } from "./Primitives";
 
-const pick = (data) => (Array.isArray(data?.items) ? data.items : null);
+// Its rows, each a record with its own id, or a failed read (never a row the card cannot show).
+const pick = listOf;
 
 export default function ScheduleConflictsCard({ className = "", timezone }) {
   const [read, reload] = useWidgetRead("/tasks/conflicts", pick);

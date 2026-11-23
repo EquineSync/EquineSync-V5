@@ -37,9 +37,12 @@ import { newlyRefused, useInstructionReviewHold, withoutRefused } from "../lib/i
 import ReadProblem from "../components/ReadProblem";
 import { failureKind } from "../lib/readFailure";
 
-// FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash.
-const readableDay = (day) => Boolean(day) && typeof day === "object" && !Array.isArray(day)
-  && Boolean(day.groups) && typeof day.groups === "object" && !Array.isArray(day.groups);
+// FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash: its
+// groups, each (where given) a list of task records.
+const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const readableDay = (day) => isRecord(day) && isRecord(day.groups)
+  && GROUP_ORDER.every((key) => day.groups[key] === undefined
+    || (Array.isArray(day.groups[key]) && day.groups[key].every(isRecord)));
 // While the held-instruction check could not run, a completion is sent but not called settled (the server holds).
 const UNCHECKED_ONE = "Sent. Held instructions couldn't be checked, so this may still be refused.";
 const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these may still be refused.";
@@ -113,7 +116,8 @@ export default function Today() {
       // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date; a refused one removes them.
       if (current()) {
         const kind = failureKind(e);
-        if (kind === "refused") { setData(null); setHorses({}); setLastSyncedAt(null); }
+        // A refused refresh also ends bulk mode, so nothing can be sent for tasks no longer shown.
+        if (kind === "refused") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
         setReadFailed(kind);
       }
     } finally {

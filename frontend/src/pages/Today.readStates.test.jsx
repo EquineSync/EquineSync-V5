@@ -55,7 +55,7 @@ test('a refused read says so in neutral words, and the chip is Unavailable',asyn
  expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
 });
 
-test.each([[{}],[{groups:[]}],['<html>']])('an answer without its groups (%p) is unreadable, never a crash',async(data)=>{
+test.each([[{}],[{groups:[]}],['<html>'],[{groups:{due_now:{}}}],[{groups:{due_now:[null]}}]])('an answer without its groups (%p) is unreadable, never a crash',async(data)=>{
  today=()=>Promise.resolve({data});
  await show();
  expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
@@ -105,4 +105,16 @@ test('while the first read is on its way, the chip is Unavailable too',async()=>
  await show();
  expect(screen.getByText('Composing today…')).toBeInTheDocument();
  expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+});
+
+// CodeRabbit (#1699).
+test('a refused refresh also ends bulk mode, so nothing can be sent for tasks no longer shown',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+ expect(screen.getByTestId('bulk-action-bar')).toBeInTheDocument();
+ today=()=>Promise.reject({response:{status:403}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ await screen.findByTestId('today-tasks-read-refused');
+ expect(screen.queryByTestId('bulk-action-bar')).not.toBeInTheDocument();
 });

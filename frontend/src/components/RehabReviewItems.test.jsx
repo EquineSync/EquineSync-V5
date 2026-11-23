@@ -51,6 +51,8 @@ test("open items read in plain words and resolve with a note", async () => {
 // shows nothing, above); a failed refresh never wipes the rows shown; each read says when it was made on the barn's clock
 // (Kiritimati, GMT+14 or "Kiritimati Time": no test machine's).
 const BARN_ZONE = "Pacific/Kiritimati";
+// The viewer's own zone, as lib/barnTime names it (shortGeneric, else short): what the fallback must show.
+const viewerZone = () => { for (const name of ["shortGeneric", "short"]) { try { return new Intl.DateTimeFormat([], { timeZoneName: name }).formatToParts(new Date()).find((part) => part.type === "timeZoneName").value; } catch { /* the next name */ } } return ""; };
 
 test("a failed read says so with Try again and when it was tried, in barn time", async () => {
   api.get.mockRejectedValueOnce({ response: { status: 500 } }).mockResolvedValueOnce({ data: { items: [item] } });
@@ -118,5 +120,12 @@ test("without the barn's zone, the time is the viewer's own clock, with its zone
   render(<RehabReviewItems />);
   await screen.findByTestId("rehab-review-item-crf_1");
   expect(screen.getByTestId("rehab-review-items-checked")).toHaveTextContent(/Checked \d{1,2}[:.]\d{2}(\s?[AaPp]\.?\s?[Mm]\.?)?\s\S+/);
-  expect(screen.getByTestId("rehab-review-items-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
+  expect(screen.getByTestId("rehab-review-items-checked")).toHaveTextContent(viewerZone());
+});
+
+// CodeRabbit (#1699).
+test("a row in the wrong shape is a failed read, never a crash", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [null] } });
+  render(<RehabReviewItems />);
+  expect(await screen.findByTestId("rehab-review-items-read-failed")).toBeInTheDocument();
 });
