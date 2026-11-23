@@ -266,3 +266,20 @@ def test_a_queued_report_tells_a_removed_custodian_of_no_other_incident_about_th
     assert db.sync_conflicts.count_documents({"kind": "incident", "horse_id": "h_fenced"}) == 1
     other = client.post("/api/incidents", headers=h("mgr_other"), json=_queued(client_write_id="cw-fd27-000003"))
     assert other.status_code == 200 and other.json().get("possible_duplicate_conflict_id"), other.text
+
+
+def test_a_care_exception_about_that_horse_is_not_shown_on_an_incident_with_no_horse(client, db):
+    now = datetime.now(timezone.utc).isoformat()
+    for tid, horse in (("t_fenced", "h_fenced"), ("t_open", "h_open")):
+        db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "title": f"Hay {horse}",
+                             "category": "feed", "status": "scheduled", "scheduled_at": now, "window_start": now,
+                             "window_end": now, "linked_horse_ids": [horse]})
+        r = client.post("/api/incidents/i_yard/care-exceptions", headers=h("mgr_other"),
+                        json={"task_id": tid, "reason": "Gate broken, feeding held"})
+        assert r.status_code == 200, r.text
+    removed = client.get("/api/incidents/i_yard", headers=h("mgr_removed"))
+    assert removed.status_code == 200, removed.text
+    assert [row["task_id"] for row in removed.json()["care_exceptions"]] == ["t_open"]
+    assert "t_fenced" not in removed.text and "h_fenced" not in removed.text
+    other = client.get("/api/incidents/i_yard", headers=h("mgr_other")).json()
+    assert sorted(row["task_id"] for row in other["care_exceptions"]) == ["t_fenced", "t_open"]

@@ -2994,6 +2994,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         reads that row isn't someone who reads this care. ``stands`` is false once the task's record has moved on."""
         rows = await db.incident_care_exceptions.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort(
             "at", 1).to_list(200)
+        fenced = await fenced_horse_ids(db, user)
+        if fenced and rows:  # FD-27: an incident with no horse can stop a fenced horse's care; that row isn't shown
+            hidden = await db.tasks.find(barn_filter(user, {"id": {"$in": [row["task_id"] for row in rows]},
+                                                            "linked_horse_ids": {"$in": fenced}}),
+                                         {"_id": 0, "id": 1}).to_list(200)
+            rows = [row for row in rows if row["task_id"] not in {task["id"] for task in hidden}]
         live = await db.task_completions.find(barn_filter(user, {
             "id": {"$in": [row["completion_id"] for row in rows]}, "voided": {"$ne": True},
             "outcome": {"$in": ["skipped", "refused"]}}), {"_id": 0, "id": 1}).to_list(200)
