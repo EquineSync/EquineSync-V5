@@ -81,6 +81,8 @@ PROVIDER_ANSWERED = "Corrected: the provider recorded a new result on {day}."
 DECLINED_WORDS = "Not changed. {explanation}"
 DECLINED_LIMITED_WORDS = "Not changed."
 STALE_WORDS = "Not applied, because that entry has changed since you asked."
+MOVED_STALE_WORDS = ("Not applied, because the horse moved barns after you asked. You can ask about the entry at its new "
+                     "barn.")
 WITHDRAWN_WORDS = "Withdrawn."
 VET_FINDING_WORDS = ("The vet who wrote this isn't on EquineSync, so nobody here can change their finding. Ask their "
                      "practice for an amended report; the barn can then record it.")
@@ -532,7 +534,9 @@ def _words(row: Dict[str, Any], *, limited: bool, newer: Optional[Dict[str, Any]
         return DECLINED_LIMITED_WORDS if limited else DECLINED_WORDS.format(explanation=decision.get("explanation"))
     if status == UNRESOLVED:
         return UNRESOLVED_WORDS.get(row.get("unresolved_because"), NO_REVIEWER)
-    return STALE_WORDS if status == STALE else WITHDRAWN_WORDS
+    if status == STALE:   # a limited receipt says nothing of a move
+        return MOVED_STALE_WORDS if row.get("stale_because") == "moved" and not limited else STALE_WORDS
+    return WITHDRAWN_WORDS
 
 
 SHOWN = ("id", "horse_id", "horse_name", "collection", "record_id", "result_version", "kind", "changes", "state",
@@ -555,18 +559,24 @@ def _now() -> str:
 
 
 async def _repaired(db, row: Dict[str, Any]) -> Dict[str, Any]:
-    """14a's recovery, when a waiting barn request is read: if its entry has changed and the change's own follow-up
-    missed it (the follow-up failed, or the entry moved on another way, such as a move's copy), it is made stale here
-    and its requester told, so it never stays stored as waiting (holding a merge, or refusing a new ask). Returns the
-    request as stored now. A failure leaves it as it was: it still reads as changed (``_blocked``) and can never be
-    applied (``to_apply``)."""
+    """14a's recovery, when a waiting barn request is read by someone who may read it. It is made stale here, and its
+    requester told, when it can never be applied as asked: its horse has left the barn that entered the entry (R008-A
+    lets nobody correct it then; the words say so, and point to the entry's copy at the new barn), or its entry has
+    changed and the change's own follow-up missed it. So it never stays stored as waiting, holding a merge or refusing
+    a new ask. Returns the request as stored now. A failure leaves it as it was: it still reads as moved or changed
+    (``_blocked``) and can never be applied (``to_apply``)."""
     if row.get("status") != PENDING or row.get("route") != BARN:
         return row
     try:
-        entry = await db[row["collection"]].find_one({"id": row.get("record_id")}, {"_id": 0, "correction_version": 1})
-        if not entry or cc.version(entry) == row.get("record_version"):
+        entry, horse = await _entry_and_horse(db, row)
+        if not entry:
             return row
-        await went_stale(db, [row], now=_now())
+        if horse and entry.get("barn_id") != horse.get("barn_id"):
+            await went_stale(db, [row], now=_now(), because="moved")
+        elif cc.version(entry) != row.get("record_version"):
+            await went_stale(db, [row], now=_now())
+        else:
+            return row
         return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
     except Exception:  # noqa: BLE001
         log.exception("clinical correction request: a changed request could not be made stale")
@@ -666,11 +676,11 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     if not horse:
         raise HTTPException(404, "Horse not found")
     rows = await db[COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    rows = [await _repaired(db, r) for r in rows]
     from core.provider_access import is_provider_user, require_provider_horse_access
     if barn_scope.is_barn_staff(user):
         if user.get("barn_id") != horse.get("barn_id") or _fenced(user, horse):
             raise HTTPException(404, "Horse not found")
+        rows = [await _repaired(db, r) for r in rows]   # only once this reader may read the horse's requests
         return {"can_ask": False, "requests": [await for_decider(db, user, r) for r in rows
                                                if await sees_as_decider(db, user, r)]}
     if is_provider_user(user):
@@ -680,8 +690,8 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     from core.authorship import reads_as_owner
     if not await reads_as_owner(db, user, horse):
         raise HTTPException(404, "Horse not found")
-    return {"can_ask": True, "requests": [await _shown(db, r, limited=False, requester=True) for r in rows
-                                          if r.get("requested_by_user_id") == user.get("id")]}
+    own = [await _repaired(db, r) for r in rows if r.get("requested_by_user_id") == user.get("id")]
+    return {"can_ask": True, "requests": [await _shown(db, r, limited=False, requester=True) for r in own]}
 
 
 async def for_staff(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -855,12 +865,15 @@ def answered_in(db, request: Dict[str, Any], user: Dict[str, Any], *, result: st
     return apply
 
 
-async def went_stale(db, rows: List[Dict[str, Any]], *, now: str) -> None:
+async def went_stale(db, rows: List[Dict[str, Any]], *, now: str, because: Optional[str] = None) -> None:
+    """``because``: "moved" when the horse left the barn that entered the entry, so the words say that and not that the
+    entry changed."""
+    why = {"stale_because": because} if because else {}
     for row in rows:
         done = await db[COLLECTION].update_one({"id": row["id"], "status": PENDING}, {"$set": {
-            "status": STALE, "updated_at": now, "outcome_notice": {"state": "sending", "at": now}}})
+            "status": STALE, "updated_at": now, "outcome_notice": {"state": "sending", "at": now}, **why}})
         if done.matched_count:
-            await _tell_the_requester(db, {**row, "status": STALE}, now=now)
+            await _tell_the_requester(db, {**row, "status": STALE, **why}, now=now)
 
 
 async def _replacement(db, collection: str, entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:

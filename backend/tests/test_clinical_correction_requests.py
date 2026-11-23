@@ -630,19 +630,38 @@ def test_the_receipt_stays_after_the_owner_side_stops_reading_the_horse_without_
     assert _for_horse(client, "owner_o").status_code == 404
 
 
-def test_a_waiting_request_whose_horse_has_moved_says_so_and_nobody_can_apply_it(client, isolated_app_database,
-                                                                                switched_on):
+def test_a_waiting_request_whose_horse_has_moved_is_closed_with_its_own_words_when_next_read(client,
+                                                                                            isolated_app_database,
+                                                                                            switched_on, monkeypatch):
     """R008-A lets only the barn that entered an entry correct it, while the horse is there. After a move nobody can
-    apply a request still waiting there, so its owner reads why, and may withdraw it and ask about the entry's copy."""
+    apply a request still waiting there, so the next read of it closes it and says why: the horse moved, and the entry's
+    copy at the new barn can be asked about. It never reads as "the entry changed", though a move's copy moves the
+    entry's version on too."""
     db = isolated_app_database
     _seed(db)
     rid = _injury(client)
     request_id = _asked(client, rid)
     db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": OTHER}})
-    assert _mine(client)[request_id]["words"] == ccr.MOVED_WORDS
+    db.injuries.update_one({"id": rid}, {"$set": {"correction_version": 1}})   # as a move's copy leaves the entry
+    # Someone who may not read the horse's requests changes nothing by asking for them.
+    assert _for_horse(client, "groom_h").status_code == 404
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["status"] == ccr.PENDING
+    real = ccr.went_stale
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("the store is down")
+    monkeypatch.setattr(ccr, "went_stale", down)
+    assert _mine(client)[request_id]["words"] == ccr.MOVED_WORDS   # not closed yet: still told why, and may withdraw
+    monkeypatch.setattr(ccr, "went_stale", real)
+    assert _mine(client)[request_id]["words"] == ccr.MOVED_STALE_WORDS
+    saved = db[ccr.COLLECTION].find_one({"id": request_id})
+    assert (saved["status"], saved["stale_because"]) == (ccr.STALE, "moved")
+    (notice,) = db.notifications.find({"event_type": ANSWERED, "user_id": "owner_o"})
+    assert notice["summary"] == ccr.MOVED_STALE_WORDS
     assert _decline(client, "manager", request_id).status_code == 404
     assert client.get("/api/clinical-correction-requests", headers=_as("manager")).json()["requests"] == []
-    assert client.post(f"/api/clinical-correction-requests/{request_id}/withdraw", headers=_as("owner_o")).status_code == 200
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "someone_else"}})   # sold: a limited receipt
+    assert _mine(client)[request_id]["words"] == ccr.STALE_WORDS                  # says nothing of the move
 
 
 def test_a_member_of_staff_who_works_at_the_barn_by_a_membership_is_told_and_decides(client, isolated_app_database,

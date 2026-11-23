@@ -1,6 +1,6 @@
 // Founder 14b: My Requests, the durable receipts of identity changes this person asked for.
 import React from 'react';
-import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn(),post:jest.fn()}}));
 import {api} from '../lib/api';
@@ -128,4 +128,24 @@ test('FF-06-R008-B: a waiting request is withdrawn from here, and older receipts
   expect(screen.queryByTestId('clinical-receipt-withdraw-ccr_1')).toBeNull();   // only a waiting request
   fireEvent.click(screen.getByTestId('clinical-receipt-withdraw-ccr_5'));
   await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/clinical-correction-requests/ccr_5/withdraw'));
+});
+
+test('FF-06-R008-B: older receipts arriving after a withdrawal never put the withdrawn request back as waiting',async()=>{
+  const waitingRow={id:'ccr_5',collection:'injuries',reason:'A bruise',created_at:'2026-11-23',status:'pending',words:'Waiting for the barn'};
+  const cursor='2026-11-01T00:00:00+00:00|ccr_4';
+  let withdrawn=false,finishOlder;
+  api.get.mockImplementation((url,config)=>{
+    if(url==='/me/identity-requests')return Promise.resolve({data:{items:[]}});
+    if(config?.params?.before)return new Promise((resolve)=>{finishOlder=resolve;});
+    return Promise.resolve({data:{requests:[withdrawn?{...waitingRow,status:'withdrawn',words:'Withdrawn.'}:waitingRow],truncated:true,next:cursor}});
+  });
+  api.post.mockImplementation(()=>{withdrawn=true;return Promise.resolve({data:{}});});
+  open();
+  fireEvent.click(await screen.findByTestId('clinical-receipts-older'));   // still on its way
+  fireEvent.click(screen.getByTestId('clinical-receipt-withdraw-ccr_5'));
+  await waitFor(()=>expect(screen.getByTestId('clinical-receipt-words-ccr_5')).toHaveTextContent('Withdrawn.'));
+  await act(async()=>finishOlder({data:{requests:[{id:'ccr_1',collection:'vet_records',reason:'Invoice',created_at:'2026-10-01',status:'declined',words:'Not changed. It matched'}],next:null}}));
+  expect(await screen.findByTestId('clinical-receipt-ccr_1')).toBeInTheDocument();
+  expect(screen.getByTestId('clinical-receipt-words-ccr_5')).toHaveTextContent('Withdrawn.');
+  expect(screen.queryByTestId('clinical-receipt-withdraw-ccr_5')).toBeNull();
 });

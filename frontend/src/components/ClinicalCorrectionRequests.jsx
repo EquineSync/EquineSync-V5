@@ -377,8 +377,12 @@ export function ClinicalRequestReceipts({ wanted, onCount }) {
     setOlderFailed(false);
     try {
       const got = await api.get("/me/clinical-correction-requests", { params: { before: next } });
-      const known = new Set((items || []).map((r) => r.id));
-      setItems([...(items || []), ...(got?.data?.requests || []).filter((r) => !known.has(r.id))]);
+      const fresh = got?.data?.requests || [];
+      // Added to the list as it is now: a withdrawal that reloaded it meanwhile is never put back as it was.
+      setItems((current) => {
+        const known = new Set((current || []).map((r) => r.id));
+        return [...(current || []), ...fresh.filter((r) => !known.has(r.id))];
+      });
       setNext(got?.data?.next || null);
     } catch (_) {
       setOlderFailed(true);
