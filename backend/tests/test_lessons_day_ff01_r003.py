@@ -59,7 +59,9 @@ def test_the_day_is_the_barns_local_day_across_two_utc_dates(client, seeded):
 
 
 def test_without_a_day_the_list_is_as_before(client, seeded):
-    assert len(_ids(client, _person(seeded))) == 14
+    response = client.get("/api/lessons", headers=_person(seeded))
+    assert response.status_code == 200 and len(response.json()) == 14
+    assert not any("start_at" in row for row in response.json())   # start_at is only for a day read
 
 
 def test_each_lesson_of_the_day_carries_its_start_as_the_barn_reads_it(client, seeded):
@@ -114,5 +116,8 @@ def test_the_fence_still_applies_within_the_day(client, seeded):
 
 @pytest.mark.parametrize("bad", ["23-11-2026", "2026-13-01", "today", "", "0001-01-01", "9999-12-31"])
 def test_a_day_that_is_not_a_date_is_refused(client, seeded, bad):
-    response = client.get("/api/lessons", headers=_person(seeded), params={"day": bad})
+    try:
+        response = client.get("/api/lessons", headers=_person(seeded), params={"day": bad})
+    except Exception as error:   # the test client raises a server error; it is this test's failure, said as one
+        raise AssertionError(f"{bad!r} raised {error!r} instead of a 422") from error
     assert response.status_code == 422, (bad, response.status_code)
