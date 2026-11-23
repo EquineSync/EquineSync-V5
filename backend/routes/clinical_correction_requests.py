@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -79,9 +79,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return JSONResponse({"requests": await ccr.for_staff(db, user)}, headers=PRIVATE)
 
     @router.get("/me/clinical-correction-requests")
-    async def my_correction_requests(user=Depends(get_current_user)):
-        receipts, truncated = await ccr.mine(db, user)
-        return JSONResponse({"requests": receipts, "truncated": truncated}, headers=PRIVATE)
+    async def my_correction_requests(before: Optional[str] = None, user=Depends(get_current_user)):
+        receipts, following = await ccr.mine(db, user, before)
+        return JSONResponse({"requests": receipts, "truncated": following is not None, "next": following},
+                            headers=PRIVATE)
 
     @router.post("/clinical-correction-requests/{request_id}/decline")
     async def decline_correction_request(request_id: str, request: Request, user=Depends(get_current_user)):

@@ -65,24 +65,48 @@ function Files({ request }) {
 
 const AskContext = createContext(null);
 
+const switchedOff = (err) => err?.response?.status === 404;
+
+// A read that failed for any other reason says so, with a retry: it never reads as "no requests".
+function ReadFailed({ testid, what, onRetry }) {
+  return (
+    <div role="alert" className="text-sm space-y-2" data-testid={testid}>
+      <p>{what} could not be loaded.</p>
+      <button type="button" className="btn-secondary min-h-11" onClick={onRetry}>Try again</button>
+    </div>
+  );
+}
+
 export function ClinicalAskProvider({ horseId, children }) {
-  const [state, setState] = useState({ canAsk: false, mine: [] });
+  const [state, setState] = useState({ canAsk: false, mine: [], failed: false });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     (async () => {
       try {
         const got = await api.get(`/horses/${encodeURIComponent(horseId)}/clinical-correction-requests`);
-        if (live) setState({ canAsk: got?.data?.can_ask === true, mine: got?.data?.requests || [] });
-      } catch (_) {
-        if (live) setState({ canAsk: false, mine: [] });   // a 404 while the switch is off, or nothing to ask about
+        if (live) setState({ canAsk: got?.data?.can_ask === true, mine: got?.data?.requests || [], failed: false });
+      } catch (err) {
+        // A 404 (the switch off, or a horse this person can't ask about) offers nothing and says nothing. Any other
+        // failure says so: a request waiting on this page, and its Withdraw, would otherwise vanish without a word.
+        if (live) setState({ canAsk: false, mine: [], failed: !switchedOff(err) });
       }
     })();
     return () => { live = false; };
   }, [horseId, attempt]);
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
-  const value = useMemo(() => ({ ...state, horseId, reload }), [state, horseId, reload]);
-  return <AskContext.Provider value={value}>{children}</AskContext.Provider>;
+  // How many entries on the page could be asked about. The failure line shows only when there is one: a page whose
+  // own read failed has none, and says so itself.
+  const [entries, setEntries] = useState(0);
+  const shown = useCallback(() => { setEntries((n) => n + 1); return () => setEntries((n) => n - 1); }, []);
+  const value = useMemo(() => ({ canAsk: state.canAsk, mine: state.mine, horseId, reload, shown }),
+    [state, horseId, reload, shown]);
+  return (
+    <AskContext.Provider value={value}>
+      {state.failed && entries > 0 && <ReadFailed testid="correction-ask-failed" what="Your correction requests for this horse" onRetry={reload} />}
+      {children}
+    </AskContext.Provider>
+  );
 }
 
 function AskedLine({ request, onChanged }) {
@@ -188,7 +212,10 @@ function AskForm({ row: current, collection, resultVersion, horseId, onDone, onC
 export function AskForCorrection({ row, collection, resultVersion }) {
   const ctx = useContext(AskContext);
   const [open, setOpen] = useState(false);
-  if (!ctx?.canAsk || !row?.id || MARKS.includes(row.correction_state)) return null;
+  const shown = ctx?.shown;
+  const askable = Boolean(row?.id) && !MARKS.includes(row?.correction_state);
+  useEffect(() => (askable && shown ? shown() : undefined), [askable, shown]);
+  if (!ctx?.canAsk || !askable) return null;
   const mine = ctx.mine.filter((r) => r.record_id === row.id && r.collection === collection);
   const waiting = mine.find((r) => r.status === "pending");
   if (waiting) return <AskedLine request={waiting} onChanged={ctx.reload} />;
@@ -208,18 +235,6 @@ export function AskForCorrection({ row, collection, resultVersion }) {
 // ---------------- The barn's staff ----------------
 
 const StaffContext = createContext(null);
-
-const switchedOff = (err) => err?.response?.status === 404;
-
-// A read that failed for any other reason says so, with a retry: it never reads as "no requests".
-function ReadFailed({ testid, what, onRetry }) {
-  return (
-    <div role="alert" className="text-sm space-y-2" data-testid={testid}>
-      <p>{what} could not be loaded.</p>
-      <button type="button" className="btn-secondary min-h-11" onClick={onRetry}>Try again</button>
-    </div>
-  );
-}
 
 export function StaffCorrectionRequestsProvider({ children }) {
   const [items, setItems] = useState([]);
@@ -333,17 +348,48 @@ export function RowCorrectionRequests({ row, kind, fields, replacements, onSaved
 
 const WHAT = { vet_records: "A vet record", injuries: "An injury", provider_visits: "A provider's visit result" };
 
+function ReceiptWithdraw({ request, onDone }) {
+  const [busy, setBusy] = useState(false);
+  const withdraw = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/clinical-correction-requests/${encodeURIComponent(request.id)}/withdraw`);
+      toast.success("Withdrawn.");
+      onDone?.();
+    } catch (err) {
+      toast.error(detail(err, "It wasn't withdrawn."));
+      if (err?.response?.status === 409) onDone?.();   // answered meanwhile: read it again
+    } finally { setBusy(false); }
+  };
+  return (
+    <button type="button" className="text-equine-navy underline min-h-11 px-1" disabled={busy} onClick={withdraw}
+      data-testid={`clinical-receipt-withdraw-${request.id}`}>Withdraw</button>
+  );
+}
+
 export function ClinicalRequestReceipts({ wanted, onCount }) {
   const [items, setItems] = useState(null);
   const [failed, setFailed] = useState(false);
-  const [more, setMore] = useState(false);
+  const [next, setNext] = useState(null);   // the cursor of the next page of older receipts, when there is one
+  const [olderFailed, setOlderFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const older = async () => {
+    setOlderFailed(false);
+    try {
+      const got = await api.get("/me/clinical-correction-requests", { params: { before: next } });
+      const known = new Set((items || []).map((r) => r.id));
+      setItems([...(items || []), ...(got?.data?.requests || []).filter((r) => !known.has(r.id))]);
+      setNext(got?.data?.next || null);
+    } catch (_) {
+      setOlderFailed(true);
+    }
+  };
   useEffect(() => {
     let live = true;
     (async () => {
       try {
         const got = await api.get("/me/clinical-correction-requests");
-        if (live) { setItems(got?.data?.requests || []); setMore(Boolean(got?.data?.truncated)); setFailed(false); }
+        if (live) { setItems(got?.data?.requests || []); setNext(got?.data?.next || null); setFailed(false); }
       } catch (err) {
         if (!live) return;
         setItems([]);
@@ -370,10 +416,17 @@ export function ClinicalRequestReceipts({ wanted, onCount }) {
             <div className="font-medium">{WHAT[r.collection] || "An entry"}{r.horse_name ? ` · ${r.horse_name}` : ""}</div>
             <div className="text-equine-inkMuted">Asked {fmtDate(r.created_at)}: {r.reason}</div>
             <div data-testid={`clinical-receipt-words-${r.id}`}>{r.words}</div>
+            {r.status === "pending" && <ReceiptWithdraw request={r} onDone={() => setAttempt((n) => n + 1)} />}
           </li>
         ))}
       </ul>
-      {more && <p className="text-sm text-equine-inkMuted" data-testid="clinical-receipts-truncated">Every waiting request is listed; of the rest, only your most recent are shown.</p>}
+      {next && (
+        <div className="space-y-1" data-testid="clinical-receipts-truncated">
+          <p className="text-sm text-equine-inkMuted">Every waiting request is listed; of the rest, the most recent are shown.</p>
+          <button type="button" className="btn-secondary min-h-11" onClick={older} data-testid="clinical-receipts-older">Show older requests</button>
+          {olderFailed && <p role="alert" className="text-sm">Older requests could not be loaded. Try again.</p>}
+        </div>
+      )}
     </section>
   );
 }

@@ -144,10 +144,9 @@ def _is_staff_or_provider(user: Dict[str, Any]) -> bool:
 
 
 def _fenced(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    """FD-27: the owner side removed this person from the horse."""
-    from core.horse_ledger_grants import REMOVED_FIELD
-    from core.leasee_grants import is_owner_of
-    return user.get("id") in (horse.get(REMOVED_FIELD) or []) and not is_owner_of(user, horse)
+    """FD-27: the owner side removed this person from the horse (the shared rule, which never reaches an owner)."""
+    from core.horse_ledger_grants import is_removed_custodian
+    return is_removed_custodian(user, horse)
 
 
 def _operation(value: Any) -> Optional[str]:
@@ -225,9 +224,9 @@ def _latest(visit: Dict[str, Any], horse_id: str) -> Optional[Dict[str, Any]]:
     return max(mine, key=lambda r: r.get("version") or 0) if mine else None
 
 
-async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any) -> List[Dict[str, Any]]:
-    """The requester's own finished files, held by no message and no other request, claimed in one write before the
-    request is stored (FF-31-R002's claim). A file is one request's or one message's, never both."""
+async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any, session=None) -> List[Dict[str, Any]]:
+    """The requester's own finished files, held by no message and no other request, claimed in the transaction that
+    stores the request (``_save``). A file is one request's or one message's, never both (FF-31-R002's claim)."""
     if ids in (None, []):
         return []
     if not isinstance(ids, list) or not all(isinstance(i, str) and i for i in ids):
@@ -238,22 +237,26 @@ async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any) -> List[Di
     claimable = {"id": {"$in": wanted}, "uploader_user_id": user["id"], "status": "uploaded",
                  "message_id": None, "inbox_root_id": None, "storage_provider": {"$ne": "protected_recovery"}}
     claimed = await db.message_attachments.update_many({**claimable, "correction_request_id": None},
-                                                       {"$set": {"correction_request_id": request_id}})
+                                                       {"$set": {"correction_request_id": request_id}}, session=session)
     if claimed.modified_count != len(wanted):
-        await _release(db, request_id)
-        raise HTTPException(422, FILES_NOT_USABLE)
+        raise HTTPException(422, FILES_NOT_USABLE)   # the transaction ends here, and with it any file it changed
     rows = await db.message_attachments.find({"correction_request_id": request_id},
-                                             {"_id": 0, "id": 1, "filename": 1, "mime_type": 1}).to_list(len(wanted))
+                                             {"_id": 0, "id": 1, "filename": 1, "mime_type": 1},
+                                             session=session).to_list(len(wanted))
     return sorted(rows, key=lambda r: wanted.index(r["id"]))
 
 
-async def _release(db, request_id: str) -> None:
-    await db.message_attachments.update_many({"correction_request_id": request_id},
-                                             {"$set": {"correction_request_id": None}})
+async def _store(db, row: Dict[str, Any], session=None) -> None:
+    await db[COLLECTION].insert_one(dict(row), session=session)
 
 
-async def _store(db, row: Dict[str, Any]) -> None:
-    await db[COLLECTION].insert_one(dict(row))
+async def _transact(db, apply: Callable[[Any], Awaitable[None]]) -> None:
+    """One transaction, as R008-A's writes run theirs. It needs a replica set."""
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    async with await db.client.start_session() as session:
+        await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                       write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
 
 
 async def _replayed(db, user: Dict[str, Any], operation_id: Optional[str], collection: str, record_id: str,
@@ -314,39 +317,41 @@ async def ask(db, user: Dict[str, Any], horse_id: str, body: Dict[str, Any], *, 
         if isinstance(refused, DuplicateKeyError):
             raise HTTPException(409, ALREADY_ASKED) from None
         raise
-    if row["status"] == PENDING and await _changed_while_saving(db, row):
-        await went_stale(db, [row], now=now)   # 14a: asked of an entry a correction moved on while this was saved
-        # As stored: a decision that landed first (a reviewer quicker than this read) stands, and is what it says.
-        row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or {**row, "status": STALE}
-    elif row["status"] == PENDING:
-        row["notification"] = await _notify_deciders(db, row, horse, now=now)
+    if row["status"] == PENDING:
+        if await _changed_while_saving(db, row):
+            await went_stale(db, [row], now=now)   # 14a: asked of an entry a correction moved on while this was saved
+        # As stored: a reviewer quicker than this read may have answered it already, and that is what it says. Only a
+        # request still waiting tells anyone it was asked.
+        row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
+        if row["status"] == PENDING:
+            row["notification"] = await _notify_deciders(db, row, horse, now=now)
     return await for_requester(db, user, row), True
 
 
 async def _save(db, user: Dict[str, Any], row: Dict[str, Any], attachment_ids: Any) -> None:
-    """Claims the files and stores the request. Any failure releases the claim (a claim that changed only some files,
-    or stopped before reading them back, included), except a store whose write may have landed: then the claim stays
-    if the request is there, so its receipt's files still open."""
+    """Claims the files and stores the request in one transaction: both commit or neither does. So a file is never held
+    by a request that doesn't exist, a stored request never loses a file, and there is nothing to release, whatever
+    fails and whenever (CodeRabbit on #1702). Two sends racing for one file meet in the transaction: the later one is
+    refused once the first commits, and ``ask`` then answers it with the request the first saved."""
     if row["status"] == PENDING and await db[COLLECTION].find_one(
             {"requested_by_user_id": user["id"], "collection": row["collection"], "record_id": row["record_id"],
              "horse_id": row["horse_id"], "status": PENDING}, {"_id": 1}):
         raise HTTPException(409, ALREADY_ASKED)
-    try:
-        files = await _claim(db, user, row["id"], attachment_ids)
+
+    async def apply(session) -> None:
+        files = await _claim(db, user, row["id"], attachment_ids, session=session)
         row.update(attachment_ids=[f["id"] for f in files], attachments=files)
-        await _store(db, row)
-    except DuplicateKeyError:
-        await _release(db, row["id"])
+        await _store(db, row, session=session)
+
+    try:
+        await _transact(db, apply)
+    except (HTTPException, DuplicateKeyError):
         raise
-    except BaseException:
-        try:
-            stored = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 1})
-        except Exception:  # noqa: BLE001 - unknown whether it was stored: the claim stays, and the failure is raised
-            log.exception("clinical correction request: could not tell whether the request was stored")
-            raise
-        if stored:
-            return   # the write landed though its answer was lost: the request and its files stand
-        await _release(db, row["id"])
+    except Exception:
+        # The commit's answer may have been lost. If the request is there, it and its files stand; if it isn't, the
+        # transaction left nothing behind.
+        if await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 1}):
+            return
         raise
 
 
@@ -545,6 +550,29 @@ async def _newer(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def _repaired(db, row: Dict[str, Any]) -> Dict[str, Any]:
+    """14a's recovery, when a waiting barn request is read: if its entry has changed and the change's own follow-up
+    missed it (the follow-up failed, or the entry moved on another way, such as a move's copy), it is made stale here
+    and its requester told, so it never stays stored as waiting (holding a merge, or refusing a new ask). Returns the
+    request as stored now. A failure leaves it as it was: it still reads as changed (``_blocked``) and can never be
+    applied (``to_apply``)."""
+    if row.get("status") != PENDING or row.get("route") != BARN:
+        return row
+    try:
+        entry = await db[row["collection"]].find_one({"id": row.get("record_id")}, {"_id": 0, "correction_version": 1})
+        if not entry or cc.version(entry) == row.get("record_version"):
+            return row
+        await went_stale(db, [row], now=_now())
+        return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
+    except Exception:  # noqa: BLE001
+        log.exception("clinical correction request: a changed request could not be made stale")
+        return row
+
+
 async def _blocked(db, row: Dict[str, Any], *, reviewers: bool = False) -> str:
     """Why a waiting request can't be decided as asked, read now: its provider no longer holds a grant on the horse
     ("gone"), its horse has left the barn that entered the entry ("moved"), the entry changed since ("changed", 14a,
@@ -638,6 +666,7 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     if not horse:
         raise HTTPException(404, "Horse not found")
     rows = await db[COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    rows = [await _repaired(db, r) for r in rows]
     from core.provider_access import is_provider_user, require_provider_horse_access
     if barn_scope.is_barn_staff(user):
         if user.get("barn_id") != horse.get("barn_id") or _fenced(user, horse):
@@ -664,23 +693,50 @@ async def for_staff(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows = await db[COLLECTION].find({"barn_id": user.get("barn_id"), "collection": {"$in": list(BARN_ROWS)},
                                       "status": {"$in": [PENDING, UNRESOLVED]}}, {"_id": 0}) \
         .sort("created_at", -1).to_list(500)
+    rows = [r for r in [await _repaired(db, r) for r in rows] if r.get("status") in (PENDING, UNRESOLVED)]
     return [await for_decider(db, user, r) for r in rows if await sees_as_decider(db, user, r)]
 
 
 RECEIPT_LIMIT = 200
+BAD_CURSOR = "That page of requests can't be read. Open My Requests again."
 
 
-async def mine(db, user: Dict[str, Any]) -> tuple:
-    """My Requests: (receipts, newest first, on any horse; whether older ones were left off). Every waiting request is
-    always listed, so one never drops off while it can be withdrawn (one per person per entry, so they're bounded);
-    the rest (decided, withdrawn, stale, or kept unresolved) are the newest ``RECEIPT_LIMIT``."""
+def _cursor(row: Dict[str, Any]) -> str:
+    return f"{row.get('created_at') or ''}|{row.get('id') or ''}"
+
+
+def _before(cursor: Any) -> Dict[str, Any]:
+    """Receipts older than the last one a page showed: by when it was asked, then by id."""
+    if not isinstance(cursor, str) or "|" not in cursor or len(cursor) > 200:
+        raise HTTPException(422, BAD_CURSOR)
+    at, _, last = cursor.partition("|")
+    return {"$or": [{"created_at": {"$lt": at}}, {"created_at": at, "id": {"$lt": last}}]}
+
+
+def _page(waiting: List[Dict[str, Any]], rest: List[Dict[str, Any]]) -> tuple:
+    """(one page's rows, newest first; the cursor of the next page, or None). ``rest`` is read one past the limit. A
+    request that stopped waiting between the two reads is in both: it is listed once, as the later read has it."""
+    shown = rest[:RECEIPT_LIMIT]
+    later = {r["id"] for r in rest}
+    rows = sorted([r for r in waiting if r["id"] not in later] + shown,
+                  key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")), reverse=True)
+    return rows, (_cursor(shown[-1]) if len(rest) > RECEIPT_LIMIT else None)
+
+
+async def mine(db, user: Dict[str, Any], before: Any = None) -> tuple:
+    """My Requests: (receipts, newest first, on any horse; the cursor of the next page, or None). The first page lists
+    every waiting request, so one never drops off while it can be withdrawn (one per person per entry, so they're
+    bounded), and the newest ``RECEIPT_LIMIT`` of the rest (decided, withdrawn, stale, or kept unresolved). ``before``
+    is a cursor a page returned: the next ``RECEIPT_LIMIT`` of the rest, so every receipt can be reached."""
     _gate()
     mine_only = {"requested_by_user_id": user.get("id")}
-    open_rows = await db[COLLECTION].find({**mine_only, "status": PENDING}, {"_id": 0}).to_list(None)
-    closed = await db[COLLECTION].find({**mine_only, "status": {"$ne": PENDING}}, {"_id": 0}) \
-        .sort("created_at", -1).to_list(RECEIPT_LIMIT + 1)
-    rows = sorted(open_rows + closed[:RECEIPT_LIMIT], key=lambda r: str(r.get("created_at") or ""), reverse=True)
-    return [await for_requester(db, user, r) for r in rows], len(closed) > RECEIPT_LIMIT
+    older = _before(before) if before not in (None, "") else {}
+    waiting = [] if older else [await _repaired(db, r) for r in await db[COLLECTION].find(
+        {**mine_only, "status": PENDING}, {"_id": 0}).to_list(None)]
+    rest = await db[COLLECTION].find({**mine_only, "status": {"$ne": PENDING}, **older}, {"_id": 0}) \
+        .sort([("created_at", -1), ("id", -1)]).to_list(RECEIPT_LIMIT + 1)
+    rows, following = _page(waiting, rest)
+    return [await for_requester(db, user, r) for r in rows], following
 
 
 # ---------------- Deciding ----------------
@@ -805,6 +861,30 @@ async def went_stale(db, rows: List[Dict[str, Any]], *, now: str) -> None:
             "status": STALE, "updated_at": now, "outcome_notice": {"state": "sending", "at": now}}})
         if done.matched_count:
             await _tell_the_requester(db, {**row, "status": STALE}, now=now)
+
+
+async def _replacement(db, collection: str, entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The entry a marking named as its replacement, as it stands: its claim moved its version on too."""
+    if not entry.get("replaced_by"):
+        return None
+    return await db[collection].find_one({"id": entry["replaced_by"]}, {"_id": 0})
+
+
+async def follow_up(db, collection: str, entry: Dict[str, Any], *, answered: Optional[Dict[str, Any]], now: str) -> None:
+    """Everything that follows a committed correction or marking of ``entry``, and never fails it: the change is saved,
+    so its answer is too. Each step stands alone: telling the requester and staling the entry's other requests; then
+    the same for the replacement a marking named. A step that fails is logged; a request it missed is made stale when
+    it is next read (``_repaired``) and can never be applied meanwhile (``to_apply``)."""
+    try:
+        await after_change(db, collection, entry, answered=answered, now=now)
+    except Exception:  # noqa: BLE001
+        log.exception("clinical correction requests: follow-up after a change failed")
+    try:
+        replacement = await _replacement(db, collection, entry)
+        if replacement:
+            await after_change(db, collection, replacement, answered=None, now=now)
+    except Exception:  # noqa: BLE001
+        log.exception("clinical correction requests: follow-up for a replacement failed")
 
 
 async def after_change(db, collection: str, entry: Dict[str, Any], *, answered: Optional[Dict[str, Any]],

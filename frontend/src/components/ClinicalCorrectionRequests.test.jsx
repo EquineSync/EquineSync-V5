@@ -29,7 +29,9 @@ beforeEach(() => { jest.clearAllMocks(); api.post.mockResolvedValue({ data: { re
 test("nothing is offered while the server says no, or with the switch off", async () => {
   const { unmount } = owner(<AskForCorrection row={injury} collection="injuries" />, notFound);
   await waitFor(() => expect(api.get).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByTestId("correction-ask-i1")).toBeNull();
+  expect(screen.queryByTestId("correction-ask-failed")).toBeNull();   // the switch off says nothing
   unmount();
   owner(<AskForCorrection row={injury} collection="injuries" />, async () => ({ data: { can_ask: false, requests: [] } }));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
@@ -241,4 +243,23 @@ test("an open ask form stays with its own entry when the health list reorders", 
   rerender(<ClinicalAskProvider horseId="h1">{health([{ id: "i0", title: "Splint", status: "active" }, first, second])}</ClinicalAskProvider>);
   expect(screen.getByTestId("correction-ask-form-i2")).toBeInTheDocument();
   expect(screen.queryByTestId("correction-ask-form-i1")).toBeNull();
+});
+
+test("the owner's page says when its own read failed, with a retry, and says nothing with the switch off", async () => {
+  let fail = true;
+  owner(<AskForCorrection row={injury} collection="injuries" />,
+    () => (fail ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: { can_ask: true, requests: [waiting] } })));
+  const failedRead = await screen.findByTestId("correction-ask-failed");
+  expect(screen.queryByTestId("correction-ask-i1")).toBeNull();
+  fail = false;
+  fireEvent.click(within(failedRead).getByText("Try again"));
+  expect(await screen.findByTestId("correction-asked-i1")).toHaveTextContent("Waiting for the barn");
+  expect(screen.queryByTestId("correction-ask-failed")).toBeNull();
+});
+
+test("a failed read says nothing on a page with no entry it could apply to", async () => {
+  owner(<p>The page's own read failed</p>, () => Promise.reject({ response: { status: 503 } }));
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.queryByTestId("correction-ask-failed")).toBeNull();
 });

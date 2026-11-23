@@ -10,7 +10,6 @@ Note: horse-profile CRUD was extracted to `routes/horses.py` in Phase 3C.
 """
 from __future__ import annotations
 
-import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -1001,19 +1000,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             db, user, collection, row, horse, values={f: checked[f] for f in body.changes}, reason=body.reason,
             evidence_url=body.evidence_url, evidence_on_file=body.evidence_on_file, expected_version=body.version,
             now=now, request=request)
-        await _after(collection, [saved], request, now)
+        # FF-06-R008-B, once the change has committed (it never fails the saved change): the request it answered tells
+        # its requester, and the entry's other requests go stale.
+        await clinical_correction_requests.follow_up(db, collection, saved, answered=request, now=now)
         return await _clinical_answer(user, saved)
-
-    async def _after(collection, entries, request, now):
-        """FF-06-R008-B, once the change has committed: tell the requester of the request it answered, and make every
-        other request on each entry it moved on stale. A failure here never fails the change already saved; a request
-        it missed reads as changed and can never be applied (core/clinical_correction_requests._blocked, to_apply)."""
-        for entry in entries:
-            try:
-                await clinical_correction_requests.after_change(db, collection, entry, answered=request, now=now)
-            except Exception:  # noqa: BLE001
-                logging.getLogger(__name__).exception("clinical correction requests: follow-up after a change failed")
-            request = None   # answered once, on the entry it was asked of
 
     async def _answering(user, collection, row, horse, request_id, now):
         """FF-06-R008-B: the request a correction or marking answers, still waiting on the entry as it was."""
@@ -1028,10 +1018,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         saved = await clinical_corrections.mark(db, user, collection, row, horse, state=body.state, reason=body.reason,
                                                 replaced_by=body.replaced_by, expected_version=body.version,
                                                 now=now, request=request)
-        # A replacement's claim moved its version on in the same transaction, so its requests are stale too.
-        replacement = await db[collection].find_one({"id": saved["replaced_by"]}, {"_id": 0}) \
-            if saved.get("replaced_by") else None
-        await _after(collection, [saved, *([replacement] if replacement else [])], request, now)
+        # As for a correction; a replacement's claim moved its version on too, so its requests go stale with it.
+        await clinical_correction_requests.follow_up(db, collection, saved, answered=request, now=now)
         return await _clinical_answer(user, saved)
 
     @router.post("/vet-records/{record_id}/correction")

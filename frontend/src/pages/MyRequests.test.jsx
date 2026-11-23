@@ -2,7 +2,7 @@
 import React from 'react';
 import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
-jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn()}}));
+jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn(),post:jest.fn()}}));
 import {api} from '../lib/api';
 import MyRequests from './MyRequests';
 
@@ -85,7 +85,7 @@ test("FF-06-R008-B: the corrections asked for are listed below, each with its st
 
 test('FF-06-R008-B: with no identity requests but corrections asked for, the page never says there are none',async()=>{
   byUrl(()=>Promise.resolve({data:{items:[]}}),()=>Promise.resolve({data:{requests:[{id:'ccr_2',collection:'injuries',reason:'A bruise',
-    created_at:'2026-11-23',status:'pending',words:'Waiting for the barn'}],truncated:true}}));
+    created_at:'2026-11-23',status:'pending',words:'Waiting for the barn'}],truncated:true,next:'2026-11-01T00:00:00+00:00|ccr_0'}}));
   open();
   expect(await screen.findByTestId('clinical-receipt-ccr_2')).toBeInTheDocument();
   await waitFor(()=>expect(screen.queryByTestId('my-requests-empty')).toBeNull());
@@ -112,4 +112,20 @@ test('FF-06-R008-B: with no identity requests and a failed corrections read, it 
   await screen.findByTestId('clinical-receipts-failed');
   await new Promise((resolve)=>setTimeout(resolve,0));
   expect(screen.queryByTestId('my-requests-empty')).toBeNull();
+});
+
+test('FF-06-R008-B: a waiting request is withdrawn from here, and older receipts are a page away',async()=>{
+  const first={data:{requests:[{id:'ccr_5',collection:'injuries',reason:'A bruise',created_at:'2026-11-23',status:'pending',words:'Waiting for the barn'}],
+    truncated:true,next:'2026-11-01T00:00:00+00:00|ccr_4'}};
+  const olderPage={data:{requests:[{id:'ccr_1',collection:'vet_records',reason:'Invoice',created_at:'2026-10-01',status:'declined',words:'Not changed. It matched'}],truncated:false,next:null}};
+  api.get.mockImplementation((url,config)=>Promise.resolve(url==='/me/identity-requests'?{data:{items:[]}}:(config?.params?.before?olderPage:first)));
+  api.post.mockResolvedValue({data:{}});
+  open();
+  fireEvent.click(await screen.findByTestId('clinical-receipts-older'));
+  expect(await screen.findByTestId('clinical-receipt-ccr_1')).toHaveTextContent('Not changed. It matched');
+  expect(api.get).toHaveBeenCalledWith('/me/clinical-correction-requests',{params:{before:'2026-11-01T00:00:00+00:00|ccr_4'}});
+  expect(screen.queryByTestId('clinical-receipts-older')).toBeNull();   // nothing older left
+  expect(screen.queryByTestId('clinical-receipt-withdraw-ccr_1')).toBeNull();   // only a waiting request
+  fireEvent.click(screen.getByTestId('clinical-receipt-withdraw-ccr_5'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/clinical-correction-requests/ccr_5/withdraw'));
 });
