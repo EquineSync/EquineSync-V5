@@ -384,6 +384,31 @@ def test_a_copy_that_fails_after_the_other_guardian_declined_goes_to_staff(on_mo
     on_mongo(scenario)
 
 
+def test_a_mismatched_copys_failed_follow_up_is_run_again_so_the_next_copy_counts(on_mongo, ds, voids, monkeypatch):
+    # Review at 75e707f3: the retry runs the follow-up of any final copy that lacks it, not only a verified one.
+    copies_on(monkeypatch)
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+        await mark(db, await complete(db, dad, "2026-10-28T10:05:00Z"), "verified")
+        await db[REQUESTS].update_one({"id": dad["id"]}, {"$set": {"signed_copy.followed_up_at": NOW.isoformat()}})
+        mom = await mark(db, await complete(db, mom, "2026-10-28T10:00:00Z"), "mismatch")
+        real = fanout.settle
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("database hiccup")
+        monkeypatch.setattr(fanout, "settle", broken)
+        assert await copies.fetch_and_verify(db, mom, now=NOW) == copies.MISMATCH           # its follow-up fails
+        monkeypatch.setattr(fanout, "settle", real)
+        counts = await copies.retry_due(db, now=NOW + copies.BACKOFF[0])
+        assert counts[copies.MISMATCH] == 1 and counts["followed_up"] == 1
+        assert (await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}))[fanout.CONSENT_FIELD]["row_id"] == dad["id"]
+        await fanout.drain()
+    on_mongo(scenario)
+
+
 def test_a_follow_up_that_keeps_failing_backs_off_and_marks_the_pass_failed(_require_mongo, monkeypatch, leases):
     # Review at 75e707f3: a follow-up that raises every time is retried with backoff, not at the head of every pass,
     # and the pass is reported failed.
