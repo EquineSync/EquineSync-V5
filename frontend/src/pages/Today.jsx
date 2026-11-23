@@ -148,6 +148,10 @@ export default function Today() {
 
   useEffect(() => { reload(); }, [reload]);
 
+  // A task list that can no longer be drawn ends bulk mode, as a refused refresh does: nothing is sent for tasks
+  // that are not shown.
+  const endBulk = useCallback(() => { setSelected(new Set()); setBulkMode(false); }, []);
+
   // Periodic light refresh — no jank.
   useEffect(() => {
     const id = setInterval(reload, 60_000);
@@ -435,7 +439,9 @@ export default function Today() {
         <ReadProblem kind={readFailed} what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />
       ) : grouped ? (
         // FF-01-R006 (R006-1b): a task this list cannot draw shows the list's failed-read state, never a blank page.
-        <WidgetBoundary name="Today's task list" what="Today's tasks" testid="today-tasks-boundary" onRetry={reload} resetKey={data}>
+        // Try again reads the day again; the list comes back with a new answer, never the one that threw.
+        <WidgetBoundary name="Today's task list" what="Today's tasks" testid="today-tasks-boundary"
+          onRetry={reload} retrying={loading} resetKey={data} onCaught={endBulk}>
           {GROUP_ORDER.map((k) => (
             <TodayGroup
               key={k}
