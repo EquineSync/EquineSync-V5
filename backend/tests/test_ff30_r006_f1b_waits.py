@@ -163,11 +163,12 @@ def test_what_waited_on_a_verified_copy_runs_again_until_it_has_run(_require_mon
         assert await lease_status(db, gid) == "pending"
         monkeypatch.setattr(lease_agreements, "start_linked_lease", real)
         calls = len(docusign.calls)
-        counts = await copies.retry_due(db, now=NOW)
+        later = NOW + copies.BACKOFF[0]                                                  # past its backoff
+        counts = await copies.retry_due(db, now=later)
         assert counts["selected"] == 1 and counts[copies.VERIFIED] == 1 and len(docusign.calls) == calls  # no re-read
-        assert await lease_status(db, gid) == "active"
+        assert await lease_status(db, gid) == "active" and counts["followed_up"] == 1
         assert "followed_up_at" in (await db[REQUESTS].find_one({"id": row["id"]}))["signed_copy"]
-        assert (await copies.retry_due(db, now=NOW))["selected"] == 0                  # done: not picked again
+        assert (await copies.retry_due(db, now=later))["selected"] == 0                # done: not picked again
     run_db(check)
 
 
@@ -324,12 +325,85 @@ def test_a_guardian_settlement_that_fails_after_verification_is_run_again(on_mon
         assert fanout.CONSENT_FIELD not in await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         assert "followed_up_at" not in (await db[REQUESTS].find_one({"id": mom["id"]}))["signed_copy"]
         monkeypatch.setattr(fanout, "settle", real)
-        assert (await copies.retry_due(db, now=NOW))[copies.VERIFIED] == 1
+        assert (await copies.retry_due(db, now=NOW + copies.BACKOFF[0]))[copies.VERIFIED] == 1
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         assert parent[fanout.CONSENT_FIELD]["row_id"] == mom["id"]
         assert "followed_up_at" in (await db[REQUESTS].find_one({"id": mom["id"]}))["signed_copy"]
         await fanout.drain()
     on_mongo(scenario)
+
+
+def child_envelope(row, **over):
+    """DocuSign's envelope for a guardian's copy, completed by that copy's own signers."""
+    signers = [{"recipientId": str(s["routing_order"]), "routingOrder": str(s["routing_order"]), "status": "completed",
+                "signedDateTime": "2026-10-28T10:00:00Z"} for s in row["docusign_send"]["sent"]["signers"]]
+    return envelope(row["id"], recipients={"signers": signers}, **over)
+
+
+def test_the_next_copy_counts_once_an_earlier_one_ends_mismatched(on_mongo, ds, voids, monkeypatch):
+    # Review at 75e707f3: dad's copy is verified while mom's earlier one is still being checked, so nothing counts and
+    # dad is followed up; mom's check then ends mismatched, and that, too, settles the request, so dad counts.
+    copies_on(monkeypatch)
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+        mom = await complete(db, mom, "2026-10-28T10:00:00Z")
+        dad = await complete(db, dad, "2026-10-28T10:05:00Z")
+        wire(monkeypatch, FakeDocuSign(envelope_json=child_envelope(dad)))
+        assert await copies.fetch_and_verify(db, dad, now=NOW) == copies.VERIFIED
+        assert fanout.CONSENT_FIELD not in await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        wire(monkeypatch, FakeDocuSign(envelope_json=child_envelope(mom, status="sent")))      # not what was sent
+        assert await copies.fetch_and_verify(db, mom, now=NOW) == copies.MISMATCH
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert parent[fanout.CONSENT_FIELD]["row_id"] == dad["id"]
+        assert "followed_up_at" in (await db[REQUESTS].find_one({"id": mom["id"]}))["signed_copy"]
+        await fanout.drain()
+    on_mongo(scenario)
+
+
+def test_a_copy_that_fails_after_the_other_guardian_declined_goes_to_staff(on_mongo, ds, voids, monkeypatch):
+    # Review at 75e707f3: the last try fails, and settling then flags the request for staff.
+    copies_on(monkeypatch)
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+        await db[REQUESTS].update_one({"id": dad["id"]}, {"$set": {"local_status": "declined", "status": "declined"}})
+        mom = await complete(db, mom, "2026-10-28T10:00:00Z")
+        await db[REQUESTS].update_one({"id": mom["id"]}, {"$set": {"signed_copy": {
+            "state": "pending", "attempts": copies.MAX_ATTEMPTS - 1, "next_at": NOW.isoformat()}}})
+        assert await fanout.settle(db, collection=REQUESTS, child=mom) is None               # still being checked
+        wire(monkeypatch, FakeDocuSign(status=500))
+        assert await copies.fetch_and_verify(db, await db[REQUESTS].find_one({"id": mom["id"]}, {"_id": 0}),
+                                             now=NOW) == copies.FAILED
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert parent["guardian_attention"] == "signed_copy_not_verified"
+    on_mongo(scenario)
+
+
+def test_a_follow_up_that_keeps_failing_backs_off_and_marks_the_pass_failed(_require_mongo, monkeypatch, leases):
+    # Review at 75e707f3: a follow-up that raises every time is retried with backoff, not at the head of every pass,
+    # and the pass is reported failed.
+    copies_on(monkeypatch)
+    wire(monkeypatch)
+
+    async def broken(db, request_id):
+        raise RuntimeError("always")
+    monkeypatch.setattr(lease_agreements, "start_linked_lease", broken)
+
+    async def check(db):
+        await lease_request(db, signed_copy={"state": "verified"})
+        counts = await copies.retry_due(db, now=NOW)
+        assert (counts["selected"], counts["follow_up_failed"], counts["followed_up"]) == (1, 1, 0)
+        assert copies.pass_failed(counts) and not copies.pass_failed({"selected": 1})
+        signed = (await db[REQUESTS].find_one({"id": "doc_req_lease"}))["signed_copy"]
+        assert signed["follow_up_attempts"] == 1 and signed["follow_up_next_at"] == (NOW + copies.BACKOFF[0]).isoformat()
+        assert (await copies.retry_due(db, now=NOW))["selected"] == 0                        # waits for its backoff
+        assert (await copies.retry_due(db, now=NOW + copies.BACKOFF[0]))["selected"] == 1
+    run_db(check)
 
 
 def test_with_the_switch_off_the_first_completed_copy_counts_as_before(on_mongo, ds, voids, monkeypatch):
