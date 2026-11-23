@@ -8,8 +8,8 @@ import ReadProblem from "./ReadProblem";
 //   throw: the failed state swaps the widget out for ReadProblem, so clearing it mounts the widget afresh (a key bump
 //   would add nothing). `onRetry` reads again where the data is held above it (Today's task list).
 // - A new `resetKey` (a new answer from above) brings it back without Try again.
-// - Never silent: logged here with the widget's name, and React's root onCaughtError (index.js) sends every error a
-//   boundary catches to Sentry and analytics.
+// - Never silent: logged here with the widget's name, and React's root onCaughtError (index.js) records every error a
+//   boundary catches in analytics and sends it to Sentry when Sentry is on.
 // - Scope: React boundaries catch render, lifecycle and constructor errors only. Throws in event handlers, in effects'
 //   async callbacks or in promises stay with each read's own handling.
 export default class WidgetBoundary extends React.Component {
