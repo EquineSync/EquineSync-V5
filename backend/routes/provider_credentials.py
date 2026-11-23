@@ -376,6 +376,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {**pc.reviewer_view(row, now), "related": [pc.reviewer_view(r, now) for r in related],
                 "can_decide": has_platform_role(user, *pc.DECIDER_ROLES) and blocked is None,
                 "decide_blocked": blocked,
+                # What the decline allows its provider: one answer still, an answer waiting, or nothing more (final).
+                "decline_state": pc.decline_state(row, final),
                 # The lead, 15 Nov 2026: a super admin may reopen a final decline (never their own credential).
                 "can_reopen": final and not own and has_platform_role(user, "super_admin")}
 

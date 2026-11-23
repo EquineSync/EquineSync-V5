@@ -161,7 +161,7 @@ def test_whoever_declined_cannot_decide_the_answer_and_another_decider_can(clien
     mine = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(tpc.ADMIN)).json()
     assert mine["can_decide"] is False and mine["decide_blocked"] == "own_decline"
     theirs = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(ADMIN2)).json()
-    assert theirs["can_decide"] is True and theirs["decide_blocked"] is None
+    assert theirs["can_decide"] is True and theirs["decide_blocked"] is None and theirs["decline_state"] == "answered"
     assert theirs["answer"]["evidence"] == ANSWER["evidence"]
     _verify(client, db, cid, by=ADMIN2)
     assert _row(db, cid)["status"] == pc.VERIFIED
@@ -302,7 +302,8 @@ def test_only_a_super_admin_reopens(client, db, step_ups, who):
 
 def test_a_super_admin_reopens_a_final_decline_with_a_reason(client, db, step_ups):
     cid = _final(client, db)
-    assert client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(SUPER)).json()["can_reopen"] is True
+    seen = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(SUPER)).json()
+    assert seen["can_reopen"] is True and seen["decline_state"] == "final"
     assert client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(ADMIN2)).json()["can_reopen"] is False
     for reason in ("", "too short", "   nine ch  "):
         assert _reopen(client, db, cid, reason=reason).status_code == 422
@@ -343,7 +344,8 @@ def test_a_decline_the_provider_can_still_answer_is_not_reopened(client, db, ste
     cid = _declined(client, db)
     out = _reopen(client, db, cid)
     assert out.status_code == 409 and "can still answer" in out.json()["detail"]
-    assert client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(SUPER)).json()["can_reopen"] is False
+    seen = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(SUPER)).json()
+    assert seen["can_reopen"] is False and seen["decline_state"] == "answerable"
     waiting = tpc.claim(client, body={**tpc.CLAIM, "license_number": "SYN-0002"}).json()["id"]
     assert _reopen(client, db, waiting).status_code == 409
 

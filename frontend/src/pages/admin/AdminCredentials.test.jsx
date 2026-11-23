@@ -4,6 +4,7 @@ import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import AdminCredentials, { decisionBody } from "./AdminCredentials";
 import { api } from "../../lib/api";
+import { toast } from "sonner";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (d) => `date:${d}` }));
@@ -225,3 +226,66 @@ test("the queue shows each waiting claim's age, and Overdue in words (Q24-2)", a
   expect(screen.queryByTestId("admin-credential-age-cred-3")).toBeNull();
   expect(screen.getByTestId("admin-credential-age-cred-4")).toHaveTextContent("Waiting less than a working day");
 });
+
+// Q24-3: one answer to a decline, a different decider, and the super admin's reopen.
+const REOPEN_WHY = /^Why you are reopening it/;
+
+test("an answered claim shows the provider's answer", async () => {
+  serve({ ...claim(), answer: { at: "2026-11-20T10:00:00+00:00", evidence: "The board reissued it under my married name.", source: "https://board.example.invalid/lookup" }, decline_state: "answered", decide_blocked: null });
+  render(<AdminCredentials />);
+  await open();
+  const shown = screen.getByTestId("admin-credential-answer");
+  expect(shown).toHaveTextContent("The provider's answer to a decline, date:2026-11-20T10:00:00+00:00");
+  expect(shown).toHaveTextContent("The board reissued it under my married name.");
+  expect(shown).toHaveTextContent("Where to check: https://board.example.invalid/lookup");
+  expect(screen.getByTestId("admin-credential-action-verify")).toBeInTheDocument();
+});
+
+test("whoever declined it is told another admin decides the answer, and is offered no decision", async () => {
+  serve({ ...claim(), can_decide: false, decide_blocked: "own_decline", decline_state: "answered", answer: { evidence: "New evidence" } });
+  render(<AdminCredentials />);
+  await open();
+  expect(screen.getByTestId("admin-credential-own-decline")).toHaveTextContent("This is the provider's answer to your own decline. Another platform admin or a super admin decides it.");
+  expect(screen.queryByTestId("admin-credential-read-only")).toBeNull();
+  expect(screen.queryByTestId("admin-credential-action-verify")).toBeNull();
+});
+
+test("a decline says whether the provider can still answer it, or that it is final", async () => {
+  serve({ ...claim({ status: "rejected", effective_status: "rejected" }), decline_state: "answerable", can_reopen: false }, [claim({ status: "rejected", effective_status: "rejected" })]);
+  const { unmount } = render(<AdminCredentials />);
+  await open();
+  expect(screen.getByTestId("admin-credential-answerable")).toHaveTextContent("The provider can answer this decline once, with new evidence.");
+  expect(screen.queryByTestId("admin-credential-reopen")).toBeNull();
+  unmount();
+  serve({ ...claim({ status: "rejected", effective_status: "rejected" }), decline_state: "final", can_reopen: false }, [claim({ status: "rejected", effective_status: "rejected" })]);
+  render(<AdminCredentials />);
+  await open();
+  expect(screen.getByTestId("admin-credential-final")).toHaveTextContent("Only a super admin can reopen it");
+  expect(screen.queryByTestId("admin-credential-reopen")).toBeNull();
+});
+
+test("a super admin reopens a final decline with a reason of at least 10 characters", async () => {
+  serve({ ...claim({ status: "rejected", effective_status: "rejected" }), revision: 4, decline_state: "final", can_reopen: true }, [claim({ status: "rejected", effective_status: "rejected" })]);
+  api.post.mockResolvedValue({ data: {} });
+  render(<AdminCredentials />);
+  await open();
+  const save = screen.getByTestId("admin-credential-reopen-save");
+  fill(REOPEN_WHY, "too short");
+  expect(save).toBeDisabled();
+  fill(REOPEN_WHY, "  The board corrected its register.  ");
+  fireEvent.click(save);
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/provider-credentials/cred-1/reopen", { reason: "The board corrected its register.", expected_revision: 4 }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Reopened. It is waiting for review again."));
+});
+
+test("a reopen that needs the step-up keeps the reason and says what to do", async () => {
+  serve({ ...claim({ status: "rejected", effective_status: "rejected" }), decline_state: "final", can_reopen: true }, [claim({ status: "rejected", effective_status: "rejected" })]);
+  api.post.mockRejectedValue({ response: { status: 403, headers: { "x-privileged-session": "step_up_required" }, data: { detail: "step_up_required" } } });
+  render(<AdminCredentials />);
+  await open();
+  fill(REOPEN_WHY, "The board corrected its register.");
+  fireEvent.click(screen.getByTestId("admin-credential-reopen-save"));
+  expect(await screen.findByTestId("admin-credential-notice")).toHaveTextContent("press Reopen again");
+  expect(screen.getByLabelText(REOPEN_WHY)).toHaveValue("The board corrected its register.");
+});
+

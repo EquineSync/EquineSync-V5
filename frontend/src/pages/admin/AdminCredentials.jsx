@@ -46,6 +46,8 @@ const ACTIONS = {
 };
 const ACTION_LABEL = { verify: "Verify", reject: "Not verified", restrict: "Change restrictions", suspend: "Suspend", revoke: "Revoke", reinstate: "Reinstate" };
 const CHECKED = ["verify", "reinstate"];   // these record the manual check against the authority
+// The lead, 15 Nov 2026: a super admin may reopen a final decline, with a reason of at least this many characters.
+const REOPEN_REASON_MIN = 10;
 const EMPTY = { action: null, source: "", authority_status_seen: "", identity_match: false, expires_at: "", no_expiry_confirmed: false, restrictions: "", evidence_note: "", reason: "" };
 const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-white px-3 py-2 text-[13px] text-equinesync-graphite";
 const LABEL = "block text-[12px] text-equinesync-graphite/70";
@@ -96,6 +98,7 @@ function Review({ id, onChanged }) {
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [reopenReason, setReopenReason] = useState("");
 
   const load = useCallback(async () => {
     setErr(null);
@@ -145,6 +148,30 @@ function Review({ id, onChanged }) {
     }
   };
 
+  const reopen = async (event) => {
+    event.preventDefault();
+    if (busy || reopenReason.trim().length < REOPEN_REASON_MIN) return;
+    setBusy(true); setNotice(null);
+    try {
+      await api.post(`${ROUTE}/${id}/reopen`, { reason: reopenReason.trim(), expected_revision: row.revision });
+      toast.success("Reopened. It is waiting for review again.");
+      setReopenReason("");
+      await load();
+      onChanged();
+    } catch (error) {
+      if (privilegedSessionCode(error) === "step_up_required") {
+        setNotice("Enter your authenticator code in the box that opened, then press Reopen again. Nothing was saved yet.");
+      } else if (error?.response?.status === 409) {
+        setNotice(detailOf(error, "This credential changed. Review it again."));
+        await load();
+      } else {
+        setNotice(detailOf(error, "The credential could not be reopened."));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (err) return <div className="p-4 text-[13px] text-equinesync-graphite/80" data-testid="admin-credential-load-error">{err}</div>;
   if (!row) return <div className="p-4 text-[13px] text-equinesync-graphite/55">Loading...</div>;
   // Q24-1: support admins read the queue and the detail; the server says whether this viewer decides.
@@ -171,11 +198,41 @@ function Review({ id, onChanged }) {
           Earlier records for this number: {row.related.map((r) => STATUS_LABEL[r.effective_status] || r.effective_status).join(", ")}
         </p>
       )}
-      {decidable.length === 0 && <p className="text-[12.5px] text-equinesync-graphite/60">No further decisions can be made on this credential.</p>}
-      {decidable.length > 0 && !row.can_decide && (
+      {row.answer && (
+        <div className="rounded-lg border border-equinesync-graphite/15 bg-white p-3" data-testid="admin-credential-answer">
+          <div className="text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/75">The provider's answer to a decline{row.answer.at ? `, ${fmtDate(row.answer.at)}` : ""}</div>
+          <p className="text-[13px] text-equinesync-graphite break-words whitespace-pre-wrap mt-1">{row.answer.evidence}</p>
+          {row.answer.source && <p className="text-[12.5px] text-equinesync-graphite/75 break-words mt-1">Where to check: {row.answer.source}</p>}
+        </div>
+      )}
+      {row.decline_state === "answerable" && (
+        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-answerable">The provider can answer this decline once, with new evidence.</p>
+      )}
+      {row.decline_state === "final" && !row.can_reopen && (
+        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-final">This decline is final for the provider. Only a super admin can reopen it, and never their own.</p>
+      )}
+      {decidable.length === 0 && !row.decline_state && <p className="text-[12.5px] text-equinesync-graphite/75">No further decisions can be made on this credential.</p>}
+      {decidable.length > 0 && !row.can_decide && row.decide_blocked === "own_decline" && (
+        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-own-decline">
+          This is the provider's answer to your own decline. Another platform admin or a super admin decides it.
+        </p>
+      )}
+      {decidable.length > 0 && !row.can_decide && row.decide_blocked !== "own_decline" && (
         <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-read-only">
           You can read this credential. Only a platform admin or a super admin decides it, and never their own.
         </p>
+      )}
+      {row.can_reopen && (
+        <form onSubmit={reopen} className="space-y-2 max-w-xl" data-testid="admin-credential-reopen">
+          <p className="text-[12.5px] text-equinesync-graphite/75">This decline is final for the provider. As a super admin you can reopen it: it goes back to waiting for review, and the provider may answer once more if it is declined again.</p>
+          <label className={LABEL}>Why you are reopening it (at least {REOPEN_REASON_MIN} characters; the provider doesn't see this)
+            <textarea className={FIELD} rows={2} maxLength={1000} value={reopenReason} onChange={(event) => setReopenReason(event.target.value)} />
+          </label>
+          <button type="submit" disabled={reopenReason.trim().length < REOPEN_REASON_MIN || busy} data-testid="admin-credential-reopen-save"
+            className="px-4 py-2 rounded-lg text-[13px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50">
+            {busy ? "Saving..." : "Reopen"}
+          </button>
+        </form>
       )}
       {actions.length > 0 && (
         <div className="flex gap-2 flex-wrap">
