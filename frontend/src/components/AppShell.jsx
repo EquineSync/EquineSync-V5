@@ -13,6 +13,7 @@ import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import { keepSearchForReturn, noteSearchLocation, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
 import { ROLE_GROUPS, STAFF_ROLES } from "../lib/permissions";
 import { barnTime } from "../lib/barnTime";
+import { groupName } from "../lib/groupLessonNames";
 import { OPERATIONAL_MESSAGING_ROLES, PARTICIPANT_MESSAGING_ROLES } from "../lib/participantInbox";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
@@ -147,11 +148,21 @@ const searchSources = [
     label: "Lesson",
     endpoint: "/my-lessons",
     roles: FAMILY,   // /my-lessons; the read serves these roles only
-    // The barn's time, with its zone, as My Lessons shows it (lib/barnTime); a date alone has no time to show.
-    rows: (data) => listUnder(data, "lessons").map((lesson) => ({ ...lesson, barn_timezone: data.barn_timezone })),
-    values: (l) => [l.trainer_name, l.horse_name, l.location_name],
-    title: (l) => (l.trainer_name ? `Lesson with ${l.trainer_name}` : "Lesson"),
-    subtitle: (l) => joined(barnTime(l.start_time, l.barn_timezone), l.horse_name),
+    // The read is every lesson, oldest first: coming scheduled lessons go first, soonest first, then the rest,
+    // newest first. The time is the barn's, with its zone, and the status is said, as My Lessons shows them.
+    rows: (data) => {
+      const lessons = listUnder(data, "lessons").map((lesson) => ({ ...lesson, barn_timezone: data.barn_timezone }));
+      const today = new Date().toISOString().slice(0, 10);
+      const at = (l) => Date.parse(l.start_time) || 0;
+      const coming = (l) => l.status === "scheduled" && (typeof l.start_time === "string"
+        && (/^\d{4}-\d{2}-\d{2}$/.test(l.start_time.trim()) ? l.start_time.trim() >= today : at(l) >= Date.now()));
+      return [...lessons.filter(coming).sort((a, b) => at(a) - at(b)), ...lessons.filter((l) => !coming(l)).sort((a, b) => at(b) - at(a))];
+    },
+    // A group lesson names its trainer only as "First L." (lib/groupLessonNames), so only that is matched.
+    values: (l) => [l.group === true ? groupName(l.trainer_name, "Trainer") : l.trainer_name, l.horse_name, l.location_name],
+    title: (l) => (l.group === true ? `Group lesson with ${groupName(l.trainer_name, "Trainer")}`
+      : l.trainer_name ? `Lesson with ${l.trainer_name}` : "Lesson"),
+    subtitle: (l) => joined(barnTime(l.start_time, l.barn_timezone), l.status, l.horse_name),
     to: () => "/my-lessons",
   },
   {
@@ -276,7 +287,9 @@ export default function AppShell() {
   const observedAuthority = useRef(authority);
   const observeAuthority = useRef(() => {});
   const homeBarn = user?.barn_id || user?.primary_barn_id || null;
-  const authorizationKey = JSON.stringify([user?.id, homeBarn, user?.role, user?.platform_role, user?.role_status, loading]);
+  // payment_required too: paying (or a lapse) changes what may be searched, so it fences answers like a role change.
+  const authorizationKey = JSON.stringify([user?.id, homeBarn, user?.role, user?.platform_role, user?.role_status,
+    Boolean(user?.payment_required), loading]);
   const contextKey = JSON.stringify([authorizationKey, authority]);
   const currentContext = useRef(contextKey);
   currentContext.current = contextKey;
@@ -442,8 +455,11 @@ export default function AppShell() {
   // query is never put in a URL), and sits outside the results so Enter never chooses it. It reads "Open Messages"
   // because no message search exists; it becomes "Search messages" when one does.
   const openMessages = () => {
-    // As opening a result: the query is kept for the return to this exact history entry (memory only, never the URL).
-    keepSearchForReturn({ entryKey: location.key, query: searchValue, user });
+    // As opening a result: the query is kept for the return to this exact history entry (memory only, never the URL),
+    // and only under the authority it was typed under; an unannounced change keeps nothing.
+    const next = searchAuthoritySnapshot();
+    if (next === authority) keepSearchForReturn({ entryKey: location.key, query: searchValue, user });
+    else observeAuthority.current(next);
     navigate("/messaging");
     closeSearch();
   };

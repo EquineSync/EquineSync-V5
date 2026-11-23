@@ -187,9 +187,10 @@ test("3 per category at most, across that category's sources, when the others le
 });
 
 test("a lesson's time is the barn's, with its zone, as on My Lessons; a date alone shows no time", async () => {
+  jest.setSystemTime(new Date("2026-11-22T12:00:00Z"));
   answers = { ...EMPTY, [LESSONS]: { riders: [], allowances: [], barn_timezone: "America/Denver", lessons: [
-    { id: "l1", trainer_name: "Valencia Trainer", start_time: "2026-11-23T17:00:00Z" },
-    { id: "l2", trainer_name: "Valencia Coach", start_time: "2026-11-24" },
+    { id: "l1", trainer_name: "Valencia Trainer", start_time: "2026-11-23T17:00:00Z", status: "scheduled" },
+    { id: "l2", trainer_name: "Valencia Coach", start_time: "2026-11-24", status: "scheduled" },
   ] } };
   open("parent");
   await search("Valencia");
@@ -197,6 +198,98 @@ test("a lesson's time is the barn's, with its zone, as on My Lessons; a date alo
   expect(timed).toHaveTextContent(/10:00\sAM/);
   expect(timed).toHaveTextContent(/MT|MST|GMT-7/);
   expect(dated).toHaveTextContent("Time to be confirmed");
+});
+
+test("a family's coming lessons come first, soonest first, and each says its status as My Lessons does", async () => {
+  jest.setSystemTime(new Date("2026-11-22T12:00:00Z"));
+  answers = { ...EMPTY, [LESSONS]: { riders: [], allowances: [], barn_timezone: "America/Denver", lessons: [
+    { id: "old", trainer_name: "Valencia Trainer", start_time: "2026-03-03T17:00:00Z", status: "completed" },
+    { id: "gone", trainer_name: "Valencia Trainer", start_time: "2026-11-30T17:00:00Z", status: "cancelled" },
+    { id: "later", trainer_name: "Valencia Trainer", start_time: "2026-12-07T17:00:00Z", status: "scheduled" },
+    { id: "next", trainer_name: "Valencia Trainer", start_time: "2026-11-23T17:00:00Z", status: "scheduled" },
+  ] } };
+  open("parent");
+  await search("Valencia");
+  const rows = results();
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toHaveTextContent(/Nov 23/);
+  expect(rows[0]).toHaveTextContent("scheduled");
+  expect(rows[1]).toHaveTextContent(/Dec 7/);
+  expect(rows[2]).not.toHaveTextContent(/Mar 3/);   // the newest of the rest, not the oldest
+  expect(rows[2]).toHaveTextContent("cancelled");
+});
+
+test("a group lesson names its trainer as My Lessons does, and the full name is never matched", async () => {
+  answers = { ...EMPTY, [LESSONS]: { riders: [], allowances: [], lessons: [
+    { id: "g1", group: true, trainer_name: "Valencia Doehring", start_time: "2026-11-23T17:00:00Z", status: "scheduled" },
+  ] } };
+  open("rider");
+  await search("Valencia");
+  expect(results()[0]).toHaveTextContent("Group lesson with Valencia D.");
+  expect(results()[0]).not.toHaveTextContent("Doehring");
+  await search("Doehring");
+  expect(results()).toHaveLength(0);
+});
+
+test("work and visit rows show their kind and horse, never a time from this browser's clock", async () => {
+  answers = { ...MATCHING };
+  open("horse_owner");
+  await search("Valencia");
+  const visit = screen.getByTestId("global-search-result-visit");
+  expect(visit.querySelector(".text-\\[12px\\]")).toHaveTextContent(/^Bay$/);
+  cleanup();
+  open("groom");
+  await search("Valencia");
+  expect(screen.getByTestId("global-search-result-work").querySelector(".text-\\[12px\\]")).toHaveTextContent(/^farrier$/);
+});
+
+test("8 can be reached in the middle of a round: three full categories give 3, 3 and 2", async () => {
+  answers = {
+    ...EMPTY,
+    [HORSES]: five((n) => ({ id: `h${n}`, name: `Valencia ${n}` })),
+    [OWNERS]: five((n) => ({ id: `o${n}`, full_name: `Valencia Owner ${n}` })),
+    [TODAY]: { groups: { due_now: five((n) => ({ id: `t${n}`, title: `Valencia task ${n}` })) } },
+  };
+  open("admin");
+  await search("Valencia");
+  expect(labelsShown()).toEqual(["horse", "horse", "horse", "owner", "owner", "owner", "work", "work"]);
+});
+
+test.each([[[[]]], [["Valencia"]]])("a horse list with a row %p that is not a record is malformed", async (rows) => {
+  answers = { ...EMPTY, [HORSES]: rows };
+  open("trainer");
+  await search("Valencia");
+  expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent("Some records could not be searched");
+});
+
+test("once an owner has paid, search reads again as that owner", async () => {
+  answers = { ...MATCHING };
+  const view = open("horse_owner", { payment_required: true });
+  await search("Valencia");
+  expect(searched()).toEqual([]);
+  useAuth.mockReturnValue({ loading: false, user: person("horse_owner") });
+  view.rerender(shell());
+  await act(async () => { jest.advanceTimersByTime(180); });
+  await act(async () => {});
+  expect(searched()).toEqual([FAMILY_DOCS, LESSONS, UPCOMING].sort());
+  expect(screen.getAllByTestId("global-search-result-lesson")).toHaveLength(1);
+});
+
+test("Messages keeps the query for this history entry, and not at all if the barn changed unannounced", async () => {
+  const searchReturn = require("../lib/searchReturn");
+  const kept = jest.spyOn(searchReturn, "keepSearchForReturn");
+  open("groom");
+  await search("Valencia");
+  fireEvent.click(screen.getByTestId("global-search-open-messages"));
+  expect(kept).toHaveBeenCalledWith(expect.objectContaining({ query: "Valencia", entryKey: expect.any(String) }));
+  cleanup(); kept.mockClear();
+  open("groom");
+  await search("Valencia");
+  mockActiveBarn = "barn-b";     // the barn changed with no signal
+  fireEvent.click(screen.getByTestId("global-search-open-messages"));
+  expect(kept).not.toHaveBeenCalled();
+  expect(screen.getByTestId("location")).toHaveTextContent(/^\/messaging$/);
+  kept.mockRestore();
 });
 
 test("an owner who must pay first searches pages only, with no Messages link and nothing that failed", async () => {
