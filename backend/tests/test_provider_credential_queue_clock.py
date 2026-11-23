@@ -574,3 +574,82 @@ def test_every_decider_is_told_however_many_there_are(isolated_app_database, mon
                                         "created_at": ny(2026, 11, 16, 8, 0).isoformat()})
     assert _tick(ny(2026, 11, 16, 9, 0))["sent"] == 501
     assert len(_notices(db)) == 501 and "q-many-500" in _notices(db)
+
+
+# ---- the database does its share: pc.iso shapes are ordered by the database itself, in one page ----------------------
+
+def _spy_queue_reads(monkeypatch):
+    """Records each read the queue makes of provider credentials: ("page", rows) for the database-ordered pages,
+    ("others", rows) for the claims left to Python, ("ties", rows) for the millisecond tie group."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real = AsyncIOMotorCollection.aggregate
+    reads = []
+
+    def spy(self, pipeline, *a, **k):
+        cursor = real(self, pipeline, *a, **k)
+        if self.name != "provider_credentials":
+            return cursor
+        kind = ("page" if any("$skip" in stage for stage in pipeline)
+                else "others" if {"$match": {"_waiting_ms": None}} in pipeline else "ties")
+        to_list = cursor.to_list
+
+        async def counted(*la, **lk):
+            rows = await to_list(*la, **lk)
+            reads.append((kind, len(rows)))
+            return rows
+        cursor.to_list = counted
+        return cursor
+    monkeypatch.setattr(AsyncIOMotorCollection, "aggregate", spy)
+    return reads
+
+
+def _queue_with(client, db, monkeypatch, rows):
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.insert_many([{**base, "license_key": f"{r['id']}", **r} for r in rows])
+    reads = _spy_queue_reads(monkeypatch)
+    got = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H())
+    assert got.status_code == 200, got.text
+    return reads, got.json()["items"]
+
+
+def test_the_database_orders_dates_alone_itself_in_one_page(client, isolated_app_database, monkeypatch, step_ups):
+    """600 claims waiting since a date alone, each a different day: the database reads each as the end of its day, as
+    Python does, so they all agree and one page of 500 is enough. Read otherwise, none would agree and the queue would
+    page on through every one."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    today = datetime.now(timezone.utc).date()
+    reads, items = _queue_with(client, db, monkeypatch, [
+        {"id": f"day-{n}", "waiting_since": (today - timedelta(days=n + 1)).isoformat()} for n in range(600)])
+    assert [k for k, _ in reads].count("page") == 1
+    assert dict((k, n) for k, n in reads if k == "others") == {"others": 0}
+    assert len(items) == 500 and items[0]["id"] == "day-599"
+
+
+def test_the_database_falls_back_to_created_at_itself(client, isolated_app_database, monkeypatch, step_ups):
+    """600 claims with an empty, null, zero or false waiting_since and their own created_at: the database falls back to
+    created_at as Python does, so it orders them all itself and nothing is left for Python to read."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    empties = ["", None, 0, False]
+    reads, items = _queue_with(client, db, monkeypatch, [
+        {"id": f"empty-{n}", "waiting_since": empties[n % 4],
+         "created_at": (now - timedelta(minutes=n + 1)).isoformat()} for n in range(600)])
+    assert dict((k, n) for k, n in reads if k == "others") == {"others": 0}
+    assert [k for k, _ in reads].count("page") == 1
+    assert len(items) == 500 and items[0]["id"] == "empty-599"
+
+
+def test_year_0_is_left_to_python_and_never_paged_through(client, isolated_app_database, monkeypatch, step_ups):
+    """600 claims stored as year 0 (which Python can't read) and one real wait: the database's date pattern leaves year 0
+    out, so the real wait is the only claim it orders, one short page, and the 600 go straight to Python, last."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    reads, items = _queue_with(client, db, monkeypatch, [
+        {"id": f"zero-{n}", "waiting_since": "0000-01-01"} for n in range(600)])
+    assert reads[0] == ("page", 1)
+    assert [k for k, _ in reads].count("page") == 1
+    assert dict((k, n) for k, n in reads if k == "others") == {"others": 600}
+    assert len(items) == 500 and items[0]["id"] not in {f"zero-{n}" for n in range(600)}
