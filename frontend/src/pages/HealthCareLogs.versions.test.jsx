@@ -1,0 +1,154 @@
+// FF-10-R010: a status change or archive names the version the person read. If the entry changed in between, nothing
+// is saved, the row says which fields changed until the person acts again or dismisses it, and the list reloads.
+import React from "react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import HealthCareLogs, { changedFieldLabels } from "./HealthCareLogs";
+import { api } from "../lib/api";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), patch: jest.fn(), delete: jest.fn(), post: jest.fn() } }));
+jest.mock("../components/QuickAddSheet", () => () => null);
+
+const { toast } = jest.requireMock("sonner");
+
+const shoeing = { id: "f1", record_version: "v1", data: { horse_name: "Comet", farrier_name: "Sam", status: "scheduled" } };
+const plan = { id: "m1", record_version: "m-v1", data: { horse_name: "Comet", medication_name: "Bute", dosage: "1 g", status: "scheduled" } };
+const given = { id: "m2", record_version: "m-v2", data: { horse_name: "Comet", medication_name: "Banamine", status: "administered" } };
+
+let lists;
+const show = async (next) => {
+  lists = next;
+  api.get.mockImplementation((url) => Promise.resolve({ data: { records: lists[url.split("/").pop()] || [] } }));
+  render(<HealthCareLogs />);
+  await screen.findByText("Health Care Logs");
+  await waitFor(() => expect(screen.queryByText("Loading health care logs...")).toBeNull());
+};
+const farrierCard = () => screen.getByText("Sam - trim").closest("div.rounded-xl");
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  api.patch.mockResolvedValue({ data: {} });
+  api.delete.mockResolvedValue({ data: {} });
+});
+
+test("a status change and an archive send the version the person read", async () => {
+  await show({ "farrier-history": [shoeing], "medication-logs": [plan] });
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/feature-modules/farrier-history/records/f1",
+    { data: { status: "complete" } }, { headers: { "If-Match": "v1" } }));
+  fireEvent.click(within(screen.getByText("Bute").closest("div.rounded-xl")).getByRole("button", { name: "Archive" }));
+  await waitFor(() => expect(api.delete).toHaveBeenCalledWith("/feature-modules/medication-logs/records/m1",
+    { headers: { "If-Match": "m-v1" } }));
+});
+
+test("a dose record's archive sends its reason and its version together", async () => {
+  await show({ "medication-logs": [given] });
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "entered twice" } });
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  await waitFor(() => expect(api.delete).toHaveBeenCalledWith("/feature-modules/medication-logs/records/m2",
+    { headers: { "If-Match": "m-v2" }, data: { reason: "entered twice" } }));
+});
+
+test("a change saved in between is named on the row, not overwritten, and the retry uses the reloaded version", async () => {
+  await show({ "farrier-history": [shoeing] });
+  const current = { ...shoeing, record_version: "v2", data: { ...shoeing.data, notes: "Pulled a front shoe", farrier_name: "Sam" } };
+  api.patch.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "record_changed", message: "This item changed. Review the current record.", current } } } });
+  lists = { "farrier-history": [current] };
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("This entry was changed after you opened it, so your change was not saved.");
+  expect(alert).toHaveTextContent("Changed: Notes.");
+  expect(toast.error).not.toHaveBeenCalled();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6)); // the list reloaded
+  await screen.findByText("Pulled a front shoe");
+  expect(screen.getByRole("alert")).toHaveTextContent("Changed: Notes."); // still there after the reload
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await waitFor(() => expect(api.patch).toHaveBeenLastCalledWith("/feature-modules/farrier-history/records/f1",
+    { data: { status: "complete" } }, { headers: { "If-Match": "v2" } }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+});
+
+test("if the reload after a conflict fails, the rows and the typed reason stay and the failure is said", async () => {
+  await show({ "medication-logs": [given] });
+  api.delete.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "record_changed", current: { ...given, record_version: "m-v3", data: { ...given.data, dosage: "5 ml" } } } } } });
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "entered twice" } });
+  api.get.mockRejectedValue({ response: { status: 503 } });
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    "Could not reload health care logs. What is shown may be out of date: use Refresh."));
+  expect(screen.getByRole("alert")).toHaveTextContent("Changed: Dosage.");
+  expect(screen.getByLabelText("Why is this dose record being archived?")).toHaveValue("entered twice");
+  expect(screen.queryByText("Health care logs unavailable")).toBeNull();
+});
+
+test("the message can be dismissed", async () => {
+  await show({ "injury-tracking": [{ id: "i1", record_version: "i-v1", data: { horse_name: "Comet", case_title: "Heat", status: "open" } }] });
+  api.patch.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "record_changed", current: { id: "i1", data: { horse_name: "Comet", case_title: "Heat", status: "monitoring", severity: "mild" } } } } } });
+  fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Changed: Severity, Status.");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a list loaded before versions were required is refreshed, in words", async () => {
+  await show({ "farrier-history": [{ ...shoeing, record_version: undefined }] });
+  api.patch.mockRejectedValueOnce({ response: { status: 428, data: { detail: {
+    code: "record_version_required", message: "Name the version you read (If-Match) before changing this item." } } } });
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    "This list was out of date and has been refreshed. Check the entry and try again."));
+  // With no version from the server, the call is exactly as it always was: two arguments, no header.
+  expect(api.patch.mock.calls[0]).toEqual(["/feature-modules/farrier-history/records/f1", { data: { status: "complete" } }]);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
+});
+
+test("a second tap while the first is on its way sends nothing", async () => {
+  await show({ "farrier-history": [shoeing] });
+  let finish;
+  api.patch.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  const complete = within(farrierCard()).getByRole("button", { name: "Complete" });
+  fireEvent.click(complete);
+  fireEvent.click(complete);
+  expect(api.patch).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(within(farrierCard()).getByRole("button", { name: "Complete" })).toBeDisabled());
+  finish({ data: {} });
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Health log updated"));
+  expect(api.patch).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a dose record changed while its archive reason was typed keeps the reason, and the retry uses the new version", async () => {
+  await show({ "medication-logs": [given] });
+  const current = { ...given, record_version: "m-v3", data: { ...given.data, dosage: "5 ml" } };
+  api.delete.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "record_changed", current } } } });
+  lists = { "medication-logs": [current] };
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "entered twice" } });
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Changed: Dosage.");
+  await screen.findByText("Comet - 5 ml"); // reloaded in place
+  expect(screen.getByLabelText("Why is this dose record being archived?")).toHaveValue("entered twice");
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  await waitFor(() => expect(api.delete).toHaveBeenLastCalledWith("/feature-modules/medication-logs/records/m2",
+    { headers: { "If-Match": "m-v3" }, data: { reason: "entered twice" } }));
+});
+
+test("other refusals are shown in the server's words, as before", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce({ response: { status: 409, data: { detail: "The record changed while this action was being submitted." } } });
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The record changed while this action was being submitted."));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("changed fields are named as the form names them, in its order; blank and missing are the same", () => {
+  expect(changedFieldLabels("medication-logs",
+    { horse_name: "Comet", notes: "", dosage: "1 g", status: "scheduled" },
+    { horse_name: "Comet", dosage: "2 g", status: "held", horse_id: "h1" })).toEqual(["Dosage", "Status", "horse id"]);
+  expect(changedFieldLabels("farrier-history", { status: "scheduled" }, { status: "scheduled" })).toEqual([]);
+});
