@@ -177,7 +177,9 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         from core.horse_scope import fence_clause   # FD-27: a horse whose owner removed the reader is not counted
         stall_rest = await db.horses.count_documents({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]},
                                                       **await fence_clause(db, user, "id", barn_id)})
-        active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]}})
+        from core.clinical_corrections import NOT_MARKED   # FF-06-R008-A: an injury marked as never real isn't counted
+        active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]},
+                                                             **NOT_MARKED})
 
         feed_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
                   "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}}

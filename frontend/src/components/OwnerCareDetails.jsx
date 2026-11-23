@@ -1,5 +1,10 @@
 import React from "react";
 import { fmtDate } from "../lib/api";
+import { CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "./ClinicalCorrection";
+
+// FF-06-R008-A: a corrected entry shows its label and history (the reason, and who under 14d); one recorded on the
+// wrong horse reads as removed, with none of its content (the server sends it so).
+const CLINICAL_FIELDS = [...VET_FIELDS, ...INJURY_FIELDS];
 
 // Only known care display fields are rendered. Receiving a larger record never
 // turns arbitrary note, contact, billing, actor, or internal keys into UI fields.
@@ -30,9 +35,12 @@ function Value({ value }) {
   if (!present(value)) return <span>Not recorded</span>;
   if (Array.isArray(value)) return <ul className="space-y-1">{value.map((item, index) => <li key={index}><Value value={item} /></li>)}</ul>;
   if (typeof value === "object") {
+    if (isRemoved(value)) return <span data-testid="owner-care-removed">{REMOVED_LINE}</span>;
     const entries = Object.entries(ITEM_FIELDS).filter(([key]) => present(value[key]));
     const body = entries.length ? <dl className="space-y-1">{entries.map(([key, label]) => <div key={key} className="flex flex-wrap gap-x-2"><dt>{label}:</dt><dd><Value value={value[key]} /></dd></div>)}</dl> : <span>Details are recorded. Ask the barn to review the current instructions.</span>;
-    return Object.prototype.hasOwnProperty.call(value, "attribution") ? <div>{body}<RecordedBy by={value.attribution} /></div> : body;
+    const corrected = value.correction_state ? <div><CorrectionLabel row={value} /><CorrectionHistory row={value} fields={CLINICAL_FIELDS} /></div> : null;
+    if (Object.prototype.hasOwnProperty.call(value, "attribution")) return <div>{body}<RecordedBy by={value.attribution} />{corrected}</div>;
+    return corrected ? <div>{body}{corrected}</div> : body;
   }
   return <span>{typeof value === "boolean" ? value ? "Yes" : "No" : String(value)}</span>;
 }

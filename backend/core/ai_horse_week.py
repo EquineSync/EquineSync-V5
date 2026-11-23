@@ -147,7 +147,10 @@ async def sources(db, reader, horse_id):
     # The horse ledger owner summary's health sections (owner-safe fields), within the week where dated.
     from core.tenancy import current_barn_rows   # the current barn's rows: after a move the old barn keeps its originals
     here = current_barn_rows(horse)
-    vets = await db.vet_records.find({**here, "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
+    # FF-06-R008-A condition 2: current values only, and no entry marked as entered in error, a duplicate or on the
+    # wrong horse. A correction's history and reasons never reach the model (only the fields below are read).
+    from core.clinical_corrections import NOT_MARKED
+    vets = await db.vet_records.find({**here, **NOT_MARKED, "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take(vets):
         rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {day(row.get('date'))}", 120),
                      "values": {"title": clean(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})
@@ -156,7 +159,7 @@ async def sources(db, reader, horse_id):
         rows.append({"id": "medication:" + row["id"], "kind": "medication", "label": clean(f"Medication: {row.get('name') or 'recorded'}", 120),
                      "values": {"name": clean(row.get("name"), 120), "dosage": clean(row.get("dosage"), 120),
                                 "frequency": clean(row.get("frequency"), 120)}, "as_of": row.get("updated_at")})
-    injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).sort([("id", 1)]).to_list(100)
+    injuries = await db.injuries.find({**here, **NOT_MARKED, "status": {"$ne": "resolved"}}, {"_id": 0}).sort([("id", 1)]).to_list(100)
     for row in take(injuries):
         rows.append({"id": "injury:" + row["id"], "kind": "injury", "label": clean(f"Injury: {row.get('title') or 'recorded'}", 120),
                      "values": {"title": clean(row.get("title"), 200), "status": clean(row.get("status"), 50)}, "as_of": row.get("updated_at")})
