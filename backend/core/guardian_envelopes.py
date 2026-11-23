@@ -385,14 +385,17 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             {"id": parent_id, "barn_id": barn_id,
              "$or": [{CONSENT_FIELD: {"$exists": False}}, {f"{CONSENT_FIELD}.order_key": {"$gt": key}}]},
             {"$set": update})
-        if gated:
-            # The same winner, counted before the switch went on, now has a verified copy (CodeRabbit on #1690).
-            await db[collection].update_one(
-                {"id": parent_id, "barn_id": barn_id, f"{CONSENT_FIELD}.row_id": first["id"],
-                 "provider_completion_evidence": {"$ne": copies.EVIDENCE}},
-                {"$set": {"provider_completion_evidence": copies.EVIDENCE}})
         parent = await db[collection].find_one({"id": parent_id, "barn_id": barn_id}, {"_id": 0}) or {}
     winner = (parent.get(CONSENT_FIELD) or {}).get("row_id")
+    counted = next((r for r in rows if r["id"] == winner), None)
+    if gated and counted and (counted.get(copies.FIELD) or {}).get("state") == copies.VERIFIED \
+            and parent.get("provider_completion_evidence") != copies.EVIDENCE:
+        # The counted copy is verified, whenever it counted (before the switch went on, or while an earlier copy is
+        # still being checked): the consent stays as it is and now rests on a verified copy (CodeRabbit on #1690).
+        await db[collection].update_one(
+            {"id": parent_id, "barn_id": barn_id, f"{CONSENT_FIELD}.row_id": winner,
+             "provider_completion_evidence": {"$ne": copies.EVIDENCE}},
+            {"$set": {"provider_completion_evidence": copies.EVIDENCE}})
     for row in rows:
         role = COUNTED if row["id"] == winner else NOT_COUNTED if row["id"] in not_counted | unverifiable else \
             (SUPERSEDED if winner or not gated else OPEN) if row.get("local_status") == "completed" else \

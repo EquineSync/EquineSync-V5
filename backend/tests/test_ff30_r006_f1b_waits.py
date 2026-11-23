@@ -493,9 +493,32 @@ def test_a_consent_counted_before_switch_on_gets_verified_evidence_once_its_copy
         before = await fanout.settle(db, collection=REQUESTS, child=mom)
         assert (await db[REQUESTS].find_one({"id": "req-1"}))["provider_completion_evidence"] == "callback_only"
         copies_on(monkeypatch)                                                           # switched on later
+        await fanout.settle(db, collection=REQUESTS, child=await mark(db, mom, "pending"))
+        assert (await db[REQUESTS].find_one({"id": "req-1"}))["provider_completion_evidence"] == "callback_only"
         after = await fanout.settle(db, collection=REQUESTS, child=await mark(db, mom, "verified"))
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         assert parent["provider_completion_evidence"] == "signed_copy_verified" and after == before
+        await fanout.drain()
+    on_mongo(scenario)
+
+
+def test_a_counted_copy_verified_while_an_earlier_one_is_checked_gets_verified_evidence(on_mongo, ds, voids,
+                                                                                         monkeypatch):
+    # CodeRabbit on #1690: dad counted before switch-on; mom's earlier completion arrives later and is still being
+    # checked when dad's copy is verified. Nothing new counts, but dad's consent now rests on a verified copy.
+    monkeypatch.setenv("COMMS_FEATURES", "docusign_send,signature_webhook_gate")         # switched off at first
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+        dad = await complete(db, dad, "2026-10-28T10:05:00Z")
+        assert (await fanout.settle(db, collection=REQUESTS, child=dad))["row_id"] == dad["id"]
+        copies_on(monkeypatch)                                                           # switched on later
+        await complete(db, mom, "2026-10-28T10:00:00Z")                                 # earlier, still checking
+        consent = await fanout.settle(db, collection=REQUESTS, child=await mark(db, dad, "verified"))
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert consent["row_id"] == dad["id"] and parent["provider_completion_evidence"] == "signed_copy_verified"
         await fanout.drain()
     on_mongo(scenario)
 
