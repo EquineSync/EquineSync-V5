@@ -1,13 +1,18 @@
 import React from "react";
+import useBarnToday from "../../hooks/useBarnToday";
 import AssignedToYouCard from "./AssignedToYouCard";
+import TodaysLessonsCard from "./TodaysLessonsCard";
 
 // FF-01-R003 (R003-3): "Show Today first: action-needed work, schedule, assigned tasks and scoped communication, each
-// with actual domain due state." The viewer's own day on the operating center. Each card reads its own source, with its
-// own loading, failed and as-of states, so one failing read never blanks the others.
+// with actual domain due state." The viewer's own day on the operating center. The barn's day is read once
+// (GET /tasks/today, which also names the barn's local date); each card then shows its own loading, failed and as-of
+// states, so one failing read never blanks the others.
 export default function TodayForYou() {
+  const { read, retry, user } = useBarnToday();
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-12" data-testid="today-for-you">
-      <AssignedToYouCard />
+      <AssignedToYouCard today={read} userId={user?.id} onRetry={retry} />
+      <TodaysLessonsCard today={read} onRetryDay={retry} />
     </div>
   );
 }
