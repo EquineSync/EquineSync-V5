@@ -29,6 +29,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         report = await db[si.COLLECTION].find_one({"_id": rid, "barn_id": resolve_barn_id(user)})
         if report is None:
             raise HTTPException(404, "Specialist report not found")
+        fence = await fence_clause(db, user, "horse_id")  # FD-27: by id too, as the incident it is on
+        if fence and not await db.incidents.find_one(
+                {"id": report.get("incident_id"), "barn_id": resolve_barn_id(user), **fence}, {"_id": 0, "id": 1}):
+            raise HTTPException(404, "Specialist report not found")
         return report
 
     async def _audit(request, user, action, result):

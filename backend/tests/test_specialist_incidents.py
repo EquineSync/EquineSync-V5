@@ -369,3 +369,25 @@ def test_a_custodian_the_owner_removed_reports_on_and_reads_no_incident_about_th
         assert (await call(LEAD, "POST", "/api/specialist-incidents",
                            json={**body, "operation_id": "op-fenced-2"})).status_code == 200
     _run(scenario)
+
+
+def test_a_report_made_before_the_removal_is_not_read_or_added_to_by_its_id_afterwards(_require_mongo):
+    """FD-27 (#1700): a report id the person already holds opens nothing about that horse's incident."""
+    async def scenario(db, call):
+        await db.horses.insert_one({"id": "fenced", "barn_id": BARN})
+        await db.incidents.insert_one({"id": "inc-fenced", "barn_id": BARN, "horse_id": "fenced", "status": "open"})
+        report = await _create(call, operation_id="op-before-removal", incident_id="inc-fenced")
+        await db.horses.update_one({"id": "fenced"}, {"$set": {"removed_custodian_user_ids": ["jo"]}})
+        read = await call(JO, "GET", f"/api/specialist-incidents/{report['id']}")
+        assert read.status_code == 404 and read.json()["detail"] == "Specialist report not found", read.text
+        added = await _post(call, JO, report, "observations", operation_id="op-after-removal", observed_at=_ago(1),
+                            observation="Still coughing")
+        assert added.status_code == 404 and "coughing" not in added.text, added.text
+        stored = await db[si.COLLECTION].find_one({"_id": report["id"]})
+        assert len(stored["observations"]) == 1 and stored["version"] == report["version"]
+        # Barn management, whom the owner did not remove, reads and adds as before.
+        assert (await call(LEAD, "GET", f"/api/specialist-incidents/{report['id']}")).status_code == 200
+        ok = await _post(call, LEAD, report, "observations", operation_id="op-lead-obs", observed_at=_ago(1),
+                         observation="Isolated")
+        assert ok.status_code == 200, ok.text
+    _run(scenario)
