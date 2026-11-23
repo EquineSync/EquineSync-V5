@@ -112,7 +112,7 @@ export const UpcomingCareCard = ({
 
 // The task engine's own states (task_engine._derive_status). "Upcoming" is only ever a scheduled visit; a visit
 // started and not finished is work in hand, never upcoming.
-const DUE_STATE = {
+export const DUE_STATE = {
   overdue: { label: "Overdue · needs action", tone: "warning" },
   due: { label: "Due now", tone: "info" },
   in_progress: { label: "In progress", tone: "info" },
