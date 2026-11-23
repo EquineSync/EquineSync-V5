@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, tokens, fmtDate } from "../lib/api";
@@ -23,6 +23,8 @@ export default function AcceptInvite() {
   const [birthdate, setBirthdate] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const { setSession } = useAuth();
+  const openToken = useRef(token);   // the link open on the page now, for answers that come back after it changed
+  openToken.current = token;
 
   useEffect(() => {
     // FF-04-R001: each link starts clean, and a late answer for a link no longer open here is ignored.
@@ -61,8 +63,12 @@ export default function AcceptInvite() {
         navigate("/", { replace: true });
       }
     } catch (e) {
-      // FF-04-R001: revoked (or claimed by another attempt) while the form was open: the form gives way to the answer.
-      if (e?.response?.data?.detail?.code === "invitation_no_longer_valid") { setError(e.response.data.detail.message); return; }
+      // FF-04-R001: revoked (or claimed by another attempt) while the form was open: the form gives way to the answer,
+      // unless another link was opened here meanwhile; the refusal was the submitted link's, not that one's.
+      if (e?.response?.data?.detail?.code === "invitation_no_longer_valid") {
+        if (openToken.current === token) setError(e.response.data.detail.message);
+        return;
+      }
 
       const detail = e?.response?.data?.detail;
       toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");

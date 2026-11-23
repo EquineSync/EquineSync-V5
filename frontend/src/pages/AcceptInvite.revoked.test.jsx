@@ -73,3 +73,39 @@ test("opening a new link on the same page clears the old link's refusal", async 
   expect(screen.queryByTestId("invite-error")).toBeNull();
   expect(screen.getByTestId("accept-form")).toBeTruthy();
 });
+
+const OPEN_INVITE = { data: { email: "new@example.com", role: "horse_owner", full_name: "New",
+  invited_by_name: "Admin", expires_at: "2026-12-01", barn: { name: "Barn" } } };
+function OpenNew() { const go = useNavigate(); return <button onClick={() => go("/accept-invite?token=new")}>open new</button>; }
+const showOldThenNew = () => render(<MemoryRouter initialEntries={["/accept-invite?token=old"]}><Routes>
+  <Route path="/accept-invite" element={<><OpenNew /><AcceptInvite /></>} />
+</Routes></MemoryRouter>);
+
+test("a refusal already on screen, and its guidance, are cleared when a new link opens", async () => {
+  api.get.mockImplementation((url) => (url.includes("token=old") ? refused(410, "This invitation is revoked") : Promise.resolve(OPEN_INVITE)));
+  showOldThenNew();
+  expect(await screen.findByText("This invitation is revoked")).toBeTruthy();
+  expect(screen.getByTestId("invite-ask-again")).toBeTruthy();
+  fireEvent.click(screen.getByText("open new"));
+  expect(await screen.findByTestId("accept-form")).toBeTruthy();
+  expect(screen.queryByTestId("invite-error")).toBeNull();
+  expect(screen.queryByTestId("invite-ask-again")).toBeNull();
+});
+
+test("a late no-longer-valid answer for the old link never replaces the new link's form", async () => {
+  // Submitted on the old link, then a new link opened before the answer came back: the refusal was the old link's.
+  api.get.mockImplementation(() => Promise.resolve(OPEN_INVITE));
+  let refuseOld;
+  api.post.mockImplementation(() => new Promise((_, reject) => {
+    refuseOld = () => reject({ response: { status: 410, data: { detail: NO_LONGER_VALID } } }); }));
+  showOldThenNew();
+  fireEvent.change(await screen.findByTestId("accept-password"), { target: { value: "longenough1" } });
+  fireEvent.change(screen.getByTestId("accept-confirm"), { target: { value: "longenough1" } });
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  expect(api.post.mock.calls[0][1].token).toBe("old");
+  fireEvent.click(screen.getByText("open new"));
+  await screen.findByTestId("accept-form");
+  await act(async () => { refuseOld(); });
+  expect(screen.queryByTestId("invite-error")).toBeNull();
+  expect(screen.getByTestId("accept-form")).toBeTruthy();
+});

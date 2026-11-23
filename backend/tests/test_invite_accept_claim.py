@@ -486,9 +486,12 @@ def test_a_new_account_that_landed_before_a_failure_is_settled_as_accepted(clien
     _settled_accepted(db, invite_id, user["id"])
 
 
-def test_a_failure_before_anything_landed_gives_the_claim_back(client, isolated_app_database, monkeypatch):
-    """Granting was recorded on the claim, but the new account's write failed without landing: nothing grants access,
-    so the record isn't taken at its word. The invitation is pending again and the barn can revoke it."""
+def test_a_grant_write_that_failed_with_nothing_landed_waits_for_its_claim_to_lapse(client, isolated_app_database,
+                                                                                   monkeypatch):
+    """Granting was recorded on the claim, and the new account's write raised with nothing landed yet. A write that
+    raised can still land (an acknowledgement lost, a server still applying it), so its claim isn't given back at once:
+    it is left to lapse, and the barn is told it is being accepted. Once it lapses, nothing grants access, so the
+    invitation is the barn's again: revoke works, leaving zero grants."""
     import core.db
 
     db = isolated_app_database
@@ -500,9 +503,149 @@ def test_a_failure_before_anything_landed_gives_the_claim_back(client, isolated_
     monkeypatch.delitem(core.db.db.__dict__, "users")
 
     stored = db.invites.find_one({"id": invite_id})
-    assert stored["status"] == "pending" and invite_acceptance.CLAIM_FIELD not in stored
+    assert stored["status"] == "accepting" and stored[invite_acceptance.CLAIM_FIELD]["granted"] is True, stored
+    held = client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER)
+    assert held.status_code == 409 and held.json()["detail"] == invite_acceptance.BEING_ACCEPTED
+    _lapse(db, invite_id)
     assert client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER).status_code == 200
     _granted_nothing(db, invite_id)
+
+
+def _lapse(db, invite_id):
+    """The claim's time runs out, as it would CLAIM_SECONDS after its last renewal."""
+    db.invites.update_one({"id": invite_id},
+                          {"$set": {f"{invite_acceptance.CLAIM_FIELD}.until": datetime.now(timezone.utc) - timedelta(seconds=1)}})
+
+
+def test_an_account_insert_in_flight_at_the_cut_off_is_read_only_after_its_claim_lapses(client, isolated_app_database,
+                                                                                       monkeypatch):
+    """The request is stopped at its bound while the new account's insert is still on its way; the insert lands after.
+    Its claim is left to lapse rather than given back, so nothing reads what it wrote until the write has landed. Once
+    it lapses, the barn's list finds the account and settles the invitation as accepted, never pending with an
+    account behind it."""
+    import threading
+
+    import core.db
+
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    monkeypatch.setattr(invite_acceptance, "REQUEST_SECONDS", 0.5)
+    landed, real = [], core.db.db.users
+
+    class InFlight:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        async def insert_one(self, document, *args, **kwargs):
+            copy = dict(document)
+            landed.append(threading.Timer(1.0, lambda: db.users.insert_one(copy)))   # the server applies it later
+            landed[0].start()
+            await asyncio.sleep(30)
+
+    monkeypatch.setitem(core.db.db.__dict__, "users", InFlight())
+    with pytest.raises(TimeoutError):
+        _accept(client, token)
+    monkeypatch.delitem(core.db.db.__dict__, "users")
+
+    stored = db.invites.find_one({"id": invite_id})
+    assert stored["status"] == "accepting", stored   # given back here, it would be pending with an account landing
+    assert client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER).status_code == 409
+    landed[0].join(5)
+    user = db.users.find_one({"email": EMAIL})
+    assert user and user["via_invite_id"] == invite_id
+    _lapse(db, invite_id)
+    assert client.get("/api/invites", headers=MANAGER).status_code == 200
+    _settled_accepted(db, invite_id, user["id"])
+    assert client.post(f"/api/invites/{invite_id}/revoke", headers=MANAGER).status_code == 404
+
+
+def test_a_cancelled_acceptance_that_began_granting_keeps_its_claim_until_it_lapses(client, isolated_app_database):
+    """Cancelled after granting began, with no access visible yet: a grant write it sent may still land, so its claim
+    is left to lapse instead of being given back."""
+    import anyio
+    import core.db
+
+    db = isolated_app_database
+    _world(db)
+    invite_id, _ = _invite(client)
+    row = db.invites.find_one({"id": invite_id}, {"_id": 0})
+    holder = {}
+
+    async def cancelled_after_granting_began():
+        with anyio.CancelScope() as scope:
+            async with invite_acceptance.Acceptance(core.db.db) as acceptance:
+                await acceptance.claim(row)
+                holder["claim_id"] = acceptance.claim_id
+                await acceptance.granting("someone_r001")
+                scope.cancel()
+                await anyio.sleep(5)   # cancelled here, as a grant write would be
+
+    client.portal.call(cancelled_after_granting_began)
+    stored = db.invites.find_one({"id": invite_id})
+    assert stored["status"] == "accepting" and stored[invite_acceptance.CLAIM_FIELD]["id"] == holder["claim_id"], stored
+
+
+def test_a_lapsed_claim_renewed_while_it_is_being_settled_stays_its_holders(client, isolated_app_database):
+    """A sweep reads a lapsed claim; before it writes, the claim's holder renews it at its next grant step. The
+    sweep settles only the claim as it read it, so it leaves the renewed claim alone, and the holder goes on to
+    finish."""
+    import core.db
+
+    db = isolated_app_database
+    _world(db)
+    invite_id, _ = _invite(client)
+    row = db.invites.find_one({"id": invite_id}, {"_id": 0})
+
+    async def renewed_mid_settle():
+        holder = invite_acceptance.Acceptance(core.db.db)
+        await holder.claim(row)
+        _lapse(db, invite_id)
+        lapsed = await core.db.db.invites.find_one({"id": invite_id}, {"_id": 0})
+        assert invite_acceptance.claim_lapsed(lapsed)
+
+        class Invites:
+            def __getattr__(self, name):
+                return getattr(core.db.db.invites, name)
+
+            async def find_one(self, *args, **kwargs):
+                found = await core.db.db.invites.find_one(*args, **kwargs)
+                await holder.granting("someone_r001")   # the holder's next grant step renews the claim meanwhile
+                return found
+
+        class Db:
+            invites = Invites()
+
+            def __getattr__(self, name):
+                return getattr(core.db.db, name)
+
+        after = await invite_acceptance.settle_lapsed(Db(), lapsed)
+        holder.finish(await core.db.db.invites.update_one(holder.held(), {
+            "$set": {"status": "accepted"}, "$unset": {invite_acceptance.CLAIM_FIELD: ""}}))
+        return after, holder.claim_id
+
+    after, claim_id = client.portal.call(renewed_mid_settle)
+    assert after["status"] == "accepting" and after[invite_acceptance.CLAIM_FIELD]["id"] == claim_id, after
+    assert db.invites.find_one({"id": invite_id})["status"] == "accepted"
+
+
+def test_every_lapsed_claim_the_barns_list_shows_is_settled(client, isolated_app_database):
+    """More lapsed claims than one batch: every row the list returns is settled, so none shows as being accepted with
+    its Resend and Revoke hidden."""
+    db = isolated_app_database
+    _world(db)
+    first, _ = _invite(client)
+    doc = db.invites.find_one({"id": first}, {"_id": 0})
+    db.invites.insert_many([{**doc, "id": f"inv_lapsed_{i}", "email": f"lapsed-{i}@example.com",
+                             "token_hash": f"lapsed-hash-{i}"} for i in range(120)])
+    now = datetime.now(timezone.utc)
+    db.invites.update_many({"barn_id": BARN}, {"$set": {"status": "accepting", "accept_claim": {
+        "id": "stopped", "at": now, "until": now - timedelta(seconds=1)}}})
+
+    listed = client.get("/api/invites", headers=MANAGER)
+    assert listed.status_code == 200, listed.text
+    statuses = {r["status"] for r in listed.json()}
+    assert len(listed.json()) == 121 and statuses == {"pending"}, statuses
 
 
 def _stopped(db, invite_id, *, lapsed, granted=False, user_id=None, expired=False):

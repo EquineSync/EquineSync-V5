@@ -12,6 +12,9 @@ An acceptance that doesn't finish is settled at once, on what it wrote (``settle
 
 * **Nothing that grants access** (a wrong password, an age refusal, a failure before the first grant write): the claim
   is given back and the invitation is ``pending`` again, so the barn can still revoke or resend it.
+* **Nothing visible yet, but a grant write may have been sent** (a grant write that raised, or a request cancelled or
+  stopped at its bound once granting began): a write that raised or was abandoned can still land, so the claim is not
+  given back. It is left to lapse, and is settled as here once it has, when the write has landed or failed.
 * **Some access** (an account this invitation made, an account it moved into its barn, or a membership from it): the
   invitation is ``accepted``, marked ``accepted_incomplete``, with the account it was accepted for, and audited. The
   person signs in to that account. The link opens nothing more, so it can never bring back access the barn has since
@@ -23,7 +26,8 @@ it is pending, revoked or expired with zero grants. A claim left by a process th
 ``CLAIM_SECONDS`` and is settled the same way by the next request that meets it: the invitee's, or the barn's list,
 editor, revoke or resend (``release_lapsed``). A request never outlives its claim: accept runs under a
 ``REQUEST_SECONDS`` bound shorter than the claim, and each ``granting()`` call renews the claim, so no other request
-can settle a claim while its holder may still write. The settle on the way out is shielded from cancellation.
+can settle a claim while its holder may still write; a settle by anyone else matches the claim only as it read it
+lapsed, so a renewal meanwhile keeps it its holder's. The settle on the way out is shielded from cancellation.
 
 The claim itself (``accept_claim``) is never shown to the sender or the invitee (``invitation_operations``).
 """
@@ -95,10 +99,21 @@ async def wrote_access(db, invite_id: str) -> bool:
     return bool(await db[MEMBERSHIP_COLLECTION].find_one({"invite_id": invite_id}, {"_id": 0, "id": 1}))
 
 
-async def settle(db, invite_id: str, claim_id: Optional[str]) -> Optional[str]:
+_ANY = object()
+
+
+async def settle(db, invite_id: str, claim_id: Optional[str], *, seen_until: Any = _ANY,
+                 give_back: bool = True) -> Optional[str]:
     """Settle the unfinished acceptance holding ``claim_id`` on what it wrote, as the module docstring says. Returns
-    the invitation's status after (``accepted`` or ``pending``), or ``None`` if that claim no longer holds it."""
+    the invitation's status after (``accepted``, ``pending``, or ``accepting`` if it was left to lapse), or ``None``
+    if that claim no longer holds it.
+
+    ``seen_until``: the claim's deadline as a settle by anyone but its holder read it lapsed; only that claim, not
+    one its holder renewed meanwhile, is settled. ``give_back=False``: a grant write may have been sent, so a claim
+    with no access visible yet is left to lapse rather than given back."""
     held = {"id": invite_id, "status": ACCEPTING, f"{CLAIM_FIELD}.id": claim_id}
+    if seen_until is not _ANY:
+        held[f"{CLAIM_FIELD}.until"] = seen_until   # None matches a claim with no deadline, as claim_lapsed reads it
     row = await db.invites.find_one(held, {"_id": 0})
     if row is None:
         return None
@@ -113,6 +128,8 @@ async def settle(db, invite_id: str, claim_id: Optional[str]) -> Optional[str]:
                            actor_role=row.get("role"), resource_type="invite", resource_id=invite_id,
                            metadata={"role": row.get("role"), "incomplete": True})
         return "accepted"
+    if not give_back:
+        return ACCEPTING
     result = await db.invites.update_one(held, {"$set": {"status": PENDING}, "$unset": {CLAIM_FIELD: ""}})
     return PENDING if result.matched_count == 1 else None
 
@@ -122,22 +139,28 @@ async def settle_lapsed(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     ``None`` if a resend replaced the link meanwhile (the old link is then no link at all)."""
     if not claim_lapsed(row):
         return row
-    await settle(db, row["id"], (row.get(CLAIM_FIELD) or {}).get("id"))
+    claim = row.get(CLAIM_FIELD) or {}
+    await settle(db, row["id"], claim.get("id"), seen_until=claim.get("until"))
     return await db.invites.find_one({"id": row["id"], "token_hash": row.get("token_hash")}, {"_id": 0})
 
 
-async def release_lapsed(db, scope: Dict[str, Any]) -> None:
-    """Settle every invitation in ``scope`` held by a lapsed claim (a process that stopped), so none waits."""
-    now = _now()
-    rows = await db.invites.find(
-        {"$and": [scope, {"status": ACCEPTING}, {"$or": [{f"{CLAIM_FIELD}.until": {"$lte": now}},
-                                                         {f"{CLAIM_FIELD}.until": {"$exists": False}}]}]},
-        {"_id": 0}).to_list(100)
-    for row in rows:
-        try:
-            await settle_lapsed(db, row)
-        except Exception:   # one row that can't be settled now never stops the barn's list, revoke or resend
-            logger.exception("invite_acceptance: could not settle the lapsed claim on invitation %s", row.get("id"))
+async def release_lapsed(db, scope: Dict[str, Any], batch: int = 100) -> None:
+    """Settle every invitation in ``scope`` held by a lapsed claim (a process that stopped), so none waits: in
+    batches, each row tried once, however many the barn's list or editor will show."""
+    now, tried = _now(), []
+    while True:
+        rows = await db.invites.find(
+            {"$and": [scope, {"status": ACCEPTING}, {"id": {"$nin": tried}},
+                      {"$or": [{f"{CLAIM_FIELD}.until": {"$lte": now}}, {f"{CLAIM_FIELD}.until": {"$exists": False}}]}]},
+            {"_id": 0}).to_list(batch)
+        for row in rows:
+            tried.append(row.get("id"))
+            try:
+                await settle_lapsed(db, row)
+            except Exception:   # one row that can't be settled now never stops the barn's list, revoke or resend
+                logger.exception("invite_acceptance: could not settle the lapsed claim on invitation %s", row.get("id"))
+        if len(rows) < batch:
+            return
 
 
 async def expire(db, invite_id: str, seen_expires_at: str, claim_id: Optional[str] = None) -> Optional[str]:
@@ -235,9 +258,11 @@ class Acceptance:
             logger.warning("invite_acceptance: invitation %s left after granting without its last write", self.invite_id)
         try:
             with anyio.CancelScope(shield=True):   # a cancelled request still settles its claim
-                # What was written decides: accepted (incomplete) if granting was recorded and left access behind,
-                # otherwise pending again (a refusal, or a claim whose write landed without its acknowledgement).
-                await settle(self.db, self.invite_id, self.claim_id)
+                # What was written decides: accepted (incomplete) if granting was recorded and left access behind;
+                # pending again if granting never began (a refusal, or a claim whose write landed without its
+                # acknowledgement); and once it began with nothing visible yet, left to lapse, since a grant write
+                # that raised or was cut off can still land.
+                await settle(self.db, self.invite_id, self.claim_id, give_back=not self._granting)
         except Exception:   # never hide the failure that brought us here; an unsettled claim lapses and is settled
             logger.exception("invite_acceptance: could not settle the claim on invitation %s", self.invite_id)
         return False
