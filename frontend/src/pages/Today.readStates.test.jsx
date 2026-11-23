@@ -134,3 +134,11 @@ test('a horses answer in the wrong shape is a failed read: tasks are never shown
  expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
  expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
 });
+
+test('horses that are not records are unreadable, though nothing would throw',async()=>{
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?Promise.resolve({data:['Comet']})
+   :Promise.reject({response:{status:404}}));
+ await show();
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+});
