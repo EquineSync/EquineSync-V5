@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { putToIntent, sha256Hex } from "../lib/uploads";
@@ -373,23 +373,31 @@ export function ClinicalRequestReceipts({ wanted, onCount }) {
   const [next, setNext] = useState(null);   // the cursor of the next page of older receipts, when there is one
   const [olderFailed, setOlderFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const reads = useRef(0);   // which read of the first page the list on screen came from
   const older = async () => {
     setOlderFailed(false);
+    const asked = reads.current;
     try {
       const got = await api.get("/me/clinical-correction-requests", { params: { before: next } });
+      // The list was read again meanwhile (a withdrawal, say): this page was asked for the list before it, so it is
+      // dropped, and neither the refreshed list nor its cursor is touched.
+      if (reads.current !== asked) return;
       const fresh = got?.data?.requests || [];
-      // Added to the list as it is now: a withdrawal that reloaded it meanwhile is never put back as it was.
+      // By id: a request that stopped waiting since the first page comes back here as closed, and replaces its row.
       setItems((current) => {
-        const known = new Set((current || []).map((r) => r.id));
-        return [...(current || []), ...fresh.filter((r) => !known.has(r.id))];
+        const newer = new Map(fresh.map((r) => [r.id, r]));
+        const kept = (current || []).map((r) => newer.get(r.id) || r);
+        const known = new Set(kept.map((r) => r.id));
+        return [...kept, ...fresh.filter((r) => !known.has(r.id))];
       });
       setNext(got?.data?.next || null);
     } catch (_) {
-      setOlderFailed(true);
+      if (reads.current === asked) setOlderFailed(true);
     }
   };
   useEffect(() => {
     let live = true;
+    reads.current += 1;
     (async () => {
       try {
         const got = await api.get("/me/clinical-correction-requests");

@@ -1128,17 +1128,66 @@ def test_two_sends_of_one_operation_at_once_with_the_same_file_are_one_request(c
                 await gate.wait()   # the first send: its file claimed, its request not stored yet
             await real(db_, row, session=session)
         ccr._store = held_once
+        one = two = None
         try:
             one = asyncio.ensure_future(ccr.ask(mdb, owner, "h1", dict(body), now="2026-11-23T00:00:00+00:00"))
-            while not held:
+            for _ in range(1000):   # until the first send holds its claim: at most ten seconds, never forever
+                if held or one.done():
+                    break
                 await asyncio.sleep(0.01)
+            if one.done():
+                one.result()   # the first send ended early: its own error is the failure to report
+            assert held, "the first send never reached its store"
             two = asyncio.ensure_future(ccr.ask(mdb, owner, "h1", dict(body), now="2026-11-23T00:00:00+00:00"))
             await asyncio.sleep(0.3)   # the second meets the first's claim
             gate.set()
-            return await asyncio.gather(one, two)
+            return await asyncio.wait_for(asyncio.gather(one, two), timeout=60)
         finally:
+            gate.set()
             ccr._store = real
+            for task in (one, two):
+                if task is not None and not task.done():
+                    task.cancel()
     (first, made_first), (second, made_second) = _run(both, db)
     assert first["id"] == second["id"] and (made_first, made_second) == (True, False)
     assert db[ccr.COLLECTION].count_documents({}) == 1
     assert db.message_attachments.find_one({"id": att})["correction_request_id"] == first["id"]
+
+
+
+def test_a_saved_request_that_cant_be_read_back_is_answered_as_saved_and_sending_it_again_tells_the_reviewers(
+        client, isolated_app_database, switched_on, monkeypatch):
+    """The request committed, then the read of it failed. The ask still answers as saved, and tells nobody on a status
+    nobody verified. The same operation sent again is the saved request, and its reviewers are told then."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+
+    async def down(db_, row):
+        raise RuntimeError("the read failed")
+    monkeypatch.setattr(ccr, "_changed_while_saving", down)
+    made = _ask(client, **_typed(rid, operation_id="ask-0000-0077"))
+    assert made.status_code == 201, made.text
+    request_id = made.json()["request"]["id"]
+    assert _told(db, ASKED, request_id) == set()
+    assert "notification" not in db[ccr.COLLECTION].find_one({"id": request_id})
+    monkeypatch.undo()
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    again = _ask(client, **_typed(rid, operation_id="ask-0000-0077"))
+    assert again.status_code == 200 and again.json()["request"]["id"] == request_id, again.text
+    assert _told(db, ASKED, request_id) == {"groom_g", "manager", "barn_owner", "trainer_t"}
+    assert db[ccr.COLLECTION].find_one({"id": request_id})["notification"]["state"] == ccr.NOTIFIED
+
+
+def test_a_replacements_request_is_never_closed_at_a_time_before_it_was_asked(client, isolated_app_database,
+                                                                              switched_on):
+    """The replacement is read when the follow-up runs, so its stale scan is timed then, not at the marking's time."""
+    db = isolated_app_database
+    _seed(db)
+    duplicate, kept = _injury(client), _injury(client, title="Heel cut, left fore")
+    on_kept = _asked(client, kept)
+    db.injuries.update_one({"id": kept}, {"$set": {"correction_version": 1}})
+    marked = {**db.injuries.find_one({"id": duplicate}, {"_id": 0}), "replaced_by": kept}
+    _run(lambda mdb: ccr.follow_up(mdb, "injuries", marked, answered=None, now="2020-01-01T00:00:00+00:00"), db)
+    closed = db[ccr.COLLECTION].find_one({"id": on_kept})
+    assert closed["status"] == ccr.STALE and closed["updated_at"] >= closed["created_at"]

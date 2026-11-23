@@ -130,22 +130,40 @@ test('FF-06-R008-B: a waiting request is withdrawn from here, and older receipts
   await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/clinical-correction-requests/ccr_5/withdraw'));
 });
 
-test('FF-06-R008-B: older receipts arriving after a withdrawal never put the withdrawn request back as waiting',async()=>{
+test('FF-06-R008-B: an older page asked for before a withdrawal is dropped, and the refreshed list and cursor stand',async()=>{
   const waitingRow={id:'ccr_5',collection:'injuries',reason:'A bruise',created_at:'2026-11-23',status:'pending',words:'Waiting for the barn'};
-  const cursor='2026-11-01T00:00:00+00:00|ccr_4';
-  let withdrawn=false,finishOlder;
+  const olderRow={id:'ccr_1',collection:'vet_records',reason:'Invoice',created_at:'2026-10-01',status:'declined',words:'Not changed. It matched'};
+  let withdrawn=false;const pending=[];
   api.get.mockImplementation((url,config)=>{
     if(url==='/me/identity-requests')return Promise.resolve({data:{items:[]}});
-    if(config?.params?.before)return new Promise((resolve)=>{finishOlder=resolve;});
-    return Promise.resolve({data:{requests:[withdrawn?{...waitingRow,status:'withdrawn',words:'Withdrawn.'}:waitingRow],truncated:true,next:cursor}});
+    if(config?.params?.before)return new Promise((resolve)=>{pending.push({before:config.params.before,resolve});});
+    return Promise.resolve({data:{requests:[withdrawn?{...waitingRow,status:'withdrawn',words:'Withdrawn.'}:waitingRow],truncated:true,
+      next:withdrawn?'cursor-after':'cursor-before'}});
   });
   api.post.mockImplementation(()=>{withdrawn=true;return Promise.resolve({data:{}});});
   open();
   fireEvent.click(await screen.findByTestId('clinical-receipts-older'));   // still on its way
   fireEvent.click(screen.getByTestId('clinical-receipt-withdraw-ccr_5'));
   await waitFor(()=>expect(screen.getByTestId('clinical-receipt-words-ccr_5')).toHaveTextContent('Withdrawn.'));
-  await act(async()=>finishOlder({data:{requests:[{id:'ccr_1',collection:'vet_records',reason:'Invoice',created_at:'2026-10-01',status:'declined',words:'Not changed. It matched'}],next:null}}));
-  expect(await screen.findByTestId('clinical-receipt-ccr_1')).toBeInTheDocument();
+  await act(async()=>pending[0].resolve({data:{requests:[olderRow],next:null}}));
+  expect(screen.queryByTestId('clinical-receipt-ccr_1')).toBeNull();   // asked for the list before the refresh
   expect(screen.getByTestId('clinical-receipt-words-ccr_5')).toHaveTextContent('Withdrawn.');
+  expect(screen.queryByTestId('clinical-receipt-withdraw-ccr_5')).toBeNull();
+  fireEvent.click(screen.getByTestId('clinical-receipts-older'));   // again, from the refreshed list's cursor
+  await waitFor(()=>expect(pending).toHaveLength(2));
+  expect(pending[1].before).toBe('cursor-after');
+  await act(async()=>pending[1].resolve({data:{requests:[olderRow],next:null}}));
+  expect(await screen.findByTestId('clinical-receipt-ccr_1')).toBeInTheDocument();
+});
+
+test('FF-06-R008-B: a request that stopped waiting comes back on an older page as closed, and is listed once',async()=>{
+  const waitingRow={id:'ccr_5',collection:'injuries',reason:'A bruise',created_at:'2026-09-01',status:'pending',words:'Waiting for the barn'};
+  api.get.mockImplementation((url,config)=>Promise.resolve(url==='/me/identity-requests'?{data:{items:[]}}
+    :(config?.params?.before?{data:{requests:[{...waitingRow,status:'declined',words:'Not changed. It was a cut'}],next:null}}
+      :{data:{requests:[waitingRow],truncated:true,next:'cursor'}})));
+  open();
+  fireEvent.click(await screen.findByTestId('clinical-receipts-older'));
+  await waitFor(()=>expect(screen.getByTestId('clinical-receipt-words-ccr_5')).toHaveTextContent('Not changed. It was a cut'));
+  expect(screen.getAllByTestId('clinical-receipt-ccr_5')).toHaveLength(1);
   expect(screen.queryByTestId('clinical-receipt-withdraw-ccr_5')).toBeNull();
 });

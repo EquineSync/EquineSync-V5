@@ -290,7 +290,7 @@ async def ask(db, user: Dict[str, Any], horse_id: str, body: Dict[str, Any], *, 
     await _ensure_indexes(db)
     saved = await _replayed(db, user, operation_id, collection, record_id, horse_id)
     if saved:
-        return await for_requester(db, user, saved), False
+        return await for_requester(db, user, await _resumed(db, saved, horse, now=now)), False
     row: Dict[str, Any] = {
         "id": new_id(), "horse_id": horse_id, "horse_name": horse.get("name"), "collection": collection,
         "record_id": record_id, "reason": reason, "requested_by_user_id": user["id"],
@@ -315,19 +315,42 @@ async def ask(db, user: Dict[str, Any], horse_id: str, body: Dict[str, Any], *, 
         # The same operation sent twice at once: the first one saved is this request (its files are its own).
         saved = await _replayed(db, user, operation_id, collection, record_id, horse_id)
         if saved:
-            return await for_requester(db, user, saved), False
+            return await for_requester(db, user, await _resumed(db, saved, horse, now=now)), False
         if isinstance(refused, DuplicateKeyError):
             raise HTTPException(409, ALREADY_ASKED) from None
         raise
     if row["status"] == PENDING:
-        if await _changed_while_saving(db, row):
-            await went_stale(db, [row], now=now)   # 14a: asked of an entry a correction moved on while this was saved
-        # As stored: a reviewer quicker than this read may have answered it already, and that is what it says. Only a
-        # request still waiting tells anyone it was asked.
-        row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
-        if row["status"] == PENDING:
-            row["notification"] = await _notify_deciders(db, row, horse, now=now)
+        row = await _after_saving(db, row, horse, now=now)
     return await for_requester(db, user, row), True
+
+
+async def _after_saving(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
+    """What follows a waiting request's commit, which never fails the saved request. Its entry is read again (14a: a
+    correction that moved it on while this was saved makes it stale), then the request as stored: a reviewer quicker
+    than this read may have answered it already, and that is what it says. Only a request read back as still waiting
+    tells anyone it was asked. If it can't be read back, its status is unknown: it is answered as saved and nobody is
+    told on a status nobody verified; sending it again (the same operation) tells them then (``_resumed``), and
+    meanwhile its receipt reads as not told (``_not_told``)."""
+    try:
+        if await _changed_while_saving(db, row):
+            await went_stale(db, [row], now=now)
+        stored = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+    except Exception:  # noqa: BLE001
+        log.exception("clinical correction request: the saved request could not be read back")
+        return row
+    if not stored:
+        return row
+    if stored["status"] == PENDING:
+        stored["notification"] = await _notify_deciders(db, stored, horse, now=now)
+    return stored
+
+
+async def _resumed(db, saved: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
+    """A saved request sent again: if it still waits and its first send never told anyone (it stopped after the commit),
+    the reviewers are told now. Each notice is written once per person, so a repeat tells nobody twice."""
+    if saved.get("status") == PENDING and saved.get("route") in (BARN, PROVIDER) and not saved.get("notification"):
+        saved = {**saved, "notification": await _notify_deciders(db, saved, horse, now=now)}
+    return saved
 
 
 async def _save(db, user: Dict[str, Any], row: Dict[str, Any], attachment_ids: Any) -> None:
@@ -894,8 +917,8 @@ async def follow_up(db, collection: str, entry: Dict[str, Any], *, answered: Opt
         log.exception("clinical correction requests: follow-up after a change failed")
     try:
         replacement = await _replacement(db, collection, entry)
-        if replacement:
-            await after_change(db, collection, replacement, answered=None, now=now)
+        if replacement:   # read now, so timed now: a request asked of it since the marking is never closed before it began
+            await after_change(db, collection, replacement, answered=None, now=_now())
     except Exception:  # noqa: BLE001
         log.exception("clinical correction requests: follow-up for a replacement failed")
 

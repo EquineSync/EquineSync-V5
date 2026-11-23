@@ -107,8 +107,9 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "authority": "as provider_horse_reads, checked per horse when the request is asked, read, decided and its file "
                   "opened (FF-06-R008-B, founder 14c; HLC_FEATURES=clinical_corrections)",
      "fields": "the request about their own result: its status in words, the owner's reason, the requester's name and "
-               "whether owner or guardian, the result version asked about, and the files the requester attached "
-               "(names, and each file's bytes through the audited evidence read); no horse fields",
+               "whether owner or guardian, the result version asked about, the horse's id and its name as kept on the "
+               "request, and the files the requester attached (names, and each file's bytes through the audited "
+               "evidence read); no other horse fields",
      "purpose_recorded": "the owner side's correction request and its reason; an audit row for each file read",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_recommendations", "modules": ("core/provider_recommendations.py",),
