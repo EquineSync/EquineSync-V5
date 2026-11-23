@@ -100,7 +100,8 @@ test("AC004: the results name the barn they come from", async () => {
 test("AC004: when every record search fails, it says it could not search, never that there are no results", async () => {
   api.get.mockRejectedValue(new Error("unavailable"));
   view(); type("Zz"); await tick();
-  expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent("Could not search horses, owners or riders. Try again.");
+  // R004-2: the copy names what a trainer searches (horses, the day's work and documents).
+  expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent("Could not search horses, work or documents. Try again.");
   expect(screen.queryByTestId("global-search-empty")).not.toBeInTheDocument();
   expect(screen.getByTestId("global-search-results")).not.toHaveTextContent(/No (matches|results)/);
 });
