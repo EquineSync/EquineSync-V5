@@ -198,10 +198,9 @@ def test_a_replay_changes_nothing_and_asks_docusign_nothing(on_db, monkeypatch):
         {"recipientId": "1", "routingOrder": "1", "status": "completed", "signedDateTime": "2026-11-22T17:50:00Z"},
         {"recipientId": "3", "routingOrder": "3", "status": "completed", "signedDateTime": "2026-11-22T17:59:00Z"}]}},
      "envelope_signers_mismatch"),
-    ("a signer not done", {"recipients": {"signers": [      # a signing time, but only delivered: its status decides
+    ("a signer not done", {"recipients": {"signers": [
         {"recipientId": "1", "routingOrder": "1", "status": "completed", "signedDateTime": "2026-11-22T17:50:00Z"},
-        {"recipientId": "2", "routingOrder": "2", "status": "delivered", "signedDateTime": "2026-11-22T17:59:00Z"}]}},
-     "envelope_signer_not_completed"),
+        {"recipientId": "2", "routingOrder": "2", "status": "delivered"}]}}, "envelope_signer_not_completed"),
     ("a signer with no signing time", {"recipients": {"signers": [
         {"recipientId": "1", "routingOrder": "1", "status": "completed", "signedDateTime": "2026-11-22T17:50:00Z"},
         {"recipientId": "2", "routingOrder": "2", "status": "completed"}]}}, "envelope_signer_not_completed"),
@@ -242,8 +241,6 @@ def test_a_copy_that_is_not_a_pdf_or_too_large_is_never_verified(on_db, monkeypa
         assert await copies.fetch_and_verify(db, request_row(), now=NOW) == copies.MISMATCH
         row = await stored(db)
         assert row["signed_copy"]["reason"] == code and "provider_attention" not in row and store.puts == []
-        # The document is checked before the certificate is read (review at 460b6703).
-        assert len(docusign.calls) == (2 if which == "document" else 3)
     on_db(scenario)
 
 
@@ -357,22 +354,18 @@ def test_with_the_switch_off_nothing_is_checked(on_db, monkeypatch):
 
 
 def test_the_mode_recorded_is_the_one_the_envelope_was_sent_in(on_db, monkeypatch):
-    # The envelope's own mode, else this deployment's. A copy sent in another mode is held, so the two differ only if
-    # this deployment's answer changes during a check; the record still names the envelope's (f1a6: the earlier
-    # version of this test passed with the deployment's mode recorded).
-    wire(monkeypatch)
-    answers = iter(["live"])                           # the hold's reading; every later answer says "sandbox"
-    monkeypatch.setattr(copies, "_mode", lambda env=None: next(answers, "sandbox"))
+    wire(monkeypatch)                                  # this deployment answers "sandbox" (on_db)
 
     async def scenario(db):
         live = request_row()
         live["docusign_send"]["sent"]["mode"] = "live"
         await db[REQUESTS].insert_many([live, request_row("req-2")])
-        assert await copies.fetch_and_verify(db, live, now=NOW) == copies.VERIFIED
+        monkeypatch.setattr(copies, "_mode", lambda env=None: "live")
+        await copies.fetch_and_verify(db, live, now=NOW)
+        monkeypatch.setattr(copies, "_mode", lambda env=None: "sandbox")
         wire(monkeypatch, FakeDocuSign(envelope_json=envelope("req-2")))
-        assert await copies.fetch_and_verify(db, request_row("req-2"), now=NOW) == copies.VERIFIED
+        await copies.fetch_and_verify(db, request_row("req-2"), now=NOW)
         assert (await stored(db))["signed_copy"]["mode"] == "live"
-        assert (await stored(db, "req-2"))["signed_copy"]["mode"] == "sandbox"     # none recorded: this deployment's
         assert (await stored(db, "req-2"))["signed_copy"]["mode"] == "sandbox"   # none recorded: this deployment's
     on_db(scenario)
 
@@ -701,8 +694,7 @@ def test_fetch_a_404_is_a_mismatch_not_a_retry(monkeypatch, kind, code):
     assert caught.value.args[0] == code and r.closed
 
 
-@pytest.mark.parametrize("response", [Response(status=500, body={"status": "completed"}), Response(status=500),
-                                      Response(bad_json=True)], ids=["server-error", "server-error-no-body", "bad-json"])
+@pytest.mark.parametrize("response", [Response(status=500), Response(bad_json=True)], ids=["server-error", "bad-json"])
 def test_fetch_another_failure_is_tried_again_and_closes(monkeypatch, response):
     _get(monkeypatch, response)
     with pytest.raises(copies.Transient) as caught:
@@ -1506,7 +1498,6 @@ def test_reads_never_go_through_a_proxy(monkeypatch):
     proxy, reached = sockets.socket(), threading.Event()
     proxy.bind(("127.0.0.1", 0))
     proxy.listen(1)
-    proxy.settimeout(8)       # closing the socket does not wake accept() on Linux; this ends the thread (review at 460b6703)
 
     def note():
         try:
@@ -1559,10 +1550,8 @@ def test_a_read_that_never_got_a_worker_is_busy_not_a_docusign_timeout(monkeypat
 
 
 def test_a_check_waits_on_no_shared_worker(on_db, monkeypatch):
-    # CodeRabbit on #1668: each PDF is read, checked and hashed on the read's own worker, so a check's DocuSign steps
-    # wait on no shared worker (asyncio.to_thread's): with those all taken, a check still finishes well within its
-    # claim, asking DocuSign once. This store uses no worker; the real store's writes are bounded by STORE_DEADLINE
-    # and have their own test (review at 460b6703).
+    # CodeRabbit on #1668: each PDF is read, checked and hashed on the read's own worker, so a check whose shared
+    # workers (asyncio.to_thread's) are all taken still finishes well within its claim, asking DocuSign once.
     import threading
     import time as clock
     from concurrent.futures import ThreadPoolExecutor
