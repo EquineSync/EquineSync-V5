@@ -88,7 +88,10 @@ const detail = (err, fallback) => {
 // A date field holding a stored time as well would show blank in a date picker: it stays a text field then.
 const inputType = (type, value) => (type === "date" && value && !/^\d{4}-\d{2}-\d{2}$/.test(String(value)) ? "text" : type || "text");
 
-function CorrectForm({ row, kind, fields, onDone, onCancel }) {
+// A form works from the row as it was when it opened: a list refresh meanwhile never becomes part of what it sends, and
+// its version is the one the person saw, so the server refuses a save made over a newer one.
+function CorrectForm({ row: current, kind, fields, onDone, onCancel }) {
+  const [row] = useState(() => current);
   const [values, setValues] = useState(() => Object.fromEntries(fields.map(([k]) => [k, row[k] ?? ""])));
   const [reason, setReason] = useState("");
   const [onFile, setOnFile] = useState(false);
@@ -148,7 +151,8 @@ function CorrectForm({ row, kind, fields, onDone, onCancel }) {
   );
 }
 
-function MarkForm({ row, kind, replacements, onDone, onCancel }) {
+function MarkForm({ row: current, kind, replacements, onDone, onCancel }) {
+  const [row] = useState(() => current);
   const [state, setState] = useState("entered_in_error");
   const [reason, setReason] = useState("");
   const [replacedBy, setReplacedBy] = useState("");

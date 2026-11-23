@@ -63,6 +63,7 @@ CHANGED = "This entry changed since you opened it. Reload it and try again."
 MARKED_ALREADY = "This entry is marked as {label}, so it can't be corrected or marked again."
 NOT_A_MARK = "Mark it as entered in error, a duplicate, or recorded on the wrong horse."
 NOT_A_REPLACEMENT = "Choose the entry that replaces this one: another entry recorded at this barn and still in use."
+MARKING_NOT_SAVED = "The marking wasn't saved. Reload the entry and try again."
 LABELS = {ENTERED_IN_ERROR: "entered in error", DUPLICATE: "a duplicate", WRONG_HORSE: "recorded on the wrong horse"}
 
 
@@ -179,15 +180,45 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
     why = _reason(reason)
     link = None
     if replaced_by not in (None, ""):
-        other = await db[collection].find_one({"id": replaced_by, "barn_id": row["barn_id"]},
-                                              {"_id": 0, "id": 1, "correction_state": 1}) \
-            if isinstance(replaced_by, str) and replaced_by != row["id"] else None
-        if not other or other.get("correction_state") in MARKED:
+        if not isinstance(replaced_by, str) or replaced_by == row["id"]:
             raise HTTPException(422, NOT_A_REPLACEMENT)
         link = replaced_by
     entry = {"id": new_id(), "kind": state, "reason": why, **({"replaced_by": link} if link else {}), **_by(user, now)}
     fields = {"correction_state": state, **({"replaced_by": link} if link else {})}
-    return await _write(db, collection, row, fields, entry, expected_version, now)
+    if not link:
+        return await _write(db, collection, row, fields, entry, expected_version, now)
+    return await _write_with_replacement(db, collection, row, fields, entry, expected_version, now, link)
+
+
+async def _write_with_replacement(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any],
+                                  entry: Dict[str, Any], expected: int, now: str, link: str) -> Dict[str, Any]:
+    """The replacement is claimed in the marking's own transaction: it must still be in use, at this barn, when the
+    marking commits, and it records what it replaces (``replaces``). Two markings naming each other each write the
+    other's row, so they can't both commit: the later is read again and refused."""
+    from pymongo.errors import PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    scope = {"id": row["id"], "barn_id": row["barn_id"]}
+
+    async def apply(session):
+        claimed = await db[collection].update_one({"id": link, "barn_id": row["barn_id"], **NOT_MARKED},
+                                                  {"$addToSet": {"replaces": row["id"]}}, session=session)
+        if not claimed.matched_count:
+            raise HTTPException(422, NOT_A_REPLACEMENT)
+        written = await db[collection].update_one(
+            {**scope, **_at_version(expected)},
+            {"$set": {**fields, "correction_version": expected + 1, "updated_at": now}, "$push": {"corrections": entry}},
+            session=session)
+        if not written.matched_count:
+            raise HTTPException(409, CHANGED)
+
+    try:
+        async with await db.client.start_session() as session:
+            await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                           write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    except PyMongoError:
+        raise HTTPException(409, MARKING_NOT_SAVED) from None
+    return await db[collection].find_one(scope, {"_id": 0})
 
 
 # ---------------- What each reader sees ----------------
@@ -226,11 +257,11 @@ def for_the_owner_side(rows: Iterable[Dict[str, Any]], *, owner_side: Set[str], 
             out.append(removed(row))
             continue
         if "corrections" not in row and "correction_version" not in row:
-            out.append(row)
+            out.append({k: v for k, v in row.items() if k != "replaces"} if "replaces" in row else row)
             continue
         mine = row.get("horse_id") in owner_side
         history = [_owner_entry(e, names=names) if mine else _people_free(e) for e in row.get("corrections") or []]
-        out.append({**{k: v for k, v in row.items() if k not in ("corrections", "correction_version")},
+        out.append({**{k: v for k, v in row.items() if k not in ("corrections", "correction_version", "replaces")},
                     "corrections": history})
     return out
 
@@ -246,7 +277,7 @@ def carried(row: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-HISTORY_FIELDS = ("correction_state", "corrections", "replaced_by", "correction_version")
+HISTORY_FIELDS = ("correction_state", "corrections", "replaced_by", "correction_version", "replaces")
 
 
 def for_a_share(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -266,7 +297,7 @@ def for_a_module_reader(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def for_a_provider(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """A provider's rows (condition 3): current values and the label. None on the wrong horse, and no history."""
-    return [{k: v for k, v in row.items() if k not in ("corrections", "replaced_by", "correction_version")}
+    return [{k: v for k, v in row.items() if k not in ("corrections", "replaced_by", "correction_version", "replaces")}
             for row in rows if row.get("correction_state") != WRONG_HORSE]
 
 

@@ -741,3 +741,47 @@ def test_a_module_reader_never_reads_a_correction_version():
     rows = cc.for_a_module_reader([{"id": "r1", "correction_version": 2, "data": {}},
                                    {"id": "r2", "correction_version": 1, "corrections": [{"kind": "corrected", "reason": "x"}]}])
     assert all("correction_version" not in r for r in rows)
+
+
+def test_two_markings_naming_each_other_never_both_commit(client, isolated_app_database, switched_on):
+    """A marked as a duplicate of B while B is marked as a duplicate of A: at most one commits, so an entry still in use
+    always stands for the pair (CodeRabbit). The replacement is claimed in the marking's own transaction."""
+    from fastapi import HTTPException
+    db = isolated_app_database
+    _seed(db)
+    a, b = _vet(client), _vet(client, title="Dental float")
+    rows = {rid: db.vet_records.find_one({"id": rid}, {"_id": 0}) for rid in (a, b)}
+    manager = db.users.find_one({"id": "manager"}, {"_id": 0})
+    horse = db.horses.find_one({"id": "h1"}, {"_id": 0})
+
+    async def both():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            async def one(rid, other):
+                try:
+                    await cc.mark(mongo[db.name], manager, "vet_records", rows[rid], horse, state="duplicate",
+                                  reason="Recorded twice", replaced_by=other, expected_version=0,
+                                  now="2026-11-23T00:00:00+00:00")
+                    return 200
+                except HTTPException as exc:
+                    return exc.status_code
+            return await asyncio.gather(one(a, b), one(b, a))
+        finally:
+            mongo.close()
+    answers = asyncio.run(both())
+    marked = [rid for rid in (a, b) if db.vet_records.find_one({"id": rid}).get("correction_state") == "duplicate"]
+    assert len(marked) == 1 and sorted(answers)[0] == 200 and sorted(answers)[1] in (409, 422), answers
+    kept = ({a, b} - set(marked)).pop()
+    assert db.vet_records.find_one({"id": kept})["replaces"] == marked   # the replacement names what it replaces
+
+
+def test_what_a_replacement_replaces_stays_with_the_barns_staff(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    old, new = _vet(client), _vet(client, title="Lameness exam, again")
+    assert _mark(client, "manager", "vet-records", old, "duplicate", reason="Twice", replaced_by=new).status_code == 200
+    staff = {r["id"]: r for r in client.get("/api/vet-records?horse_id=h1", headers=_as("manager")).json()}
+    assert staff[new]["replaces"] == [old]
+    owner = {r["id"]: r for r in client.get("/api/vet-records?horse_id=h1", headers=_as("owner_o")).json()}
+    assert "replaces" not in owner[new]
+    assert "replaces" not in {r["id"]: r for r in _granted(db, "h1")["health"]["vet_records"]}[new]

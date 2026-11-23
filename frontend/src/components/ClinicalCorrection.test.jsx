@@ -126,3 +126,26 @@ test("a stored date with a time still shows in the form, and isn't sent unless i
   fireEvent.click(screen.getByTestId("correction-save"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/correction", expect.objectContaining({ changes: { title: "Re-check" } })));
 });
+
+test("a form compares with and sends the version of the row it opened on, even if the list refreshes meanwhile", async () => {
+  const { rerender } = render(<CorrectionActions row={{ ...vet, notes: "Left fore" }} kind="vet-records" fields={VET_FIELDS} />);
+  fireEvent.click(screen.getByTestId("correct-v1"));
+  fireEvent.click(screen.getByTestId("correction-typed-wrong"));
+  // Someone else corrected the notes; the list refreshed while this form stayed open.
+  rerender(<CorrectionActions row={{ ...vet, notes: "Right fore", correction_version: 1 }} kind="vet-records" fields={VET_FIELDS} />);
+  fireEvent.change(screen.getByTestId("correction-field-title"), { target: { value: "Re-check" } });
+  fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "Typo" } });
+  fireEvent.click(screen.getByTestId("correction-on-file"));
+  fireEvent.click(screen.getByTestId("correction-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/correction", expect.objectContaining({
+    version: 0, changes: { title: "Re-check" } })));   // the server then refuses it as changed since it was opened
+});
+
+test("a marking sends the version of the row it opened on", async () => {
+  const { rerender } = render(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS} />);
+  fireEvent.click(screen.getByTestId("mark-v1"));
+  rerender(<CorrectionActions row={{ ...vet, correction_version: 3 }} kind="vet-records" fields={VET_FIELDS} />);
+  fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Twice" } });
+  fireEvent.click(screen.getByTestId("marking-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/marking", expect.objectContaining({ version: 0 })));
+});

@@ -113,6 +113,12 @@ async def critical_items(db, horse: Dict[str, Any], session=None) -> List[Dict[s
     return sorted(items, key=lambda item: item["id"])
 
 
+def _as_reviewed(items: Iterable[Dict[str, Any]]) -> List[List[Any]]:
+    """Each critical item as the new owner reviewed it: its id and the words shown. An item corrected since (FF-06-R008-A
+    lets the barn correct an open injury's title) is a change to what was reviewed."""
+    return [[item["id"], item.get("label")] for item in items]
+
+
 def review_version(transfer: Dict[str, Any], horse: Dict[str, Any], items: Iterable[Dict[str, Any]]) -> str:
     """What the new owner reviewed: the request, the horse's barn and owners,
     and the critical items. Any change means a fresh review."""
@@ -120,7 +126,7 @@ def review_version(transfer: Dict[str, Any], horse: Dict[str, Any], items: Itera
         "transfer": {k: transfer.get(k) for k in ("id", "status", "updated_at", "from_owner_user_id",
                                                   "to_owner_user_id", "source_barn_id", "destination_barn_id")},
         "horse": {k: horse.get(k) for k in _HORSE_GUARD},
-        "items": [item["id"] for item in items],
+        "items": _as_reviewed(items),
     }
     return hashlib.sha256(json.dumps(basis, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -225,7 +231,7 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
         from core.horse_scope import take_off_the_list
         await take_off_the_list(db, horse["id"], new_owner, session=session)
         # The care captured for handover is the care in this snapshot.
-        if [i["id"] for i in await critical_items(db, horse, session)] != [i["id"] for i in items]:
+        if _as_reviewed(await critical_items(db, horse, session)) != _as_reviewed(items):
             raise _changed("The horse's care changed while you were accepting. Review it again.")
 
     await _in_transaction(db, apply)
