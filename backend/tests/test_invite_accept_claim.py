@@ -530,7 +530,7 @@ def test_an_account_insert_in_flight_at_the_cut_off_is_read_only_after_its_claim
     db = isolated_app_database
     _world(db)
     invite_id, token = _invite(client)
-    monkeypatch.setattr(invite_acceptance, "REQUEST_SECONDS", 0.5)
+    end_now, _ = _bound_ends_when_told(monkeypatch)
     landed, real = [], core.db.db.users
 
     class InFlight:
@@ -541,6 +541,7 @@ def test_an_account_insert_in_flight_at_the_cut_off_is_read_only_after_its_claim
             copy = dict(document)
             landed.append(threading.Timer(1.0, lambda: db.users.insert_one(copy)))   # the server applies it later
             landed[0].start()
+            end_now()   # the request is stopped at its bound while the insert is on its way
             await asyncio.sleep(30)
 
     monkeypatch.setitem(core.db.db.__dict__, "users", InFlight())
@@ -765,17 +766,48 @@ def test_the_page_never_shows_a_resent_invitation_to_the_old_link(client, isolat
     assert client.get(f"/api/invites/verify?token={token}").status_code == 404
 
 
+def _bound_ends_when_told(monkeypatch):
+    """Accept's bound (``REQUEST_SECONDS``) as the route sets it, ended when the test says: at the stalled step, so how
+    long the steps before it take on this machine never decides where the request is stopped. Returns the function
+    that ends it now, and the delays the route asked for."""
+    import anyio
+    from contextlib import contextmanager
+
+    scopes, delays = [], []
+
+    @contextmanager
+    def fail_after(delay, shield=False):
+        delays.append(delay)
+        with anyio.fail_after(delay, shield) as scope:
+            scopes.append(scope)
+            yield scope
+
+    class Anyio:
+        def __getattr__(self, name):
+            return getattr(anyio, name)
+
+    patched = Anyio()
+    patched.fail_after = fail_after
+    monkeypatch.setattr(invites_route, "anyio", patched)
+
+    def end_now():
+        scopes[-1].deadline = anyio.current_time()
+
+    return end_now, delays
+
+
 def test_an_acceptance_never_outlives_its_claim(client, isolated_app_database, monkeypatch):
-    """A request is stopped before its claim could lapse (here the bound is shortened and a grant step stalls), and
-    its claim is settled at once on what it wrote. No other request can settle the claim while this one may still
-    write, because this one never runs that long."""
+    """A request is stopped at its bound, which is shorter than its claim (here the bound is ended while a grant step
+    stalls), and its claim is settled on what it wrote. No other request can settle the claim while this one may
+    still write, because this one never runs that long."""
     db = isolated_app_database
     _world(db)
     invite_id, token = _invite(client)
-    monkeypatch.setattr(invite_acceptance, "REQUEST_SECONDS", 0.5)
+    end_now, delays = _bound_ends_when_told(monkeypatch)
     original, wrote = invites_route.upsert_invite_membership, []
 
     async def stalls(*args, **kwargs):
+        end_now()
         await asyncio.sleep(5)
         wrote.append(1)
         return await original(*args, **kwargs)
@@ -784,6 +816,7 @@ def test_an_acceptance_never_outlives_its_claim(client, isolated_app_database, m
     with pytest.raises(TimeoutError):
         _accept(client, token)
 
+    assert delays == [invite_acceptance.REQUEST_SECONDS] and invite_acceptance.REQUEST_SECONDS < invite_acceptance.CLAIM_SECONDS
     assert wrote == [] and db[MEMBERSHIP_COLLECTION].count_documents({"barn_id": BARN}) == 0
     _settled_accepted(db, invite_id, db.users.find_one({"email": EMAIL})["id"])   # its account is in the barn
 
@@ -1128,7 +1161,8 @@ def test_an_expiry_never_overwrites_a_revoke(client, isolated_app_database, app,
 
 def test_the_invitation_page_never_expires_a_link_resent_meanwhile(client, isolated_app_database, monkeypatch):
     """The page reads an expired invitation; before it marks it expired, the barn resends it (a new link and a new
-    deadline). The expiry write matches only the deadline the page saw, so the resent invitation stays pending."""
+    deadline). The expiry write matches only the deadline the page saw, so the resent invitation stays pending, and the
+    old link is answered as no link at all, as when a resend replaces it during a settle."""
     db = isolated_app_database
     _world(db)
     invite_id, token = _invite(client)
@@ -1143,7 +1177,8 @@ def test_the_invitation_page_never_expires_a_link_resent_meanwhile(client, isola
         return original()
 
     monkeypatch.setattr(invites_route, "_now_utc", resent_meanwhile)
-    assert client.get(f"/api/invites/verify?token={token}").status_code == 410
+    answer = client.get(f"/api/invites/verify?token={token}")
+    assert answer.status_code == 404 and answer.json()["detail"] == "Invalid invitation link", answer.text
     stored = db.invites.find_one({"id": invite_id})
     assert (stored["status"], stored["expires_at"]) == ("pending", fresh)
 

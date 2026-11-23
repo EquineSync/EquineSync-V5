@@ -398,7 +398,9 @@ def build_router(
                     exp = exp.replace(tzinfo=timezone.utc)
                 if exp < _now_utc():   # FF-04-R001: never over a revoke or a resend
                     status = await invite_acceptance.expire(db, inv["id"], inv["expires_at"])
-                    if status in (None, "expired", "pending"):
+                    if status in (None, "pending"):   # gone, or a resend replaced this link (a new link, a new deadline)
+                        raise HTTPException(404, "Invalid invitation link")
+                    if status == "expired":
                         raise HTTPException(410, "This invitation has expired")
                     raise invite_acceptance.closed_answer(status)   # revoked, accepted, or claimed meanwhile
             except KeyError:
