@@ -202,7 +202,9 @@ def test_a_guardians_copy_counts_only_once_its_own_copy_is_verified(on_mongo, ds
         signed = await complete(db, mom, "2026-10-28T10:00:00Z")
         assert await fanout.settle(db, collection=REQUESTS, child=signed) is None       # still being checked
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        assert fanout.CONSENT_FIELD not in parent and parent["local_status"] != "completed" and voids.calls == []
+        # FQ-1: the status still reads completed at once; only the consent waits for the copy.
+        assert fanout.CONSENT_FIELD not in parent and parent["local_status"] == "completed" and voids.calls == []
+        assert "provider_completion_evidence" not in parent
         dad, mom = await children(db)
         assert mom[fanout.ROLE_FIELD] == fanout.OPEN                                    # no winner yet
         consent = await fanout.settle(db, collection=REQUESTS, child=await mark(db, mom, "verified"))
@@ -265,7 +267,8 @@ def test_when_no_signed_copy_can_be_verified_the_request_goes_to_staff_never_dec
             {"id": mom["id"]}, {"_id": 0})) is None
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         assert parent["guardian_attention"] == "signed_copy_not_verified"
-        assert parent["local_status"] not in ("declined", "completed") and "provider_attention" not in parent
+        assert parent["local_status"] == "completed" and "provider_attention" not in parent         # signed, never declined
+        assert fanout.CONSENT_FIELD not in parent
     on_mongo(scenario)
 
 
@@ -282,7 +285,8 @@ def test_a_copy_still_being_checked_keeps_the_request_open_when_the_other_guardi
         await db[REQUESTS].update_one({"id": dad["id"]}, {"$set": {"local_status": "declined", "status": "declined"}})
         assert await fanout.settle(db, collection=REQUESTS, child=mom) is None
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        assert parent["local_status"] not in ("declined", "completed") and "guardian_attention" not in parent
+        assert parent["local_status"] == "completed" and "guardian_attention" not in parent      # signed, never declined
+        assert fanout.CONSENT_FIELD not in parent
         consent = await fanout.settle(db, collection=REQUESTS, child=await mark(db, mom, "verified"))
         assert consent["row_id"] == mom["id"]
     on_mongo(scenario)
@@ -401,6 +405,7 @@ def test_a_mismatched_copys_failed_follow_up_is_run_again_so_the_next_copy_count
             raise RuntimeError("database hiccup")
         monkeypatch.setattr(fanout, "settle", broken)
         assert await copies.fetch_and_verify(db, mom, now=NOW) == copies.MISMATCH           # its follow-up fails
+        assert fanout.CONSENT_FIELD not in await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         monkeypatch.setattr(fanout, "settle", real)
         counts = await copies.retry_due(db, now=NOW + copies.BACKOFF[0])
         assert counts[copies.MISMATCH] == 1 and counts["followed_up"] == 1

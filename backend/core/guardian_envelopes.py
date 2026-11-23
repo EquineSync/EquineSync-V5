@@ -354,6 +354,13 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
         completed = completed[:1] if completed and (completed[0].get(copies.FIELD) or {}).get("state") == copies.VERIFIED \
             else []
         awaiting = awaiting and not completed
+        if (awaiting or unverifiable) and parent.get("local_status") != "completed":
+            # Lead FQ-1 (22 Nov 2026): "the status still reads completed at once". A guardian signed; only the consent
+            # (and the lease it starts) waits for a verified copy.
+            await db[collection].update_one(
+                {"id": parent_id, "barn_id": barn_id, "local_status": {"$ne": "completed"}},
+                {"$set": {"status": "completed", "local_status": "completed", "provider_status": "completed",
+                          "updated_at": _now()}})
     if completed:
         first = completed[0]
         key = _completion_key(first)
