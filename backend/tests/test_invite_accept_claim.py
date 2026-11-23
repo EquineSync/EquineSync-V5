@@ -599,6 +599,32 @@ def test_a_grant_write_that_may_have_been_applied_keeps_its_claim_even_on_a_serv
     assert stored["status"] == "accepting" and stored[invite_acceptance.CLAIM_FIELD]["granted"] is True, stored
 
 
+def test_a_write_error_labelled_retryable_keeps_its_claim(client, isolated_app_database, monkeypatch):
+    """A write error is taken as a refusal only when the database doesn't label it retryable: a labelled one may
+    follow a write that was applied, so the claim is left to lapse."""
+    import core.db
+    from pymongo.errors import WriteError
+
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    real = core.db.db.users
+
+    class Labelled:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        async def insert_one(self, document, *args, **kwargs):
+            raise WriteError("interrupted", 11602, {"errorLabels": ["RetryableWriteError"]})
+
+    monkeypatch.setitem(core.db.db.__dict__, "users", Labelled())
+    with pytest.raises(WriteError):
+        _accept(client, token)
+    monkeypatch.delitem(core.db.db.__dict__, "users")
+
+    assert db.invites.find_one({"id": invite_id})["status"] == "accepting"
+
+
 def _lapse(db, invite_id):
     """The claim's time runs out, as it would CLAIM_SECONDS after its last renewal."""
     db.invites.update_one({"id": invite_id},

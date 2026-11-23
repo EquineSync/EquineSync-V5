@@ -76,6 +76,7 @@ def _refused(exc: Optional[BaseException]) -> bool:
     lost the shard's reply."""
     if isinstance(exc, InvalidDocument):
         return True
+    # Current servers never label a single-document write error retryable; the label check is kept as a guard.
     return isinstance(exc, WriteError) and not exc.has_error_label("RetryableWriteError")
 
 
@@ -243,7 +244,7 @@ class Acceptance:
         """Called just before each write that grants access (a new account, then the membership), for the account
         being accepted. Records it on the claim and renews the claim; if the claim is no longer this request's,
         nothing more is written. Before the first of them the deadline is judged again: an invitation that expired
-        while it was being checked is expired, with nothing written; once writing has begun, the acceptance completes."""
+        while it was being checked is expired, with nothing granted; once granting has begun, the acceptance completes."""
         if not self._granting and self._deadline is not None and _now() > self._deadline:
             await expire(self.db, self.invite_id, self._seen_expires_at, self.claim_id)
             raise HTTPException(410, "Invitation expired")

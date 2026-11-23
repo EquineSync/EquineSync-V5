@@ -26,15 +26,15 @@ export default function AcceptInvite() {
   // FF-04-R001: each opening of a link on this page, counted before it is painted, so an answer that comes back for an
   // earlier opening (even of the same link) is that opening's, and is ignored.
   const opening = useRef(0);
-  useLayoutEffect(() => {
+  useLayoutEffect(() => {   // each link starts clean, before it is painted
     opening.current += 1;
+    setInvite(null); setError(""); setAskAgain(false);
     setSubmitting(false); setPassword(""); setConfirm(""); setBirthdate("");
   }, [token]);
 
   useEffect(() => {
-    // FF-04-R001: each link starts clean, and a late answer for a link no longer open here is ignored.
+    // FF-04-R001: a late answer for a link no longer open here is ignored.
     let current = true;
-    setInvite(null); setError(""); setAskAgain(false);
     if (!token) { setError("Missing invitation token"); return undefined; }
     api.get(`/invites/verify?token=${encodeURIComponent(token)}`)
       .then((r) => { if (current) { setInvite(r.data); setFullName(r.data.full_name || ""); } })
