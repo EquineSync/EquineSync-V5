@@ -1,0 +1,80 @@
+// FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read. A failed or refused read is said, never an empty
+// day or "All 0"; an answer without its groups is unreadable, never a crash; a failed refresh keeps the tasks, marked as
+// possibly out of date. The chip reads "All: Unavailable" until the first answer. The cards are given the barn's zone
+// from this read; without it they fall back to the viewer's clock.
+import React from 'react';
+import {act,fireEvent,render,screen} from '@testing-library/react';
+import {MemoryRouter} from 'react-router-dom';
+jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:{id:'worker',role:'groom',barn_id:'barn'}})}));
+jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn()},activeBarn:{get:()=> 'barn'}}));
+let mockSyncListener=null;
+jest.mock('../lib/taskSync',()=>({enqueueComplete:jest.fn(async()=> 'queued'),enqueueSkip:jest.fn(),enqueueBulkComplete:jest.fn(async()=> 'queued'),getPendingForTask:()=>[],subscribeSyncState:(fn)=>{mockSyncListener=fn;fn([]);return()=>{};}}));
+jest.mock('../hooks/useCareEditor',()=>()=>({locked:false,busy:false,pending:false,capture:()=>()=>true,recovery:{flush:jest.fn(),complete:jest.fn()}}));
+jest.mock('../hooks/usePrivateAttachments',()=>()=>({ready:true,busy:false,files:[],reference:jest.fn()}));
+jest.mock('../components/CareEditorStatus',()=>()=>null);
+jest.mock('../components/CareWatch',()=>()=>null);jest.mock('../components/PendingWrites',()=>()=>null);
+jest.mock('../components/SyncConflictsCard',()=>()=>null);
+// The card stands in for all four: it shows the zone Today gives it.
+jest.mock('../components/ScheduleConflictsCard',()=>(props)=>require('react').createElement('div',{'data-testid':'card-zone'},props.timezone||'no zone'));
+jest.mock('../components/OperationalResources',()=>()=>null);jest.mock('../components/today/SyncBadges',()=>({SyncHeaderBadge:()=>null,SyncDot:()=>null}));
+jest.mock('../components/today/LastSyncedBadge',()=>()=>null);
+jest.mock('sonner',()=>({toast:Object.assign(jest.fn(),{success:jest.fn(),error:jest.fn()})}));
+import {api} from '../lib/api';
+import Today from './Today';
+
+const tasks=[{id:'gate',category:'custom',title:'Check gate',status:'due',scheduled_at:'2026-10-19T12:00:00Z'}];
+const answer={data:{groups:{due_now:tasks},counts:{},timezone:'America/Denver'}};
+let today;
+beforeEach(()=>{jest.clearAllMocks();sessionStorage.clear();
+  today=()=>Promise.resolve(answer);
+  api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?Promise.resolve({data:[]})
+    :Promise.reject({response:{status:404}}));});
+const show=async()=>{await act(async()=>{render(<MemoryRouter><Today/></MemoryRouter>);});};
+
+test('a failed first read says so with Try again; the chip is Unavailable, never All 0',async()=>{
+ let calls=0;
+ today=()=>(++calls===1?Promise.reject({response:{status:500}}):Promise.resolve(answer));
+ await show();
+ expect(screen.getByTestId('today-tasks-read-failed'))
+   .toHaveTextContent("Today's tasks could not be loaded. Check your connection before assuming there are none.");
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+ expect(screen.queryByText('All caught up.')).not.toBeInTheDocument();
+ expect(screen.getByTestId('card-zone')).toHaveTextContent('no zone');   // no barn zone read: the viewer's clock
+ await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Try again'}));});
+ expect(await screen.findByTestId('complete-btn-gate')).toBeInTheDocument();
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All 1');
+ expect(screen.queryByTestId('today-tasks-read-failed')).not.toBeInTheDocument();
+ expect(screen.getByTestId('card-zone')).toHaveTextContent('America/Denver');
+});
+
+test('a refused read says so in neutral words, and the chip is Unavailable',async()=>{
+ today=()=>Promise.reject({response:{status:403}});
+ await show();
+ expect(screen.getByTestId('today-tasks-read-refused')).toHaveTextContent("Today's tasks aren't available to you.");
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+});
+
+test.each([[{}],[{groups:[]}],['<html>']])('an answer without its groups (%p) is unreadable, never a crash',async(data)=>{
+ today=()=>Promise.resolve({data});
+ await show();
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+});
+
+test('a failed refresh keeps the tasks, marked as possibly out of date',async()=>{
+ await show();
+ expect(await screen.findByTestId('complete-btn-gate')).toBeInTheDocument();
+ today=()=>Promise.reject({response:{status:500}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});   // a sync reloads Today
+ expect(await screen.findByTestId('today-tasks-read-stale'))
+   .toHaveTextContent("Today's tasks could not be refreshed, so this list may be out of date.");
+ expect(screen.getByTestId('complete-btn-gate')).toBeInTheDocument();
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All 1');
+});
+
+test('while the first read is on its way, the chip is Unavailable too',async()=>{
+ today=()=>new Promise(()=>{});
+ await show();
+ expect(screen.getByText('Composing today…')).toBeInTheDocument();
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+});

@@ -46,3 +46,37 @@ test("a long queue says only the oldest are shown, with the full count", async (
   expect(await screen.findByTestId("document-review-queue")).toHaveTextContent("Documents to review (250)");
   expect(screen.getByTestId("document-review-more")).toHaveTextContent("The oldest 1 are shown.");
 });
+
+// FF-01-R006 (R006-1b), the lead (23 Nov 2026): a 5xx says "could not be loaded" with Try again (a 403 or 404 still
+// shows nothing, above); each read says when it was made on the barn's clock (Kiritimati, GMT+14 or "Kiritimati Time": no test machine's).
+const BARN_ZONE = "Pacific/Kiritimati";
+const inBarn = () => render(<MemoryRouter><DocumentReviewQueue timezone={BARN_ZONE} /></MemoryRouter>);
+
+test("a failed read says so with Try again and when it was tried, in barn time", async () => {
+  api.get.mockReset();
+  api.get.mockRejectedValueOnce({ response: { status: 500 } })
+    .mockResolvedValueOnce({ data: { items: [row], count: 1, truncated: false } });
+  inBarn();
+  expect(await screen.findByTestId("document-review-queue-read-failed"))
+    .toHaveTextContent("Documents to review could not be loaded. Check your connection before assuming there are none.");
+  expect(screen.getByTestId("document-review-queue-checked")).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
+  screen.getByRole("button", { name: "Try again" }).click();
+  expect(await screen.findByTestId("document-review-d1")).toBeInTheDocument();
+  expect(screen.getByTestId("document-review-queue-checked")).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
+});
+
+test.each([[{ items: "x", count: 1 }], [{ items: [row] }], [[]]])("an answer in the wrong shape %p is a failed read", async (data) => {
+  api.get.mockReset();
+  api.get.mockResolvedValueOnce({ data });
+  view();
+  expect(await screen.findByTestId("document-review-queue-read-failed")).toBeInTheDocument();
+});
+
+test("without the barn's zone, the time is the viewer's own clock, with its zone named", async () => {
+  api.get.mockReset();
+  api.get.mockResolvedValueOnce({ data: { items: [row], count: 1, truncated: false } });
+  view();
+  await screen.findByTestId("document-review-d1");
+  expect(screen.getByTestId("document-review-queue-checked")).toHaveTextContent(/Checked \d{1,2}:\d{2}\s(AM|PM)\s\S+/);
+  expect(screen.getByTestId("document-review-queue-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
+});

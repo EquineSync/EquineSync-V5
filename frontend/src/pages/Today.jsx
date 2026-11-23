@@ -34,6 +34,15 @@ import ShiftChangesCard from "../components/ShiftChangesCard";
 import RehabReviewItems from "../components/RehabReviewItems";
 import DocumentReviewQueue from "../components/DocumentReviewQueue";
 import { newlyRefused, useInstructionReviewHold, withoutRefused } from "../lib/instructionReviews";
+import ReadProblem from "../components/ReadProblem";
+import { failureKind } from "../lib/readFailure";
+
+// FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash.
+const readableDay = (day) => Boolean(day) && typeof day === "object" && !Array.isArray(day)
+  && Boolean(day.groups) && typeof day.groups === "object" && !Array.isArray(day.groups);
+// While the held-instruction check could not run, a completion is sent but not called settled (the server holds).
+const UNCHECKED_ONE = "Sent. Held instructions couldn't be checked, so this may still be refused.";
+const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these may still be refused.";
 
 /**
  * Today — the unified operational hub. State + composition only; visual
@@ -53,6 +62,8 @@ export default function Today() {
   const [bulkMode, setBulkMode] = useState(false);
   const [selected, setSelected] = useState(new Set());
   const [loading, setLoading] = useState(true);
+  // FF-01-R006 (R006-1b): the task read that did not answer: "failed" or "refused" (lib/readFailure), else null.
+  const [readFailed, setReadFailed] = useState(null);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   // Optimistic overlay: { [task_id]: 'completed' | 'skipped' }
   const [optimistic, setOptimistic] = useState({});
@@ -61,7 +72,7 @@ export default function Today() {
   const submissions = useRef(new Set());
   const feedReviews = useRef(new Map());
   const [,setFeedReviewVersion] = useState(0);
-  const scope = useOperationalContext(() => { setData(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); feedReviews.current.clear(); });
+  const scope = useOperationalContext(() => { setData(null); setReadFailed(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
@@ -85,13 +96,21 @@ export default function Today() {
         api.get("/horses", withMergedHorses(requestConfig)),
       ]);
       if (!current()) return;
+      if (!readableDay(todayRes?.data)) throw new Error("Today's tasks answered in a shape this page cannot read");
       setData(todayRes.data);
       const map = {};
       (horsesRes.data || []).forEach((h) => { map[h.id] = h; });
       setHorses(map);
+      setReadFailed(null);
       setLastSyncedAt(new Date());
     } catch (e) {
       console.error(e);
+      // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date; a refused one removes them.
+      if (current()) {
+        const kind = failureKind(e);
+        if (kind === "refused") { setData(null); setHorses({}); }
+        setReadFailed(kind);
+      }
     } finally {
       if (current()) setLoading(false);
     }
@@ -180,7 +199,7 @@ export default function Today() {
       await enqueueComplete(task.id, { outcome: "done", ...options, ...(["turnout_out", "turnout_in"].includes(task.category) ? { turnout: true } : {}) });
       if (!current()) return false;
       if (!["turnout_out", "turnout_in"].includes(task.category)) applyOptimistic(task.id, "completed");
-      toast.success(`${task.title}: completion saved for synchronization`, { duration: 2200 });
+      toast.success(`${task.title}: ${instructionReviews.unchecked ? UNCHECKED_ONE : "completion saved for synchronization"}`, { duration: 2200 });
       return true;
     } catch { if (current()) toast.error("The completion could not be saved. Keep this page open and try again."); return false; }
     finally { submissions.current.delete(task.id); }
@@ -230,7 +249,7 @@ export default function Today() {
       if (!current()) return;
       const turnoutIds = new Set(GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ["turnout_out", "turnout_in"].includes(task.category)).map(task => task.id));
       ids.filter(id => !turnoutIds.has(id)).forEach(id => applyOptimistic(id, "completed"));
-      toast.success(`${ids.length} completions saved for synchronization`, { duration: 2200 });
+      toast.success(`${ids.length} completions ${instructionReviews.unchecked ? UNCHECKED_MANY : "saved for synchronization"}`, { duration: 2200 });
       setSelected(new Set()); setBulkMode(false);
     } catch { if (current()) toast.error("The selected completions could not be saved. Your selection is still here."); }
     finally { ids.forEach(id => submissions.current.delete(id)); }
@@ -307,7 +326,8 @@ export default function Today() {
               !filter ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
             }`}
           >
-            All <span className="ml-1 opacity-70">{totalActionable}</span>
+            {/* FF-01-R006 (R006-1b): no count before the first answer, so never "All 0" for a day that was not read. */}
+            {grouped ? <>All <span className="ml-1 opacity-70">{totalActionable}</span></> : "All: Unavailable"}
           </button>
           {categoriesPresent.map((cat) => {
             const m = CATEGORY_META[cat] || CATEGORY_META.custom;
@@ -342,19 +362,38 @@ export default function Today() {
       </div>
 
       <PendingWrites kinds={["daily_check", "daily_check_amend", "incident", "medication_log"]} testid="today-pending-writes" />
-      <SyncConflictsCard />
+      {/* FF-01-R006 (R006-1b): each card says when it read, on the barn's clock: the zone this page's own read named. */}
+      <SyncConflictsCard timezone={data?.timezone} />
       {/* G1 WS-E (ES-FEAT-TASKS-013): tasks scheduled over a conflict, with the reason */}
-      <ScheduleConflictsCard className="mb-6" />
-      <RehabReviewItems className="mb-6" />
-      <DocumentReviewQueue className="mb-6" />
+      <ScheduleConflictsCard className="mb-6" timezone={data?.timezone} />
+      <RehabReviewItems className="mb-6" timezone={data?.timezone} />
+      <DocumentReviewQueue className="mb-6" timezone={data?.timezone} />
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
       <CareWatch recoveryMissId={new URLSearchParams(window.location.search).get("missId")} />
       <LegacyNotesReview />
+      {/* FF-01-R006 (R006-1b), the lead (23 Nov 2026): a held-instruction check that could not run is said, with Try
+          again. Completion still goes ahead: the server enforces the hold. */}
+      {instructionReviews.unchecked && (
+        <div role="alert" data-testid="instruction-reviews-unchecked"
+          className="mb-4 text-equine-clay text-[13px] py-2 flex items-center gap-3 flex-wrap">
+          <span>Held instructions could not be checked.</span>
+          <button type="button" className="btn-secondary min-h-[44px]" onClick={reloadReviews}
+            disabled={instructionReviews.retrying} aria-busy={instructionReviews.retrying || undefined}>
+            {instructionReviews.retrying ? "Trying again…" : "Try again"}
+          </button>
+        </div>
+      )}
+      {/* FF-01-R006 (R006-1b): a failed refresh keeps the tasks, marked; a failed or refused first read says so. */}
+      {data && readFailed === "failed" && (
+        <ReadProblem kind="failed" stale what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />
+      )}
 
-      {loading && !data ? (
+      {loading && !data && !readFailed ? (
         <div className="grid place-items-center py-24 text-equine-inkMuted text-[13px]">
           Composing today…
         </div>
+      ) : !data && readFailed ? (
+        <ReadProblem kind={readFailed} what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />
       ) : grouped ? (
         <>
           {GROUP_ORDER.map((k) => (

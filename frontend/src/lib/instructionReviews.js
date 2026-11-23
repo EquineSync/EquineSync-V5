@@ -77,7 +77,8 @@ const NONE = { available: false, items: [], byHorse: {} };
 
 // A fresh read of the worker's reviews to do, for pages that act on them (Today). Read again when the window regains
 // focus or the page asks (after a sync failure), so a change recorded or reviewed elsewhere shows here. Only the
-// newest read is applied; a "not here" (404) clears it, any other failure keeps what was last read.
+// newest read is applied; a "not here" (404) clears it, any other failure keeps what was last read (before any answer,
+// the check has not run: `unchecked`).
 export function useMyInstructionReviews(enabled = true) {
   const [state, setState] = useState(NONE);
   const seq = useRef(0);
@@ -87,13 +88,20 @@ export function useMyInstructionReviews(enabled = true) {
     if (!force && inFlight.current) return;
     inFlight.current = true;
     const mine = ++seq.current;
+    // FF-01-R006 (R006-1b), the lead (23 Nov 2026): until a read answers, the check has not run (`unchecked`), which
+    // Today says, with Try again (`retrying` while one is on its way). It never reads as "nothing to review".
+    setState((previous) => (previous.unchecked ? { ...previous, retrying: true } : previous));
     api.get(MINE)
       .then((r) => {
         if (mine !== seq.current) return;
         const items = Array.isArray(r?.data?.items) ? r.data.items : null;
-        setState(items ? { available: true, items, byHorse: reviewsByHorse(items) } : NONE);
+        setState(items ? { available: true, items, byHorse: reviewsByHorse(items), answered: true } : { ...NONE, unchecked: true });
       })
-      .catch((e) => { if (mine === seq.current && e?.response?.status === 404) setState(NONE); })
+      .catch((e) => {
+        if (mine !== seq.current) return;
+        if (e?.response?.status === 404) setState(NONE);
+        else setState((previous) => (previous.answered ? previous : { ...NONE, unchecked: true }));
+      })
       .finally(() => { if (mine === seq.current) inFlight.current = false; });
   }, []);
   useEffect(() => {

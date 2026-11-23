@@ -1,6 +1,6 @@
 // FF-10-R007 slice 2: review items for rehab steps over their limits; nothing where the lane is off.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDateTime: () => "3 Nov 09:00" }));
@@ -45,4 +45,49 @@ test("open items read in plain words and resolve with a note", async () => {
   await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_1"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/care/rehab-flags/crf_1/resolve", { note: "Spoke to Gus" }));
   await waitFor(() => expect(screen.queryByTestId("rehab-review-items")).not.toBeInTheDocument());
+});
+
+// FF-01-R006 (R006-1b), the lead (23 Nov 2026): a 5xx says "could not be loaded" with Try again (a 403 or 404 still
+// shows nothing, above); a failed refresh never wipes the rows shown; each read says when it was made on the barn's clock
+// (Kiritimati, GMT+14 or "Kiritimati Time": no test machine's).
+const BARN_ZONE = "Pacific/Kiritimati";
+
+test("a failed read says so with Try again and when it was tried, in barn time", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 500 } }).mockResolvedValueOnce({ data: { items: [item] } });
+  const onAvailable = jest.fn();
+  render(<RehabReviewItems timezone={BARN_ZONE} onAvailable={onAvailable} />);
+  expect(await screen.findByTestId("rehab-review-items-read-failed"))
+    .toHaveTextContent("Rehab sessions over their limits could not be loaded. Check your connection before assuming there are none.");
+  expect(onAvailable).toHaveBeenCalledWith(false);   // as before: only a 403 says the lane is on
+  expect(screen.getByTestId("rehab-review-items-checked")).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("rehab-review-item-crf_1")).toBeInTheDocument();
+  expect(screen.getByTestId("rehab-review-items-checked")).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
+});
+
+test("a failed refresh after resolving keeps the rows, with the time they are from and Try again", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [item] } }).mockRejectedValueOnce({ response: { status: 500 } });
+  api.post.mockResolvedValue({ data: { ...item, status: "resolved" } });
+  render(<RehabReviewItems timezone={BARN_ZONE} />);
+  await userEvent.click(await screen.findByTestId("rehab-review-open-crf_1"));
+  await userEvent.type(screen.getByTestId("rehab-review-note-crf_1"), "Spoke to Gus");
+  await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_1"));
+  const stale = await screen.findByTestId("rehab-review-items-stale");
+  expect(stale).toHaveTextContent(/Not refreshed since .*(GMT\+14|Kiritimati)/);
+  expect(within(stale).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  expect(screen.getByTestId("rehab-review-item-crf_1")).toBeInTheDocument();
+});
+
+test("an answer in the wrong shape is a failed read, never a crash", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: "x" } });
+  render(<RehabReviewItems />);
+  expect(await screen.findByTestId("rehab-review-items-read-failed")).toBeInTheDocument();
+});
+
+test("without the barn's zone, the time is the viewer's own clock, with its zone named", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [item] } });
+  render(<RehabReviewItems />);
+  await screen.findByTestId("rehab-review-item-crf_1");
+  expect(screen.getByTestId("rehab-review-items-checked")).toHaveTextContent(/Checked \d{1,2}:\d{2}\s(AM|PM)\s\S+/);
+  expect(screen.getByTestId("rehab-review-items-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
 });

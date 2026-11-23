@@ -1,6 +1,6 @@
 // WS-D4: held writes are shown for review; only barn management (admin, barn owner, barn manager) can decide.
 import React from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDateTime: (s) => s }));
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
@@ -45,4 +45,55 @@ test("nothing renders when nothing is held", async () => {
   const { container } = render(<SyncConflictsCard />);
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(container.querySelector('[data-testid="sync-conflicts-card"]')).toBeNull();
+});
+
+// FF-01-R006 (R006-1b), the lead (23 Nov 2026): a failed read never reads as "nothing held", a failed refresh never
+// wipes the rows shown, and each read says when it was made on the barn's clock (Kiritimati, GMT+14 or "Kiritimati Time": no test machine's).
+const BARN_ZONE = "Pacific/Kiritimati";
+
+test("a failed first read says so with Try again and when it was tried, in barn time", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockRejectedValueOnce({ response: { status: 500 } }).mockResolvedValueOnce({ data: { items: [held], count: 1 } });
+  render(<SyncConflictsCard timezone={BARN_ZONE} />);
+  expect(await screen.findByTestId("sync-conflicts-read-failed"))
+    .toHaveTextContent("Held writes could not be loaded. Check your connection before assuming there are none.");
+  expect(screen.getByTestId("sync-conflicts-checked")).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("sync-conflict-sc_1")).toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflicts-checked")).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
+});
+
+test("without the barn's zone, the time is the viewer's own clock, with its zone named", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [held], count: 1 } });
+  render(<SyncConflictsCard />);
+  await screen.findByTestId("sync-conflict-sc_1");
+  expect(screen.getByTestId("sync-conflicts-checked")).toHaveTextContent(/Checked \d{1,2}:\d{2}\s(AM|PM)\s\S+/);
+  expect(screen.getByTestId("sync-conflicts-checked")).not.toHaveTextContent(/GMT\+14|Kiritimati/);
+});
+
+test("a failed refresh after a decision keeps the rows, with the time they are from and Try again", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [held], count: 1 } }).mockRejectedValueOnce({ response: { status: 500 } });
+  api.post.mockResolvedValueOnce({ data: { status: "resolved" } });
+  render(<SyncConflictsCard timezone={BARN_ZONE} />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  const stale = await screen.findByTestId("sync-conflicts-stale");
+  expect(stale).toHaveTextContent(/Not refreshed since .*(GMT\+14|Kiritimati)/);
+  expect(within(stale).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflict-sc_1")).toBeInTheDocument();
+});
+
+test("an answer in the wrong shape is a failed read, and a refused one still shows nothing", async () => {
+  useAuth.mockReturnValue({ user: { role: "admin" } });
+  api.get.mockResolvedValueOnce({ data: { items: "x" } });
+  const first = render(<SyncConflictsCard />);
+  expect(await screen.findByTestId("sync-conflicts-read-failed")).toBeInTheDocument();
+  first.unmount();
+  api.get.mockRejectedValueOnce({ response: { status: 403 } });
+  const before = api.get.mock.calls.length;
+  const { container } = render(<SyncConflictsCard />);
+  await waitFor(() => expect(api.get.mock.calls.length).toBe(before + 1));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(container).toBeEmptyDOMElement();
 });

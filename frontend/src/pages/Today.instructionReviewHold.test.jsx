@@ -1,5 +1,5 @@
 import React from 'react';
-import {act,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:{id:'worker',role:'groom',barn_id:'barn'}})}));
 jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn()},activeBarn:{get:()=> 'barn'}}));
@@ -95,4 +95,32 @@ test('a completion the server refuses reloads the reviews and keeps the flag on 
  await act(async()=>{mockSyncListener([{id:'q1',state:'failed',task_id:'muck',kind:'single',errorStatus:409},
                                        {id:'q2',state:'queued',task_id:'muck',kind:'single'}]);});
  await waitFor(()=>expect(screen.queryByTestId('complete-btn-muck')).not.toBeInTheDocument());
+});
+// FF-01-R006 (R006-1b), the lead (23 Nov 2026): a failed read of the held instructions is said on Today, with Try again.
+// A completion is not held back (the server enforces the hold), but while the check could not run its words say it may
+// still be refused; once the read answers they are as before.
+const UNCHECKED="Sent. Held instructions couldn't be checked, so this may still be refused.";
+test('a failed read of held instructions says so, and a completion says it may still be refused',async()=>{
+ let calls=0;let release;
+ mine=()=>(++calls===1?Promise.reject({response:{status:500}}):new Promise(resolve=>{release=resolve;}));
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
+ const line=await screen.findByTestId('instruction-reviews-unchecked');
+ expect(line).toHaveTextContent('Held instructions could not be checked.');
+ fireEvent.click(screen.getByTestId('complete-btn-gate'));
+ await waitFor(()=>expect(toast.success).toHaveBeenCalledWith(`Check gate: ${UNCHECKED}`,expect.anything()));
+ expect(enqueueComplete).toHaveBeenCalledWith('gate',{outcome:'done',evidence_attachments:[]});
+ fireEvent.click(within(line).getByRole('button',{name:'Try again'}));
+ expect(within(screen.getByTestId('instruction-reviews-unchecked')).getByRole('button',{name:'Trying again…'})).toBeDisabled();
+ await act(async()=>{release({data:{items:[]}});});
+ await waitFor(()=>expect(screen.queryByTestId('instruction-reviews-unchecked')).not.toBeInTheDocument());
+ fireEvent.click(screen.getByTestId('complete-btn-muck'));
+ await waitFor(()=>expect(toast.success).toHaveBeenCalledWith('Muck out Comet: completion saved for synchronization',expect.anything()));
+});
+test('a bulk completion sent while held instructions could not be checked says they may still be refused',async()=>{
+ mine=()=>Promise.reject({response:{status:500}});
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
+ await screen.findByTestId('instruction-reviews-unchecked');
+ fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+ fireEvent.click(screen.getByTestId('bulk-complete-confirm'));
+ await waitFor(()=>expect(toast.success).toHaveBeenCalledWith("2 completions sent. Held instructions couldn't be checked, so these may still be refused.",expect.anything()));
 });

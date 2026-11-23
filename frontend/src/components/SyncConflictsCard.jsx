@@ -1,46 +1,41 @@
 // WS-D4 (FD-2026-09-20-06): queued field writes the server held on arrival
 // because a matching record already existed. Nothing was duplicated; a staff
 // member decides. Barn management (admin, barn owner, barn manager) resolves; other staff see the list.
-import React, { useCallback, useEffect, useState } from "react";
+// FF-01-R006 (R006-1b), the lead (23 Nov 2026): a failed read says so with Try again, never "nothing held"; a refused
+// one shows nothing; a failed refresh after a decision keeps the rows, with the time they are from; each read says when
+// it was made, on the barn's clock (`timezone`, from Today's own read).
+import React, { useMemo, useState } from "react";
 import { api, fmtDateTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import useWidgetRead from "../hooks/useWidgetRead";
+import ReadProblem from "./ReadProblem";
+import WidgetReadNote from "./WidgetReadNote";
 
 const KIND_LABEL = { daily_check: "Daily check", medication_log: "Medication note", incident: "Incident report" };
 const RESOLVER_ROLES = new Set(["admin", "barn_owner", "barn_manager"]);  // barn_scope.is_barn_management
+const pick = (data) => (Array.isArray(data?.items) ? data.items : null);
 
-export default function SyncConflictsCard({ horseId = null, title = "Held for review" }) {
+export default function SyncConflictsCard({ horseId = null, title = "Held for review", timezone }) {
   const { user } = useAuth();
-  const [items, setItems] = useState(null);
   const [busy, setBusy] = useState(null);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null);   // a decision that could not be saved
   const canResolve = RESOLVER_ROLES.has(String(user?.role || "").toLowerCase());
-
-  const load = useCallback(async () => {
-    try {
-      const params = { status: "open" };
-      if (horseId) params.horse_id = horseId;
-      const { data } = await api.get("/sync-conflicts", { params });
-      setItems(data.items || []);
-      setError(null);
-    } catch (e) {
-      if (e?.response?.status === 403) setItems([]);
-      else setError("Could not load held writes.");
-    }
-  }, [horseId]);
-
-  useEffect(() => { load(); }, [load]);
+  const config = useMemo(() => ({ params: horseId ? { status: "open", horse_id: horseId } : { status: "open" } }), [horseId]);
+  const [read, load] = useWidgetRead("/sync-conflicts", pick, config);
 
   const resolve = async (id, decision) => {
     setBusy(id);
     try {
       await api.post(`/sync-conflicts/${id}/resolve`, { decision });
+      setError(null);
       await load();
     } catch (e) {
       setError(e?.response?.data?.detail?.message || e?.response?.data?.detail || "Could not resolve.");
     } finally { setBusy(null); }
   };
 
-  if (!items || items.length === 0) return null;
+  const items = read.rows || [];
+  if (read.status === "loading" || read.status === "refused" || (read.status === "answered" && items.length === 0)) return null;
   return (
     <section data-testid="sync-conflicts-card" className="mb-5 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-4">
       <div className="flex items-center justify-between mb-2">
@@ -50,6 +45,9 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
       <p className="text-[12.5px] text-equine-inkMuted mb-3">
         These field notes arrived while a matching record already existed. They were not saved twice; choose what to keep.
       </p>
+      {read.status === "failed" && !read.rows && (
+        <ReadProblem kind="failed" what="Held writes" testid="sync-conflicts" onRetry={load} retrying={read.retrying} />
+      )}
       {error && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
       <ul className="space-y-2">
         {items.map((c) => (
@@ -83,6 +81,7 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
           </li>
         ))}
       </ul>
+      <WidgetReadNote read={read} timezone={timezone} testid="sync-conflicts" onRetry={load} />
     </section>
   );
 }
