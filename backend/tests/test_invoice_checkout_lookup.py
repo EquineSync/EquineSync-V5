@@ -284,6 +284,9 @@ def test_a_bound_session_that_expires_releases_the_invoice_for_a_new_checkout(mo
         assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
         assert "Stripe expires it unpaid at" in r.json()["next_step"]
         assert "15 days" not in r.json()["next_step"]  # nothing to resend, so no resend limit
+        # A card settles on completion; a bank transfer completes unpaid and settles later.
+        assert "card payment settles it through checkout.session.completed" in r.json()["next_step"]
+        assert "until checkout.session.async_payment_succeeded settles it" in r.json()["next_step"]
         async with _hooks(db) as hook:
             gone = _event("evt_expired", "checkout.session.expired", session, row, status="expired", payment_status="unpaid")
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=gone)).status_code == 200
@@ -359,6 +362,15 @@ def test_no_session_found_keeps_the_invoice_held_and_records_the_lookup(monkeypa
         receipt = await db.invoice_financial_commands.find_one({"_id": before["financial_command"]["id"]})
         assert receipt["state"] == "processing" and receipt["last_lookup_id"] == entry["lookup_id"]
         assert [a["metadata"]["verdict"] for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"] == ["not_found"]
+        # The receipt's mark is an operator write of its own: its audit row, with the values before and after,
+        # is written in the same transaction (SR-05, FD-2026-10-03-45).
+        [marked] = await db.audit_log.find({"action": "admin.billing.invoice.checkout_lookup.receipt_marked"},
+                                           {"_id": 0}).to_list(10)
+        assert (marked["resource_type"], marked["resource_id"]) == ("invoice_financial_command", before["financial_command"]["id"])
+        assert marked["actor_user_id"] == BILLING_ADMIN["id"] and marked["outcome"] == "success"
+        assert marked["metadata"]["field"] == "last_lookup_id" and marked["metadata"]["invoice_id"] == row["id"]
+        assert (marked["metadata"]["before"], marked["metadata"]["after"]) == (None, entry["lookup_id"])
+        assert marked["metadata"]["action_id"] == entry["lookup_id"]
         assert [a["outcome"] for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"] == ["success"]
         actor["value"] = actors["mixed"]
         assert (await _checkout(c, row)).status_code == 409
@@ -562,6 +574,47 @@ def test_a_session_recorded_while_stripe_is_read_is_never_reported_missing(monke
         assert r.status_code == 409 and "nothing was bound" in r.json()["detail"], r.text
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
         assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_late_reply_written_to_the_invoice_during_a_negative_answer_is_never_recorded_beside_it(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe(make_session=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        command_id = (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["id"]
+        writer = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
+        cls = type(db.invoice_financial_commands)
+        originals = {name: getattr(cls, name) for name in ("update_one", "find_one_and_update")}
+        state = {"done": False}
+
+        def then_late_reply(name):
+            async def wrapped(coll, *args, **kwargs):
+                result = await originals[name](coll, *args, **kwargs)
+                if coll.name == "invoice_financial_commands" and kwargs.get("session") is not None and not state["done"]:
+                    # Once the answer's transaction has marked the receipt, the checkout's own late reply writes
+                    # the invoice (its receipt write would come later).
+                    state["done"] = True
+                    writer[db.name].invoices.update_one({"id": row["id"]}, {"$set": {"stripe_checkout_session_id": "cs_late"}})
+                return result
+            return wrapped
+        for name in originals:
+            monkeypatch.setattr(cls, name, then_late_reply(name))
+        capture_audit(monkeypatch, [])
+        try:
+            r = await _lookup(db, row)
+        finally:
+            for name, method in originals.items():
+                monkeypatch.setattr(cls, name, method)
+            writer.close()
+        assert state["done"], "the late reply was never written"
+        assert r.status_code == 409 and "nothing was bound" in r.json()["detail"], r.text
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
+        receipt = await db.invoice_financial_commands.find_one({"_id": command_id})
+        assert receipt["state"] == "processing" and "last_lookup_id" not in receipt
+        stored = await db.invoices.find_one({"id": row["id"]})
+        assert stored["stripe_checkout_session_id"] == "cs_late" and "checkout_lookup_hold" not in stored
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -885,7 +938,9 @@ def test_a_failure_inside_the_bind_writes_nothing_and_the_next_lookup_binds(monk
     asyncio.run(scenario(check, monkeypatch))
 
 
-@pytest.mark.parametrize("collection_name, method", [("invoice_financial_commands", "update_one"),
+@pytest.mark.parametrize("collection_name, method", [("invoice_financial_commands", "find_one_and_update"),
+                                                     ("invoices", "update_one"),
+                                                     ("audit_log", "insert_one"),
                                                      ("billing_actions", "insert_one"),
                                                      ("commit", None)])
 def test_a_failure_recording_an_answer_that_binds_nothing_writes_nothing(monkeypatch, collection_name, method):
@@ -902,7 +957,8 @@ def test_a_failure_recording_an_answer_that_binds_nothing_writes_nothing(monkeyp
         restore()
         assert r.status_code == 500, r.text
         assert "could not be confirmed; the invoice was not changed" in r.json()["detail"], r.text
-        # The row and the receipt's mark are one transaction: neither stands.
+        # The row, the receipt's mark and its audit row are one transaction: none stands.
+        assert await db.audit_log.count_documents({"action": "admin.billing.invoice.checkout_lookup.receipt_marked"}) == 0
         assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
         assert await db.invoice_financial_commands.find_one({"_id": held["financial_command"]["id"]}) == receipt_before
         assert await db.billing_actions.count_documents({}) == 0

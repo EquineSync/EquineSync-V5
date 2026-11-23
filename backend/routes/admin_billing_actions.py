@@ -1937,7 +1937,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # Stripe was asked; otherwise the lookup is refused (limits in core/invoice_checkout_lookup.py).
             if record is None:
                 try:
-                    entry = await lookup.record_unbound(db, invoice, row)
+                    entry = await lookup.record_unbound(db, invoice, row, audit_fields={"user": user, "request": request})
                 except Exception:
                     logger.exception("invoice checkout lookup %s: its record could not be confirmed", act.action_id)
                     raise HTTPException(500, lookup.UNRECORDED)
