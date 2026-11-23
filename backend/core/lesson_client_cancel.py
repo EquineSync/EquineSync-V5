@@ -213,7 +213,13 @@ async def _counted_cancel(db, user, row, op, request) -> None:
     async def apply(session):
         recorded.clear()  # with_transaction may run this again
         fresh = await db.lessons.find_one({"barn_id": row["barn_id"], "id": row["id"]}, {"_id": 0}, session=session)
-        if (not fresh or fresh.get("deleted_at") or fresh.get("rider_id") != row["rider_id"] or _trainer(fresh) != trainer
+        if not fresh or fresh.get("deleted_at"):
+            raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
+        # This request's own cancel, committed after the family's read: answered as it stands, nothing written
+        # (CodeRabbit on #1642). This id with other terms is refused there (request_id_reused); another id goes on below.
+        if op_identity.replayed(fresh, "cancel", op, user, outcome_holds=_is_cancelled(fresh)):
+            return
+        if (fresh.get("rider_id") != row["rider_id"] or _trainer(fresh) != trainer
                 # the lesson as the family read it, by the ordinary path's own fence fields
                 or any((key in fresh, fresh.get(key)) != (key in row, row.get(key)) for key in op_identity.CANCEL_FENCE)
                 or not allowance.counts(fresh)):

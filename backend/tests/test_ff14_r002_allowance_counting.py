@@ -1130,6 +1130,31 @@ def test_a_lesson_moved_after_the_family_read_it_refuses_the_counted_cancel(ctx,
     assert not c.stored(lesson).get("cancelled") and c.db[USES].count_documents({}) == 0
 
 
+def test_a_retry_that_read_the_lesson_before_its_own_cancel_committed_is_a_replay(ctx, monkeypatch):
+    """CodeRabbit on d26eda40: a retry that read the lesson before its own cancel committed finds it cancelled by that
+    very request in the transaction, and is answered as that cancel, not as a lesson that changed. Another request on
+    the same old read is still refused."""
+    from core import lesson_client_cancel
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+    original, reads = lesson_client_cancel._family_lesson, []
+
+    async def old_read_on_retry(db, user, lesson_id):
+        if reads:
+            return dict(reads[0])  # read before the first cancel committed
+        row = await original(db, user, lesson_id)
+        reads.append(dict(row))
+        return row
+    monkeypatch.setattr(lesson_client_cancel, "_family_lesson", old_read_on_retry)
+    request = {"request_id": "cancel-" + uuid4().hex}
+    assert ok(c.call("POST", f"/my-lessons/{lesson}/cancel", request, role="rider"))["late"] is True
+    assert ok(c.call("POST", f"/my-lessons/{lesson}/cancel", request, role="rider"))["late"] is True
+    assert len(c.uses(lesson_id=lesson)) == 1
+    refused(c.call("POST", f"/my-lessons/{lesson}/cancel", {"request_id": "cancel-" + uuid4().hex}, role="rider"), "lesson_changed")
+
+
 def test_an_unreadable_start_is_refused_before_the_coverage_transaction(ctx, monkeypatch):
     """CodeRabbit on d4cc63c6: a lesson whose start can't be read is refused as today, without the trainer's fence."""
     from core import lesson_coverage_safety
