@@ -262,9 +262,9 @@ def test_a_provider_never_learns_the_barn_has_another_departure_open(client, iso
     assert db.horse_stays.count_documents({}) == 1
 
 
-@pytest.mark.parametrize("miss", ["other-provider", "other-horse", "not-agreed", "sold", "moved-barn", "no-grant",
-                                  "a-note", "a-destination", "a-transfer", "physical", "bad-kind", "wrapup-off",
-                                  "links-off"])
+@pytest.mark.parametrize("miss", ["other-provider", "other-horse", "not-agreed", "sold", "sold-unread", "moved-barn",
+                                  "no-grant", "a-note", "a-destination", "a-transfer", "physical", "bad-kind",
+                                  "wrapup-off", "links-off"])
 def test_every_miss_by_a_provider_reads_as_it_does_today(client, isolated_app_database, monkeypatch, miss):
     switches(monkeypatch)
     db = seed(isolated_app_database)
@@ -281,6 +281,9 @@ def test_every_miss_by_a_provider_reads_as_it_does_today(client, isolated_app_da
     elif miss == "sold":                                          # ended by a sale; the assignment still reaches it
         db.horses.update_one({"id": "sw-h1"}, {"$set": {"owner_id": "sw-someone-else"}})
         assert client.get(f"/api/service-plans/{plan['id']}", headers=h(FARRIER)).json()["terminated"]
+    elif miss == "sold-unread":                                   # sold, and no one has looked at the plan since
+        db.horses.update_one({"id": "sw-h1"}, {"$set": {"owner_id": "sw-someone-else"}})   # (CodeRabbit)
+        assert not db.provider_service_plans.find_one({"id": plan["id"]}).get("terminated")
     elif miss == "moved-barn":                                    # a horse-level grant still reaches it at its new barn
         db.barns.insert_one({"id": "sw-barn-2", "name": "Next Barn", "status": "active"})
         db.horses.update_one({"id": "sw-h1"}, {"$set": {"barn_id": "sw-barn-2"}})

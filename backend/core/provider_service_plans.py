@@ -497,7 +497,9 @@ async def own_plan_for_wrap_up(db, user: Dict[str, Any], plan_id: Any, horse: Di
     plan = await db[COLLECTION].find_one({"id": plan_id}, {"_id": 0})
     if (not plan or plan.get("offeror_id") != user["id"] or plan.get("subject_id") != horse.get("id")
             or plan.get("barn_id") != barn_id
-            or plan.get("terminated") or not any(v.get("status") == al.ACCEPTED for v in plan.get("versions") or [])):
+            or not any(v.get("status") == al.ACCEPTED for v in plan.get("versions") or [])):
+        return None
+    if await _sold(db, plan, horse):   # a sale ends it, recorded or not yet: this look records it, as any party's does
         return None
     return plan["id"] if await _provider_reaches(db, plan) else None
 
