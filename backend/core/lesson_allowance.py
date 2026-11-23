@@ -230,9 +230,9 @@ def lesson_day(start_time: Any, zone) -> Optional[date]:
     """The lesson's start date on the barn's clock; a start with no offset is the barn's wall clock already."""
     try:
         parsed = datetime.fromisoformat(str(start_time).replace("Z", "+00:00"))
-    except (TypeError, ValueError):
+        return (parsed.astimezone(zone) if parsed.tzinfo else parsed).date()
+    except (TypeError, ValueError, OverflowError):  # past the date range on the barn's clock: no day, a review
         return None
-    return (parsed.astimezone(zone) if parsed.tzinfo else parsed).date()
 
 
 def _date(value: Any) -> Optional[str]:

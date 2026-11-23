@@ -280,6 +280,7 @@ class _Probe:
         assert not self.errors, "Startup swallowed a synthetic-dependency failure"
         assert self.index_results and all(ok for _, ok in self.index_results)
         assert "runtime.started" in self.dependency_calls
+        assert "lesson_allowance" in self.dependency_calls  # FF-14-R002: startup runs the allowance step (stubbed here)
         assert ("database", "ping") in self.db.operations
 
     def install_memory_store(self):

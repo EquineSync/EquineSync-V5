@@ -1089,7 +1089,7 @@ def test_a_family_link_revoked_after_admission_refuses_the_counted_cancel(ctx, m
         return row
     monkeypatch.setattr(lesson_client_cancel, "_family_lesson", admitted_then_revoked)
     response = _family_cancel(c, lesson)
-    assert response.status_code in (403, 404, 409), response.text
+    assert response.status_code == 404, response.text
     assert "joining" not in response.text and not c.stored(lesson).get("cancelled")
     assert c.db[USES].count_documents({}) == 0
 
@@ -1218,6 +1218,35 @@ def test_the_startup_step_makes_the_indexes_only_with_the_switch_on(ctx, monkeyp
         assert {"one_open_use_per_lesson", "uses_by_lesson_date"} <= set(ctx.db.client[name][USES].index_information())
     finally:
         ctx.db.client.drop_database(name)
+
+
+def test_a_counted_cancel_the_transaction_runs_again_is_recorded_once(ctx, monkeypatch):
+    """The independent review of 055763d4: with_transaction runs the whole callback again after a transient error, so
+    what an attempt gathered for after the commit is cleared at the next: one use, one audit entry. The error here
+    comes once, after the cancel's callback has done its work."""
+    from pymongo.errors import PyMongoError
+    from core import lesson_coverage_safety
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+    original, attempts = lesson_coverage_safety.transaction, []
+
+    async def transient_once(db, user, trainer, callback, **kwargs):
+        async def flaky(session):
+            result = await callback(session)
+            attempts.append(True)
+            if len(attempts) == 1:
+                error = PyMongoError("Synthetic transient error after the cancel's writes")
+                error._add_error_label("TransientTransactionError")
+                raise error
+            return result
+        return await original(db, user, trainer, flaky, **kwargs)
+    monkeypatch.setattr(lesson_coverage_safety, "transaction", transient_once)
+    assert ok(_family_cancel(c, lesson))["late"] is True
+    assert len(attempts) == 2
+    assert len(c.uses(lesson_id=lesson)) == 1
+    assert c.db.audit_log.count_documents({"action": "lesson.cancelled_by_family", "resource_id": lesson}) == 1
 
 
 def test_a_late_cancel_that_used_no_unit_survives_an_audit_failure(ctx, monkeypatch):
@@ -1372,6 +1401,9 @@ def test_period_bounds_and_the_lesson_day():
     assert allowance.period_bounds("monthly", date(2026, 12, 31), {}) == (date(2026, 12, 1), date(2026, 12, 31))
     assert allowance.period_bounds("monthly", date(9999, 12, 15), {}) == (date(9999, 12, 1), date(9999, 12, 31))
     assert allowance.period_bounds("weekly", date(9999, 12, 31), {}) == (date(9999, 12, 27), date(9999, 12, 31))
+    from zoneinfo import ZoneInfo  # the review of 055763d4: past the date range on the barn's clock is no day, not an error
+    assert allowance.lesson_day("9999-12-31T23:00:00-05:00", ZoneInfo(ZONE)) is None
+    assert allowance.lesson_day("0001-01-01T00:30:00+14:00", ZoneInfo(ZONE)) is None
     assert allowance.period_bounds("contract_term", monday, {"effective_from": "2026-02-01", "effective_through": None}) == (
         date(2026, 2, 1), None)
     chicago = ZoneInfo(ZONE)
