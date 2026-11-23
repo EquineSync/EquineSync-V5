@@ -590,10 +590,15 @@ def _late_reply_around_the_answer(monkeypatch, db, row, *, after_the_hold):
     answer's first write in its transaction, or (after_the_hold) on another thread once the answer holds the
     invoice, where it waits for the answer's commit."""
     writer = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
-    late = {"started": False, "thread": None}
+    late = {"started": False, "thread": None, "blocked": False}
 
     def write():
         writer[db.name].invoices.update_one({"id": row["id"]}, {"$set": {"stripe_checkout_session_id": "cs_late"}})
+
+    def in_flight():
+        ops = writer.admin.command("currentOp", {"ns": f"{db.name}.invoices", "op": "update"})["inprog"]
+        return any((op.get("command") or {}).get("u", {}).get("$set", {}).get("stripe_checkout_session_id") == "cs_late"
+                   or "cs_late" in str(op.get("command")) for op in ops)
     cls = type(db.invoices)
     originals = {name: getattr(cls, name) for name in ("update_one", "find_one_and_update")}
 
@@ -608,6 +613,15 @@ def _late_reply_around_the_answer(monkeypatch, db, row, *, after_the_hold):
                 late["started"] = True
                 late["thread"] = threading.Thread(target=write)
                 late["thread"].start()
+                # While the answer's transaction holds the invoice, the reply's update is issued and still in
+                # flight on the server, and has not landed.
+                deadline = time.monotonic() + 10
+                while not in_flight() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.05)
+                await asyncio.sleep(0.3)
+                landed = writer[db.name].invoices.find_one({"id": row["id"]}, {"stripe_checkout_session_id": 1})
+                late["blocked"] = (in_flight() and late["thread"].is_alive()
+                                   and landed.get("stripe_checkout_session_id") != "cs_late")
             return result
         return call
     for name in originals:
@@ -657,9 +671,10 @@ def test_a_late_reply_after_the_hold_waits_for_the_negative_answer_and_then_land
             r = await _lookup(db, row)
         finally:
             late = finish()
-        # The answer was true when it committed: the reply then lands after it, unblocked, as a reply arriving
-        # just after the answer would.
-        assert late["started"] and not late["thread"].is_alive()
+        # The reply's update waited on the hold while the answer was open, and the answer was true when it
+        # committed: the reply then lands after it, as a reply arriving just after the answer would.
+        assert late["started"] and late["blocked"], "the late reply did not wait for the answer's hold"
+        assert not late["thread"].is_alive()
         assert r.status_code == 200 and r.json()["verdict"] == "not_found", r.text
         stored = await db.invoices.find_one({"id": row["id"]})
         assert stored["stripe_checkout_session_id"] == "cs_late" and "checkout_lookup_hold" not in stored
