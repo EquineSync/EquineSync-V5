@@ -466,7 +466,7 @@ def test_a_follow_ups_backoff_runs_from_when_it_failed(_require_mongo, monkeypat
     wire(monkeypatch)
     late = NOW + timedelta(minutes=6)
     times = iter([NOW, late])                          # the check's own time, then when the follow-up failed
-    monkeypatch.setattr(copies, "_now", lambda now=None: next(times, late))
+    monkeypatch.setattr(copies, "_now", lambda now=None: now or next(times, late))     # like _now: a given time wins
 
     async def broken(db, request_id):
         raise RuntimeError("lease store unavailable")
