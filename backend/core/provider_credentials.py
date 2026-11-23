@@ -98,6 +98,21 @@ MAX_PENDING_CLAIMS = 20
 # Rows an owner summary never shows, excluded in the query itself.
 HIDDEN_FROM_SUMMARY = (WITHDRAWN, REJECTED)
 
+# Founder Q24-3, 15 Nov 2026 ("accept"): a declined provider may answer once with new evidence, and a different
+# reviewer decides. "Once" is per licence number since its latest check, across rows: one marker in ANSWERS per
+# provider, jurisdiction, licence key and epoch (the latest verify or reopen on any row of that key), keyed on _id so a
+# second answer in the same epoch can't land, however the two requests interleave.
+ANSWERS = "provider_credential_answers"
+EVENT_ANSWERED = "answered"
+EVENT_REOPENED = "reopened"
+EVIDENCE_MAX = 2000
+REOPEN_REASON_MIN = 10
+# What a declined claim allows its provider (``decline_state``): one answer, nothing more once it is used, and
+# "answered" while that answer waits for a different decider.
+DECLINE_ANSWERABLE = "answerable"
+DECLINE_ANSWERED = "answered"
+DECLINE_FINAL = "final"
+
 
 def license_key(number: str) -> str:
     """The licence number as a match key: case and separators ignored."""
@@ -221,6 +236,79 @@ def new_credential(*, provider: Dict[str, Any], kind: str, credential_label: str
     }
 
 
+def _went_to_waiting(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The history entry that last put the claim in the queue: its claim, an answer or a reopen."""
+    for entry in reversed(row.get("history") or []):
+        if entry.get("to") == PENDING_REVIEW:
+            return entry
+    return None
+
+
+def answered(row: Dict[str, Any]) -> bool:
+    """Whether the provider has ever answered a decline on this row (such a claim can't be withdrawn)."""
+    return any(entry.get("event") == EVENT_ANSWERED for entry in row.get("history") or [])
+
+
+def waits_on_answer(row: Dict[str, Any]) -> bool:
+    """Whether the claim is in the queue because its provider answered a decline."""
+    entry = _went_to_waiting(row) if row.get("status") == PENDING_REVIEW else None
+    return bool(entry) and entry.get("event") == EVENT_ANSWERED
+
+
+def declined_by(row: Dict[str, Any]) -> Optional[str]:
+    """Who made the decline a waiting answer answers: they don't decide it (Q24-3). None when no answer waits."""
+    if not waits_on_answer(row):
+        return None
+    seen_answer = False
+    for entry in reversed(row.get("history") or []):
+        if not seen_answer:
+            seen_answer = entry.get("event") == EVENT_ANSWERED
+        elif entry.get("event") == "reject":
+            return entry.get("actor_user_id")
+    return None
+
+
+def answer_epoch(rows: Iterable[Dict[str, Any]]) -> str:
+    """The latest verify or reopen on any row of one licence number ("none" before the first): the answer is once
+    per epoch, so a renewal declined after a verify, or a claim declined after a reopen, gets its own."""
+    latest = ""
+    for row in rows:
+        for entry in row.get("history") or []:
+            if entry.get("event") in ("verify", EVENT_REOPENED) and (entry.get("at") or "") > latest:
+                latest = entry["at"]
+    return latest or "none"
+
+
+def answer_marker_id(provider_user_id: Optional[str], jurisdiction: Optional[str], key: Optional[str],
+                     epoch: str) -> str:
+    return f"{provider_user_id}:{jurisdiction}:{key}:{epoch}"
+
+
+def decline_state(row: Dict[str, Any], answer_used: bool) -> Optional[str]:
+    """What a declined claim allows its provider; None for a claim that is neither declined nor answered and
+    waiting. ``answer_used`` is whether its licence number's answer is used in the current epoch."""
+    if row.get("status") == REJECTED:
+        return DECLINE_FINAL if answer_used else DECLINE_ANSWERABLE
+    return DECLINE_ANSWERED if waits_on_answer(row) else None
+
+
+async def decline_states(db, rows: List[Dict[str, Any]]) -> Dict[str, Optional[str]]:
+    """``decline_state`` for each of one provider's rows, by id: one read of the provider's answer markers."""
+    declined = [r for r in rows if r.get("status") == REJECTED]
+    used: set = set()
+    if declined:
+        providers = sorted({r.get("provider_user_id") for r in declined if r.get("provider_user_id")})
+        used = {m["_id"] async for m in db[ANSWERS].find({"provider_user_id": {"$in": providers}}, {"_id": 1})}
+    out: Dict[str, Optional[str]] = {}
+    for row in rows:
+        same = [r for r in rows if r.get("provider_user_id") == row.get("provider_user_id")
+                and r.get("jurisdiction") == row.get("jurisdiction") and r.get("license_key") == row.get("license_key")]
+        marker = answer_marker_id(row.get("provider_user_id"), row.get("jurisdiction"), row.get("license_key"),
+                                  answer_epoch(same))
+        out[row.get("id")] = decline_state(row, marker in used)
+    return out
+
+
 # Founder Q24-2, 15 Nov 2026 ("Q24-2 3"): a waiting check is overdue after 3 working days (core/working_days).
 OVERDUE_WORKING_DAYS = 3
 
@@ -260,7 +348,9 @@ def owner_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str,
     out["verification_history"] = [{k: v.get(k) for k in ("reviewed_at", "source", "authority_status_seen",
                                                           "identity_match", "expires_at")}
                                    for v in row.get("verification_history") or []]
-    out["history"] = [{k: h.get(k) for k in ("at", "event", "from", "to", "reason")}
+    # A reopen's reason is the super admin's own note and stays with the reviewers.
+    out["history"] = [{k: (None if k == "reason" and h.get("event") == EVENT_REOPENED else h.get(k))
+                       for k in ("at", "event", "from", "to", "reason")}
                       for h in row.get("history") or []]
     return out
 

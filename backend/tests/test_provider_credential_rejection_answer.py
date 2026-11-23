@@ -1,0 +1,363 @@
+"""One answer to a declined credential (founder, Q24-3, 15 Nov 2026: "accept": a rejected provider may answer once
+with new evidence, and a different reviewer decides; the Q24 build plan, C3a).
+
+- A declined claim takes one answer, once per licence number since its latest check, and goes back to waiting.
+- An answered claim can't be withdrawn, and whoever declined it can't decide the answer.
+- A declined number can't simply be claimed again.
+- A super admin may reopen a final decline, with a reason (the lead, 15 Nov 2026).
+
+Real application and test DB; the privileged session is stubbed as in test_provider_credentials.py."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import test_provider_credentials as tpc
+from core import provider_credentials as pc
+
+ADMIN2, SUPER, SUPPORT = "pcred-admin2", "pcred-super", "pcred-support"
+ANSWER = {"evidence": "The board reissued my licence under my married name; see the register entry.",
+          "source": "https://board.example.invalid/lookup?n=SYN-0001 (synthetic)"}
+ALREADY = "You have already answered the decline of this credential."
+OWN_DECLINE = "Another platform admin decides an answer to your own decision."
+DECLINED = "This credential was declined. You can answer that decision once from your credentials."
+FINAL = "This credential was declined after your answer, so it can't be claimed again."
+
+
+@pytest.fixture
+def step_ups(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tpc.privileged_session, "enforce", lambda user: {"ok": True})
+    monkeypatch.setattr(tpc.privileged_session, "touch_activity", lambda user, db=None: None)
+    monkeypatch.setattr(tpc.privileged_session, "enforce_step_up",
+                        lambda user, now=None: calls.append(user.get("id")) or {"ok": True})
+    return calls
+
+
+@pytest.fixture
+def db(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    seeded = tpc.seed(isolated_app_database)
+    for uid, platform in ((ADMIN2, "platform_admin"), (SUPER, "super_admin"), (SUPPORT, "support_admin")):
+        seeded.users.insert_one({"id": uid, "barn_id": tpc.BARN, "role": "admin", "platform_role": platform,
+                                 "full_name": uid.title(), "email": uid + "@example.invalid", "email_verified": True,
+                                 "account_status": "active", "role_status": "active"})
+    return seeded
+
+
+def _h(uid):
+    return tpc.headers(uid, "admin")
+
+
+def _row(db, cid):
+    return db.provider_credentials.find_one({"id": cid}, {"_id": 0})
+
+
+def _decide(client, db, cid, action, by=tpc.ADMIN, **extra):
+    body = {"action": action, "expected_revision": _row(db, cid)["revision"], **extra}
+    return client.post(f"/api/admin/provider-credentials/{cid}/decision", headers=_h(by), json=body)
+
+
+def _reject(client, db, cid, by=tpc.ADMIN):
+    out = _decide(client, db, cid, "reject", by=by, reason="No match on the board's register")
+    assert out.status_code == 200, out.text
+    return out
+
+
+def _verify(client, db, cid, by=tpc.ADMIN, **extra):
+    out = _decide(client, db, cid, "verify", by=by, **{**tpc.VERIFY, "expires_at": tpc.future(), **extra})
+    assert out.status_code == 200, out.text
+    return out
+
+
+def _answer(client, cid, body=None, h=None):
+    return client.post(f"/api/service-provider/credentials/{cid}/answer", headers=h or tpc.VET_H(),
+                       json=ANSWER if body is None else body)
+
+
+def _reopen(client, db, cid, by=SUPER, reason="The board corrected its register after the decline."):
+    return client.post(f"/api/admin/provider-credentials/{cid}/reopen", headers=_h(by),
+                       json={"reason": reason, "expected_revision": _row(db, cid)["revision"]})
+
+
+def _declined(client, db, by=tpc.ADMIN, body=None):
+    made = tpc.claim(client, body=body)
+    assert made.status_code == 200, made.text
+    cid = made.json()["id"]
+    _reject(client, db, cid, by=by)
+    return cid
+
+
+def _own(client, cid):
+    items = client.get("/api/service-provider/credentials", headers=tpc.VET_H()).json()["items"]
+    return next(i for i in items if i["id"] == cid)
+
+
+# ---- the answer ------------------------------------------------------------------------------------------------------
+
+def test_both_new_routes_are_404_while_the_switch_is_off(client, isolated_app_database, monkeypatch, step_ups):
+    monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    tpc.seed(isolated_app_database)
+    assert _answer(client, "pcred_x").status_code == 404
+    out = client.post("/api/admin/provider-credentials/pcred_x/reopen", headers=tpc.ADMIN_H(),
+                      json={"reason": "A long enough reason", "expected_revision": 0})
+    assert out.status_code == 404
+    assert step_ups == []
+
+
+def test_a_declined_claim_takes_one_answer_and_goes_back_to_waiting(client, db, step_ups):
+    cid = _declined(client, db)
+    before = datetime.now(timezone.utc)
+    out = _answer(client, cid)
+    assert out.status_code == 200, out.text
+    body = out.json()
+    assert body["status"] == pc.PENDING_REVIEW and body["effective_status"] == "pending"
+    assert body["answer"]["evidence"] == ANSWER["evidence"] and body["answer"]["source"] == ANSWER["source"]
+    assert [h["event"] for h in body["history"]] == ["claimed", "reject", "answered"]
+    assert body["history"][-1]["from"] == pc.REJECTED and body["history"][-1]["to"] == pc.PENDING_REVIEW
+    row = _row(db, cid)
+    assert pc.parse_instant(row["waiting_since"]) >= before                 # C2's clock restarts at the answer
+    assert row["history"][-1]["actor_user_id"] == tpc.VET
+    assert db[pc.ANSWERS].count_documents({"provider_user_id": tpc.VET}) == 1
+    queue = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    assert [(r["id"], r["working_days_waiting"], r["overdue"]) for r in queue] == [(cid, 0, False)]
+    again = _answer(client, cid)
+    assert again.status_code == 409 and again.json()["detail"] == ALREADY
+
+
+@pytest.mark.parametrize("body,code", [
+    ({"evidence": "   "}, 422), ({"evidence": ""}, 422), ({}, 422), ({"evidence": "x" * 2001}, 422),
+    ({"evidence": "New evidence", "source": "s" * 501}, 422)])
+def test_an_answer_needs_its_evidence(client, db, step_ups, body, code):
+    cid = _declined(client, db)
+    assert _answer(client, cid, body=body).status_code == code
+    assert _row(db, cid)["status"] == pc.REJECTED and db[pc.ANSWERS].count_documents({}) == 0
+
+
+def test_only_the_provider_answers_their_own_declined_claim(client, db, step_ups):
+    cid = _declined(client, db)
+    assert _answer(client, cid, h=tpc.headers(tpc.VET2, "farrier")).status_code == 404       # another provider
+    assert _answer(client, cid, h=tpc.headers(tpc.OWNER, "horse_owner")).status_code == 403  # not a provider
+    waiting = tpc.claim(client, body={**tpc.CLAIM, "license_number": "SYN-0002"}).json()["id"]
+    out = _answer(client, waiting)
+    assert out.status_code == 409 and "no decline to answer" in out.json()["detail"]
+    assert db[pc.ANSWERS].count_documents({}) == 0
+
+
+def test_an_answered_claim_cannot_be_withdrawn(client, db, step_ups):
+    cid = _declined(client, db)
+    assert _answer(client, cid).status_code == 200
+    out = client.post(f"/api/service-provider/credentials/{cid}/withdraw", headers=tpc.VET_H(), json={})
+    assert out.status_code == 409 and "can't be withdrawn" in out.json()["detail"]
+    assert _row(db, cid)["status"] == pc.PENDING_REVIEW
+
+
+def test_whoever_declined_cannot_decide_the_answer_and_another_decider_can(client, db, step_ups):
+    cid = _declined(client, db, by=tpc.ADMIN)
+    assert _answer(client, cid).status_code == 200
+    for action, extra in (("verify", {**tpc.VERIFY, "expires_at": tpc.future()}), ("reject", {"reason": "Still no"})):
+        out = _decide(client, db, cid, action, by=tpc.ADMIN, **extra)
+        assert out.status_code == 403 and out.json()["detail"] == OWN_DECLINE
+    assert _row(db, cid)["status"] == pc.PENDING_REVIEW
+    mine = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(tpc.ADMIN)).json()
+    assert mine["can_decide"] is False and mine["decide_blocked"] == "own_decline"
+    theirs = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(ADMIN2)).json()
+    assert theirs["can_decide"] is True and theirs["decide_blocked"] is None
+    assert theirs["answer"]["evidence"] == ANSWER["evidence"]
+    _verify(client, db, cid, by=ADMIN2)
+    assert _row(db, cid)["status"] == pc.VERIFIED
+
+
+def test_a_first_decision_is_open_to_any_decider(client, db, step_ups):
+    """The rule is about answers only: a claim nobody has declined is decided by any decider, as before."""
+    cid = tpc.claim(client).json()["id"]
+    detail = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(tpc.ADMIN)).json()
+    assert detail["can_decide"] is True and detail["decide_blocked"] is None
+    _reject(client, db, cid, by=tpc.ADMIN)
+
+
+# ---- no way round "once" -------------------------------------------------------------------------------------------
+
+def test_a_declined_number_cannot_be_claimed_again(client, db, step_ups):
+    cid = _declined(client, db, by=tpc.ADMIN)
+    for number in ("SYN-0001", "syn 0001", "Syn.0001"):
+        out = tpc.claim(client, body={**tpc.CLAIM, "license_number": number})
+        assert out.status_code == 409 and out.json()["detail"] == DECLINED
+    assert _answer(client, cid).status_code == 200
+    _reject(client, db, cid, by=ADMIN2)
+    out = tpc.claim(client)
+    assert out.status_code == 409 and out.json()["detail"] == FINAL
+    assert db.provider_credentials.count_documents({"provider_user_id": tpc.VET}) == 1
+    other = tpc.claim(client, body={**tpc.CLAIM, "license_number": "SYN-0002"})   # another number is unaffected
+    assert other.status_code == 200
+
+
+def test_another_providers_declined_number_does_not_block_a_claim(client, db, step_ups):
+    _declined(client, db)
+    out = tpc.claim(client, h=tpc.headers(tpc.VET2, "farrier"))
+    assert out.status_code == 200
+
+
+def test_a_renewal_after_an_answer_was_verified_is_still_allowed(client, db, step_ups):
+    cid = _declined(client, db, by=tpc.ADMIN)
+    assert _answer(client, cid).status_code == 200
+    _verify(client, db, cid, by=ADMIN2)
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    db.provider_credentials.update_one({"id": cid}, {"$set": {"expires_at": past}})     # time passes: it expires
+    renewal = tpc.claim(client)
+    assert renewal.status_code == 200 and renewal.json()["renewal_of"] == [cid]
+
+
+def test_a_renewal_declined_after_a_verify_gets_its_own_answer(client, db, step_ups):
+    """"Once" counts per licence number since its latest check: the answer used before the verify doesn't use up the
+    renewal's."""
+    cid = _declined(client, db, by=tpc.ADMIN)
+    assert _answer(client, cid).status_code == 200
+    _verify(client, db, cid, by=ADMIN2)
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    db.provider_credentials.update_one({"id": cid}, {"$set": {"expires_at": past}})
+    renewal = tpc.claim(client).json()["id"]
+    _reject(client, db, renewal, by=tpc.ADMIN)
+    assert _answer(client, renewal).status_code == 200
+    assert db[pc.ANSWERS].count_documents({"provider_user_id": tpc.VET}) == 2
+    _reject(client, db, renewal, by=ADMIN2)
+    out = _answer(client, renewal)
+    assert out.status_code == 409 and out.json()["detail"] == ALREADY
+
+
+def test_two_declined_rows_on_one_number_take_one_answer_between_them(client, db, step_ups):
+    """Rows as main stored them before this change, when a declined claim could be claimed again: two declined rows on
+    one number. They take one answer between them."""
+    first = _declined(client, db)
+    twin = {**_row(db, first), "id": "pcred_twin", "created_at": pc.iso(datetime.now(timezone.utc))}
+    db.provider_credentials.insert_one(twin)
+    assert _answer(client, first).status_code == 200
+    out = _answer(client, "pcred_twin")
+    assert out.status_code == 409 and out.json()["detail"] == ALREADY
+    assert _row(db, "pcred_twin")["status"] == pc.REJECTED and "answer" not in _row(db, "pcred_twin")
+
+
+def test_a_row_write_that_fails_frees_the_answer(client, db, step_ups, monkeypatch):
+    """The marker is taken before the row is written; when the row write matches nothing (the row changed in between),
+    the marker is freed, so the one answer isn't lost."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    cid = _declined(client, db)
+    real = AsyncIOMotorCollection.update_one
+
+    async def changed_in_between(self, filt, update, *a, **k):
+        if self.name == "provider_credentials" and filt.get("status") == pc.REJECTED:
+            filt = {**filt, "revision": -1}
+        return await real(self, filt, update, *a, **k)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", changed_in_between)
+    out = _answer(client, cid)
+    assert out.status_code == 409 and out.json()["detail"] == "The credential changed. Reload it and try again."
+    assert db[pc.ANSWERS].count_documents({}) == 0 and _row(db, cid)["status"] == pc.REJECTED
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
+    assert _answer(client, cid).status_code == 200
+
+
+# ---- what the provider's list says --------------------------------------------------------------------------------
+
+def test_the_providers_list_says_what_each_decline_allows(client, db, step_ups):
+    cid = tpc.claim(client).json()["id"]
+    assert _own(client, cid)["decline_state"] is None                      # waiting, never declined
+    _reject(client, db, cid, by=tpc.ADMIN)
+    assert _own(client, cid)["decline_state"] == "answerable"
+    assert _answer(client, cid).status_code == 200
+    assert _own(client, cid)["decline_state"] == "answered"
+    _reject(client, db, cid, by=ADMIN2)
+    assert _own(client, cid)["decline_state"] == "final"
+    assert "actor_user_id" not in str(_own(client, cid))                   # still names no reviewer
+
+
+# ---- the copy fix ---------------------------------------------------------------------------------------------------
+
+def test_a_revoked_credential_is_not_told_it_can_be_reinstated(client, db, step_ups):
+    cid = tpc.claim(client).json()["id"]
+    _verify(client, db, cid)
+    assert _decide(client, db, cid, "suspend", reason="Board notice").status_code == 200
+    out = tpc.claim(client)
+    assert out.status_code == 409 and "suspended" in out.json()["detail"] and "reinstate" in out.json()["detail"]
+    assert _decide(client, db, cid, "revoke", reason="Board order").status_code == 200
+    out = tpc.claim(client)
+    assert out.status_code == 409 and "revoked" in out.json()["detail"] and "reinstate" not in out.json()["detail"]
+
+
+# ---- the reopen ------------------------------------------------------------------------------------------------------
+
+def _final(client, db):
+    cid = _declined(client, db, by=tpc.ADMIN)
+    assert _answer(client, cid).status_code == 200
+    _reject(client, db, cid, by=ADMIN2)
+    return cid
+
+
+@pytest.mark.parametrize("who", [tpc.ADMIN, ADMIN2, SUPPORT])
+def test_only_a_super_admin_reopens(client, db, step_ups, who):
+    cid = _final(client, db)
+    step_ups.clear()
+    out = _reopen(client, db, cid, by=who)
+    assert out.status_code == 403
+    assert _row(db, cid)["status"] == pc.REJECTED and step_ups == []
+
+
+def test_a_super_admin_reopens_a_final_decline_with_a_reason(client, db, step_ups):
+    cid = _final(client, db)
+    assert client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(SUPER)).json()["can_reopen"] is True
+    assert client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(ADMIN2)).json()["can_reopen"] is False
+    for reason in ("", "too short", "   nine ch  "):
+        assert _reopen(client, db, cid, reason=reason).status_code == 422
+    assert _row(db, cid)["status"] == pc.REJECTED
+    step_ups.clear()
+    before = datetime.now(timezone.utc)
+    out = _reopen(client, db, cid)
+    assert out.status_code == 200, out.text
+    assert step_ups == [SUPER]
+    row = _row(db, cid)
+    assert row["status"] == pc.PENDING_REVIEW and pc.parse_instant(row["waiting_since"]) >= before
+    last = row["history"][-1]
+    assert (last["event"], last["actor_user_id"], last["from"], last["to"]) == (
+        "reopened", SUPER, pc.REJECTED, pc.PENDING_REVIEW)
+    assert last["reason"] == "The board corrected its register after the decline."
+    mine = _own(client, cid)
+    assert mine["decline_state"] is None
+    assert mine["history"][-1]["event"] == "reopened" and mine["history"][-1]["reason"] is None   # the admin's note
+    stale = client.post(f"/api/admin/provider-credentials/{cid}/reopen", headers=_h(SUPER),
+                        json={"reason": "The board corrected its register.", "expected_revision": row["revision"]})
+    assert stale.status_code == 409                                         # it is no longer declined
+
+
+def test_a_reopened_claim_is_decided_again_and_takes_a_new_answer(client, db, step_ups):
+    """A reopen starts a new answer epoch: declined once more, the provider may answer once more, and only once."""
+    cid = _final(client, db)
+    assert _reopen(client, db, cid).status_code == 200
+    _reject(client, db, cid, by=tpc.ADMIN)                                  # any decider decides a reopened claim
+    assert _own(client, cid)["decline_state"] == "answerable"
+    assert _answer(client, cid).status_code == 200
+    _reject(client, db, cid, by=ADMIN2)
+    out = _answer(client, cid)
+    assert out.status_code == 409 and out.json()["detail"] == ALREADY
+    assert _own(client, cid)["decline_state"] == "final"
+
+
+def test_a_decline_the_provider_can_still_answer_is_not_reopened(client, db, step_ups):
+    cid = _declined(client, db)
+    out = _reopen(client, db, cid)
+    assert out.status_code == 409 and "can still answer" in out.json()["detail"]
+    assert client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(SUPER)).json()["can_reopen"] is False
+    waiting = tpc.claim(client, body={**tpc.CLAIM, "license_number": "SYN-0002"}).json()["id"]
+    assert _reopen(client, db, waiting).status_code == 409
+
+
+def test_a_super_admin_does_not_reopen_their_own_credential(client, db, step_ups):
+    cid = _final(client, db)
+    db.provider_credentials.update_one({"id": cid}, {"$set": {"provider_user_id": SUPER}})
+    db[pc.ANSWERS].update_many({}, {"$set": {"provider_user_id": SUPER}})
+    out = _reopen(client, db, cid)
+    assert out.status_code == 403 and _row(db, cid)["status"] == pc.REJECTED
+
+
+def test_a_stale_reopen_changes_nothing(client, db, step_ups):
+    cid = _final(client, db)
+    out = client.post(f"/api/admin/provider-credentials/{cid}/reopen", headers=_h(SUPER),
+                      json={"reason": "The board corrected its register.", "expected_revision": 0})
+    assert out.status_code == 409 and _row(db, cid)["status"] == pc.REJECTED

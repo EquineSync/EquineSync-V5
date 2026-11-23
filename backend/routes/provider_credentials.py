@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from pymongo.errors import DuplicateKeyError
 
 from core import audit
 from core import privileged_session
@@ -41,6 +42,16 @@ class CredentialIn(BaseModel):
 
 class WithdrawIn(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)
+
+
+class AnswerIn(BaseModel):
+    evidence: str = Field(..., min_length=1, max_length=pc.EVIDENCE_MAX)
+    source: Optional[str] = Field(None, max_length=500)
+
+
+class ReopenIn(BaseModel):
+    reason: str = Field(..., max_length=1000)
+    expected_revision: int = Field(..., ge=0)
 
 
 class DecisionIn(BaseModel):
@@ -150,11 +161,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"provider_user_id": user["id"], "jurisdiction": jurisdiction, "license_key": key},
             {"_id": 0}).to_list(None)
         states = {pc.effective_status(r, now) for r in same}
+        if pc.REVOKED in states:   # revoke is final: nothing moves a revoked row (pc.TRANSITIONS)
+            raise HTTPException(409, "This credential is revoked on record; it can't be claimed again.")
         if states & set(pc.ADVERSE_BLOCKING):
-            raise HTTPException(409, "This credential is suspended or revoked on record; it cannot be claimed again. "
-                                     "A platform reviewer can reinstate it after a recheck.")
+            raise HTTPException(409, "This credential is suspended on record; it can't be claimed again. "
+                                     "A platform admin can reinstate it after a recheck.")
         if states & set(pc.DUPLICATE_BLOCKING):
             raise HTTPException(409, "You already have this credential on record.")
+        if any(r.get("status") == pc.REJECTED for r in same):
+            # Q24-3: a declined number is answered once, never simply claimed again. A declined row leaves that status
+            # only by its answer or a super admin's reopen, so this closes every way round "once", and a renewal
+            # stays possible after an answer was verified and the credential later expired.
+            if await _answer_used(same):
+                raise HTTPException(409, "This credential was declined after your answer, so it can't be claimed "
+                                         "again.")
+            raise HTTPException(409, "This credential was declined. You can answer that decision once from your "
+                                     "credentials.")
         pending = await db[pc.COLLECTION].count_documents(
             {"provider_user_id": user["id"], "status": pc.PENDING_REVIEW})
         if pending >= pc.MAX_PENDING_CLAIMS:
@@ -181,7 +203,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db[pc.COLLECTION].find({"provider_user_id": user["id"]}, {"_id": 0}) \
             .sort("created_at", -1).to_list(100)
         now = pc.now_utc()
-        return {"items": [pc.owner_view(r, now) for r in rows], "summary": pc.summary(rows, now)}
+        declines = await pc.decline_states(db, rows)
+        return {"items": [{**pc.owner_view(r, now), "decline_state": declines.get(r.get("id"))} for r in rows],
+                "summary": pc.summary(rows, now)}
 
     @router.post("/service-provider/credentials/{credential_id}/withdraw")
     async def withdraw(credential_id: str, request: Request, body: Optional[WithdrawIn] = None,
@@ -194,6 +218,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if row.get("status") not in pc.WITHDRAWABLE:
             raise HTTPException(409, f"This credential is {pc.effective_status(row, now)}; it stays on record "
                                      "and only a platform reviewer can change it.")
+        if pc.answered(row):
+            # Q24-3: withdrawing an answered claim and claiming the number afresh would be a second answer.
+            raise HTTPException(409, "You answered a decline on this credential, so it can't be withdrawn. "
+                                     "A platform admin decides it.")
         entry = pc.history_entry("withdrawn", user["id"], now, before=row["status"], after=pc.WITHDRAWN,
                                  reason=_clean((body or WithdrawIn()).reason))
         result = await db[pc.COLLECTION].update_one(
@@ -206,6 +234,72 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="provider_credential.withdrawn", user=user, request=request,
                            resource_type="provider_credential", resource_id=credential_id)
         return pc.owner_view(await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}), now)
+
+    async def _same_number(row) -> list:
+        """Every row of this provider with this row's jurisdiction and licence key (the row itself included)."""
+        return await db[pc.COLLECTION].find(
+            {"provider_user_id": row.get("provider_user_id"), "jurisdiction": row.get("jurisdiction"),
+             "license_key": row.get("license_key")}, {"_id": 0}).to_list(None)
+
+    def _marker_id(same) -> str:
+        first = same[0]
+        return pc.answer_marker_id(first.get("provider_user_id"), first.get("jurisdiction"), first.get("license_key"),
+                                   pc.answer_epoch(same))
+
+    async def _answer_used(same) -> bool:
+        """Whether this licence number's one answer is used in its current epoch."""
+        return bool(same) and await db[pc.ANSWERS].find_one({"_id": _marker_id(same)}, {"_id": 1}) is not None
+
+    @router.post("/service-provider/credentials/{credential_id}/answer")
+    async def answer(credential_id: str, body: AnswerIn, request: Request, user=Depends(get_current_user)):
+        """Q24-3: the provider's one answer to a decline, with new evidence. The claim goes back to waiting."""
+        _require_provider(user)
+        row = await db[pc.COLLECTION].find_one({"id": credential_id, "provider_user_id": user["id"]}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Credential not found")
+        now = pc.now_utc()
+        if row.get("status") != pc.REJECTED:
+            if pc.waits_on_answer(row):
+                raise HTTPException(409, "You have already answered the decline of this credential.")
+            raise HTTPException(409, f"This credential is {pc.effective_status(row, now)}; there is no decline to "
+                                     "answer.")
+        evidence, source = _clean(body.evidence), _clean(body.source)
+        if not evidence:
+            raise HTTPException(422, "Say what new evidence there is.")
+        same = await _same_number(row)
+        marker = _marker_id(same)
+        ts = pc.iso(now)
+        try:
+            # The marker first: of two answers on one number, sent together on one row or two, only one gets it.
+            await db[pc.ANSWERS].insert_one({
+                "_id": marker, "provider_user_id": user["id"], "jurisdiction": row.get("jurisdiction"),
+                "license_key": row.get("license_key"), "epoch": pc.answer_epoch(same),
+                "credential_id": credential_id, "created_at": ts})
+        except DuplicateKeyError:
+            raise HTTPException(409, "You have already answered the decline of this credential.") from None
+        entry = pc.history_entry(pc.EVENT_ANSWERED, user["id"], now, before=pc.REJECTED, after=pc.PENDING_REVIEW,
+                                 evidence=evidence, source=source)
+        try:
+            result = await db[pc.COLLECTION].update_one(
+                {"id": credential_id, "provider_user_id": user["id"], "status": pc.REJECTED,
+                 "revision": row.get("revision", 0)},
+                {"$set": {"status": pc.PENDING_REVIEW, "updated_at": ts, "waiting_since": ts,
+                          "answer": {"at": ts, "evidence": evidence, "source": source}},
+                 "$inc": {"revision": 1}, "$push": {"history": entry}})
+        except BaseException:
+            await db[pc.ANSWERS].delete_one({"_id": marker, "credential_id": credential_id})
+            raise
+        if result.matched_count != 1:
+            # The row changed in between: free the marker, so the one answer isn't lost, and say which it was.
+            await db[pc.ANSWERS].delete_one({"_id": marker, "credential_id": credential_id})
+            current = await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}) or {}
+            if pc.waits_on_answer(current):
+                raise HTTPException(409, "You have already answered the decline of this credential.")
+            raise HTTPException(409, "The credential changed. Reload it and try again.")
+        await audit.record(action="provider_credential.answered", user=user, request=request,
+                           resource_type="provider_credential", resource_id=credential_id)
+        saved = await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0})
+        return {**pc.owner_view(saved, now), "decline_state": pc.DECLINE_ANSWERED}
 
     # ------------------------------ reviewer ------------------------------
 
@@ -273,11 +367,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"provider_user_id": row.get("provider_user_id"), "jurisdiction": row.get("jurisdiction"),
              "license_key": row.get("license_key"), "id": {"$ne": credential_id}}, {"_id": 0}).to_list(None)
         now = pc.now_utc()
-        # Q24-1: the screen offers decisions only to whoever the decision route will accept: a decider, and never
-        # on their own credential.
+        # Q24-1: the screen offers decisions only to whoever the decision route will accept: a decider, never on
+        # their own credential, and (Q24-3) never on an answer to their own decline. ``decide_blocked`` says which.
+        own = row.get("provider_user_id") == user.get("id")
+        blocked = ("own_credential" if own
+                   else "own_decline" if pc.declined_by(row) == user.get("id") else None)
+        final = (row.get("status") == pc.REJECTED and await _answer_used([row, *related]))
         return {**pc.reviewer_view(row, now), "related": [pc.reviewer_view(r, now) for r in related],
-                "can_decide": has_platform_role(user, *pc.DECIDER_ROLES)
-                and row.get("provider_user_id") != user.get("id")}
+                "can_decide": has_platform_role(user, *pc.DECIDER_ROLES) and blocked is None,
+                "decide_blocked": blocked,
+                # The lead, 15 Nov 2026: a super admin may reopen a final decline (never their own credential).
+                "can_reopen": final and not own and has_platform_role(user, "super_admin")}
 
     @router.post("/admin/provider-credentials/{credential_id}/decision")
     async def decide(credential_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):
@@ -288,6 +388,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Credential not found")
         if row.get("provider_user_id") == user.get("id"):
             raise HTTPException(403, "A reviewer cannot decide their own credential.")
+        if pc.declined_by(row) == user.get("id"):
+            # Q24-3: a different reviewer decides the answer to a decline.
+            raise HTTPException(403, "Another platform admin decides an answer to your own decision.")
         froms, target = pc.TRANSITIONS[body.action]
         if row.get("status") not in froms:
             raise HTTPException(409, f"This credential is {row.get('status')}; that decision can't be made on it.")
@@ -344,6 +447,41 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            metadata={"from": row["status"], "to": target,
                                      "provider_user_id": row.get("provider_user_id")})
         await pc.tell_provider(db, row, body.action)
+        return pc.reviewer_view(await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}), now)
+
+    @router.post("/admin/provider-credentials/{credential_id}/reopen")
+    async def reopen(credential_id: str, body: ReopenIn, request: Request, user=Depends(get_current_user)):
+        """The lead, 15 Nov 2026: so one final decline doesn't lock a licence number out for ever, a super admin may
+        reopen it, with a reason. It goes back to waiting and starts a new answer epoch; nothing else changes."""
+        _require_enabled()
+        require_platform_role(user, "super_admin")
+        privileged_session.enforce_step_up(user)
+        row = await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Credential not found")
+        if row.get("provider_user_id") == user.get("id"):
+            raise HTTPException(403, "A reviewer cannot reopen their own credential.")
+        if row.get("status") != pc.REJECTED:
+            raise HTTPException(409, f"This credential is {row.get('status')}; only a final decline can be reopened.")
+        if not await _answer_used(await _same_number(row)):
+            raise HTTPException(409, "The provider can still answer this decline, so it isn't final.")
+        reason = _clean(body.reason)
+        if not reason or len(reason) < pc.REOPEN_REASON_MIN:
+            raise HTTPException(422, f"Give a reason of at least {pc.REOPEN_REASON_MIN} characters.")
+        now = pc.now_utc()
+        ts = pc.iso(now)
+        entry = pc.history_entry(pc.EVENT_REOPENED, user["id"], now, before=pc.REJECTED, after=pc.PENDING_REVIEW,
+                                 reason=reason)
+        result = await db[pc.COLLECTION].update_one(
+            {"id": credential_id, "status": pc.REJECTED, "revision": body.expected_revision},
+            {"$set": {"status": pc.PENDING_REVIEW, "updated_at": ts, "waiting_since": ts},
+             "$inc": {"revision": 1}, "$push": {"history": entry}})
+        if result.matched_count != 1:
+            raise HTTPException(409, "This credential changed since you loaded it. Reload and review again.")
+        await audit.record(action="provider_credential.reopened", user=user, request=request,
+                           resource_type="provider_credential", resource_id=credential_id,
+                           metadata={"from": pc.REJECTED, "to": pc.PENDING_REVIEW,
+                                     "provider_user_id": row.get("provider_user_id")})
         return pc.reviewer_view(await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}), now)
 
     return router
