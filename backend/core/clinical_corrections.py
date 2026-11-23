@@ -195,17 +195,20 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
     fields = {"correction_state": state, **({"replaced_by": link} if link else {})}
     if not link:
         return await _write(db, collection, row, fields, entry, expected_version, now)
-    await _check_replacement(db, user, collection, row, state, link)
-    return await _write_with_replacement(db, collection, row, fields, entry, expected_version, now, link)
+    target = await _check_replacement(db, user, collection, row, state, link)
+    return await _write_with_replacement(db, collection, row, fields, entry, expected_version, now, target)
 
 
 async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], state: str,
-                             link: str) -> None:
+                             link: str) -> Dict[str, Any]:
     """Claiming the replacement changes what it records and moves its version on, so whoever marks must be able to
     correct it too; one they couldn't is refused as one that isn't there would be. Its link reaches the marked entry's
     own readers, so it points to an entry on a horse they read: a duplicate or an entry made in error is replaced on the
-    same horse, and one recorded on the wrong horse on another. The claim checks again that it's in use."""
-    target = await db[collection].find_one({"id": link, "barn_id": row["barn_id"], **NOT_MARKED}, {"_id": 0})
+    same horse, and one recorded on the wrong horse on another. It's read as the marked entry is, through the care
+    fence (FD-27), and the claim uses the same filter, so it checks again that it's in use and still readable."""
+    from core.horse_scope import care_read_filter
+    scope = await care_read_filter(db, user, {"id": link, "barn_id": row["barn_id"], **NOT_MARKED})
+    target = await db[collection].find_one(scope, {"_id": 0})
     horse_id = (target or {}).get("horse_id")
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) if isinstance(horse_id, str) and horse_id else None
     if not target or refusal(user, target, horse):
@@ -214,10 +217,11 @@ async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dic
         raise HTTPException(422, REPLACED_ON_ANOTHER_HORSE)
     if state != WRONG_HORSE and horse_id != row.get("horse_id"):
         raise HTTPException(422, REPLACED_ON_THE_SAME_HORSE)
+    return scope
 
 
 async def _write_with_replacement(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any],
-                                  entry: Dict[str, Any], expected: int, now: str, link: str) -> Dict[str, Any]:
+                                  entry: Dict[str, Any], expected: int, now: str, target: Dict[str, Any]) -> Dict[str, Any]:
     """The replacement is claimed in the marking's own transaction: it must still be in use, at this barn, when the
     marking commits. It records what it replaces (``replaces``), and its version moves on, so a correction or marking
     of it made from a read before the claim is refused as changed. Two markings naming each other each write the
@@ -237,7 +241,7 @@ async def _write_with_replacement(db, collection: str, row: Dict[str, Any], fiel
         "correction_version": {"$add": [{"$cond": [whole, stored, 0]}, 1]}}}]
 
     async def apply(session):
-        claimed = await db[collection].update_one({"id": link, "barn_id": row["barn_id"], **NOT_MARKED}, claim,
+        claimed = await db[collection].update_one(target, claim,
                                                   session=session)
         if not claimed.matched_count:
             raise HTTPException(422, NOT_A_REPLACEMENT)

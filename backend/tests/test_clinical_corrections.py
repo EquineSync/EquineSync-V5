@@ -941,3 +941,18 @@ def test_a_duplicate_is_replaced_on_its_own_horse_and_a_wrong_horse_entry_on_ano
     ok = _mark(client, "manager", "vet-records", a, "wrong_horse", reason="Comet's, not Dasher's", replaced_by=other)
     assert ok.status_code == 200, ok.text
     assert db.vet_records.find_one({"id": other})["replaces"] == [a]
+
+
+def test_a_replacement_on_a_horse_whose_owner_removed_the_person_marking_reads_as_not_there(client, isolated_app_database,
+                                                                                          switched_on):
+    """FD-27: the entry being marked is read through the care fence, so the replacement is too, before and in the
+    claim. One on a horse whose owner removed the person marking is refused as one that isn't there, and left alone."""
+    db = isolated_app_database
+    _seed(db)
+    a, other = _vet(client), _vet(client, horse="h2", title="Dental float")
+    db.horses.update_one({"id": "h2"}, {"$set": {"removed_custodian_user_ids": ["manager"]}})
+    r = _mark(client, "manager", "vet-records", a, "wrong_horse", reason="Dasher's", replaced_by=other)
+    assert r.status_code == 422 and r.json()["detail"] == cc.NOT_A_REPLACEMENT, r.text
+    left = db.vet_records.find_one({"id": other})
+    assert "replaces" not in left and cc.version(left) == 0
+    assert db.vet_records.find_one({"id": a}).get("correction_state") is None

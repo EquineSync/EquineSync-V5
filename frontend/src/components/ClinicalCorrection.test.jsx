@@ -2,7 +2,7 @@
 // where the server says this person may. "The vet's finding is wrong" never becomes a barn edit.
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { CorrectionActions, CorrectionHistory, CorrectionLabel, FINDING_LINE, INJURY_FIELDS, VET_FIELDS, isRemoved } from "./ClinicalCorrection";
+import { CorrectionActions, CorrectionHistory, CorrectionLabel, FINDING_LINE, INJURY_FIELDS, REPLACEMENT_GONE, VET_FIELDS, isRemoved } from "./ClinicalCorrection";
 import { api } from "../lib/api";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -102,12 +102,28 @@ test("marking offers only replacements the server accepts and sends the one chos
   fireEvent.change(screen.getByTestId("marking-replacement"), { target: { value: "v2" } });
   fireEvent.change(screen.getByTestId("marking-state"), { target: { value: "wrong_horse" } });
   expect(options()).toEqual(["", "v5"]);   // on the wrong horse, the entry on another horse
-  expect(screen.getByTestId("marking-replacement").value).toBe("");   // a choice for the other kind doesn't carry over
+  fireEvent.change(screen.getByTestId("marking-state"), { target: { value: "duplicate" } });
+  expect(screen.getByTestId("marking-replacement").value).toBe("");   // a choice made for another kind doesn't carry over
+  fireEvent.change(screen.getByTestId("marking-state"), { target: { value: "wrong_horse" } });
   fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Dasher's float" } });
   fireEvent.change(screen.getByTestId("marking-replacement"), { target: { value: "v5" } });
   fireEvent.click(screen.getByTestId("marking-save"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/marking", {
     version: 0, state: "wrong_horse", reason: "Dasher's float", replaced_by: "v5" }));
+});
+
+test("a replacement that leaves the list after it was chosen is never sent", async () => {
+  const two = { id: "v2", horse_id: "h1", title: "Dental float", can_correct: true };
+  const { rerender } = render(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS} replacements={[vet, two]} />);
+  fireEvent.click(screen.getByTestId("mark-v1"));
+  fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Twice" } });
+  fireEvent.change(screen.getByTestId("marking-replacement"), { target: { value: "v2" } });
+  rerender(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS}
+    replacements={[vet, { ...two, correction_state: "duplicate", can_correct: false }]} />);   // marked by someone else since
+  fireEvent.click(screen.getByTestId("marking-save"));
+  const { toast } = require("sonner");
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(REPLACEMENT_GONE));
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("a row the server sends as removed carries nothing but its label", () => {

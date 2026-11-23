@@ -24,6 +24,7 @@ export const INJURY_FIELDS = [
   ["start_date", "Start date", "date"], ["rehab_plan", "Rehab plan", "textarea"],
 ];
 export const FINDING_LINE = "The vet's finding can only be changed by the vet. Ask their practice for an amended report, then record it as a new entry and mark this one.";
+export const REPLACEMENT_GONE = "The entry chosen to replace it can't be used any more. Choose again, or mark it without one.";
 
 // A row on the wrong horse that reaches a reader outside the barn's staff carries nothing but its id and the label.
 export const isRemoved = (row) => row?.correction_state === "wrong_horse" && !("title" in row);
@@ -166,6 +167,11 @@ function MarkForm({ row: current, kind, replacements, onDone, onCancel }) {
     && (state === "wrong_horse" ? r.horse_id !== row.horse_id : r.horse_id === row.horse_id));
   const submit = async (e) => {
     e.preventDefault();
+    if (replacedBy && !choices.some((r) => r.id === replacedBy)) {   // the list changed since it was chosen
+      setReplacedBy("");
+      toast.error(REPLACEMENT_GONE);
+      return;
+    }
     setBusy(true);
     try {
       await api.post(`/${kind}/${encodeURIComponent(row.id)}/marking`, {
