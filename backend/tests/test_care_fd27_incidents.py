@@ -13,7 +13,7 @@ from core.auth import create_token
 
 BARN = "barn_fd27i"
 USERS = {"mgr_removed": "barn_manager", "mgr_other": "barn_manager", "groom_removed": "groom",
-         "groom_other": "groom", "owner_f": "horse_owner"}
+         "groom_other": "groom", "owner_f": "horse_owner", "rider_removed": "rider"}
 
 
 def h(user):
@@ -29,7 +29,7 @@ def db(isolated_app_database):
                              "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
     db.horses.insert_many([
         {"id": "h_fenced", "barn_id": BARN, "name": "Fenced", "owner_user_id": "owner_f",
-         "removed_custodian_user_ids": ["mgr_removed", "groom_removed"]},
+         "removed_custodian_user_ids": ["mgr_removed", "groom_removed", "rider_removed"]},
         {"id": "h_open", "barn_id": BARN, "name": "Open"}])
     now = datetime.now(timezone.utc).isoformat()
     db.incidents.insert_many([
@@ -62,6 +62,22 @@ def test_everyone_the_owner_did_not_remove_lists_incidents_as_before(client, db,
     r = client.get("/api/incidents", headers=h(user))
     assert r.status_code == 200, r.text
     assert ids(r.json()) == ["i_fenced", "i_open", "i_yard"]
+
+
+def test_someone_outside_the_staff_the_owner_removed_reads_none_they_reported_on_that_horse(client, db):
+    now = datetime.now(timezone.utc).isoformat()
+    db.incidents.insert_many([
+        {"id": "i_rider_fenced", "barn_id": BARN, "horse_id": "h_fenced", "type": "injury", "title": "Stumble",
+         "description": "Tripped", "status": "open", "occurred_at": now, "escalations": [],
+         "reported_by_user_id": "rider_removed"},
+        {"id": "i_rider_open", "barn_id": BARN, "horse_id": "h_open", "type": "injury", "title": "Scrape",
+         "description": "Scraped", "status": "open", "occurred_at": now, "escalations": [],
+         "reported_by_user_id": "rider_removed"}])
+    r = client.get("/api/incidents", headers=h("rider_removed"))
+    assert r.status_code == 200, r.text
+    assert ids(r.json()) == ["i_rider_open"]  # their own report about another horse still reads as before
+    assert client.get("/api/incidents/i_rider_fenced", headers=h("rider_removed")).status_code == 404
+    assert client.get("/api/incidents/i_rider_open", headers=h("rider_removed")).status_code == 200
 
 
 def test_the_owner_still_reads_their_own_horses_incident(client, db):
