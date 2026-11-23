@@ -391,3 +391,34 @@ def test_a_report_made_before_the_removal_is_not_read_or_added_to_by_its_id_afte
                          observation="Isolated")
         assert ok.status_code == 200, ok.text
     _run(scenario)
+
+
+def test_a_report_on_an_incident_with_no_horse_that_names_that_horse_is_not_shown_or_added_to(_require_mongo):
+    """FD-27 (#1700): every horse a report covers is in its affected horses, so those are what the fence reads."""
+    async def scenario(db, call):
+        await db.horses.insert_one({"id": "fenced", "barn_id": BARN, "removed_custodian_user_ids": ["jo"]})
+        base = {"kind": "disease_biosecurity", "incident_id": "inc-1", "observed_at": _ago(30),
+                "affected_locations": ["Barn A"]}
+        named = await call(LEAD, "POST", "/api/specialist-incidents", json={
+            **base, "operation_id": "op-lead-fenced", "observation": "Fenced horse coughing",
+            "affected_horse_ids": ["fenced", "juniper"]})
+        assert named.status_code == 200, named.text
+        other = await call(LEAD, "POST", "/api/specialist-incidents", json={
+            **base, "operation_id": "op-lead-juniper", "observation": "Juniper clear", "affected_horse_ids": ["juniper"]})
+        assert other.status_code == 200, other.text
+        report = named.json()["report"]
+        listed = await call(JO, "GET", "/api/incidents/inc-1/specialist-reports")
+        assert [row["id"] for row in listed.json()] == [other.json()["report"]["id"]], listed.text
+        assert "coughing" not in listed.text
+        read = await call(JO, "GET", f"/api/specialist-incidents/{report['id']}")
+        assert read.status_code == 404 and read.json()["detail"] == "Specialist report not found", read.text
+        added = await _post(call, JO, report, "observations", operation_id="op-jo-obs", observed_at=_ago(1),
+                            observation="Still coughing")
+        assert added.status_code == 404, added.text
+        made = await call(JO, "POST", "/api/specialist-incidents", json={
+            **base, "operation_id": "op-jo-fenced", "observation": "Coughing", "affected_horse_ids": ["fenced"]})
+        assert made.status_code == 404 and made.json()["detail"] == "An affected horse was not found in this barn"
+        assert await db[si.COLLECTION].count_documents({}) == 2
+        # Barn management, whom the owner did not remove, sees both reports as before.
+        assert len((await call(LEAD, "GET", "/api/incidents/inc-1/specialist-reports")).json()) == 2
+    _run(scenario)

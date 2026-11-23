@@ -3217,12 +3217,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not queued:
             doc.pop("client_write_id", None)
             doc.pop("queued_at", None)
+        fenced = bool(body.horse_id) and body.horse_id in await fenced_horse_ids(db, user)
         if body.horse_id:
-            horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0, "name": 1})
+            # The record keeps the horse's name for its readers (and that horse's own emergency contacts) even when
+            # the reporter is fenced from it (FD-27); the reporter's response names no horse they can't read.
+            horse = await db.horses.find_one(barn_filter(user, {"id": body.horse_id}), {"_id": 0, "name": 1})
             doc["horse_name"] = horse["name"] if horse else None
         else:
             doc["horse_name"] = None
-        fenced = bool(body.horse_id) and body.horse_id in await fenced_horse_ids(db, user)
         doc.update({"id": new_id(),
                     "status": "open",
                     "reported_by": user["full_name"],
@@ -3242,6 +3244,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                        "client_write_id": {"$ne": body.client_write_id}}), {"_id": 0})
         await db.incidents.insert_one(doc)
         out = clean(doc)
+        if fenced:
+            out["horse_name"] = None
         if possible:
             held = await _fr.open_sync_conflict(
                 db, kind="incident", barn_id=barn_id, horse_id=body.horse_id, existing=possible,
