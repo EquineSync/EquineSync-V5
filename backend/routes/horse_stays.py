@@ -5,7 +5,7 @@ Every route except ``capabilities`` answers 404 unless ``HLC_FEATURES`` names
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -29,6 +29,9 @@ class StayCreateIn(BaseModel):
     destination: Optional[str] = Field(default=None, max_length=200)
     notice_reference: Optional[str] = Field(default=None, max_length=300)
     transfer_id: Optional[str] = None
+    # FF-46-R007: the engagement a service ending ends, {kind, id}; checked in core, honoured only with
+    # HLC_FEATURES=service_ending_links.
+    engagement: Optional[Any] = None
 
 
 class PlanIn(BaseModel):
@@ -147,7 +150,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _only_a_horse_leaving(user, None, planned=body.kind == hs.DEPARTURE and body.departure_type == hs.PHYSICAL)
         departure = {"departure_type": body.departure_type, "planned_date": body.planned_date,
                      "destination": body.destination, "notice_reference": body.notice_reference,
-                     "transfer_id": body.transfer_id} if body.kind == hs.DEPARTURE else None
+                     "transfer_id": body.transfer_id, "engagement": body.engagement} if body.kind == hs.DEPARTURE else None
         stay = await hs.create(db, user, horse_id=body.horse_id, kind=body.kind,
                                request_id=hs.request_id_of(body.request_id), expected_date=body.expected_date,
                                planned_departure_date=body.planned_departure_date, departure=departure)

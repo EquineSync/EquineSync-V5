@@ -591,6 +591,12 @@ export function HorseStayDetail() {
               <ItemRow key={`${item.key}-${item.rev}`} stay={stay} item={item} userId={userId} onSaved={setStay} />
             ))}
           </ul>
+          {stage.not_applicable?.length ? (
+            <p className="text-sm text-equine-inkMuted" data-testid={`not-applicable-${stage.stage}`}>
+              {stage.not_applicable[0].reason} Not on this checklist:{" "}
+              {stage.not_applicable.map((left) => left.title).join("; ")}.
+            </p>
+          ) : null}
           {stage.stage === "after_departure" ? <FollowUp stay={stay} userId={userId} onSaved={setStay} /> : null}
         </section>
       ))}
