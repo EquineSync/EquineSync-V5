@@ -37,9 +37,14 @@ not release the hold: that waits for a ruling (plan #1670, Q4).
 Its record. The bind, the claim receipt's move and the lookup's billing-actions
 row are written in one MongoDB transaction (as `core/trainer_credit_ledger.py`
 does), so either all of them stand or none does: there is no half-written
-lookup to recover. Every other answer writes its row in a transaction too, with
-a mark on the receipt, so that no answer is recorded once the invoice or its
-receipt has moved from what was read before Stripe was asked.
+lookup to recover. Every other answer writes its row in a transaction too: it
+checks the invoice and the receipt as read before Stripe was asked, and marks
+the receipt, so a bind or the checkout's own late reply that reaches the receipt
+meanwhile conflicts with it. Only the invoice is read there, not written: the
+checkout's late reply writes the invoice first, and if that one write lands in
+the transaction's own milliseconds, a negative answer can still be recorded
+beside the session it then holds. That needs the checkout request to be still
+running five minutes after its claim.
 A bind's answer can still be lost (the response, or the commit's acknowledgement).
 A lookup of a checkout an earlier lookup bound is therefore answered from that
 lookup's row, with the deliveries to resend, and binds nothing again.
@@ -310,10 +315,11 @@ async def bind_and_record(db, invoice: Dict[str, Any], *, session_id: str, recor
 
 
 async def record_unbound(db, invoice: Dict[str, Any], row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Write the row of a lookup that binds nothing, only while the invoice and its claim receipt are
-    as read before Stripe was asked: in one transaction with a mark on the receipt, conditioned as the
-    bind's receipt write is, so a bind or the checkout's own late reply committing meanwhile conflicts
-    with it. None, and nothing written, when either has moved."""
+    """Write the row of a lookup that binds nothing, in one transaction that finds the invoice and its
+    claim receipt as read before Stripe was asked and marks the receipt (conditioned as the bind's
+    receipt write is): a bind, or the checkout's own late reply once it writes the receipt, conflicts
+    with it. The invoice is only read, so a write to it alone during the transaction is not detected
+    (see the module docstring). None, and nothing written, when either was found moved."""
     async def apply(session):
         if await db.invoices.find_one(_as_read(invoice), {"_id": 1}, session=session) is None:
             raise _InvoiceMoved()
@@ -344,6 +350,10 @@ async def note_audit(db, lookup_id: str, recorded: Optional[bool]) -> None:
     await db.billing_actions.update_one({"lookup_id": lookup_id, "action": LEDGER_ACTION},
                                         {"$set": {"audit_outcome_recorded": recorded}})
 
+
+RESEND_LIMIT = (" Stripe resends an event from its Dashboard for 15 days after the event was created, and with "
+                "`stripe events resend` for 30; an older event cannot be resent, and the invoice then stays held, "
+                "since releasing it is not available yet.")
 
 UNCONFIRMED = ("The lookup could not confirm whether it recorded the session; nothing is recorded unless all of its "
                "writes were. Run the lookup again: if the session was recorded, it answers with the earlier lookup "
@@ -382,7 +392,7 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
     return {"code": ALREADY_BOUND,
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),
-            "action": row, "events_to_resend": resend, "next_step": step}
+            "action": row, "events_to_resend": resend, "next_step": step + RESEND_LIMIT}
 
 
 def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *, now: datetime) -> str:
@@ -409,6 +419,8 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
     if unread:
         text += (" The webhook record could not be read, so deliveries answered before the bind are not listed; "
                  "check this session's events in Stripe and resend any that failed.")
+    if resend or unread or status != "open":  # the text asks for a resend
+        text += RESEND_LIMIT
     return text
 
 

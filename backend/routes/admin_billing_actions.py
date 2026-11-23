@@ -1933,8 +1933,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 session_id=candidate, sessions_seen=sessions_seen, window={"gte": gte, "lte": lte},
                 reason=body.reason, user=user, now=now)
             act.effect_started()  # every branch below writes
-            # Every answer is recorded only while the invoice and its receipt are as read before Stripe was
-            # asked, in one transaction (core/invoice_checkout_lookup.py); otherwise the lookup is refused.
+            # Every answer is recorded in one transaction that finds the invoice and its receipt as read before
+            # Stripe was asked; otherwise the lookup is refused (limits in core/invoice_checkout_lookup.py).
             if record is None:
                 try:
                     entry = await lookup.record_unbound(db, invoice, row)

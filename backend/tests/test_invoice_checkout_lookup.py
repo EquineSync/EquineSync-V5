@@ -195,6 +195,9 @@ def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatc
         row, assignment = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         await _lose_reply(c, db, row, rail)
         session = fake.sessions[0]
+        # Guard values the invoice already stores (this payer's guard sets none): the bind must keep them.
+        await db.invoices.update_one({"id": row["id"]}, {"$set": {"guardian_guard_scope_reference": "guard_scope_stored",
+                                                                  "guardian_guard_state_token": "guard_token_stored"}})
         held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
         command_id = held["financial_command"]["id"]
         assert fake.created[0]["options"]["idempotency_key"] == f"invoice-checkout:{command_id}"
@@ -222,7 +225,7 @@ def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatc
         for field in RECORD_FIELDS:
             assert bound.get(field) == normal.get(field), field
         for field in GUARD_FIELDS:
-            assert bound.get(field) == held.get(field), field
+            assert held.get(field) and bound.get(field) == held.get(field), field
         assert bound["stripe_checkout_session_id"] == session["id"]
         assert bound["settlement_status"] == ("awaiting_authorization" if rail == "bank_transfer" else None)
         assert bound["financial_command"]["state"] == "provider_pending"
@@ -280,6 +283,7 @@ def test_a_bound_session_that_expires_releases_the_invoice_for_a_new_checkout(mo
         r = await _lookup(db, row)
         assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
         assert "Stripe expires it unpaid at" in r.json()["next_step"]
+        assert "15 days" not in r.json()["next_step"]  # nothing to resend, so no resend limit
         async with _hooks(db) as hook:
             gone = _event("evt_expired", "checkout.session.expired", session, row, status="expired", payment_status="unpaid")
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=gone)).status_code == 200
@@ -326,6 +330,8 @@ def test_an_event_answered_before_the_bind_is_named_and_applies_when_resent(monk
             {"id": "evt_early", "type": "checkout.session.completed", "processing_status": "failed"},
             {"id": "evt_inflight", "type": "checkout.session.async_payment_failed", "processing_status": "processing"}]
         assert "resend" in body["next_step"]
+        assert "from its Dashboard for 15 days after the event was created" in body["next_step"]
+        assert "`stripe events resend` for 30" in body["next_step"]
         async with _hooks(db) as hook:  # Stripe resends the event it was answered for
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=done)).status_code == 200
         paid = await db.invoices.find_one({"id": row["id"]})
@@ -1048,6 +1054,7 @@ def test_a_lookup_whose_answer_was_lost_answers_again_without_binding(monkeypatc
         assert sorted(e["id"] for e in detail["events_to_resend"]) == ["evt_early", "evt_late"]
         assert "resend them from Stripe" in detail["next_step"]
         assert "evt_early" in detail["next_step"] and "evt_late" in detail["next_step"]
+        assert "from its Dashboard for 15 days after the event was created" in detail["next_step"]
         # Answered from the earlier lookup's row: Stripe is not read, nothing is bound or recorded again.
         assert len(fake.list_calls) == 1 and len(sink) == audited
         assert await db.billing_actions.count_documents({}) == 1
@@ -1091,5 +1098,6 @@ def test_a_lookup_again_after_a_bind_says_what_it_could_read(monkeypatch, case):
             assert detail["events_to_resend"] is None and "could not be read" in detail["next_step"]
         else:
             assert detail["events_to_resend"] == [] and "No unapplied delivery" in detail["next_step"]
+        assert "for 15 days after the event was created" in detail["next_step"]
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
     asyncio.run(scenario(check, monkeypatch))
