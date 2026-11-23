@@ -336,11 +336,18 @@ def test_the_retry_checks_a_completed_sent_row_that_was_never_marked(_require_mo
         gid, row = await lease_request(db)
         await db[REQUESTS].insert_one({"id": "not-sent", "barn_id": "barn-1", "local_status": "completed",
                                        "status": "completed", "provider_envelope_id": "env-x"})
+        sent = {"state": "sent", "sent": {"signers": SIGNERS, "mode": "sandbox"}}
+        await db[REQUESTS].insert_many([
+            {"id": "already-verified", "barn_id": "barn-1", "local_status": "completed", "status": "completed",
+             "provider_envelope_id": "env-y", "docusign_send": sent, "signed_copy": {"state": "verified"}},
+            {"id": "no-envelope", "barn_id": "barn-1", "local_status": "completed", "status": "completed",
+             "provider_envelope_id": None, "docusign_send": sent}])
         counts = await copies.retry_due(db, now=NOW)
         assert counts["selected"] == 1 and counts[copies.VERIFIED] == 1
         assert (await db[REQUESTS].find_one({"id": row["id"]}))["signed_copy"]["state"] == copies.VERIFIED
         assert await lease_status(db, gid) == "active"
         assert "signed_copy" not in (await db[REQUESTS].find_one({"id": "not-sent"}))
+        assert "signed_copy" not in (await db[REQUESTS].find_one({"id": "no-envelope"}))
     run_db(check)
 
 
