@@ -149,6 +149,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("withdrawn", user, request, plan, version=number)
         return plan
 
+    @router.get("/service-plans/{plan_id}/wrap-up", dependencies=gated)
+    async def wrap_up(plan_id: str, user=Depends(get_current_user)):
+        # FF-46-R007 S3: the plan's own provider reads the service-ending case linked to it, limited to their service
+        # (core/horse_stays.for_provider). Behind service_ending_wrapup and HLC's service_ending_links as well.
+        from core import horse_stays   # HLC's module (call time)
+        return await horse_stays.for_provider(db, user, plan_id)
+
     @router.post("/service-plans/{plan_id}/end", dependencies=gated)
     async def end(plan_id: str, request: Request, user=Depends(get_current_user)):
         plan = await sp.end(db, user, plan_id)

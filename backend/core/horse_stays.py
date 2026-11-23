@@ -126,6 +126,13 @@ SERVICE_CARE = "Care, feeding and turnout at this barn continue; only the servic
 LINKS_FEATURE = hlc_features.SERVICE_ENDING_LINKS
 ENGAGEMENTS = {"training_enrollment": ("training_enrollments", "horse_id", "trainer_user_id"),
                "provider_service_plan": ("provider_service_plans", "subject_id", "offeror_id")}
+# FF-46-R007 S3, with PROVIDER_FEATURES=service_ending_wrapup as well: the provider whose own plan ends may open the
+# service ending linked to it, and reads only that case's fields about their service (lead, 22 Nov 2026). A provider
+# holds no role here; PROVIDER only names the side that opened a case. No checklist item names a provider, so their
+# read carries none, and the owner's and management's own items are not theirs to see (lead, 23 Nov 2026).
+PROVIDER = "provider"
+NO_WRAP_UP = "No wrap-up for this plan."
+NOT_THEIRS = "Only the plan's own provider can read its wrap-up."
 # Each space step waits for the one before it: a space is never reused dirty.
 SPACE_ORDER = {"space_cleaned": "space_released", "space_ready": "space_cleaned"}
 OBLIGATION_KINDS = {
@@ -273,6 +280,82 @@ async def _own_training(db, user, roles: Set[str], horse: Dict[str, Any], barn_i
     return {"kind": "training_enrollment", "id": record["id"]} if record else None
 
 
+async def _own_plan(db, user, horse: Dict[str, Any], barn_id: Optional[str], raw: Any) -> Optional[Dict[str, str]]:
+    """The link the provider whose own plan is ending may open a service ending with (lead, 22 Nov 2026: "the
+    provider for their plan"). Providers decides whose plan it is and whether they still reach the horse; this only
+    reads the shape. Behind service_ending_links and service_ending_wrapup; any miss is None."""
+    from core import provider_service_plans as sp   # Providers' module (call time)
+    if not sp.wrapup_enabled() or not isinstance(raw, dict) or set(raw) != {"kind", "id"} \
+            or raw.get("kind") != "provider_service_plan" \
+            or not isinstance(raw.get("id"), str) or not 1 <= len(raw["id"]) <= 120:
+        return None
+    plan_id = await sp.own_plan_for_wrap_up(db, user, raw["id"], horse, barn_id)
+    return {"kind": "provider_service_plan", "id": plan_id} if plan_id else None
+
+
+def provider_projection(case: Dict[str, Any]) -> Dict[str, Any]:
+    """A provider's read of the service-ending case for their own plan: its stage, its dates and the link to their
+    plan. No checklist item, and never the horse's other stages, the owner's notes, the barn's internal notes, people
+    or the horse's record (lead, 22 and 23 Nov 2026)."""
+    departure = case.get("departure") or {}
+    return {"id": case["id"], "kind": case["kind"], "departure_type": case.get("departure_type"),
+            "status": case["status"], "stage": "service_ended" if departure else "planned",
+            "planned_date": case.get("planned_date"), "service_ended_on": departure.get("local_date"),
+            "engagement": case.get("engagement")}
+
+
+async def for_provider(db, user, plan_id: Any) -> Dict[str, Any]:
+    """The latest case linked to this provider's own plan, as ``provider_projection``. Only a service ending carries
+    a link (``_create_departure`` refuses one elsewhere and ``change_plan`` drops it), so the link finds it. The plan
+    is theirs and they still reach the horse, checked at each read; anyone else gets the same 403 (lead, 23 Nov
+    2026). With a switch off it is not there at all."""
+    from core import provider_service_plans as sp   # Providers' module (call time)
+    if not sp.wrapup_enabled():
+        raise HTTPException(404, "Not found")
+    if not await sp.provider_may_read(db, user, plan_id):
+        raise HTTPException(403, NOT_THEIRS)
+    case = await db[COLLECTION].find_one({"engagement.kind": "provider_service_plan", "engagement.id": plan_id},
+                                         {"_id": 0}, sort=[("created_at", -1)])
+    if not case:
+        raise HTTPException(404, NO_WRAP_UP)
+    return provider_projection(case)
+
+
+async def _provider_case(db, user, case_id: str) -> Dict[str, Any]:
+    """A provider's read of one case they opened (a retry of their own open), checked as ``for_provider``: the switch,
+    then that the plan it links is theirs and they still reach the horse. A case re-planned as a departure links no
+    plan, so it is not theirs to read."""
+    from core import provider_service_plans as sp   # Providers' module (call time)
+    if not sp.wrapup_enabled():
+        raise HTTPException(404, "Not found")
+    case = await db[COLLECTION].find_one({"id": case_id}, {"_id": 0}) or {}
+    if not case or not await sp.provider_may_read(db, user, (case.get("engagement") or {}).get("id")):
+        raise HTTPException(403, NOT_THEIRS)
+    return provider_projection(case)
+
+
+async def _provider_opener(db, case: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """The provider who opened this case, with the page they can open, while they may still read it; else None. It
+    runs after the change it reports was saved, so it can never fail that change."""
+    from core import provider_service_plans as sp   # Providers' module (call time)
+    if case.get("opened_as") != PROVIDER or not sp.wrapup_enabled():
+        return None
+    try:
+        opener = await db.users.find_one({"id": case.get("created_by_user_id")}, {"_id": 0, "password_hash": 0})
+        if not opener or not await sp.provider_may_read(db, opener, (case.get("engagement") or {}).get("id")):
+            return None
+    except Exception:  # noqa: BLE001 - the cancel stands; only the provider's notice is missed
+        log.exception("reading the provider who opened %s failed", case.get("id"))
+        return None
+    return {opener["id"]: "/service-provider/service-plans"}
+
+
+async def people_for_wrap_up(db, horse: Dict[str, Any]) -> List[str]:
+    """Who a plan's end offers the wrap-up to: the horse's owner side and its barn's management, as they stand now
+    (founder T-Q1, 22 Nov 2026)."""
+    return await _current_people(db, {"barn_id": horse.get("barn_id")}, horse, {OWNER, MANAGEMENT})
+
+
 def _departed_title(case: Dict[str, Any], horse: Dict[str, Any]) -> str:
     name = horse.get("name")
     if case.get("departure_type") == SERVICE_ENDING:
@@ -304,6 +387,9 @@ async def ensure_indexes(db) -> None:
         [("horse_id", 1), ("barn_id", 1), ("kind", 1)], unique=True,
         partialFilterExpression={"status": OPEN}, name="uniq_open_horse_stay")
     await db[COLLECTION].create_index([("barn_id", 1), ("kind", 1), ("status", 1)], name="horse_stays_by_barn")
+    # FF-46-R007 S3: the requests a provider was answered with their existing wrap-up for (only those cases carry one)
+    await db[COLLECTION].create_index([("request_aliases.request_id", 1), ("request_aliases.by_user_id", 1)],
+                                      sparse=True, name="horse_stays_request_aliases")
 
 
 async def _horse(db, horse_id: str) -> Dict[str, Any]:
@@ -809,7 +895,7 @@ async def finish(db, user, stay_id: str, *, request_id: str, version: int, outco
         await notify(db, case, horse, event_key="cancelled_by_owner",
                      title=f"The owner cancelled the service ending for {horse.get('name') or 'a horse'}",
                      roles_wanted=set(ROLES), actor=user, only={case.get("created_by_user_id")},
-                     visible_to={OWNER, MANAGEMENT, TRAINER})
+                     visible_to={OWNER, MANAGEMENT, TRAINER}, extra=await _provider_opener(db, case))
     return await _view(db, user, stay_id)
 
 
@@ -856,21 +942,45 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
     """Barn management, or the owner, plans a departure from the barn the horse
     is at. Planning changes nothing about the horse or its care. With
     ``service_ending_links`` on, a service ending may name the engagement that
-    ends, and the trainer whose own enrollment it is may open it too."""
+    ends, and the trainer whose own enrollment it is may open it too. With
+    ``service_ending_wrapup`` on as well, so may the provider whose own plan it is
+    (S3), who holds no role here and gets back only their own read."""
     from core import horse_moves
     prior = await db[COLLECTION].find_one({"create_request_id": request_id, "created_by_user_id": user.get("id")},
-                                          {"_id": 0, "id": 1, "horse_id": 1, "kind": 1})
+                                          {"_id": 0, "id": 1, "horse_id": 1, "kind": 1, "opened_as": 1})
     if prior:
         if prior["horse_id"] != horse_id or prior.get("kind") != DEPARTURE:
             raise HTTPException(409, {"code": "request_id_reused",
                                       "message": "That request id was already used for a different horse."})
+        if prior.get("opened_as") == PROVIDER:
+            return await _provider_case(db, user, prior["id"])   # the case this request opened, not the plan's latest
         return await _view(db, user, prior["id"])
+    # A request a provider was answered with their existing wrap-up for (below) replays that answer, however long the
+    # case runs and whoever else used the same id; sent for another horse, it is the same reused-id 409 (CodeRabbit).
+    alias = await db[COLLECTION].find_one(
+        {"request_aliases": {"$elemMatch": {"request_id": request_id, "by_user_id": user.get("id")}}},
+        {"_id": 0, "id": 1, "horse_id": 1, "kind": 1})
+    if alias:
+        if alias["horse_id"] != horse_id or alias.get("kind") != DEPARTURE:
+            raise HTTPException(409, {"code": "request_id_reused",
+                                      "message": "That request id was already used for a different horse."})
+        return await _provider_case(db, user, alias["id"])
     horse = await _horse(db, horse_id)
     barn_id = horse.get("barn_id")
     roles = await acting_roles(db, user, horse, barn_id) if barn_id else set()
+    provider_link = None
     if not roles:
-        raise HTTPException(404, "Horse not found")
-    if _acts(roles) & {MANAGEMENT, OWNER}:
+        # A provider holds no role here (FF-12-R001). Only the plan's own provider, for a service ending linked to
+        # that plan, with nothing they could not read back, gets further; every miss reads as it does today.
+        provider_link = await _own_plan(db, user, horse, barn_id, engagement) \
+            if departure_type == SERVICE_ENDING and not transfer_id and not (notice_reference or "").strip() \
+            and not (destination or "").strip() else None
+        if not provider_link:
+            raise HTTPException(404, "Horse not found")
+    if provider_link:
+        link = provider_link
+        plan = _plan_fields(departure_type, planned_date, None, None)
+    elif _acts(roles) & {MANAGEMENT, OWNER}:
         plan = _plan_fields(departure_type, planned_date, destination, notice_reference)
         if not links_enabled():
             engagement = None   # dormant: ignored, as before FF-46-R007, and nothing says why
@@ -897,8 +1007,10 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         "status": OPEN, "version": 1, "created_at": now, "created_by_user_id": user.get("id"),
         "create_request_id": request_id, **plan, "transfer_id": transfer_id, "move_id": (leaving or {}).get("id"),
         **({"engagement": link} if link else {}),
-        # the side that opened it, read by the owner side's cancel: the owner side first, then management, else trainer
-        "opened_as": OWNER if OWNER in _acts(roles) else MANAGEMENT if MANAGEMENT in roles else TRAINER,
+        # the side that opened it, read by the owner side's cancel: the owner side first, then management, then the
+        # trainer; a provider, who holds no role here, is named as one
+        "opened_as": PROVIDER if provider_link else OWNER if OWNER in _acts(roles) else MANAGEMENT
+        if MANAGEMENT in roles else TRAINER,
         "opened_type": plan["departure_type"],   # as opened; a re-plan changes departure_type only
         "items": _departure_items(plan["departure_type"]), "departure": None, "obligations": [],
         "request_log": [{"request_id": request_id, "op": "create", "by_user_id": user.get("id"), "at": now}],
@@ -907,10 +1019,21 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
     try:
         await db[COLLECTION].insert_one(dict(case))
     except DuplicateKeyError:
+        if provider_link:   # what the barn has open is not theirs to learn: a miss, as for any provider today
+            mine = await db[COLLECTION].find_one(
+                {"horse_id": horse_id, "barn_id": barn_id, "kind": DEPARTURE, "status": OPEN,
+                 "engagement.kind": provider_link["kind"], "engagement.id": provider_link["id"]}, {"_id": 0})
+            if mine:   # unless it is the wrap-up for their own plan, opened under another request (HLC review)
+                await db[COLLECTION].update_one({"id": mine["id"]}, {"$addToSet": {"request_aliases": {
+                    "request_id": request_id, "by_user_id": user.get("id")}}})   # this request's answer, kept
+                return provider_projection(mine)
+            raise HTTPException(404, "Horse not found") from None
         raise HTTPException(409, f"This horse already has an open departure from this barn. {_still_open()}") from None
     await notify(db, case, horse, event_key="opened",
                  title=OPENED_TITLES[plan["departure_type"]].format(horse=horse.get("name") or "a horse"),
                  roles_wanted={OWNER, MANAGEMENT}, actor=user)
+    if provider_link:
+        return provider_projection(case)
     return await _view(db, user, case["id"])
 
 
@@ -1113,13 +1236,15 @@ def _notice_id(case_id: str, event_key: str, uid: str) -> str:
 
 async def notify(db, case: Dict[str, Any], horse: Dict[str, Any], *, event_key: str, title: str,
                  roles_wanted: Set[str], actor, visible_to: Optional[Iterable[str]] = None,
-                 only: Optional[Set[Any]] = None) -> None:
+                 only: Optional[Set[Any]] = None, extra: Optional[Dict[str, str]] = None) -> None:
     """One in-app notice per person, however many roles they hold, and the
     same event never twice. The case records the notice as pending before
     sending, so a crash leaves a visible pending notice, not a silent gap.
     Nothing here can fail the change it describes: it has already happened.
     ``visible_to`` limits who sees this notice's title in the case's record.
-    ``only`` limits it further to these people, among those the roles reach now."""
+    ``only`` limits it further to these people, among those the roles reach now.
+    ``extra`` adds people no role reaches, each with the link they can open
+    (a provider opener, S3), checked by the caller."""
     now = _iso()
     entry = {"event_key": event_key, "title": title[:200], "at": now, "outcome": "pending", "notice_ids": [],
              "visible_to": sorted(visible_to or roles_wanted)}
@@ -1132,7 +1257,9 @@ async def notify(db, case: Dict[str, Any], horse: Dict[str, Any], *, event_key: 
         log.exception("recording notice %s for %s failed", event_key, case.get("id"))
         return
     try:
-        recipients = [uid for uid in await _current_people(db, case, horse, roles_wanted)
+        links = dict(extra or {})
+        reached = await _current_people(db, case, horse, roles_wanted)
+        recipients = [uid for uid in [*reached, *sorted(set(links) - set(reached))]
                       if uid != actor.get("id") and (only is None or uid in only)]
         ids = [_notice_id(case["id"], event_key, uid) for uid in recipients]
         await db[COLLECTION].update_one({"id": case["id"], "notices.event_key": event_key},
@@ -1144,7 +1271,8 @@ async def notify(db, case: Dict[str, Any], horse: Dict[str, Any], *, event_key: 
                 "event_type": f"horse_stay.{event_key.split(':')[0]}",
                 "category": "horse_stay", "title": title[:200],
                 "summary": f"{_checklist_name(case)} checklist for {horse.get('name') or 'a horse'}",
-                "link": f"/horse-stays/{case['id']}", "link_label": "Open checklist",
+                "link": links.get(uid) or f"/horse-stays/{case['id']}",
+                "link_label": "Open" if uid in links else "Open checklist",
                 "subject_horse_ids": [case["horse_id"]], "occurred_at": now, "read_at": None, "created_at": now}},
                 upsert=True)
         outcome = "queued" if recipients else "no_current_recipient"
