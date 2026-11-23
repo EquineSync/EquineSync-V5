@@ -89,18 +89,25 @@ test("an injury's correction goes straight to the form and asks for no document"
     version: 0, changes: { severity: "moderate" }, reason: "Wrong level" }));
 });
 
-test("marking sends the state, the reason and the replacement chosen from entries still in use", async () => {
-  const replacements = [vet, { id: "v2", title: "Dental float", date: "2026-11-05" }, { id: "v3", title: "Gone", correction_state: "duplicate" }];
+test("marking offers only replacements the server accepts and sends the one chosen", async () => {
+  const replacements = [vet,
+    { id: "v2", horse_id: "h1", title: "Dental float", date: "2026-11-05", can_correct: true },
+    { id: "v3", horse_id: "h1", title: "Gone", correction_state: "duplicate", can_correct: false },
+    { id: "v4", horse_id: "h1", title: "Someone else's", can_correct: false },
+    { id: "v5", horse_id: "h2", title: "Dasher's float", can_correct: true }];
   render(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS} replacements={replacements} />);
   fireEvent.click(screen.getByTestId("mark-v1"));
-  const options = Array.from(screen.getByTestId("marking-replacement").querySelectorAll("option")).map((o) => o.value);
-  expect(options).toEqual(["", "v2"]);   // never itself, never a marked one
-  fireEvent.change(screen.getByTestId("marking-state"), { target: { value: "wrong_horse" } });
-  fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Dasher's float" } });
+  const options = () => Array.from(screen.getByTestId("marking-replacement").querySelectorAll("option")).map((o) => o.value);
+  expect(options()).toEqual(["", "v2"]);   // its own horse; never itself, a marked one, or one they couldn't correct
   fireEvent.change(screen.getByTestId("marking-replacement"), { target: { value: "v2" } });
+  fireEvent.change(screen.getByTestId("marking-state"), { target: { value: "wrong_horse" } });
+  expect(options()).toEqual(["", "v5"]);   // on the wrong horse, the entry on another horse
+  expect(screen.getByTestId("marking-replacement").value).toBe("");   // a choice for the other kind doesn't carry over
+  fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Dasher's float" } });
+  fireEvent.change(screen.getByTestId("marking-replacement"), { target: { value: "v5" } });
   fireEvent.click(screen.getByTestId("marking-save"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/marking", {
-    version: 0, state: "wrong_horse", reason: "Dasher's float", replaced_by: "v2" }));
+    version: 0, state: "wrong_horse", reason: "Dasher's float", replaced_by: "v5" }));
 });
 
 test("a row the server sends as removed carries nothing but its label", () => {

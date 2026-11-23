@@ -63,6 +63,9 @@ CHANGED = "This entry changed since you opened it. Reload it and try again."
 MARKED_ALREADY = "This entry is marked as {label}, so it can't be corrected or marked again."
 NOT_A_MARK = "Mark it as entered in error, a duplicate, or recorded on the wrong horse."
 NOT_A_REPLACEMENT = "Choose the entry that replaces this one: another entry recorded at this barn and still in use."
+REPLACED_ON_THE_SAME_HORSE = ("A duplicate, or an entry made in error, is replaced by an entry on the same horse. If it "
+                              "belongs to another horse, mark it as recorded on the wrong horse.")
+REPLACED_ON_ANOTHER_HORSE = "An entry recorded on the wrong horse is replaced by the entry on the right horse."
 MARKING_NOT_SAVED = "The marking wasn't saved. Reload the entry and try again."
 LABELS = {ENTERED_IN_ERROR: "entered in error", DUPLICATE: "a duplicate", WRONG_HORSE: "recorded on the wrong horse"}
 
@@ -192,7 +195,25 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
     fields = {"correction_state": state, **({"replaced_by": link} if link else {})}
     if not link:
         return await _write(db, collection, row, fields, entry, expected_version, now)
+    await _check_replacement(db, user, collection, row, state, link)
     return await _write_with_replacement(db, collection, row, fields, entry, expected_version, now, link)
+
+
+async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], state: str,
+                             link: str) -> None:
+    """Claiming the replacement changes what it records and moves its version on, so whoever marks must be able to
+    correct it too; one they couldn't is refused as one that isn't there would be. Its link reaches the marked entry's
+    own readers, so it points to an entry on a horse they read: a duplicate or an entry made in error is replaced on the
+    same horse, and one recorded on the wrong horse on another. The claim checks again that it's in use."""
+    target = await db[collection].find_one({"id": link, "barn_id": row["barn_id"], **NOT_MARKED}, {"_id": 0})
+    horse_id = (target or {}).get("horse_id")
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) if isinstance(horse_id, str) and horse_id else None
+    if not target or refusal(user, target, horse):
+        raise HTTPException(422, NOT_A_REPLACEMENT)
+    if state == WRONG_HORSE and horse_id == row.get("horse_id"):
+        raise HTTPException(422, REPLACED_ON_ANOTHER_HORSE)
+    if state != WRONG_HORSE and horse_id != row.get("horse_id"):
+        raise HTTPException(422, REPLACED_ON_THE_SAME_HORSE)
 
 
 async def _write_with_replacement(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any],

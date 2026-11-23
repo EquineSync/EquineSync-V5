@@ -906,3 +906,38 @@ def test_two_markings_of_one_entry_naming_one_replacement_claim_it_once(client, 
     kept = db.vet_records.find_one({"id": b})
     assert (kept["replaces"], kept["correction_version"]) == ([a], 1)
     assert len(db.vet_records.find_one({"id": a})["corrections"]) == 1
+
+
+def test_a_marking_names_only_a_replacement_the_person_marking_could_correct(client, isolated_app_database, switched_on):
+    """CodeRabbit (security): claiming a replacement changes what it records and moves its version on, so whoever marks
+    must be able to correct it too. Anything else is refused as an entry that isn't there would be, and left alone."""
+    db = isolated_app_database
+    _seed(db)
+    a, b = _vet(client), _vet(client, uid="groom_h", title="Dental float")   # groom_g recorded a, groom_h recorded b
+    refused = _mark(client, "groom_g", "vet-records", a, "duplicate", reason="Twice", replaced_by=b)
+    assert refused.status_code == 422 and refused.json()["detail"] == cc.NOT_A_REPLACEMENT, refused.text
+    left = db.vet_records.find_one({"id": b})
+    assert "replaces" not in left and cc.version(left) == 0
+    assert db.vet_records.find_one({"id": a}).get("correction_state") is None
+    assert _mark(client, "manager", "vet-records", a, "duplicate", reason="Twice", replaced_by=b).status_code == 200
+
+
+def test_a_duplicate_is_replaced_on_its_own_horse_and_a_wrong_horse_entry_on_another(client, isolated_app_database,
+                                                                                    switched_on):
+    """The replacement link reaches the entry's own readers, so it points to an entry on a horse they read: a duplicate
+    or an entry made in error is replaced on the same horse, and one recorded on the wrong horse on another."""
+    db = isolated_app_database
+    _seed(db)
+    a, same, other = _vet(client), _vet(client, title="Again"), _vet(client, horse="h2", title="Dental float")
+    for state in ("duplicate", "entered_in_error"):
+        r = _mark(client, "manager", "vet-records", a, state, reason="Why", replaced_by=other)
+        assert r.status_code == 422 and r.json()["detail"] == cc.REPLACED_ON_THE_SAME_HORSE, (state, r.text)
+    r = _mark(client, "manager", "vet-records", a, "wrong_horse", reason="Why", replaced_by=same)
+    assert r.status_code == 422 and r.json()["detail"] == cc.REPLACED_ON_ANOTHER_HORSE, r.text
+    t = _mark(client, "trainer_t", "vet-records", a, "wrong_horse", reason="Why", replaced_by=other)   # not Dasher's trainer
+    assert t.status_code == 422 and t.json()["detail"] == cc.NOT_A_REPLACEMENT, t.text
+    assert all("replaces" not in db.vet_records.find_one({"id": x}) for x in (same, other))
+    assert db.vet_records.find_one({"id": a}).get("correction_state") is None
+    ok = _mark(client, "manager", "vet-records", a, "wrong_horse", reason="Comet's, not Dasher's", replaced_by=other)
+    assert ok.status_code == 200, ok.text
+    assert db.vet_records.find_one({"id": other})["replaces"] == [a]

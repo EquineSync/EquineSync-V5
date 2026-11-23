@@ -161,7 +161,9 @@ function MarkForm({ row: current, kind, replacements, onDone, onCancel }) {
   const [reason, setReason] = useState("");
   const [replacedBy, setReplacedBy] = useState("");
   const [busy, setBusy] = useState(false);
-  const choices = (replacements || []).filter((r) => r.id !== row.id && !MARKS.includes(r.correction_state));
+  // As the server accepts them: an entry this person could correct, on the same horse, or on the wrong horse another.
+  const choices = (replacements || []).filter((r) => r.id !== row.id && r.can_correct === true
+    && (state === "wrong_horse" ? r.horse_id !== row.horse_id : r.horse_id === row.horse_id));
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -180,7 +182,7 @@ function MarkForm({ row: current, kind, replacements, onDone, onCancel }) {
   return (
     <form onSubmit={submit} className="mt-2 space-y-2" data-testid={`marking-form-${row.id}`}>
       <label className="block text-[12px] text-equine-inkMuted">Mark it as
-        <select className="input-field mt-1 w-full" value={state} onChange={(e) => setState(e.target.value)} data-testid="marking-state">
+        <select className="input-field mt-1 w-full" value={state} onChange={(e) => { setState(e.target.value); setReplacedBy(""); }} data-testid="marking-state">
           {MARKS.map((m) => <option key={m} value={m}>{CORRECTION_LABELS[m]}</option>)}
         </select>
       </label>
