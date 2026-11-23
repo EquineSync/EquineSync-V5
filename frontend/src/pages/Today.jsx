@@ -52,6 +52,13 @@ const isTask = (task) => isRecord(task) && typeof task.id === "string" && task.i
 const readableDay = (day) => isRecord(day) && isRecord(day.groups)
   && GROUP_ORDER.every((key) => day.groups[key] === undefined
     || (Array.isArray(day.groups[key]) && day.groups[key].every(isTask)));
+// The horses: a list of records, possibly empty. Null or anything else is unreadable, never an empty barn.
+const readableHorses = (rows) => Array.isArray(rows) && rows.every(isRecord);
+// One read's answer, checked as it arrives: an answer in a shape this page cannot read is a failed read at once.
+const readAs = (request, readable, problem) => request.then((response) => {
+  if (!readable(response?.data)) throw new Error(problem);
+  return response.data;
+});
 // While the held-instruction check could not run, a completion is sent but not called settled (the server holds).
 const UNCHECKED_ONE = "Sent. Held instructions couldn't be checked, so this may still be refused.";
 const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these may still be refused.";
@@ -114,23 +121,19 @@ export default function Today() {
       if (kind === "refused") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
       setReadFailed(kind);
     };
-    let reads = [];
+    const reads = [];
     try {
-      reads = [
-        api.get("/tasks/today", requestConfig),
-        api.get("/horses", withMergedHorses(requestConfig)),
-      ];
-      // Either read's failure is said as soon as it arrives: it never waits for the other read, which has no timeout
-      // of its own.
-      const [todayRes, horsesRes] = await Promise.all(reads);
+      // Either read's failure, an unreadable answer included, is said as soon as it arrives: it never waits for the
+      // other read, which has no timeout of its own. Each read is kept as it starts, so its refusal is still heard
+      // if the other could not start.
+      reads.push(readAs(api.get("/tasks/today", requestConfig), readableDay, "Today's tasks answered in a shape this page cannot read"));
+      reads.push(readAs(api.get("/horses", withMergedHorses(requestConfig)), readableHorses, "The horses answered in a shape this page cannot read"));
+      const [day, horseRows] = await Promise.all(reads);
       if (!current()) return;
-      if (!readableDay(todayRes?.data)) throw new Error("Today's tasks answered in a shape this page cannot read");
-      const horseRows = horsesRes?.data;   // a list, possibly empty; null or anything else is unreadable
-      if (!Array.isArray(horseRows) || !horseRows.every(isRecord)) throw new Error("The horses answered in a shape this page cannot read");
       // Both are read before either is kept, so tasks are never shown against another read's horses.
       const map = {};
       horseRows.forEach((h) => { map[h.id] = h; });
-      setData(todayRes.data);
+      setData(day);
       setHorses(map);
       setReadFailed(null);
       setLastSyncedAt(new Date());

@@ -243,3 +243,42 @@ test('a failed first read is said at once, with Try again, even while the other 
  expect(said.querySelector('button')).toBeEnabled();
  expect(screen.queryByText('Composing today…')).not.toBeInTheDocument();
 });
+
+// The narrow re-check of 205476d0.
+test('a day that cannot be read is said at once, even while the horses read is still out',async()=>{
+ today=()=>Promise.resolve({data:{}});
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?new Promise(()=>{})
+   :Promise.reject({response:{status:404}}));
+ await show();
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+ expect(screen.queryByText('Composing today…')).not.toBeInTheDocument();
+});
+
+test('a horses answer that cannot be read is said at once, even while the task read is still out',async()=>{
+ today=()=>new Promise(()=>{});
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?Promise.resolve({data:'<html>'})
+   :Promise.reject({response:{status:404}}));
+ await show();
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+ expect(screen.queryByText('Composing today…')).not.toBeInTheDocument();
+});
+
+test('a late refusal from an older read is ignored: its other read had failed, and a newer read has answered',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ let refuseOlderHorses;
+ today=()=>Promise.reject({response:{status:500}});
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?new Promise((_resolve,reject)=>{refuseOlderHorses=reject;})
+   :Promise.reject({response:{status:404}}));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});   // the older refresh: its tasks fail
+ expect(screen.getByTestId('today-tasks-read-stale')).toBeInTheDocument();
+ today=()=>Promise.resolve(answer);
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?Promise.resolve({data:[]})
+   :Promise.reject({response:{status:404}}));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'},
+                                       {id:'q2',state:'synced',task_id:'y',kind:'single'}]);});   // the newer one answers
+ expect(screen.queryByTestId('today-tasks-read-stale')).not.toBeInTheDocument();
+ await act(async()=>{refuseOlderHorses({response:{status:403}});});
+ expect(screen.getByTestId('complete-btn-gate')).toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+});

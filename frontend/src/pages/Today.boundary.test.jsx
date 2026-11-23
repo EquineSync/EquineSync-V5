@@ -141,3 +141,16 @@ test.each(CARDS)('Try again on a card, %s, brings the card back once it can be d
  expect(screen.getByTestId(`card-${name}`)).toBeInTheDocument();
  expect(screen.queryByTestId(`${testid}-read-failed`)).not.toBeInTheDocument();
 });
+
+// The narrow re-check of 205476d0: the list is out only for the answer it could not draw.
+test('once the list is back, a failed refresh says it may be out of date again',async()=>{
+ today=()=>Promise.resolve(day('poison'));
+ await show();
+ today=()=>Promise.resolve(day('Check gate'));
+ await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Try again'}));});
+ expect(screen.getByTestId('group-due_now')).toBeInTheDocument();
+ today=()=>Promise.reject({response:{status:500}});
+ await refresh();
+ expect(screen.getByTestId('today-tasks-read-stale')).toBeInTheDocument();
+ expect(screen.getByTestId('group-due_now')).toBeInTheDocument();
+});
