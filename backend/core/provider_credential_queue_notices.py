@@ -11,7 +11,6 @@ while anything waits, with how many wait and how many are overdue. Nothing while
 from __future__ import annotations
 
 import logging
-import uuid
 from datetime import datetime
 from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
@@ -57,14 +56,15 @@ async def run_tick(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
     if not found["waiting"]:
         return {"skipped": "empty", "sent": 0, **found}
     day = current.astimezone(ZoneInfo(DEFAULT_TIMEZONE)).date().isoformat()
-    deciders = await db.users.find({"platform_role": {"$in": list(pc.DECIDER_ROLES)},
-                                    "account_status": {"$nin": ["disabled", "deleted", "suspended", "closed", "inactive"]},
-                                    "status": {"$nin": ["disabled", "deleted", "suspended", "closed", "inactive"]},
-                                    "disabled": {"$ne": True}},
-                                   {"_id": 0, "id": 1}).sort("id", 1).to_list(500)
+    # Every eligible decider, in id order, read a batch at a time from the cursor (no cap on how many are told).
+    deciders = db.users.find({"platform_role": {"$in": list(pc.DECIDER_ROLES)},
+                              "account_status": {"$nin": ["disabled", "deleted", "suspended", "closed", "inactive"]},
+                              "status": {"$nin": ["disabled", "deleted", "suspended", "closed", "inactive"]},
+                              "disabled": {"$ne": True}},
+                             {"_id": 0, "id": 1}).sort("id", 1)
     from core import in_app_notices
     sent, failed = 0, []
-    for person in deciders:
+    async for person in deciders:
         marker = f"{person['id']}:{day}"
         try:
             await db[MARKERS].insert_one({"_id": marker, "user_id": person["id"], "day": day,
@@ -73,12 +73,16 @@ async def run_tick(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
         except DuplicateKeyError:
             continue   # already told today
         ts = pc.iso(current)
+        # One notice per decider per day, by a stable id written with an upsert: if a write lands but its answer is
+        # lost (the marker is then freed below), the next tick finds that notice instead of adding a second.
+        notice_id = f"{EVENT_TYPE}:{day}:{person['id']}"
         try:
-            await in_app_notices.insert_one(db, {
-                "id": str(uuid.uuid4()), "user_id": person["id"], "event_id": f"{EVENT_TYPE}:{day}",
+            await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
+                "id": notice_id, "user_id": person["id"], "event_id": f"{EVENT_TYPE}:{day}",
                 "event_type": EVENT_TYPE, "category": "providers", "title": _title(found["waiting"]),
                 "summary": _summary(found["waiting"], found["overdue"]), "link": LINK, "link_label": "Open the queue",
-                "task_id": None, "subject_horse_ids": [], "occurred_at": ts, "read_at": None, "created_at": ts})
+                "task_id": None, "subject_horse_ids": [], "occurred_at": ts, "read_at": None, "created_at": ts}},
+                upsert=True)
             sent += 1
         except BaseException as exc:
             # Free the day's marker so the next tick tries again. A cancelled task stops here; any other failure

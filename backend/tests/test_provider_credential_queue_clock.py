@@ -123,9 +123,11 @@ def test_an_unreadable_waiting_time_never_breaks_the_queue_or_the_notice(client,
     items = got.json()["items"]
     assert [r["id"] for r in items] == [good, bad]                     # sorted last
     assert items[1]["working_days_waiting"] is None and items[1]["overdue"] is False
+    told = _tick(datetime.now(timezone.utc))                # the notice, with the unreadable time still stored
+    assert told["waiting"] == 2 and told["overdue"] == 0    # counted as waiting, never as overdue
     db.provider_credentials.update_one({"id": bad}, {"$set": {"waiting_since": datetime(2026, 11, 2, 9, 0)}})
     assert client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).status_code == 200   # a stored datetime
-    assert _tick(datetime.now(timezone.utc))["waiting"] == 2
+    assert _tick(datetime.now(timezone.utc) + timedelta(days=1))["waiting"] == 2
 
 
 def test_a_decided_claim_has_no_age(client, isolated_app_database, monkeypatch, step_ups):
@@ -239,7 +241,7 @@ def test_a_failed_notice_frees_the_day_so_the_next_tick_tries_again(isolated_app
 
     async def boom(*a, **k):
         raise RuntimeError("synthetic: notices unreachable")
-    monkeypatch.setattr(in_app_notices, "insert_one", boom)
+    monkeypatch.setattr(in_app_notices, "update_one", boom)
     with pytest.raises(RuntimeError):
         _tick(ny(2026, 11, 16, 9, 0))
     assert db[qn.MARKERS].count_documents({}) == 0
@@ -258,18 +260,18 @@ def test_one_deciders_failed_notice_doesnt_stop_the_others(isolated_app_database
     db.provider_credentials.insert_one({"id": "q-c1", "status": "pending_review",
                                         "created_at": ny(2026, 11, 16, 8, 0).isoformat()})
     from core import in_app_notices
-    real = in_app_notices.insert_one
+    real = in_app_notices.update_one
 
-    async def flaky(dbx, doc, **k):
-        if doc.get("user_id") == "q-platform":   # the first decider the loop reaches (deciders go in id order)
+    async def flaky(dbx, filt, update, **k):
+        if update["$setOnInsert"].get("user_id") == "q-platform":   # the first decider the loop reaches (id order)
             raise RuntimeError("synthetic: this one fails")
-        return await real(dbx, doc, **k)
-    monkeypatch.setattr(in_app_notices, "insert_one", flaky)
+        return await real(dbx, filt, update, **k)
+    monkeypatch.setattr(in_app_notices, "update_one", flaky)
     with pytest.raises(RuntimeError, match="1 provider credential queue notice"):
         _tick(ny(2026, 11, 16, 9, 0))
     assert _notices(db) == ["q-super"]                                  # the decider after it was still told
     assert db[qn.MARKERS].count_documents({"user_id": "q-platform"}) == 0
-    monkeypatch.setattr(in_app_notices, "insert_one", real)
+    monkeypatch.setattr(in_app_notices, "update_one", real)
     assert _tick(ny(2026, 11, 16, 10, 0))["sent"] == 1                  # the next tick tells the one that failed
     assert _notices(db) == ["q-platform", "q-super"]
 
@@ -285,7 +287,7 @@ def test_a_cancelled_tick_frees_the_marker(isolated_app_database, monkeypatch):
 
     async def cancelled(*a, **k):
         raise asyncio.CancelledError()
-    monkeypatch.setattr(in_app_notices, "insert_one", cancelled)
+    monkeypatch.setattr(in_app_notices, "update_one", cancelled)
     with pytest.raises(asyncio.CancelledError):
         _tick(ny(2026, 11, 16, 9, 0))
     assert db[qn.MARKERS].count_documents({}) == 0
@@ -534,3 +536,39 @@ def test_two_stored_claims_sharing_an_id_both_show(client, isolated_app_database
 def test_agreement_is_the_parsed_instant_floored_to_the_millisecond(stored, ms, agrees):
     from routes import provider_credentials as route
     assert route._agrees({"waiting_since": stored, "_waiting_ms": ms}) is agrees
+
+
+def test_a_notice_that_landed_but_reported_a_failure_is_not_sent_twice(isolated_app_database, monkeypatch):
+    """A write that reaches the database but whose answer is lost frees the day's marker, so the next tick tries again;
+    the notice's stable id makes that try find the one already there (CodeRabbit on #1530)."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = isolated_app_database
+    db.users.insert_one({"id": "q-platform", "role": "admin", "platform_role": "platform_admin",
+                         "account_status": "active"})
+    db.provider_credentials.insert_one({"id": "q-c1", "status": "pending_review",
+                                        "created_at": ny(2026, 11, 16, 8, 0).isoformat()})
+    from core import in_app_notices
+    real = in_app_notices.update_one
+
+    async def lands_then_fails(dbx, filt, update, **k):
+        await real(dbx, filt, update, **k)
+        raise RuntimeError("synthetic: the answer was lost")
+    monkeypatch.setattr(in_app_notices, "update_one", lands_then_fails)
+    with pytest.raises(RuntimeError):
+        _tick(ny(2026, 11, 16, 9, 0))
+    assert db[qn.MARKERS].count_documents({}) == 0
+    monkeypatch.setattr(in_app_notices, "update_one", real)
+    _tick(ny(2026, 11, 16, 10, 0))
+    assert _notices(db) == ["q-platform"]
+
+
+def test_every_decider_is_told_however_many_there_are(isolated_app_database, monkeypatch):
+    """501 deciders: the tick reads them from the cursor a batch at a time, so the 501st is told too (CodeRabbit)."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = isolated_app_database
+    db.users.insert_many([{"id": f"q-many-{n:03d}", "role": "admin", "platform_role": "platform_admin",
+                           "account_status": "active"} for n in range(501)])
+    db.provider_credentials.insert_one({"id": "q-c1", "status": "pending_review",
+                                        "created_at": ny(2026, 11, 16, 8, 0).isoformat()})
+    assert _tick(ny(2026, 11, 16, 9, 0))["sent"] == 501
+    assert len(_notices(db)) == 501 and "q-many-500" in _notices(db)
