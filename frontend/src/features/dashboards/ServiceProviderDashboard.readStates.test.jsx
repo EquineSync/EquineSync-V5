@@ -280,3 +280,10 @@ describe("horse certificates", () => {
     expect(screen.getByTestId("provider-horse-certificates-horse")).toHaveValue("h1");
   });
 });
+
+test("FF-06-R008-A: a corrected vet record on the provider's panel shows its label", async () => {
+  answers["/service-provider/operating-center"] = [{ ...center, recent_vet_records: [{ id: "vr1", horse_id: "h1", title: "Lameness re-check",
+    date: "2026-11-03", correction_state: "corrected" }] }];
+  show();
+  expect(await screen.findByTestId("correction-label-vr1")).toHaveTextContent("Corrected");
+});

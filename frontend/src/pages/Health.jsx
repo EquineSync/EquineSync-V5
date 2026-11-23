@@ -4,7 +4,7 @@ import { withMergedHorses } from "../lib/ownerNeeded";
 import { failureKind } from "../lib/readFailure";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Stethoscope, Hammer, Calendar, Activity } from "lucide-react";
-import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, VET_FIELDS } from "../components/ClinicalCorrection";
+import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
 
 const UpcomingRow = ({ task, horseLookup, icon: Icon }) => {
   const horseNames = (task.linked_horse_ids || [])
@@ -145,7 +145,9 @@ export default function Health() {
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent vet records</h2>
           <Listed items={vet} failed={failed.vet} what="vet records" onRetry={retry}
             empty={<div className="text-equine-inkMuted text-[13px] py-6 text-center">No vet records yet.</div>}>
-          {(vet || []).slice(0, 12).map((v) => (
+          {(vet || []).slice(0, 12).map((v) => isRemoved(v) ? (
+            <div key={v.id} className="py-3 hairline text-[12.5px] text-equine-inkMuted">{REMOVED_LINE}</div>
+          ) : (
             <div key={v.id} className="py-3 hairline">
               <div className="flex items-center justify-between">
                 <div>
@@ -217,7 +219,9 @@ export default function Health() {
           </h2>
           <Listed items={injuries} failed={failed.injuries} what="injuries" onRetry={retry}
             empty={<div className="text-equine-inkMuted text-[13px] py-6 text-center">No active injuries.</div>}>
-          {(injuries || []).map((i) => (
+          {(injuries || []).map((i) => isRemoved(i) ? (
+            <div key={i.id} className="py-3 hairline text-[12.5px] text-equine-inkMuted">{REMOVED_LINE}</div>
+          ) : (
             <div key={i.id} className="py-3 hairline">
               <div className="flex items-center justify-between mb-1">
                 <div className="text-equine-ink">{i.horse_name || horses[i.horse_id]?.name} — {i.title}<CorrectionLabel row={i} /></div>

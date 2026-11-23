@@ -85,6 +85,9 @@ const detail = (err, fallback) => {
   return typeof d === "string" ? d : fallback;
 };
 
+// A date field holding a stored time as well would show blank in a date picker: it stays a text field then.
+const inputType = (type, value) => (type === "date" && value && !/^\d{4}-\d{2}-\d{2}$/.test(String(value)) ? "text" : type || "text");
+
 function CorrectForm({ row, kind, fields, onDone, onCancel }) {
   const [values, setValues] = useState(() => Object.fromEntries(fields.map(([k]) => [k, row[k] ?? ""])));
   const [reason, setReason] = useState("");
@@ -117,7 +120,7 @@ function CorrectForm({ row, kind, fields, onDone, onCancel }) {
         <label key={k} className="block text-[12px] text-equine-inkMuted">{label}
           {type === "textarea"
             ? <textarea className="input-field mt-1 w-full" value={values[k]} onChange={(e) => setValues((v) => ({ ...v, [k]: e.target.value }))} data-testid={`correction-field-${k}`} />
-            : <input className="input-field mt-1 w-full" type={type || "text"} value={values[k]} onChange={(e) => setValues((v) => ({ ...v, [k]: e.target.value }))} data-testid={`correction-field-${k}`} />}
+            : <input className="input-field mt-1 w-full" type={inputType(type, values[k])} value={values[k]} onChange={(e) => setValues((v) => ({ ...v, [k]: e.target.value }))} data-testid={`correction-field-${k}`} />}
         </label>
       ))}
       <label className="block text-[12px] text-equine-inkMuted">Why is it being corrected?
@@ -198,8 +201,10 @@ export function CorrectionActions({ row, kind, fields, replacements, onSaved }) 
     <div className="mt-1.5 text-[12px]" data-testid={`correction-actions-${row.id}`}>
       {mode === null && (
         <div className="flex gap-2">
-          <button type="button" className="btn-secondary min-h-11" onClick={() => setMode(vet ? "ask" : "correct")} data-testid={`correct-${row.id}`}>Correct</button>
-          <button type="button" className="btn-secondary min-h-11" onClick={() => setMode("mark")} data-testid={`mark-${row.id}`}>Mark</button>
+          <button type="button" className="btn-secondary min-h-11" onClick={() => setMode(vet ? "ask" : "correct")} data-testid={`correct-${row.id}`}
+            aria-label={`Correct ${row.title || "this entry"}`}>Correct</button>
+          <button type="button" className="btn-secondary min-h-11" onClick={() => setMode("mark")} data-testid={`mark-${row.id}`}
+            aria-label={`Mark ${row.title || "this entry"}`}>Mark</button>
         </div>
       )}
       {mode === "ask" && (

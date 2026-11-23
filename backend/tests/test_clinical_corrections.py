@@ -182,7 +182,7 @@ def test_a_vet_record_correction_needs_the_original_document_and_an_injury_one_d
     ({"changes": {"title": "Re-check"}, "reason": "   ", "evidence_on_file": True}, 422, cc.REASON_REQUIRED),
     ({"changes": {"title": "Re-check"}, "reason": "x" * 501, "evidence_on_file": True}, 422, cc.REASON_TOO_LONG),
     ({"changes": {"title": "Lameness exam"}, "reason": "Same", "evidence_on_file": True}, 422, cc.NOTHING_CHANGED),
-    ({"changes": {"horse_id": "h2"}, "reason": "Wrong horse", "evidence_on_file": True}, 422, None),
+    ({"changes": {"horse_id": "h2"}, "reason": "Wrong horse", "evidence_on_file": True}, 422, "Only these can be corrected"),
     ({"changes": {"title": "Re-check"}, "reason": "Typo", "evidence_on_file": True, "version": 3}, 409, cc.CHANGED),
 ])
 def test_a_correction_needs_a_reason_a_change_a_known_field_and_the_version_seen(client, isolated_app_database,
@@ -194,7 +194,7 @@ def test_a_correction_needs_a_reason_a_change_a_known_field_and_the_version_seen
     answer = client.post(f"/api/vet-records/{rid}/correction", headers=_as("manager"), json=body)
     assert answer.status_code == status, answer.text
     if detail:
-        assert answer.json()["detail"] == detail
+        assert answer.json()["detail"].startswith(detail)
     row = db.vet_records.find_one({"id": rid})
     assert row["title"] == "Lameness exam" and row["horse_id"] == "h1" and row.get("corrections") is None
 
@@ -330,8 +330,9 @@ def test_a_share_carries_the_label_and_values_never_the_reason_or_who_and_nothin
     vets = {r["id"]: r for r in shared["health"]["vet_records"]}
     assert wrong not in vets and "Dental float" not in str(shared)
     assert vets[fixed]["title"] == "Lameness re-check" and vets[fixed]["correction_state"] == "corrected"
-    assert vets[fixed]["corrections"] == [{"kind": "corrected", "at": vets[fixed]["corrections"][0]["at"],
-                                           "before": {"title": "Lameness exam"}, "after": {"title": "Lameness re-check"}}]
+    when = db.vet_records.find_one({"id": fixed})["corrections"][0]["corrected_at"]
+    assert when and vets[fixed]["corrections"] == [{"kind": "corrected", "at": when,
+                                                    "before": {"title": "Lameness exam"}, "after": {"title": "Lameness re-check"}}]
     text = str(shared)
     for private in ("Typed the wrong visit", "Groom Hal", "Manager", "corrected_by", "evidence", "replaced_by"):
         assert private not in text, private
@@ -356,8 +357,9 @@ def test_a_move_carries_the_label_and_values_never_the_reason_or_who_and_not_the
     assert carried["vet_records"] == 1 and carried["injuries"] == 1
     there = db.vet_records.find_one({"barn_id": OTHER, "carried_origin_id": fixed}, {"_id": 0})
     assert there["title"] == "Lameness re-check" and there["correction_state"] == "corrected"
-    assert there["corrections"] == [{"kind": "corrected", "at": there["corrections"][0]["at"],
-                                     "before": {"title": "Lameness exam"}, "after": {"title": "Lameness re-check"}}]
+    when = db.vet_records.find_one({"id": fixed})["corrections"][0]["corrected_at"]
+    assert when and there["corrections"] == [{"kind": "corrected", "at": when,
+                                              "before": {"title": "Lameness exam"}, "after": {"title": "Lameness re-check"}}]
     assert db.vet_records.count_documents({"barn_id": OTHER, "carried_origin_id": wrong}) == 0
     moved_injury = db.injuries.find_one({"barn_id": OTHER, "carried_origin_id": injury}, {"_id": 0})
     for row in (there, moved_injury):
@@ -414,6 +416,8 @@ def test_a_provider_reads_current_values_and_the_label_never_the_history_and_not
     center = client.get("/api/service-provider/operating-center", headers=_as("vet_p"))
     assert center.status_code == 200, center.text
     assert "Dental float" not in center.text and "Typed the wrong visit" not in center.text
+    recent = {r["id"]: r for r in center.json()["recent_vet_records"]}
+    assert recent[fixed]["correction_state"] == "corrected" and "corrections" not in recent[fixed]
     from core import provider_reports
     assert "correction_state" in provider_reports.CARE_COLUMNS
 
@@ -574,3 +578,142 @@ def test_with_the_switch_off_a_health_module_record_is_overwritten_in_place_as_b
     assert row["data"]["status"] == "resolved" and "corrections" not in row and "correction_state" not in row
     listed = client.get("/api/feature-modules/injury-tracking", headers=_as("groom_h")).json()
     assert "corrections_enabled" not in listed and "can_correct" not in listed["records"][0]
+
+
+def test_a_correction_that_meets_another_one_landing_first_is_refused_and_nothing_stacks(client, isolated_app_database,
+                                                                                       switched_on):
+    """Two people read the same version; one saves first. The other's write finds the version moved and is refused,
+    however late it read the row."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    stale = db.injuries.find_one({"id": rid}, {"_id": 0})
+    assert _correct(client, "manager", "injuries", rid, changes={"title": "Heel cut, left hind"}, reason="Which leg").status_code == 200
+    manager = db.users.find_one({"id": "manager"}, {"_id": 0})
+    horse = db.horses.find_one({"id": "h1"}, {"_id": 0})
+    from fastapi import HTTPException
+
+    async def late():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await cc.correct(mongo[db.name], manager, "injuries", stale, horse, values={"title": "Heel graze"},
+                                    reason="Smaller", expected_version=0, now="2026-11-23T00:00:00+00:00")
+        finally:
+            mongo.close()
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(late())
+    assert refused.value.status_code == 409 and refused.value.detail == cc.CHANGED
+    row = db.injuries.find_one({"id": rid})
+    assert row["title"] == "Heel cut, left hind" and len(row["corrections"]) == 1
+
+
+def test_a_reader_who_isnt_the_owner_side_reads_the_history_without_reasons_or_people(client, isolated_app_database,
+                                                                                    switched_on):
+    """Barn management previewing the owner's page doesn't read as the owner, so the history it shows carries values
+    and dates only, as a lessee's or a rider's would."""
+    db = isolated_app_database
+    _seed(db)
+    fixed, wrong, _right, _injury_id = _corrected_and_marked(client, db)
+    preview = client.get("/api/horse-ledger/h1/owner-summary", headers=_as("manager"))
+    assert preview.status_code == 200, preview.text
+    shown = {r["id"]: r for r in preview.json()["visible_sections"]["health"]["vet_records_recent"]}
+    when = db.vet_records.find_one({"id": fixed})["corrections"][0]["corrected_at"]
+    assert when and shown[fixed]["corrections"] == [{"kind": "corrected", "at": when,
+                                                     "before": {"title": "Lameness exam"}, "after": {"title": "Lameness re-check"}}]
+    assert shown[wrong] == {"id": wrong, "horse_id": "h1", "correction_state": "wrong_horse"}
+
+
+def test_a_trainer_corrects_a_module_record_only_where_its_horse_name_is_theirs_alone(client, isolated_app_database,
+                                                                                     switched_on):
+    """A module record names its horse by text. Where two live horses at the barn share that name, the record can't be
+    tied to the trainer's horse, so the trainer isn't its care manager there."""
+    db = isolated_app_database
+    _seed(db)
+    record = _case(client)
+    db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "comet", "status": "active", "owner_id": "owner_o"})
+    refused = _patch(client, "trainer_t", record, data={"notes": "x"}, reason="x", seen_updated_at=record["updated_at"])
+    assert refused.status_code == 403, refused.text
+    db.horses.update_one({"id": "h3"}, {"$set": {"lifecycle_state": "merged"}})   # a merged profile isn't a live horse
+    assert _patch(client, "trainer_t", record, data={"notes": "x"}, reason="x",
+                  seen_updated_at=record["updated_at"]).status_code == 200
+
+
+def test_a_carried_copy_keeps_each_versions_date_wherever_it_is_read_after(client, isolated_app_database, switched_on):
+    """A corrected record moved to another barn: its copy's history is read again by a share there, by the owner there
+    and by a second move, and each still shows when every earlier version was replaced."""
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db)
+    fixed, _wrong, _right, _injury_id = _corrected_and_marked(client, db)
+    when = db.vet_records.find_one({"id": fixed})["corrections"][0]["corrected_at"]
+
+    async def move(source, destination, stamp):
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await horse_moves.carry_health_history(mongo[db.name], "h1", source, destination, now="2026-11-23T00:00:00+00:00",
+                                                   stamp=stamp)
+        finally:
+            mongo.close()
+    asyncio.run(move(BARN, OTHER, {"carried_from_move_id": "mv1"}))
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": OTHER}})
+    copy = db.vet_records.find_one({"barn_id": OTHER, "carried_origin_id": fixed}, {"_id": 0})
+    shared = {r["id"]: r for r in _granted(db, "h1")["health"]["vet_records"]}
+    assert shared[copy["id"]]["corrections"][0]["at"] == when
+    owner = cc.for_the_owner_side([copy], owner_side={"h1"}, names=True)[0]
+    assert owner["corrections"][0]["at"] == when
+    db.barns.insert_one({"id": "barn_r008_c", "name": "Third", "status": "active", "timezone": "America/Denver"})
+    asyncio.run(move(OTHER, "barn_r008_c", {"carried_from_move_id": "mv2"}))
+    again = db.vet_records.find_one({"barn_id": "barn_r008_c", "carried_origin_id": fixed}, {"_id": 0})
+    assert again["corrections"][0]["at"] == when
+
+
+def test_the_owner_portals_health_documents_carry_a_correction_without_its_reason_or_who(client, isolated_app_database,
+                                                                                         switched_on):
+    db = isolated_app_database
+    _seed(db)
+    record = _case(client, module="health-documents")
+    db.health_documents.update_one({"id": record["id"]}, {"$set": {"horse_id": "h1"}})
+    current = db.health_documents.find_one({"id": record["id"]}, {"_id": 0})
+    assert _patch(client, "groom_g", record, "health-documents", data={"notes": "Renewed"}, reason="Owner disputed the date",
+                  seen_updated_at=current["updated_at"]).status_code == 200
+    portal = client.get("/api/owner-portal/health-documents", headers=_as("owner_o"))
+    assert portal.status_code == 200, portal.text
+    rows = {r["id"]: r for r in portal.json()}
+    assert rows[record["id"]]["correction_state"] == "corrected"
+    assert rows[record["id"]]["corrections"][0]["after"] == {"notes": "Renewed"}
+    for private in ("Owner disputed", "corrected_by", "correction_version"):
+        assert private not in portal.text, private
+    assert set(rows[record["id"]]["corrections"][0]) == {"kind", "at", "before", "after"}   # no person, no reason
+    staff = client.get("/api/owner-portal/health-documents", headers=_as("manager")).json()
+    assert {r["id"]: r for r in staff}[record["id"]]["corrections"][0]["reason"] == "Owner disputed the date"
+
+
+def test_archiving_a_health_module_record_needs_the_same_people_with_the_switch_on(client, isolated_app_database,
+                                                                                  switched_on):
+    db = isolated_app_database
+    _seed(db)
+    record = _case(client)
+    refused = client.delete(f"/api/feature-modules/injury-tracking/records/{record['id']}", headers=_as("groom_h"))
+    assert refused.status_code == 403 and refused.json()["detail"] == cc.NOT_YOURS, refused.text
+    assert not db.injury_lameness_cases.find_one({"id": record["id"]}).get("archived_at")
+    assert client.delete(f"/api/feature-modules/injury-tracking/records/{record['id']}", headers=_as("groom_g")).status_code == 200
+    assert db.injury_lameness_cases.find_one({"id": record["id"]}).get("archived_at")
+
+
+def test_with_the_switch_off_anyone_with_health_write_still_archives_a_module_record(client, isolated_app_database,
+                                                                                     monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "historical_attribution")
+    db = isolated_app_database
+    _seed(db)
+    record = _case(client)
+    assert client.delete(f"/api/feature-modules/injury-tracking/records/{record['id']}", headers=_as("groom_h")).status_code == 200
+
+
+def test_the_module_list_tells_the_horses_trainer_they_may_correct_its_records(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    record = _case(client)
+    other = _case(client, horse_name="Dasher")
+    listed = {r["id"]: r["can_correct"] for r in
+              client.get("/api/feature-modules/injury-tracking", headers=_as("trainer_t")).json()["records"]}
+    assert (listed[record["id"]], listed[other["id"]]) == (True, False)

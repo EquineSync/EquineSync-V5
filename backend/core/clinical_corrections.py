@@ -195,7 +195,7 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
 def _people_free(entry: Dict[str, Any]) -> Dict[str, Any]:
     """An earlier version as it travels, or as a reader outside the barn and the owner side sees it: its kind, values
     and date. Never the typed reason, never a person, never the evidence (lead Q3)."""
-    out = {"kind": entry.get("kind"), "at": entry.get("corrected_at")}
+    out = {"kind": entry.get("kind"), "at": entry.get("corrected_at") or entry.get("at")}   # a carried copy keeps "at"
     if entry.get("kind") == CORRECTED:
         out.update(before=dict(entry.get("before") or {}), after=dict(entry.get("after") or {}))
     return out
@@ -250,9 +250,18 @@ HISTORY_FIELDS = ("correction_state", "corrections", "replaced_by", "correction_
 
 
 def for_a_share(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """A ledger share's rows: none on the wrong horse, and corrections as they travel."""
-    return [{**{k: v for k, v in row.items() if k not in HISTORY_FIELDS}, **carried(row)}
-            for row in rows if row.get("correction_state") != WRONG_HORSE]
+    """A ledger share's rows, with corrections as they travel. Its query leaves out rows on the wrong horse
+    (``NOT_ON_THE_WRONG_HORSE``), so its caps count only what it shows."""
+    return [{**{k: v for k, v in row.items() if k not in HISTORY_FIELDS}, **carried(row)} for row in rows]
+
+
+def for_a_module_reader(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Module records read outside the barn's staff (the owner portal): the label and each version's kind, values and
+    date. A module record names its horse by text, so no reader there is known to be its owner side: never the reason,
+    never a person."""
+    return [{**{k: v for k, v in row.items() if k not in ("corrections", "correction_version")},
+             "corrections": [_people_free(e) for e in row["corrections"]]} if row.get("corrections") else row
+            for row in rows]
 
 
 def for_a_provider(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -295,17 +304,24 @@ async def with_can_correct(db, user: Dict[str, Any], rows: List[Dict[str, Any]])
 
 # ---------------- Feature modules (lead ruling L4) ----------------
 
-async def _named_horse(db, barn_id: str, name: Any) -> Optional[Dict[str, Any]]:
-    """The one live horse at this barn a module record names, if exactly one has that name."""
+def _named(horses: Iterable[Dict[str, Any]], name: Any) -> Optional[Dict[str, Any]]:
+    """The one horse among these a module record names, if exactly one has that name (or barn name), any case."""
     if not isinstance(name, str) or not name.strip():
         return None
-    exact = {"$regex": f"^{re.escape(name.strip())}$", "$options": "i"}
-    found = await db.horses.find({"barn_id": barn_id, "lifecycle_state": {"$ne": "merged"},
-                                  "$or": [{"name": exact}, {"barn_name": exact}]}, {"_id": 0}).to_list(2)
+    key = name.strip().lower()
+    found = [h for h in horses if key in {str(h.get(f) or "").strip().lower() for f in ("name", "barn_name")}]
     return found[0] if len(found) == 1 else None
 
 
-async def module_refusal(db, user: Dict[str, Any], record: Dict[str, Any]) -> Optional[str]:
+async def live_horses(db, barn_id: str) -> List[Dict[str, Any]]:
+    """The barn's live horses, with what ``_named`` and ``is_assigned_trainer`` read."""
+    from core.leasee_grants import TRAINER_FIELDS
+    return await db.horses.find({"barn_id": barn_id, "lifecycle_state": {"$ne": "merged"}},
+                                {"_id": 0, "id": 1, "name": 1, "barn_name": 1, **{f: 1 for f in TRAINER_FIELDS}}).to_list(5000)
+
+
+async def module_refusal(db, user: Dict[str, Any], record: Dict[str, Any], *,
+                         horses: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
     """The same rule for a module record: whoever recorded it (``created_by``), barn management, or the trainer of the
     one horse its name matches. The modules' ``health:write`` holders, grooms and care partners included, no longer
     overwrite one another's records."""
@@ -318,8 +334,9 @@ async def module_refusal(db, user: Dict[str, Any], record: Dict[str, Any]) -> Op
     recorder = record.get("created_by")
     if isinstance(recorder, str) and recorder and recorder == user.get("id"):
         return None
-    if barn_scope.role_of(user) == "trainer":
-        horse = await _named_horse(db, barn, (record.get("data") or {}).get("horse_name"))
+    if barn_scope.role_of(user) == "trainer":   # ``horses``: the barn's live horses, read once for a whole list
+        horse = _named(horses if horses is not None else await live_horses(db, barn),
+                       (record.get("data") or {}).get("horse_name"))
         if horse and is_assigned_trainer(user, horse):
             return None
     return NOT_YOURS

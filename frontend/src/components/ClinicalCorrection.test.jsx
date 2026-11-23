@@ -108,3 +108,21 @@ test("a row the server sends as removed carries nothing but its label", () => {
   expect(isRemoved({ id: "w", title: "Dental float", correction_state: "wrong_horse" })).toBe(false);   // staff's whole row
   expect(isRemoved({ id: "x", title: "Exam" })).toBe(false);
 });
+
+test("each row's Correct and Mark say which entry they act on", () => {
+  render(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS} />);
+  expect(screen.getByRole("button", { name: "Correct Lameness exam" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Mark Lameness exam" })).toBeInTheDocument();
+});
+
+test("a stored date with a time still shows in the form, and isn't sent unless it changes", async () => {
+  render(<CorrectionActions row={{ ...vet, date: "2026-11-02T10:00:00+00:00" }} kind="vet-records" fields={VET_FIELDS} />);
+  fireEvent.click(screen.getByTestId("correct-v1"));
+  fireEvent.click(screen.getByTestId("correction-typed-wrong"));
+  expect(screen.getByTestId("correction-field-date")).toHaveValue("2026-11-02T10:00:00+00:00");
+  fireEvent.change(screen.getByTestId("correction-field-title"), { target: { value: "Re-check" } });
+  fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "Typo" } });
+  fireEvent.click(screen.getByTestId("correction-on-file"));
+  fireEvent.click(screen.getByTestId("correction-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/correction", expect.objectContaining({ changes: { title: "Re-check" } })));
+});

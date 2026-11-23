@@ -2183,8 +2183,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key in clinical_corrections.MODULES and clinical_corrections.enabled():
             # FF-06-R008-A (lead ruling L4): a change is a correction, with a reason, by whoever may make it.
             result["corrections_enabled"] = True
-            result["records"] = [{**r, "can_correct": await clinical_corrections.module_refusal(db, user, r) is None}
-                                 for r in result["records"]]
+            horses = await clinical_corrections.live_horses(db, user.get("barn_id") or DEFAULT_BARN_ID) \
+                if barn_scope.role_of(user) == "trainer" else []
+            result["records"] = [{**r, "can_correct": await clinical_corrections.module_refusal(db, user, r, horses=horses)
+                                  is None} for r in result["records"]]
         return result
 
     @router.post("/feature-modules/{module_key}/records")
@@ -2442,6 +2444,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         expected = _expected_record_version(module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
+        from core import clinical_corrections
+        if module_key in clinical_corrections.MODULES and clinical_corrections.enabled():
+            # FF-06-R008-A: archiving takes a case or a document out of use, so the same people as a correction.
+            refused = await clinical_corrections.module_refusal(db, user, existing)
+            if refused:
+                raise HTTPException(403, refused)
         expense_reason = None
         if module_key == "expenses":
             # FF-36-R005 (founder 12 Nov 2026): a reason for removing an expense is optional but recommended; a reason
@@ -3298,6 +3306,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if role not in ("horse_owner", "parent"):
             q = await health_fence.scoped(db, user, "health_documents", q, barn_id)
         rows = await db.health_documents.find(q, {"_id": 0}).sort("updated_at", -1).to_list(100)
+        if role in ("horse_owner", "parent"):   # FF-06-R008-A: a correction's values and date, never its reason or who
+            from core import clinical_corrections
+            rows = clinical_corrections.for_a_module_reader(rows)
         return rows
 
     @router.get("/owner-portal/health-summary")
