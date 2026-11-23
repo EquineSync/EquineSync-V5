@@ -33,7 +33,9 @@ only through this module's private read, by the request's own people, with an au
 from __future__ import annotations
 
 import logging
+import math
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -172,6 +174,8 @@ def _changes(collection: str, row: Dict[str, Any], changes: Any) -> Dict[str, An
     for value in changes.values():
         if value is not None and (isinstance(value, bool) or not isinstance(value, (str, int, float))):
             raise HTTPException(422, NOTHING_ASKED)
+        if isinstance(value, float) and not math.isfinite(value):   # JSON parses Infinity and NaN; no answer can hold them
+            raise HTTPException(422, NOTHING_ASKED)
         if isinstance(value, str) and len(value) > VALUE_LIMIT:
             raise HTTPException(422, VALUE_TOO_LONG)
     asked = {f: v for f, v in changes.items() if not cc._same(v, row.get(f))}
@@ -190,7 +194,7 @@ async def barn_deciders(db, row: Dict[str, Any], horse: Dict[str, Any]) -> List[
     hold at the horse's barn, home or by a membership, as they would be when they work there (core/active_barn.py)."""
     from core import barn_members
     barn = horse.get("barn_id")
-    here = await barn_members.members(db, barn, barn_members.ANY_ROLE)
+    here = await barn_members.members(db, barn, barn_scope.BARN_STAFF_ROLES)   # refusal() admits staff only
     people = await _users(db, {"id": {"$in": sorted(here)}}) if here else []
     return sorted(u["id"] for u in people if not _fenced(u, horse)
                   and cc.refusal({**u, "barn_id": barn, "role": here[u["id"]]}, row, horse) is None)
@@ -423,8 +427,24 @@ def _waiting(row: Dict[str, Any], newer: Optional[Dict[str, Any]], state: str) -
         words = NEWER_RESULT.format(day=str(newer.get("recorded_at") or "")[:10]) if newer else WITH_THE_PROVIDER
     else:
         words = WAITING_FOR_THE_BARN
-    told = (row.get("notification") or {}).get("state")
-    return words + (NOT_TOLD if told == NOT_NOTIFIED else "")
+    return words + (NOT_TOLD if _not_told(row) else "")
+
+
+NOTICE_GRACE = timedelta(minutes=2)
+
+
+def _not_told(row: Dict[str, Any]) -> bool:
+    """14b: nobody who decides it was told, or the send never kept whether it told anyone (it stopped between saving
+    the request and keeping its notice state) once it has had time to."""
+    state = (row.get("notification") or {}).get("state")
+    if state:
+        return state == NOT_NOTIFIED
+    try:
+        saved = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    saved = saved if saved.tzinfo else saved.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - saved > NOTICE_GRACE
 
 
 def _words(row: Dict[str, Any], *, limited: bool, newer: Optional[Dict[str, Any]] = None, state: str = "") -> str:

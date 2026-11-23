@@ -709,3 +709,29 @@ def test_a_former_owners_receipt_never_shows_what_the_horses_records_showed_sinc
     (receipt,) = client.get("/api/me/clinical-correction-requests", headers=_pv("pv-owner-1", "horse_owner")).json()["requests"]
     assert receipt["id"] == request_id and receipt["limited"] is True
     assert "newer_result" not in receipt and receipt["words"] == ccr.WITH_THE_PROVIDER
+
+
+def test_a_number_no_answer_can_hold_is_refused_before_anything_is_saved(client, isolated_app_database, switched_on):
+    """JSON parses Infinity and NaN, and no response can carry them: such a request would break every read with it."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    for bad in ("Infinity", "NaN", "-Infinity"):
+        body = ('{"collection": "vet_records", "record_id": "%s", "kind": "typed_wrong", "changes": {"cost": %s}, '
+                '"reason": "The invoice says otherwise"}' % (rid, bad))
+        refused = client.post("/api/horses/h1/clinical-correction-requests", content=body,
+                              headers={**_as("owner_o"), "Content-Type": "application/json"})
+        assert refused.status_code == 422, refused.text
+    assert db[ccr.COLLECTION].count_documents({}) == 0
+    assert _ask(client, **_typed(rid, "vet_records", changes={"cost": 130.5})).status_code == 201
+
+
+def test_a_request_whose_send_never_kept_its_state_reads_as_not_told_once_it_has_had_time(client, isolated_app_database,
+                                                                                         switched_on):
+    db = isolated_app_database
+    _seed(db)
+    request_id = _asked(client, _injury(client))
+    db[ccr.COLLECTION].update_one({"id": request_id}, {"$unset": {"notification": ""}})
+    assert _mine(client)[request_id]["words"] == ccr.WAITING_FOR_THE_BARN   # still within the send's time
+    db[ccr.COLLECTION].update_one({"id": request_id}, {"$set": {"created_at": "2026-11-01T00:00:00+00:00"}})
+    assert _mine(client)[request_id]["words"] == ccr.WAITING_FOR_THE_BARN + ccr.NOT_TOLD
