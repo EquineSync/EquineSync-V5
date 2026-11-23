@@ -125,7 +125,8 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                   env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """Send one envelope per guardian (each idempotent through
     docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}."""
-    if parent.get(CONSENT_FIELD):
+    if parent.get(CONSENT_FIELD) or parent.get("local_status") == "completed":
+        # Completed with no consent only while a signed guardian copy is being checked (FF-30-R006 F1b).
         raise envelopes.SendRefused(409, "already_signed", "A guardian has already signed this agreement.")
     live = await db[collection].count_documents({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
                                                  "local_status": {"$nin": sorted(TERMINAL)}})
@@ -360,7 +361,9 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             await db[collection].update_one(
                 {"id": parent_id, "barn_id": barn_id, "local_status": {"$ne": "completed"}},
                 {"$set": {"status": "completed", "local_status": "completed", "provider_status": "completed",
-                          "updated_at": _now()}})
+                          # As an adult's completed request reads until its copy is verified, so paperwork review
+                          # shows the uncertainty (review at 60bcb20d); the counted consent replaces it.
+                          "provider_completion_evidence": "callback_only", "updated_at": _now()}})
     if completed:
         first = completed[0]
         key = _completion_key(first)

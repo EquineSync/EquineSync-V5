@@ -202,9 +202,12 @@ def test_a_guardians_copy_counts_only_once_its_own_copy_is_verified(on_mongo, ds
         signed = await complete(db, mom, "2026-10-28T10:00:00Z")
         assert await fanout.settle(db, collection=REQUESTS, child=signed) is None       # still being checked
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        # FQ-1: the status still reads completed at once; only the consent waits for the copy.
+        # FQ-1: the status still reads completed at once; only the consent waits for the copy. Its evidence is the
+        # callback until then, as an adult's is, so paperwork review shows the uncertainty (review at 60bcb20d).
         assert fanout.CONSENT_FIELD not in parent and parent["local_status"] == "completed" and voids.calls == []
-        assert "provider_completion_evidence" not in parent
+        assert parent["provider_completion_evidence"] == "callback_only"
+        again = await send(api)                                     # a guardian signed: not "copies ended"
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "already_signed"
         dad, mom = await children(db)
         assert mom[fanout.ROLE_FIELD] == fanout.OPEN                                    # no winner yet
         consent = await fanout.settle(db, collection=REQUESTS, child=await mark(db, mom, "verified"))
@@ -268,7 +271,7 @@ def test_when_no_signed_copy_can_be_verified_the_request_goes_to_staff_never_dec
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         assert parent["guardian_attention"] == "signed_copy_not_verified"
         assert parent["local_status"] == "completed" and "provider_attention" not in parent         # signed, never declined
-        assert fanout.CONSENT_FIELD not in parent
+        assert fanout.CONSENT_FIELD not in parent and parent["provider_completion_evidence"] == "callback_only"
     on_mongo(scenario)
 
 
