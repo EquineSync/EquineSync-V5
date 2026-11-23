@@ -317,6 +317,19 @@ def test_hazard_flag_is_a_fact_and_incident_link_is_checked(client, db, on):
     assert "incident_id" not in ok(client.get(f"{ROOT}/issues/{issue['id']}", headers=h("owner_fm")))
 
 
+def test_an_incident_about_a_horse_whose_owner_removed_the_worker_is_not_linked(client, db, on):
+    # FD-27 (#1700): the worker reads no incident about that horse, so it can't be linked; another horse's can.
+    db.horses.insert_one({"id": "h_fenced_fm", "barn_id": BARN, "name": "Fenced",
+                          "removed_custodian_user_ids": ["trainer_fm"]})
+    db.incidents.insert_one({"id": "inc_fenced", "barn_id": BARN, "horse_id": "h_fenced_fm", "status": "open"})
+    db.incidents.insert_one({"id": "inc_mine", "barn_id": BARN, "status": "open"})
+    issue = ok(report(client, potential_hazard=True))["issue"]
+    refused = act(client, issue, "link_incident", "link-fd27", incident_id="inc_fenced")
+    assert refused.status_code == 422 and "not in this barn" in refused.text, refused.text
+    issue = ok(act(client, issue, "link_incident", "link-02", incident_id="inc_mine"))["issue"]
+    assert issue["incident_id"] == "inc_mine"
+
+
 def test_amending_a_resolution_keeps_the_original_and_reopen_keeps_history(client, db, on):
     issue = ok(report(client))["issue"]
     issue = ok(act(client, issue, "resolve", "resolve-am", **resolve_body()))["issue"]

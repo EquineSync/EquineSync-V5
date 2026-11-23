@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from core import audit
 from core import specialist_incidents as si
 from core.permissions import require as require_capability
+from core.horse_scope import fence_clause
 from core.provider_access import is_provider_user
 from core.tenancy import resolve_barn_id
 
@@ -43,7 +44,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create(body: si.ReportIn, request: Request, user=Depends(get_current_user)):
         _allow(user, "incident:evidence")
         barn_id = resolve_barn_id(user)
-        incident = await db.incidents.find_one({"id": body.incident_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
+        fence = await fence_clause(db, user, "horse_id")  # FD-27, as the incident routes read it
+        incident = await db.incidents.find_one({"id": body.incident_id, "barn_id": barn_id, **fence}, {"_id": 0, "id": 1})
         if incident is None:
             raise HTTPException(404, "Incident not found")
         result = await si.create_report(db, user=user, barn_id=barn_id, incident=incident, body=body)
@@ -57,6 +59,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/incidents/{incident_id}/specialist-reports")
     async def list_for_incident(incident_id: str, user=Depends(get_current_user)):
         _allow(user, "incident:evidence")
+        fence = await fence_clause(db, user, "horse_id")  # FD-27: nothing on an incident about a fenced horse
+        if fence and not await db.incidents.find_one({"id": incident_id, "barn_id": resolve_barn_id(user), **fence},
+                                                     {"_id": 0, "id": 1}):
+            return []
         rows = await db[si.COLLECTION].find(
             {"barn_id": resolve_barn_id(user), "incident_id": incident_id}).sort("created_at", 1).to_list(50)
         return [si.project(row) for row in rows]

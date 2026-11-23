@@ -3190,6 +3190,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         repeat = await _fr.find_repeat(db, "incidents", barn_id, body.client_write_id)
         if repeat:
             _fr.require_replay_author(repeat, "reported_by_user_id", user)
+            if repeat.get("horse_id") and repeat["horse_id"] in await fenced_horse_ids(db, user):
+                # FD-27: the horse's owner removed the reporter since, so the replay is their own receipt (what they
+                # sent), never what others have added to the incident.
+                sent = {key: repeat.get(key) for key in IncidentIn.model_fields if key in repeat}
+                return {**sent, "id": repeat["id"], "horse_name": None, "reported_by": repeat.get("reported_by"),
+                        "reported_by_user_id": repeat.get("reported_by_user_id"),
+                        "created_at": repeat.get("created_at"), "duplicate": True}
             return {**clean(repeat), "duplicate": True}
         doc = body.model_dump()
         queued = _fr.is_queued_write(doc)
@@ -3209,6 +3216,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             doc["horse_name"] = horse["name"] if horse else None
         else:
             doc["horse_name"] = None
+        fenced = bool(body.horse_id) and body.horse_id in await fenced_horse_ids(db, user)
         doc.update({"id": new_id(),
                     "status": "open",
                     "reported_by": user["full_name"],
@@ -3235,7 +3243,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 queued_at=body.queued_at, user=user, compare_keys=("type", "title", "severity", "description"),
                 incoming_written_id=doc["id"], item_label=body.type,
             )
-            out["possible_duplicate_conflict_id"] = held["id"]
+            if not fenced:  # FD-27: held for staff review, but never tells a removed custodian of another incident
+                out["possible_duplicate_conflict_id"] = held["id"]
         return out
 
     from core.finance_editor_commands import register as register_finance_editors

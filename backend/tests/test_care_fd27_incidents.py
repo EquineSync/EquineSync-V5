@@ -132,11 +132,12 @@ def test_a_removed_custodian_records_no_care_exception_on_that_horses_incident(c
 
 def test_the_incident_editor_opens_no_source_for_that_horses_incident(client, db):
     path = "/api/editor-sources/care_editor_incident"
-    refused = client.get(path, headers=h("mgr_removed"), params={"subject_id": "i_fenced"})
+    refused = client.get(path, headers=h("mgr_removed"), params={"subject_id": "i_fenced", "review": True})
     assert refused.status_code == 404, refused.text
     assert "Kick" not in refused.text
     assert client.get(path, headers=h("mgr_removed"), params={"subject_id": "i_open"}).status_code == 200
-    assert client.get(path, headers=h("mgr_other"), params={"subject_id": "i_fenced"}).status_code == 200
+    other = client.get(path, headers=h("mgr_other"), params={"subject_id": "i_fenced", "review": True})
+    assert other.status_code == 200 and "Kick in the field" in other.text, other.text  # the review shows the words
 
 
 def test_the_incident_editor_saves_nothing_on_that_horses_incident(client, db):
@@ -145,11 +146,16 @@ def test_the_incident_editor_saves_nothing_on_that_horses_incident(client, db):
     db.tasks.insert_one({"id": "t_open", "tenant_id": "default", "barn_id": BARN, "title": "Hay", "category": "feed",
                          "status": "scheduled", "scheduled_at": now, "window_start": now, "window_end": now,
                          "linked_horse_ids": ["h_open"]})
+    # The version the source gives a manager of this barn: the snapshot holds the role, the context and the
+    # incident, so it is the one the removed manager would be given if the source were open to them.
+    base = client.get("/api/editor-sources/care_editor_incident", headers=h("mgr_other"),
+                      params={"subject_id": "i_fenced"}).json()["source_version"]
+
     def command(action, data, rid):
         return client.post(f"/api/editor-commands/care_editor_incident/{action}", headers=h("mgr_removed"), json={
             "request_id": rid, "context": {"subject_id": "i_fenced", "record_id": None,
                                            "source_version": SOURCE_VERSION},
-            "base_version": "0" * 64, "data": data})
+            "base_version": base, "data": data})
     # Refused as unavailable, before anything about the incident's horse is compared or claimed.
     for action, data, rid in (("care_exception", {"task_id": "t_open", "reason": "Stopped by it"}, "fd27i-care-1"),
                               ("escalate", {"level": "manager", "note": "Look"}, "fd27i-esc-1")):
@@ -209,3 +215,54 @@ def test_a_removed_custodian_can_still_report_what_they_saw(client, db):
     # It stands for everyone else; the removed custodian, like any reader of that horse's records, no longer sees it.
     assert r.json()["id"] in ids(client.get("/api/incidents", headers=h("mgr_other")).json())
     assert r.json()["id"] not in ids(client.get("/api/incidents", headers=h("mgr_removed")).json())
+
+
+def _queued(**changes):
+    body = {"horse_id": "h_fenced", "type": "injury", "title": "Limping in the field",
+            "description": "Lame on the off fore", "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "client_write_id": "cw-fd27-000001", "queued_at": datetime.now(timezone.utc).isoformat()}
+    body.update(changes)
+    return body
+
+
+def _recorded_and_worked_on(db, reporter):
+    """A queued report already recorded, then escalated, preserved and resolved by others."""
+    db.incidents.insert_one({**_queued(), "id": "i_queued", "barn_id": BARN, "horse_name": "Fenced",
+                             "severity": "moderate", "status": "resolved", "reported_by": reporter.title(),
+                             "reported_by_user_id": reporter, "created_at": "2026-11-23T08:00:00+00:00",
+                             "escalations": [{"id": "e1", "level": "vet", "note": "Vet suspects a fracture",
+                                              "by_user_id": "mgr_other", "by_name": "Mgr_Other",
+                                              "at": "2026-11-23T08:10:00+00:00"}],
+                             "escalation_level": "vet", "resolution": "Box rest on the vet's advice",
+                             "resolved_by_name": "Mgr_Other", "resolved_by_user_id": "mgr_other",
+                             "preserved_by_name": "Mgr_Other", "preserved_evidence_count": 2})
+
+
+def test_a_replayed_report_gives_a_removed_custodian_back_only_what_they_sent(client, db):
+    _recorded_and_worked_on(db, "groom_removed")
+    r = client.post("/api/incidents", headers=h("groom_removed"), json=_queued())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["duplicate"] is True and body["id"] == "i_queued"
+    assert body["title"] == "Limping in the field" and body["horse_name"] is None
+    for word in ("fracture", "Box rest", "Mgr_Other", "escalat", "resol", "preserv", "Fenced"):
+        assert word not in r.text, word
+    assert db.incidents.count_documents({"client_write_id": "cw-fd27-000001"}) == 1  # still one record
+
+
+def test_a_replay_for_everyone_else_returns_the_record_as_before(client, db):
+    _recorded_and_worked_on(db, "groom_other")
+    r = client.post("/api/incidents", headers=h("groom_other"), json=_queued())
+    assert r.status_code == 200, r.text
+    assert r.json()["duplicate"] is True and r.json()["resolution"] == "Box rest on the vet's advice"
+    assert r.json()["escalations"][0]["note"] == "Vet suspects a fracture"
+
+
+def test_a_queued_report_tells_a_removed_custodian_of_no_other_incident_about_that_horse(client, db):
+    r = client.post("/api/incidents", headers=h("mgr_removed"), json=_queued(client_write_id="cw-fd27-000002"))
+    assert r.status_code == 200, r.text
+    assert "possible_duplicate_conflict_id" not in r.json() and "i_fenced" not in r.text
+    # The possible duplicate is still held for staff review, as for any queued report.
+    assert db.sync_conflicts.count_documents({"kind": "incident", "horse_id": "h_fenced"}) == 1
+    other = client.post("/api/incidents", headers=h("mgr_other"), json=_queued(client_write_id="cw-fd27-000003"))
+    assert other.status_code == 200 and other.json().get("possible_duplicate_conflict_id"), other.text

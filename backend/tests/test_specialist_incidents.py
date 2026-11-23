@@ -346,3 +346,26 @@ def test_reused_operation_and_cross_barn_and_provider_are_refused(_require_mongo
             "observed_at": "0001-01-01T00:00:00+05:00", "observation": "x", "affected_locations": ["Hay store"]})
         assert edge.status_code == 422
     _run(scenario)
+
+
+def test_a_custodian_the_owner_removed_reports_on_and_reads_no_incident_about_that_horse(_require_mongo):
+    """FD-27 (#1700): the incident lookups read the incident as the incident routes do."""
+    async def scenario(db, call):
+        await db.horses.insert_one({"id": "fenced", "barn_id": BARN, "removed_custodian_user_ids": ["jo"]})
+        await db.incidents.insert_one({"id": "inc-fenced", "barn_id": BARN, "horse_id": "fenced", "status": "open"})
+        await db[si.COLLECTION].insert_one({"id": "sir-existing", "barn_id": BARN, "incident_id": "inc-fenced",
+                                            "kind": "disease_biosecurity", "version": 1,
+                                            "observation": "Discharge noted", "created_at": _ago(5)})
+        body = {"operation_id": "op-fenced-1", "incident_id": "inc-fenced", "kind": "disease_biosecurity",
+                "observed_at": _ago(30), "observation": "A cough in the far barn",
+                "affected_horse_ids": ["juniper"], "affected_locations": ["Barn A stall 4"]}
+        refused = await call(JO, "POST", "/api/specialist-incidents", json=body)
+        assert refused.status_code == 404 and refused.json()["detail"] == "Incident not found", refused.text
+        assert await db[si.COLLECTION].count_documents({"incident_id": "inc-fenced"}) == 1
+        listed = await call(JO, "GET", "/api/incidents/inc-fenced/specialist-reports")
+        assert listed.status_code == 200 and listed.json() == [], listed.text
+        # Barn management, whom the owner did not remove, works as before.
+        assert len((await call(LEAD, "GET", "/api/incidents/inc-fenced/specialist-reports")).json()) == 1
+        assert (await call(LEAD, "POST", "/api/specialist-incidents",
+                           json={**body, "operation_id": "op-fenced-2"})).status_code == 200
+    _run(scenario)
