@@ -6,9 +6,12 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 from core.tenancy import resolve_barn_id
 
-# The refusal code of a send whose outcome could not be confirmed (core.provider_messaging.MESSAGE_SEND_UNKNOWN, only
-# with COMMS_FEATURES=attachment_atomic_claim).
+# FF-31-R002 PR A (only with COMMS_FEATURES=attachment_atomic_claim; core.provider_messaging): the refusal code of a
+# send whose outcome could not be confirmed, which leaves its command pending, and of a send known to have stored
+# nothing, whose command is declined with that reason so its receipt says so.
 OUTCOME_UNKNOWN = 'message_send_unknown'
+OUTCOME_NOT_SENT = 'message_not_sent'
+NOT_STORED_RECEIPT = "This send didn't go through and nothing was stored. You can send it again."
 
 
 def require_active(user):
@@ -64,9 +67,13 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
         await db.message_send_commands.update_one({'_id': key}, {'$set': {'state': 'completed', 'resource_id': result['id']}})
         return result
     except HTTPException as error:
-        if isinstance(error.detail, dict) and error.detail.get('code') == OUTCOME_UNKNOWN:
+        code = error.detail.get('code') if isinstance(error.detail, dict) else None
+        if code == OUTCOME_UNKNOWN:
             raise  # FF-31-R002 PR A: the message may have been stored, so the command stays pending, never "declined"
-        await db.message_send_commands.update_one({'_id': key}, {'$set': {'state': 'rejected', 'status_code': error.status_code}})
+        rejected = {'state': 'rejected', 'status_code': error.status_code}
+        if code == OUTCOME_NOT_SENT:
+            rejected['reason'] = 'not_stored'
+        await db.message_send_commands.update_one({'_id': key}, {'$set': rejected})
         raise
 
 
@@ -78,4 +85,6 @@ async def message_receipt(db, user, request_id):
     claim = await db.message_send_commands.find_one({'_id': key, 'actor_id': user['id'], 'barn_id': resolve_barn_id(user)})
     if not claim:
         raise HTTPException(404, 'Receipt not found')
+    if claim['state'] == 'rejected' and claim.get('reason') == 'not_stored':
+        return {'state': 'rejected', 'message': NOT_STORED_RECEIPT}
     return {'state': 'rejected' if claim['state'] == 'rejected' else 'pending', 'message': 'The send was declined. Review the current recipient and guardian requirements before sending again.' if claim['state'] == 'rejected' else 'The send outcome is not yet confirmed.'}

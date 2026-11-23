@@ -25,7 +25,7 @@ from fastapi import HTTPException, Request
 from core import audit
 from core import comms_features
 from core import minor_block_notice as block_notice
-from core.communication_commands import OUTCOME_UNKNOWN
+from core.communication_commands import OUTCOME_NOT_SENT, OUTCOME_UNKNOWN
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
     route_minors_named_as_guardians,
@@ -205,7 +205,7 @@ MESSAGE_SEND_UNKNOWN = {"code": OUTCOME_UNKNOWN,
                         "message": "We couldn't confirm this message was sent. Check Messages before sending it again."}
 # A database error before the commit, or a commit the server aborted: nothing was stored. The send command is declined
 # as any refused send is, so the draft can be sent again.
-MESSAGE_NOT_SENT = {"code": "message_not_sent",
+MESSAGE_NOT_SENT = {"code": OUTCOME_NOT_SENT,
                     "message": "This message wasn't sent: it couldn't be stored just now. Try again in a moment."}
 # Another unfinished transaction holds one of the files (a send in progress, or a process that died holding it, which
 # the server ends after the transaction's lifetime, 60 s by default). Nothing was stored.
@@ -261,20 +261,14 @@ async def _commit(session) -> None:
             raise
 
 
-def _end_after_commit(session, done) -> None:
-    """A request cancelled while its commit ran: the session is ended only now that the commit has finished, so it is
-    never aborted or ended while the commit runs on Motor's worker thread."""
-    if not done.cancelled():
-        done.exception()  # read so it is not reported unretrieved; the outcome is in the store either way
-    session.delegate.end_session()
-
-
 async def _end_session(session) -> None:
+    """Abort what never reached its commit (nothing is stored), then end the session. Only the transaction's own task
+    calls this, once its last operation has finished, so the session is never touched while an operation runs on it."""
     try:
         if session.in_transaction:
-            await session.abort_transaction()  # the transaction never reached its commit: nothing is stored
+            await session.abort_transaction()
     finally:
-        session.delegate.end_session()  # what is left is aborted synchronously, as Motor's own session exit does
+        session.delegate.end_session()  # no transaction is left by now, so this only returns the session to the pool
 
 
 async def _stored(db, doc: Dict[str, Any]) -> bool:
@@ -287,10 +281,13 @@ async def _stored(db, doc: Dict[str, Any]) -> bool:
     return found is not None
 
 
-async def _try_to_store(db, user: Dict[str, Any], doc: Dict[str, Any], attachment_ids: List[str]) -> bool:
-    """One transaction: True once the claim and the message are stored together; False if another unfinished
-    transaction holds a file (a write conflict; nothing stored). Any other outcome raises the sender's answer."""
-    import asyncio
+async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment_ids: List[str], stop) -> Optional[bool]:
+    """One transaction, in a task of its own that owns the session from start to end: True once the claim and the
+    message are stored together; False if another unfinished transaction holds a file (a write conflict; nothing
+    stored); None if the request was cancelled before the commit (``stop``; nothing stored). Any other outcome raises
+    the sender's answer. Motor runs each operation on a worker thread that a cancellation does not stop, so a cancelled
+    request only sets ``stop``: the operation in flight finishes, the transaction stops at its next step, and its
+    session is aborted and ended here, never while an operation is still using it."""
     from pymongo.errors import PyMongoError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
@@ -300,24 +297,25 @@ async def _try_to_store(db, user: Dict[str, Any], doc: Dict[str, Any], attachmen
     except PyMongoError as exc:
         _log_database_error(doc, "not stored", exc)
         raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
-    commit = None
     try:
         try:
             session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
                                       max_commit_time_ms=10000)
             await claim_attachments(db, user, attachment_ids, bind={"message_id": doc["id"], "barn_id": doc.get("barn_id")},
                                     session=session)
+            if stop.is_set():
+                return None
             await db.messages.insert_one(doc, session=session)
+            if stop.is_set():
+                return None
         except PyMongoError as exc:
             # The transaction never reached its commit, so nothing was stored.
             if getattr(exc, "code", None) == _WRITE_CONFLICT:
                 return False
             _log_database_error(doc, "not stored", exc)
             raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
-        # The commit runs in its own task: a cancelled request never interrupts it or touches the session meanwhile.
-        commit = asyncio.ensure_future(_commit(session))
         try:
-            await asyncio.shield(commit)
+            await _commit(session)
         except PyMongoError as exc:
             if exc.has_error_label("TransientTransactionError") and not exc.has_error_label("UnknownTransactionCommitResult"):
                 # The server aborted it: nothing was stored.
@@ -330,12 +328,31 @@ async def _try_to_store(db, user: Dict[str, Any], doc: Dict[str, Any], attachmen
                 return True
             _log_database_error(doc, "not confirmed", exc)
             raise HTTPException(503, dict(MESSAGE_SEND_UNKNOWN)) from None
+        if stop.is_set():
+            # Stored together with its files, but the request is gone: its notices and outcomes were not recorded.
+            logger.warning("message %s was stored after its request was cancelled; its notices were not sent", doc["id"])
         return True
     finally:
-        if commit is not None and not commit.done():
-            commit.add_done_callback(lambda done: _end_after_commit(session, done))
-        else:
-            await _end_session(session)
+        await _end_session(session)
+
+
+def _retrieved(done) -> None:
+    # An outcome nobody awaits any more (the request was cancelled) is read here, so asyncio never logs it with the
+    # database error's text.
+    if not done.cancelled():
+        done.exception()
+
+
+async def _try_to_store(db, user: Dict[str, Any], doc: Dict[str, Any], attachment_ids: List[str]) -> Optional[bool]:
+    import asyncio
+    stop = asyncio.Event()
+    work = asyncio.ensure_future(_transaction(db, user, doc, attachment_ids, stop))
+    work.add_done_callback(_retrieved)
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        stop.set()  # the transaction stops at its next step and ends its own session
+        raise
 
 
 async def _store_with_attachments(db, user: Dict[str, Any], doc: Dict[str, Any], attachment_ids: List[str]) -> None:
