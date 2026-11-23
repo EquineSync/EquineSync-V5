@@ -25,6 +25,7 @@ from fastapi import HTTPException, Request
 from core import audit
 from core import comms_features
 from core import minor_block_notice as block_notice
+from core.communication_commands import OUTCOME_UNKNOWN
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
     route_minors_named_as_guardians,
@@ -197,18 +198,31 @@ async def require_sender_for_minors(db, actor: Dict[str, Any], doc: Dict[str, An
 
 
 ATTACHMENT_NOT_CLAIMABLE = "An attachment was not found, not finished uploading, or already sent"
-# FF-31-R002 PR A: the transaction's outcome could not be confirmed (no replica set, or the commit's answer was lost),
-# so the sender is told to look before sending again rather than that the message failed.
-MESSAGE_SEND_UNKNOWN = {"code": "message_send_unknown",
+# FF-31-R002 PR A: a database error stopped the send, or the commit's answer was lost (the commit may then have
+# applied), so the sender is told to look before sending again, never that the message failed. Its send command stays
+# pending (core.communication_commands), so the receipt says "not yet confirmed" until the message is found.
+MESSAGE_SEND_UNKNOWN = {"code": OUTCOME_UNKNOWN,
                         "message": "We couldn't confirm this message was sent. Check Messages before sending it again."}
+# Another unfinished transaction holds one of the files (a send in progress, or a process that died holding it, which
+# the server ends after the transaction's lifetime, 60 s by default). Nothing was stored.
+ATTACHMENT_BUSY = {"code": "attachment_busy",
+                   "message": "One of these files is being sent by another request. Try again in a minute."}
+# Tries of the claim-and-insert transaction when another transaction holds a file, and the pauses between them: under a
+# second in all, so a file held by a dead process is answered as busy rather than retried in a tight loop.
+TRANSACTION_ATTEMPTS = 4
+_TRANSACTION_PAUSES = (0.05, 0.15, 0.4)
+_LOGGED_LABELS = ("TransientTransactionError", "UnknownTransactionCommitResult", "RetryableWriteError")
 
 
 async def claim_attachments(db, user: Dict[str, Any], attachment_ids: List[str], *, bind: Dict[str, Any], session) -> None:
-    """FF-31-R002 PR A: bind the sender's own confirmed, unsent files to one record, inside the caller's transaction.
+    """FF-31-R002 PR A: bind the sender's own confirmed, unsent files to one message, inside the caller's transaction.
 
-    ``bind`` is what the files are stamped with (for a message: its id and barn). Raises 422 unless every file was
-    claimed; the caller's transaction then aborts, so a partial claim is never committed and nothing has to be
-    released. A file bound to a protected participant reply (``inbox_root_id``) is never claimed here."""
+    ``bind`` is what the files are stamped with: the message's id (required, since a file without one stays claimable
+    by any later send) and its barn. Raises 422 unless every file was claimed; the caller's transaction then aborts, so
+    a partial claim is never committed and nothing has to be released. A file bound to a protected participant reply
+    (``inbox_root_id``) is never claimed here."""
+    if not bind.get("message_id"):
+        raise ValueError("claim_attachments binds files to a message: bind needs the message's id")
     claimable = {"id": {"$in": attachment_ids}, "uploader_user_id": user["id"], "status": "uploaded",
                  "message_id": None, "inbox_root_id": None}
     claimed = await db.message_attachments.update_many(claimable, {"$set": dict(bind)}, session=session)
@@ -218,22 +232,39 @@ async def claim_attachments(db, user: Dict[str, Any], attachment_ids: List[str],
 
 async def _store_with_attachments(db, user: Dict[str, Any], doc: Dict[str, Any], attachment_ids: List[str]) -> None:
     """COMMS_FEATURES=attachment_atomic_claim: the claim (with the barn stamp) and the message insert commit together
-    or not at all, so a process that dies between them leaves the files free and no message stored."""
+    or not at all, so a process that dies between them leaves the files free and no message stored.
+
+    Motor's ``with_transaction`` is not used: it retries a conflicting transaction immediately, for up to two minutes,
+    and commits outside its own retry loop. Here a transaction that fails with ``TransientTransactionError`` (nothing
+    committed) is tried again a few times with short pauses, then answered as busy; any other database error, and a
+    commit whose answer was lost, is answered as unknown."""
+    import asyncio
     from pymongo.errors import PyMongoError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
 
-    async def apply(session):
-        await claim_attachments(db, user, attachment_ids, bind={"message_id": doc["id"], "barn_id": doc.get("barn_id")},
-                                session=session)
-        await db.messages.insert_one(doc, session=session)
-
-    try:
-        async with await db.client.start_session() as session:
-            await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
-                                           write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
-    except PyMongoError:
-        raise HTTPException(503, dict(MESSAGE_SEND_UNKNOWN)) from None
+    bind = {"message_id": doc["id"], "barn_id": doc.get("barn_id")}
+    for attempt in range(TRANSACTION_ATTEMPTS):
+        try:
+            async with await db.client.start_session() as session:
+                try:
+                    async with session.start_transaction(read_concern=ReadConcern("snapshot"),
+                                                         write_concern=WriteConcern("majority"), max_commit_time_ms=10000):
+                        await claim_attachments(db, user, attachment_ids, bind=bind, session=session)
+                        await db.messages.insert_one(doc, session=session)
+                finally:
+                    if session.in_transaction:
+                        await session.abort_transaction()
+            return
+        except PyMongoError as exc:
+            if exc.has_error_label("UnknownTransactionCommitResult") or not exc.has_error_label("TransientTransactionError"):
+                # Class, code and labels only: a database error's text can carry key values.
+                logger.warning("message %s not confirmed: %s code=%s labels=%s", doc["id"], type(exc).__name__,
+                               getattr(exc, "code", None), [label for label in _LOGGED_LABELS if exc.has_error_label(label)])
+                raise HTTPException(503, dict(MESSAGE_SEND_UNKNOWN)) from None
+            if attempt + 1 == TRANSACTION_ATTEMPTS:
+                raise HTTPException(409, dict(ATTACHMENT_BUSY)) from None
+            await asyncio.sleep(_TRANSACTION_PAUSES[attempt])
 
 
 async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request: Optional[Request], *,

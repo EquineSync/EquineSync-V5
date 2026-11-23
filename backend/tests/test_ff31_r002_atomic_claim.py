@@ -5,25 +5,32 @@ stamped the files with the message's barn, as three separate writes. A process t
 insert left the files bound to a message that was never stored: every resend refused them as already sent, the
 composer showed them as consumed, and nothing ever freed them (lead's follow-up, 11 Nov 2026).
 
-With COMMS_FEATURES=attachment_atomic_claim the three writes commit together or not at all. With it off, the path is
+With COMMS_FEATURES=attachment_atomic_claim the claim and the insert commit together or not at all. A file another
+unfinished transaction holds is retried a few times, briefly, then answered as busy. With the switch off, the path is
 exactly today's, crash window included; the tests named ``test_switch_off_...`` pin that.
 
 A real process death is simulated in a child process that exits (``os._exit``) between the claim and the insert; the
 parent then reads what was committed. The dead child's open transaction is ended with ``killSessions``, which is what
 the server does by itself once the transaction's lifetime (60 s by default) runs out.
+
+Transactions need a replica set. CI starts one; on a standalone server these tests are skipped locally and fail in CI.
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
+import logging
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import motor.motor_asyncio
 import pytest
 from bson.binary import Binary
-from pymongo.errors import OperationFailure
+from pymongo.errors import ConnectionFailure, OperationFailure
 
 from core.auth import create_token
 
@@ -31,6 +38,20 @@ BACKEND = Path(__file__).resolve().parents[1]
 BARN = "barn_r002a"
 PDF = {"filename": "schedule.pdf", "mime_type": "application/pdf", "byte_size": 1234}
 SWITCH = "attachment_atomic_claim"
+UNKNOWN = {"code": "message_send_unknown",
+           "message": "We couldn't confirm this message was sent. Check Messages before sending it again."}
+BUSY = {"code": "attachment_busy",
+        "message": "One of these files is being sent by another request. Try again in a minute."}
+
+
+@pytest.fixture
+def replica_set(isolated_app_database):
+    """The application database, on a server that runs transactions."""
+    if isolated_app_database.client.admin.command("hello").get("setName"):
+        return isolated_app_database
+    if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
+        pytest.fail("These tests need a MongoDB replica set; CI starts one.")
+    pytest.skip("Needs a MongoDB replica set: a standalone server refuses transactions.")
 
 
 def _headers(user_id: str, role: str, barn: str = BARN):
@@ -54,13 +75,18 @@ def _confirmed(client, headers):
     return attachment_id
 
 
-def _send(client, headers, attachment_ids, subject="Farrier Friday"):
+def _send(client, headers, attachment_ids, subject="Farrier Friday", **extra):
     return client.post("/api/messages", headers=headers,
-                       json={"subject": subject, "body": "Bring Comet in", "attachment_ids": attachment_ids})
+                       json={"subject": subject, "body": "Bring Comet in", "attachment_ids": attachment_ids, **extra})
+
+
+def _session_id(session):
+    return session.session_id["id"].hex() if session is not None else None
 
 
 def _record_writes(monkeypatch):
-    """Record every message_attachments update and messages insert, with whether it ran inside a transaction."""
+    """Record every message_attachments update and messages insert: what it set, whether it ran inside a
+    transaction, and on which session."""
     calls = []
     original_update, original_insert = (motor.motor_asyncio.AsyncIOMotorCollection.update_many,
                                         motor.motor_asyncio.AsyncIOMotorCollection.insert_one)
@@ -68,18 +94,24 @@ def _record_writes(monkeypatch):
     def update_many(self, filter, update, *args, **kwargs):
         if self.name == "message_attachments":
             session = kwargs.get("session")
-            calls.append(("claim_or_stamp", dict(update.get("$set") or {}), bool(session and session.in_transaction)))
+            calls.append(("claim_or_stamp", dict(update.get("$set") or {}), bool(session and session.in_transaction),
+                          _session_id(session)))
         return original_update(self, filter, update, *args, **kwargs)
 
     def insert_one(self, document, *args, **kwargs):
         if self.name == "messages":
             session = kwargs.get("session")
-            calls.append(("insert", document.get("id"), bool(session and session.in_transaction)))
+            calls.append(("insert", document.get("id"), bool(session and session.in_transaction), _session_id(session)))
         return original_insert(self, document, *args, **kwargs)
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", update_many)
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", insert_one)
     return calls
+
+
+def _shape(calls):
+    """The calls without their session ids."""
+    return [call[:3] for call in calls]
 
 
 _CRASH = r"""
@@ -119,41 +151,72 @@ def _die_between_claim_and_insert(attachment_id, switch_on):
     else:
         env.pop("COMMS_FEATURES", None)
     done = subprocess.run([sys.executable, "-c", _CRASH, str(BACKEND), attachment_id], env=env, cwd=str(BACKEND),
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, timeout=300)
     assert done.returncode == 17, (done.returncode, done.stdout[-2000:], done.stderr[-4000:])
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
 def _end_dead_session(db, lsid):
-    db.client.admin.command("killSessions", [{"id": Binary(bytes.fromhex(lsid), 4)}])
+    if lsid:
+        db.client.admin.command("killSessions", [{"id": Binary(bytes.fromhex(lsid), 4)}])
+
+
+def _cancel_inserts(monkeypatch):
+    """The request is cancelled while the message is being stored (a worker shutting down, a client gone)."""
+    original = motor.motor_asyncio.AsyncIOMotorCollection.insert_one
+
+    def cancelled(self, document, *args, **kwargs):
+        if self.name == "messages":
+            raise asyncio.CancelledError()
+        return original(self, document, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", cancelled)
+    return original
 
 
 # --- switch on ---------------------------------------------------------------------------------------------------
 
 
 def test_a_process_that_dies_between_claim_and_insert_leaves_the_file_free_and_no_message(
-        client, isolated_app_database, monkeypatch):
-    db = isolated_app_database
+        client, replica_set, monkeypatch):
+    db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
 
     died = _die_between_claim_and_insert(att, switch_on=True)
+    try:
+        assert died["lsid"], "the claim and the insert ran in one session"
+        assert db.message_attachments.find_one({"id": att})["message_id"] is None
+        assert db.messages.count_documents({"id": "msg-never-stored"}) == 0
+    finally:
+        # The server ends the dead transaction by itself after its lifetime; this ends it now.
+        _end_dead_session(db, died.get("lsid"))
 
-    assert db.message_attachments.find_one({"id": att})["message_id"] is None
-    assert db.messages.count_documents({"id": "msg-never-stored"}) == 0
-    assert died["lsid"], "the claim and the insert ran in one session"
-
-    # Once the server ends the dead transaction, the same file sends.
-    _end_dead_session(db, died["lsid"])
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     again = _send(client, admin, [att])
     assert again.status_code == 200, again.text
     assert db.message_attachments.find_one({"id": att})["message_id"] == again.json()["id"]
 
 
-def test_the_claim_insert_and_barn_stamp_run_in_one_transaction(client, isolated_app_database, monkeypatch):
-    db = isolated_app_database
+def test_a_request_cancelled_between_claim_and_insert_leaves_the_file_free(client, replica_set, monkeypatch):
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    original = _cancel_inserts(monkeypatch)
+    with pytest.raises(BaseException) as raised:
+        _send(client, admin, [att], subject="Cancelled")
+    assert "CancelledError" in type(raised.value).__name__
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", original)
+
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+    assert db.messages.count_documents({"subject": "Cancelled"}) == 0
+
+
+def test_the_claim_insert_and_barn_stamp_run_in_one_transaction(client, replica_set, monkeypatch):
+    db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
@@ -163,18 +226,19 @@ def test_the_claim_insert_and_barn_stamp_run_in_one_transaction(client, isolated
     sent = _send(client, admin, [att])
     assert sent.status_code == 200, sent.text
     message_id = sent.json()["id"]
-    # One claim that binds the message and the barn together, then the insert, both inside the transaction, and
-    # no write to the files after the message is stored.
-    assert calls == [("claim_or_stamp", {"message_id": message_id, "barn_id": BARN}, True),
-                     ("insert", message_id, True)]
+    # One claim that binds the message and the barn together, then the insert, both inside the same transaction,
+    # and no write to the files after the message is stored.
+    assert _shape(calls) == [("claim_or_stamp", {"message_id": message_id, "barn_id": BARN}, True),
+                             ("insert", message_id, True)]
+    assert calls[0][3] and calls[0][3] == calls[1][3], "both writes ran on one session"
     row = db.message_attachments.find_one({"id": att})
     assert (row["message_id"], row["barn_id"]) == (message_id, BARN)
     stored = db.messages.find_one({"id": message_id})
     assert stored["barn_id"] == BARN and [a["id"] for a in stored["attachments"]] == [att]
 
 
-def test_a_failed_message_write_inside_the_transaction_leaves_the_files_free(client, isolated_app_database, monkeypatch):
-    db = isolated_app_database
+def test_a_failed_message_write_inside_the_transaction_leaves_the_files_free(client, replica_set, monkeypatch):
+    db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
@@ -194,8 +258,8 @@ def test_a_failed_message_write_inside_the_transaction_leaves_the_files_free(cli
 
     # Nothing was committed, so nothing had to be undone: the only write to the files is the claim itself, in the
     # transaction, and no compensating "release" write (which could itself be lost) was needed.
-    assert [c for c in calls if c[0] == "claim_or_stamp"] == [("claim_or_stamp", {"message_id": calls[0][1]["message_id"],
-                                                                                   "barn_id": BARN}, True)]
+    assert _shape([c for c in calls if c[0] == "claim_or_stamp"]) == [
+        ("claim_or_stamp", {"message_id": calls[0][1]["message_id"], "barn_id": BARN}, True)]
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
     assert db.messages.count_documents({"subject": "Lost"}) == 0
     assert _send(client, admin, [att]).status_code == 200
@@ -213,9 +277,9 @@ RIVALS = {
 
 @pytest.mark.parametrize("rival", sorted(RIVALS))
 def test_a_send_that_loses_a_file_during_the_send_stores_nothing_and_frees_what_it_claimed(
-        client, isolated_app_database, monkeypatch, rival):
+        client, replica_set, monkeypatch, rival):
     """Between the send's check and its claim, something else changes one of its two files."""
-    db = isolated_app_database
+    db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     won, lost = _confirmed(client, admin), _confirmed(client, admin)
@@ -243,10 +307,105 @@ def test_a_send_that_loses_a_file_during_the_send_stores_nothing_and_frees_what_
     assert again.status_code == 200 and db.message_attachments.find_one({"id": won})["message_id"] == again.json()["id"]
 
 
+def test_a_file_held_by_another_unfinished_transaction_is_answered_busy_after_a_few_brief_tries(
+        client, replica_set, monkeypatch):
+    """Another transaction (a send still in progress, or a process that died holding it) has claimed the file but
+    not committed. The send retries a few times over well under a second, never in a tight loop, then says the file
+    is busy; nothing is stored."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    calls = _record_writes(monkeypatch)
+
+    with db.client.start_session() as holder:
+        holder.start_transaction()
+        db.message_attachments.update_one({"id": att}, {"$set": {"message_id": "msg-in-progress"}}, session=holder)
+        try:
+            started = time.monotonic()
+            busy = _send(client, admin, [att], subject="Busy")
+            took = time.monotonic() - started
+        finally:
+            holder.abort_transaction()
+
+    assert busy.status_code == 409 and busy.json()["detail"] == BUSY
+    claims = [c for c in calls if c[0] == "claim_or_stamp"]
+    assert 2 <= len(claims) <= 4 and all(c[2] for c in claims), claims  # a few tries, each inside a transaction
+    assert took < 10, took
+    assert db.messages.count_documents({"subject": "Busy"}) == 0
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+    # Once the other transaction ends, the file sends.
+    assert _send(client, admin, [att]).status_code == 200
+
+
+def test_a_commit_that_fails_transiently_is_tried_again_and_the_message_sends(client, replica_set, monkeypatch):
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+    failures = []
+
+    async def transient_once(self, *args, **kwargs):
+        if not failures:
+            failures.append(True)
+            error = OperationFailure("the commit hit a write conflict", code=112)
+            error._add_error_label("TransientTransactionError")
+            raise error  # nothing was committed; the transaction is aborted
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", transient_once)
+    sent = _send(client, admin, [att], subject="Retried")
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
+
+    assert sent.status_code == 200, sent.text
+    assert db.messages.count_documents({"subject": "Retried"}) == 1
+    assert db.message_attachments.find_one({"id": att})["message_id"] == sent.json()["id"]
+
+
+def test_a_commit_whose_answer_is_lost_answers_unknown_and_leaves_the_send_command_pending(
+        client, replica_set, monkeypatch, caplog):
+    """The commit applies on the server but its answer never arrives. The send can't say it failed: it says it couldn't
+    confirm, the store is consistent (here the message and its file are both stored), and the send command stays
+    pending, so its receipt never reads 'declined'."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+
+    async def commit_then_lose_the_answer(self, *args, **kwargs):
+        await original(self, *args, **kwargs)
+        error = ConnectionFailure("connection closed after commit to private-host-17:27017")
+        error._add_error_label("UnknownTransactionCommitResult")
+        raise error
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", commit_then_lose_the_answer)
+    with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
+        answered = _send(client, admin, [att], subject="Answer lost", request_id="r2a-lost-answer")
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
+
+    assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
+    stored = db.messages.find_one({"subject": "Answer lost"})
+    assert stored is not None
+    assert db.message_attachments.find_one({"id": att})["message_id"] == stored["id"]
+    command = db.message_send_commands.find_one({"_id": stored["send_command_key"]})
+    assert command["state"] == "pending"
+    receipt = client.get("/api/messages/send-receipts/r2a-lost-answer", headers=admin)
+    assert receipt.status_code == 200 and receipt.json() == {"state": "completed", "result": {"id": stored["id"]}}
+    logged = [r.getMessage() for r in caplog.records if "not confirmed" in r.getMessage()]
+    assert logged and "ConnectionFailure" in logged[0] and "UnknownTransactionCommitResult" in logged[0]
+    assert "private-host-17" not in " ".join(logged)
+
+
 def test_where_transactions_are_unavailable_the_send_answers_unknown_and_stores_nothing(
-        client, isolated_app_database, monkeypatch):
-    """A standalone MongoDB refuses transactions: the send says its outcome needs checking and leaves the files free."""
-    db = isolated_app_database
+        client, replica_set, monkeypatch, caplog):
+    """A standalone MongoDB refuses transactions: the send says its outcome needs checking, stores nothing, leaves the
+    files free, and logs the error's class and code only."""
+    db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
@@ -259,27 +418,46 @@ def test_where_transactions_are_unavailable_the_send_answers_unknown_and_stores_
         return original(self, filter, update, *args, **kwargs)
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", standalone)
-    answered = _send(client, admin, [att], subject="Standalone")
+    with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
+        answered = _send(client, admin, [att], subject="Standalone")
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", original)
 
     assert answered.status_code == 503
-    assert answered.json()["detail"] == {
-        "code": "message_send_unknown",
-        "message": "We couldn't confirm this message was sent. Check Messages before sending it again."}
+    assert answered.json()["detail"] == UNKNOWN
     assert db.messages.count_documents({"subject": "Standalone"}) == 0
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
+    logged = [r.getMessage() for r in caplog.records if "not confirmed" in r.getMessage()]
+    assert logged and "OperationFailure" in logged[0] and "code=20" in logged[0]
+    assert "replica set member" not in " ".join(logged)
 
 
-def test_switch_on_leaves_a_message_without_attachments_as_before(client, isolated_app_database, monkeypatch):
+def test_the_claim_helper_only_binds_files_to_a_message():
+    """A bind without a message id would leave the files claimable by any later send."""
+    from core.provider_messaging import claim_attachments
+    for bind in ({}, {"barn_id": BARN}, {"message_id": "", "barn_id": BARN}):
+        with pytest.raises(ValueError):
+            asyncio.run(claim_attachments(None, {"id": "r2a_admin"}, ["att-1"], bind=bind, session=None))
+
+
+def test_every_safeguarding_gate_runs_before_the_transaction_stores_the_message():
+    from core import provider_messaging
+    source = inspect.getsource(provider_messaging.compose_message)
+    store = source.index("_store_with_attachments(")
+    for gate in ("require_sender_for_minors", "message_minor_communication_gate", "message_guardian_minor_safeguarding_gate",
+                 "apply_message_minor_recipient_rules", "delivery_policy_record"):
+        assert source.index(gate) < store, gate
+
+
+def test_switch_on_leaves_a_message_without_attachments_as_before(client, replica_set, monkeypatch):
     """A pin of unchanged behaviour: no files, no transaction, one plain insert, with the switch on."""
-    db = isolated_app_database
+    db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     calls = _record_writes(monkeypatch)
     sent = _send(client, admin, [], subject="No files")
     assert sent.status_code == 200, sent.text
-    assert calls == [("insert", sent.json()["id"], False)]
+    assert _shape(calls) == [("insert", sent.json()["id"], False)]
 
 
 # --- switch off: today's path, unchanged ---------------------------------------------------------------------------
@@ -297,9 +475,9 @@ def test_switch_off_path_is_unchanged_claim_insert_and_stamp_are_three_writes_ou
     sent = _send(client, admin, [att])
     assert sent.status_code == 200, sent.text
     message_id = sent.json()["id"]
-    assert calls == [("claim_or_stamp", {"message_id": message_id}, False),
-                     ("insert", message_id, False),
-                     ("claim_or_stamp", {"barn_id": BARN}, False)]
+    assert _shape(calls) == [("claim_or_stamp", {"message_id": message_id}, False),
+                             ("insert", message_id, False),
+                             ("claim_or_stamp", {"barn_id": BARN}, False)]
 
 
 def test_switch_off_path_is_unchanged_a_process_that_dies_between_claim_and_insert_strands_the_file(
@@ -314,3 +492,22 @@ def test_switch_off_path_is_unchanged_a_process_that_dies_between_claim_and_inse
     assert died["lsid"] is None  # no session: the claim had already been written
     assert db.message_attachments.find_one({"id": att})["message_id"] == "msg-never-stored"
     assert db.messages.count_documents({"id": "msg-never-stored"}) == 0
+
+
+def test_switch_off_path_is_unchanged_a_request_cancelled_between_claim_and_insert_strands_the_file(
+        client, isolated_app_database, monkeypatch):
+    """Today's release runs only for an ``Exception``; a cancellation is not one, so the file stays bound."""
+    db = isolated_app_database
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    original = _cancel_inserts(monkeypatch)
+    with pytest.raises(BaseException) as raised:
+        _send(client, admin, [att], subject="Cancelled")
+    assert "CancelledError" in type(raised.value).__name__
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", original)
+
+    stranded = db.message_attachments.find_one({"id": att})["message_id"]
+    assert stranded is not None
+    assert db.messages.count_documents({"id": stranded}) == 0

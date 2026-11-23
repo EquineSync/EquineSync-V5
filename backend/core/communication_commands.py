@@ -6,6 +6,10 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 from core.tenancy import resolve_barn_id
 
+# The refusal code of a send whose outcome could not be confirmed (core.provider_messaging.MESSAGE_SEND_UNKNOWN, only
+# with COMMS_FEATURES=attachment_atomic_claim).
+OUTCOME_UNKNOWN = 'message_send_unknown'
+
 
 def require_active(user):
     if not user.get('id') or user.get('disabled') or any(str(user.get(k) or '').strip().lower() in {'disabled', 'deleted', 'suspended'} for k in ('status', 'account_status')):
@@ -60,6 +64,8 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
         await db.message_send_commands.update_one({'_id': key}, {'$set': {'state': 'completed', 'resource_id': result['id']}})
         return result
     except HTTPException as error:
+        if isinstance(error.detail, dict) and error.detail.get('code') == OUTCOME_UNKNOWN:
+            raise  # FF-31-R002 PR A: the message may have been stored, so the command stays pending, never "declined"
         await db.message_send_commands.update_one({'_id': key}, {'$set': {'state': 'rejected', 'status_code': error.status_code}})
         raise
 
