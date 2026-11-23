@@ -502,8 +502,18 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     await section("guardian_workflow_consents", "guardian_workflow_consents", {**in_barn, "guardian_user_id": uid},
                   shape=lambda r: _only(r, _GUARDIAN_CONSENT_FIELDS))
     # Incident reports the person filed, with only what they wrote; others' escalations and resolutions stay out.
-    await section("incidents", "incidents", {**in_barn, "reported_by_user_id": uid},
-                  shape=lambda r: _only(r, _INCIDENT_FIELDS))
+    # FD-27 (#1700): on a horse whose owner removed them, only what they sent, as a replayed report gives them: no
+    # horse name, and no status or time of what others did since.
+    from core.horse_scope import fenced_horse_ids
+    fenced = set(await fenced_horse_ids(db, user)) if uid else set()
+
+    def _incident_row(row: Dict[str, Any]) -> Dict[str, Any]:
+        shaped = _only(row, _INCIDENT_FIELDS)
+        if row.get("horse_id") in fenced:
+            shaped = {key: value for key, value in shaped.items() if key not in ("status", "updated_at")}
+            shaped["horse_name"] = None
+        return shaped
+    await section("incidents", "incidents", {**in_barn, "reported_by_user_id": uid}, shape=_incident_row)
 
     from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
     await section("horses_owned_reference", "horses", {**in_barn, **owner_clause(uid)} if uid else {},

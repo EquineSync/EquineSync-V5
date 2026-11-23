@@ -286,3 +286,21 @@ def test_a_care_exception_about_that_horse_is_not_shown_on_an_incident_with_no_h
     assert "t_fenced" not in removed.text and "h_fenced" not in removed.text
     other = client.get("/api/incidents/i_yard", headers=h("mgr_other")).json()
     assert sorted(row["task_id"] for row in other["care_exceptions"]) == ["t_fenced", "t_open"]
+
+
+def test_the_reporters_own_export_shows_only_what_they_sent_about_that_horse(client, db):
+    r = client.post("/api/incidents", headers=h("mgr_removed"), json={
+        "horse_id": "h_fenced", "type": "injury", "title": "Limping", "description": "Off fore",
+        "occurred_at": datetime.now(timezone.utc).isoformat()})
+    assert r.status_code == 200, r.text
+    db.incidents.update_one({"id": r.json()["id"]}, {"$set": {"status": "resolved", "updated_at": "2026-11-23T09:00Z"}})
+    db.incidents.insert_one({"id": "i_mine_open", "barn_id": BARN, "horse_id": "h_open", "horse_name": "Open",
+                             "type": "injury", "title": "Scrape", "description": "Scrape", "status": "resolved",
+                             "occurred_at": "2026-11-23T08:00:00+00:00", "reported_by_user_id": "mgr_removed"})
+    exported = client.get("/api/account/export", headers=h("mgr_removed"))
+    assert exported.status_code == 200, exported.text
+    rows = {row["id"]: row for row in exported.json()["incidents"]}
+    fenced = rows[r.json()["id"]]
+    assert fenced["title"] == "Limping" and fenced["horse_id"] == "h_fenced" and fenced["horse_name"] is None
+    assert "status" not in fenced and "updated_at" not in fenced  # what others did since stays with the barn
+    assert rows["i_mine_open"]["horse_name"] == "Open" and rows["i_mine_open"]["status"] == "resolved"  # as before
