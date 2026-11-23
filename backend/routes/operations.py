@@ -672,6 +672,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if _is_trainer(user):
             ids = await _trainer_ids_for(user)  # own, plus the trainers they cover
             q = barn_filter(user, {"$or": [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]})
+        # FD-27 (FF-01-R003, lead 23 Nov 2026): a lesson names its horse, a substitute and the horse actually ridden;
+        # none may be a horse whose owner removed this reader (as the barn board, routes/dashboard.py). Top-level keys,
+        # one per field, so the query is unchanged for everyone the fence does not reach.
+        from core.horse_scope import fence_clause
+        fence = await fence_clause(db, user, "horse_id")
+        if fence:
+            fenced = fence["horse_id"]["$nin"]
+            q = {**q, **{field: {"$nin": fenced} for field in ("horse_id", "substitute_horse_id", "actual_horse_id")}}
         rows = await list_collection("lessons", q, sort_field="start_time")
         from core import lesson_coverage_safety as coverage
         from core import lesson_outcome
