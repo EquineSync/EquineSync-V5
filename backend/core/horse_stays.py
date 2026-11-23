@@ -387,6 +387,9 @@ async def ensure_indexes(db) -> None:
         [("horse_id", 1), ("barn_id", 1), ("kind", 1)], unique=True,
         partialFilterExpression={"status": OPEN}, name="uniq_open_horse_stay")
     await db[COLLECTION].create_index([("barn_id", 1), ("kind", 1), ("status", 1)], name="horse_stays_by_barn")
+    # FF-46-R007 S3: the requests a provider was answered with their existing wrap-up for (only those cases carry one)
+    await db[COLLECTION].create_index([("request_aliases.request_id", 1), ("request_aliases.by_user_id", 1)],
+                                      sparse=True, name="horse_stays_request_aliases")
 
 
 async def _horse(db, horse_id: str) -> Dict[str, Any]:
@@ -952,6 +955,16 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         if prior.get("opened_as") == PROVIDER:
             return await _provider_case(db, user, prior["id"])   # the case this request opened, not the plan's latest
         return await _view(db, user, prior["id"])
+    # A request a provider was answered with their existing wrap-up for (below) replays that answer, however long the
+    # case runs and whoever else used the same id; sent for another horse, it is the same reused-id 409 (CodeRabbit).
+    alias = await db[COLLECTION].find_one(
+        {"request_aliases": {"$elemMatch": {"request_id": request_id, "by_user_id": user.get("id")}}},
+        {"_id": 0, "id": 1, "horse_id": 1, "kind": 1})
+    if alias:
+        if alias["horse_id"] != horse_id or alias.get("kind") != DEPARTURE:
+            raise HTTPException(409, {"code": "request_id_reused",
+                                      "message": "That request id was already used for a different horse."})
+        return await _provider_case(db, user, alias["id"])
     horse = await _horse(db, horse_id)
     barn_id = horse.get("barn_id")
     roles = await acting_roles(db, user, horse, barn_id) if barn_id else set()
@@ -965,14 +978,6 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         if not provider_link:
             raise HTTPException(404, "Horse not found")
     if provider_link:
-        # A request they were answered with their existing wrap-up for (below) replays that answer, even once that
-        # case has closed (CodeRabbit). Scoped to this barn's departures, which the by-barn index covers.
-        mapped = await db[COLLECTION].find_one(
-            {"barn_id": barn_id, "kind": DEPARTURE, "horse_id": horse_id,
-             "request_log": {"$elemMatch": {"request_id": request_id, "op": "create", "by_user_id": user.get("id")}}},
-            {"_id": 0, "id": 1})
-        if mapped:
-            return await _provider_case(db, user, mapped["id"])
         link = provider_link
         plan = _plan_fields(departure_type, planned_date, None, None)
     elif _acts(roles) & {MANAGEMENT, OWNER}:
@@ -1019,8 +1024,8 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
                 {"horse_id": horse_id, "barn_id": barn_id, "kind": DEPARTURE, "status": OPEN,
                  "engagement.kind": provider_link["kind"], "engagement.id": provider_link["id"]}, {"_id": 0})
             if mine:   # unless it is the wrap-up for their own plan, opened under another request (HLC review)
-                await db[COLLECTION].update_one({"id": mine["id"], "request_log.request_id": {"$ne": request_id}},
-                                                {"$push": {"request_log": _log(request_id, "create", user)}})
+                await db[COLLECTION].update_one({"id": mine["id"]}, {"$addToSet": {"request_aliases": {
+                    "request_id": request_id, "by_user_id": user.get("id")}}})   # this request's answer, kept
                 return provider_projection(mine)
             raise HTTPException(404, "Horse not found") from None
         raise HTTPException(409, f"This horse already has an open departure from this barn. {_still_open()}") from None

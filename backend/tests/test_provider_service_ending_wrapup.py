@@ -237,6 +237,61 @@ def test_a_second_request_answered_with_their_wrap_up_replays_it_even_after_a_ca
     assert db.horse_stays.count_documents({}) == 1
 
 
+def _cancel_as_owner(client, case_id, rid):
+    stay = client.get(f"/api/horse-stays/{case_id}", headers=h(OWNER)).json()
+    done = client.post(f"/api/horse-stays/{case_id}/finish", headers=h(OWNER), json={
+        "request_id": rid, "version": stay["version"], "outcome": "cancelled", "reason": "x"})
+    assert done.status_code == 200, done.text
+
+
+def test_a_request_answered_with_their_wrap_up_is_not_reused_for_another_horse(client, isolated_app_database,
+                                                                               enabled):
+    """R2, answered with A on Bella, sent for a plan on Cody, is the same reused-id 409 as any request (CodeRabbit)."""
+    db = seed(isolated_app_database)
+    plan, other = agreed_plan(client), agreed_plan(client, horse="sw-h2")
+    first = open_ending(client, plan).json()
+    assert open_ending(client, plan, rid="sw-open-0012").json()["id"] == first["id"]
+    reused = open_ending(client, other, rid="sw-open-0012", horse="sw-h2")
+    assert reused.status_code == 409 and reused.json()["detail"]["code"] == "request_id_reused"
+    assert db.horse_stays.count_documents({}) == 1
+    assert open_ending(client, plan, rid="sw-open-0012").json()["id"] == first["id"]
+
+
+def test_a_request_id_management_also_used_still_replays_the_providers_answer(client, isolated_app_database,
+                                                                              enabled):
+    """Another person's request with the same id never hides the provider's own answer (CodeRabbit)."""
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    theirs = client.post("/api/horse-stays", headers=h(MANAGER), json={
+        "horse_id": "sw-h1", "kind": "departure", "request_id": "sw-shared-0001", "departure_type": "service_ending",
+        "planned_date": day(30), "engagement": {"kind": "provider_service_plan", "id": plan["id"]}}).json()
+    assert open_ending(client, plan, rid="sw-shared-0001").json()["id"] == theirs["id"]
+    _cancel_as_owner(client, theirs["id"], "sw-fin-0006")
+    retry = open_ending(client, plan, rid="sw-shared-0001")
+    assert retry.status_code == 200 and retry.json()["id"] == theirs["id"]
+    assert db.horse_stays.count_documents({}) == 1
+    owners = client.post("/api/horse-stays", headers=h(OWNER), json={   # the provider's answer is theirs alone
+        "horse_id": "sw-h1", "kind": "departure", "request_id": "sw-shared-0001", "departure_type": "temporary_absence",
+        "planned_date": day(12), "destination": "A show"})
+    assert owners.status_code == 200, owners.text
+    assert owners.json()["id"] != theirs["id"] and db.horse_stays.count_documents({}) == 2
+
+
+def test_a_request_answered_with_their_wrap_up_replays_it_however_long_the_case_runs(client, isolated_app_database,
+                                                                                     enabled):
+    """The answer outlives the case's bounded request log (HLC and CodeRabbit)."""
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    first = open_ending(client, plan).json()
+    assert open_ending(client, plan, rid="sw-open-0013").json()["id"] == first["id"]
+    later = [{"request_id": f"sw-later-{i:04d}", "op": "item", "by_user_id": MANAGER, "at": day(0)} for i in range(60)]
+    db.horse_stays.update_one({"id": first["id"]}, {"$push": {"request_log": {"$each": later, "$slice": -50}}})
+    _cancel_as_owner(client, first["id"], "sw-fin-0007")
+    retry = open_ending(client, plan, rid="sw-open-0013")
+    assert retry.status_code == 200 and retry.json()["id"] == first["id"]
+    assert db.horse_stays.count_documents({}) == 1
+
+
 def test_a_replay_returns_the_case_that_request_opened(client, isolated_app_database, enabled):
     """Not the plan's latest case: theirs was cancelled and management opened another for the same plan (HLC)."""
     db = seed(isolated_app_database)
