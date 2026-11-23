@@ -54,6 +54,12 @@ from core.stripe_client import construct_webhook_event, construct_webhook_event_
 
 logger = logging.getLogger("equinesync.barn_invoice_payments")
 
+# What the log line starts with when a payment event for a barn invoice does not match what the invoice was charged
+# (FF-33-R005, #1614). Nothing is applied, so the payer may have paid and the invoice still reads unpaid: this code,
+# with the invoice, the Checkout Session and the payment intent beside it, is what a person searches the logs for to
+# find the payment in Stripe and record it on the invoice by hand.
+PAYMENT_EVIDENCE_MISMATCH = "barn_invoice_payment_evidence_mismatch"
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -92,6 +98,12 @@ def build_router(*, db) -> APIRouter:
         charged = obj.get("amount_total")
         if (type(charged) is not int or charged != existing.get("amount_charged_cents")
                 or str(obj.get("currency", "")).lower() != "usd" or obj.get("payment_status") != "paid"):
+            # Money may have been received and is not applied (the lead, 23 Nov 2026): never silent. "absent" is the
+            # legacy shape, a checkout made before the amount charged was stored.
+            logger.error("%s: a payment event did not match what the invoice was charged; nothing was applied. "
+                         "invoice=%s checkout_session=%s payment_intent=%s stored_amount=%s",
+                         PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"),
+                         "absent" if existing.get("amount_charged_cents") is None else "present")
             return ledger.STATUS_FAILED, f"invoice_payment_evidence_mismatch {invoice_id}", invoice_id
         if existing.get("status") in {"paid", "refunded", "partially_refunded"}:
             await financial_commands.finish_webhook(db, existing, obj, state="settled")
