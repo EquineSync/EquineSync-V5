@@ -58,6 +58,16 @@ test("a time is the barn's own, from the read, with its zone", async () => {
   expect(screen.getByTestId("assigned-task-now")).toHaveTextContent(/MT|MST|GMT-7/);
 });
 
+test("a task overdue from an earlier day names its date, and the check time is the barn's", async () => {
+  answer(today({ overdue_critical: [task("old", "overdue", { scheduled_at: "2026-11-21T17:00:00Z" })],
+    due_now: [task("now", "due", { scheduled_at: "2026-11-23T17:00:00Z" })] }));
+  show();
+  await settle();
+  expect(screen.getByTestId("assigned-task-old")).toHaveTextContent(/Nov 21/);
+  expect(screen.getByTestId("assigned-task-now")).not.toHaveTextContent(/Nov 23/);
+  expect(screen.getByTestId("assigned-as-of")).toHaveTextContent(/MT|MST|GMT-7/);
+});
+
 test("five are shown, and the rest are counted from the same read", async () => {
   const many = Array.from({ length: 7 }, (_, n) => task(`t${n}`, "scheduled", { scheduled_at: `2026-11-23T1${n}:00:00Z` }));
   answer(today({ later_today: many }));

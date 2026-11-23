@@ -17,6 +17,13 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 LATEST = 3
+INBOX_LIMIT = 500   # GET /messages lists through core.helpers.list_collection, whose limit this is
+
+
+def _names(row: Dict[str, Any], uid: str) -> bool:
+    """The message is to this person: addressed to them, a thread they are in, or to a minor they are guardian of."""
+    return (row.get("to_user_id") == uid or uid in (row.get("participant_user_ids") or [])
+            or uid in (row.get("guardian_user_ids") or []))
 
 
 async def summary(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -30,13 +37,15 @@ async def summary(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -
     uid = user.get("id")
     if not uid:
         return {"count": 0, "latest": [], "as_of": now.isoformat()}
-    naming = {"$or": [{"to_user_id": uid}, {"participant_user_ids": uid}, {"guardian_user_ids": uid}]}
-    clauses = [barn_scope.message_visibility_clause(user), naming, {"from_user_id": {"$ne": uid}}]
-    query = barn_filter(user, {"$and": [clause for clause in clauses if clause]})
+    # GET /messages' own read, exactly: its visibility for this viewer, newest first, its 500 (core.helpers.
+    # list_collection). Only then the rest, so nothing counted or shown is outside what Messages lists.
     rows = await db.messages.find(
-        query, {"_id": 0, "id": 1, "subject": 1, "created_at": 1, "read_by": 1, "correction_version": 1},
-    ).sort("created_at", -1).to_list(None)
-    waiting = [row for row in rows if not acknowledged_current(row, uid)]
+        barn_filter(user, barn_scope.message_visibility_clause(user)),
+        {"_id": 0, "id": 1, "subject": 1, "created_at": 1, "read_by": 1, "correction_version": 1, "from_user_id": 1,
+         "to_user_id": 1, "participant_user_ids": 1, "guardian_user_ids": 1},
+    ).sort("created_at", -1).to_list(INBOX_LIMIT)
+    waiting = [row for row in rows if _names(row, uid) and row.get("from_user_id") != uid
+               and not acknowledged_current(row, uid)]
     return {
         "count": len(waiting),
         "latest": [{"id": row.get("id"), "subject": row.get("subject") or "Message", "created_at": row.get("created_at")}

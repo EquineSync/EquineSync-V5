@@ -33,6 +33,12 @@ def seeded(isolated_app_database):
         {"id": "utc_next_date", "barn_id": BARN, "start_time": "2026-11-24T06:30:00Z"},          # 23:30 local on the 23rd
         {"id": "utc_same_date", "barn_id": BARN, "start_time": "2026-11-23T06:30:00Z"},          # 23:30 local on the 22nd
         {"id": "naive_local", "barn_id": BARN, "start_time": "2026-11-23T10:00:00"},             # barn time
+        # A naive start is the barn's own: 05:00 on the 23rd in Denver (22:00 the 22nd were it UTC), and 02:00 on the
+        # 24th in Denver (19:00 the 23rd were it UTC).
+        {"id": "naive_early", "barn_id": BARN, "start_time": "2026-11-23T05:00:00"},
+        {"id": "naive_next", "barn_id": BARN, "start_time": "2026-11-24T02:00:00"},
+        {"id": "garbage", "barn_id": BARN, "start_time": "2026-11-23Tgarbage"},
+        {"id": "trainer_on_day", "barn_id": BARN, "start_time": "2026-11-23T18:00:00Z", "trainer_id": "tr1"},
         {"id": "date_only", "barn_id": BARN, "start_time": "2026-11-23"},
         {"id": "date_before", "barn_id": BARN, "start_time": "2026-11-22"},
         {"id": "far_away", "barn_id": BARN, "start_time": "2026-12-01T17:00:00Z"},
@@ -49,18 +55,46 @@ def _ids(client, headers, **params):
 
 def test_the_day_is_the_barns_local_day_across_two_utc_dates(client, seeded):
     assert _ids(client, _person(seeded), day=DAY) == [
-        "date_only", "fenced_on_day", "late_on_day", "naive_local", "utc_next_date"]
+        "date_only", "fenced_on_day", "late_on_day", "naive_early", "naive_local", "trainer_on_day", "utc_next_date"]
 
 
 def test_without_a_day_the_list_is_as_before(client, seeded):
-    assert len(_ids(client, _person(seeded))) == 10
+    assert len(_ids(client, _person(seeded))) == 14
+
+
+def test_each_lesson_of_the_day_carries_its_start_as_the_barn_reads_it(client, seeded):
+    """start_at: a naive start with the barn's offset (core.own_lessons.with_offset), an aware one as stored, a date
+    alone as that date, so a screen never reads a naive time in its own zone."""
+    response = client.get("/api/lessons", headers=_person(seeded), params={"day": DAY})
+    by_id = {row["id"]: row for row in response.json()}
+    assert by_id["naive_local"]["start_at"] == "2026-11-23T10:00:00-07:00"
+    assert by_id["utc_next_date"]["start_at"] == "2026-11-24T06:30:00Z"
+    assert by_id["date_only"]["start_at"] == "2026-11-23"
+
+
+def test_a_trainer_reads_only_their_own_lessons_of_the_day(client, seeded):
+    assert _ids(client, _person(seeded, "tr1", "trainer"), day=DAY) == ["trainer_on_day"]
+
+
+def test_east_of_utc_the_day_begins_on_the_utc_date_before(client, isolated_app_database):
+    """The window's lower bound: 23:30Z on the 22nd is 00:30 on the 23rd in Berlin."""
+    db = isolated_app_database
+    db.barns.insert_one({"id": "ff01r003d_berlin", "name": "Ff Berlin", "status": "active", "timezone": "Europe/Berlin"})
+    db.lessons.insert_many([
+        {"id": "berlin_first", "barn_id": "ff01r003d_berlin", "start_time": "2026-11-22T23:30:00Z"},
+        {"id": "berlin_eve", "barn_id": "ff01r003d_berlin", "start_time": "2026-11-22T22:30:00Z"}])   # 23:30 the 22nd
+    db.users.insert_one({"id": "berlin_mgr", "email": "berlin_mgr@example.test", "full_name": "B", "role": "barn_manager",
+                         "barn_id": "ff01r003d_berlin", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    headers = {"Authorization": f"Bearer {create_token('berlin_mgr', 'barn_manager', 'ff01r003d_berlin')}"}
+    assert _ids(client, headers, day=DAY) == ["berlin_first"]
 
 
 def test_the_fence_still_applies_within_the_day(client, seeded):
     assert "fenced_on_day" not in _ids(client, _person(seeded, "removed"), day=DAY)
 
 
-@pytest.mark.parametrize("bad", ["23-11-2026", "2026-13-01", "today", ""])
+@pytest.mark.parametrize("bad", ["23-11-2026", "2026-13-01", "today", "", "0001-01-01", "9999-12-31"])
 def test_a_day_that_is_not_a_date_is_refused(client, seeded, bad):
     response = client.get("/api/lessons", headers=_person(seeded), params={"day": bad})
     assert response.status_code == 422, (bad, response.status_code)

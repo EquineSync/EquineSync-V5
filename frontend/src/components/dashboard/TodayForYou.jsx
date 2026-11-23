@@ -14,7 +14,7 @@ export default function TodayForYou() {
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-12" data-testid="today-for-you">
       <AssignedToYouCard today={read} userId={user?.id} onRetry={retry} />
       <TodaysLessonsCard today={read} onRetryDay={retry} />
-      <MessagesForYouCard />
+      <MessagesForYouCard timezone={read.status === "answered" ? read.data?.timezone : undefined} />
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
-import { barnTime } from "../../lib/barnTime";
+import { barnDate, barnTime } from "../../lib/barnTime";
 import { Card, StatusPill } from "../Primitives";
 import { DUE_STATE } from "./SmallCards";
 
@@ -12,6 +12,8 @@ import { DUE_STATE } from "./SmallCards";
 const SHOWN = 5;
 const CLOSED = ["completed", "skipped", "cancelled"];
 const TIME = { hour: "numeric", minute: "2-digit" };
+// A task overdue from an earlier day names its date, so it never reads as today's.
+const DAY_AND_TIME = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
 const rank = (task) => (task.status === "overdue" ? 0 : task.status === "scheduled" ? 2 : 1);
 const isRecord = (row) => Boolean(row) && typeof row === "object" && !Array.isArray(row);
 
@@ -60,7 +62,8 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
               <li key={task.id} data-testid={`assigned-task-${task.id}`} className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-[14px] text-equine-ivory truncate">{task.title || "Task"}</div>
-                  <div className="text-[12px] text-equine-inkMuted">{barnTime(task.scheduled_at, today.data.timezone, TIME, "")}</div>
+                  <div className="text-[12px] text-equine-inkMuted">{barnTime(task.scheduled_at, today.data.timezone,
+                    barnDate(task.scheduled_at, today.data.timezone) === today.data.local_date ? TIME : DAY_AND_TIME, "")}</div>
                 </div>
                 <StatusPill tone={due.tone}>{due.label}</StatusPill>
               </li>
@@ -75,7 +78,7 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
       )}
       {rows && (
         <p className="mt-3 text-[11.5px] text-equine-inkMuted" data-testid="assigned-as-of">
-          Checked <time dateTime={today.at}>{new Date(today.at).toLocaleTimeString()}</time>
+          Checked <time dateTime={today.at}>{barnTime(today.at, today.data?.timezone, TIME, "")}</time>
         </p>
       )}
     </Card>

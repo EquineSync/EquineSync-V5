@@ -61,6 +61,29 @@ test.each([[{}], [{ count: "4", latest: [] }], [{ count: -1, latest: [] }], [{ c
     expect(screen.getByTestId("messages-for-you-count")).toHaveTextContent("Messages to you not yet acknowledged: Unavailable");
   });
 
+test("an answer with no as-of is Unavailable: a count is never shown without when it was read", async () => {
+  api.get.mockResolvedValue({ data: { count: 2, latest: [] } });
+  show();
+  await settle();
+  expect(screen.getByTestId("messages-for-you-count")).toHaveTextContent("Messages to you not yet acknowledged: Unavailable");
+});
+
+test("a retry in flight says so and cannot be pressed twice", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 500 } }).mockReturnValueOnce(new Promise(() => {}));
+  show();
+  await settle();
+  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  await settle();
+  expect(within(card()).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+});
+
+test("the as-of is said in the barn's zone when the screen knows it", async () => {
+  api.get.mockResolvedValue({ data: { count: 0, latest: [], as_of: "2026-11-23T17:00:00+00:00" } });
+  render(<MemoryRouter><MessagesForYouCard timezone="America/Denver" /></MemoryRouter>);
+  await settle();
+  expect(screen.getByTestId("messages-for-you-as-of")).toHaveTextContent(/10:00\sAM.*(MT|MST|GMT-7)/);
+});
+
 test("a refused read hides the card", async () => {
   api.get.mockRejectedValue({ response: { status: 403 } });
   show();

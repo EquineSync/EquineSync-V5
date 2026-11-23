@@ -21,6 +21,16 @@ const STATE = {
   stopped: { label: "Stopped", tone: "warning" },
 };
 const isRecord = (row) => Boolean(row) && typeof row === "object" && !Array.isArray(row);
+// Every row of a day read carries start_at, the start as the barn reads it (a naive time with the barn's offset). A row
+// without one came from a server with no day filter, so the answer is not "today's".
+const dayRow = (row) => isRecord(row) && typeof row.start_at === "string" && row.start_at.length > 0;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+// When it starts, as an instant; a date with no time sorts after the timed lessons.
+const startKey = (lesson) => {
+  if (DATE_ONLY.test(lesson.start_at.trim())) return Number.POSITIVE_INFINITY;
+  const at = Date.parse(lesson.start_at);
+  return Number.isNaN(at) ? Number.POSITIVE_INFINITY : at;
+};
 const stateOf = (lesson) => {
   const booking = lesson.outcome?.booking;
   if (STATE[booking]) return booking;
@@ -43,12 +53,11 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
       .then((response) => {
         if (!current()) return;
         const rows = response?.data;
-        if (!Array.isArray(rows) || !rows.every(isRecord)) {
+        if (!Array.isArray(rows) || !rows.every(dayRow)) {
           setRead({ status: "failed", at: new Date().toISOString() });
           return;
         }
-        setRead({ status: "answered", at: new Date().toISOString(),
-          rows: [...rows].sort((a, b) => String(a.start_time || "").localeCompare(String(b.start_time || ""))) });
+        setRead({ status: "answered", at: new Date().toISOString(), rows: [...rows].sort((a, b) => startKey(a) - startKey(b)) });
       })
       .catch((error) => {
         if (!current()) return;
@@ -90,9 +99,16 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
                 <div className="min-w-0">
                   <div className="text-[14px] text-equine-ivory truncate">{lesson.rider_name || "Lesson"}</div>
                   <div className="text-[12px] text-equine-inkMuted truncate">
-                    {[barnTime(lesson.start_time, today.data?.timezone, TIME, ""), lesson.trainer_name, lesson.horse_name]
-                      .filter(Boolean).join(" · ")}
+                    {[barnTime(lesson.start_at, today.data?.timezone, TIME, "Time to be confirmed"), lesson.trainer_name,
+                      lesson.horse_name].filter(Boolean).join(" · ")}
                   </div>
+                  {/* As the Lessons page says them: a completion waiting on review, a substitute ridden. */}
+                  {(lesson.completion_review || lesson.substitution_state === "substituted") && (
+                    <div className="text-[12px] text-equine-inkMuted">
+                      {[lesson.completion_review && "Review needed", lesson.substitution_state === "substituted" && "Substituted"]
+                        .filter(Boolean).join(" · ")}
+                    </div>
+                  )}
                 </div>
                 <StatusPill tone={state.tone}>{state.label}</StatusPill>
               </li>
@@ -107,7 +123,7 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
       )}
       {rows && (
         <p className="mt-3 text-[11.5px] text-equine-inkMuted" data-testid="todays-lessons-as-of">
-          Checked <time dateTime={read.at}>{new Date(read.at).toLocaleTimeString()}</time>
+          Checked <time dateTime={read.at}>{barnTime(read.at, today.data?.timezone, TIME, "")}</time>
         </p>
       )}
     </Card>

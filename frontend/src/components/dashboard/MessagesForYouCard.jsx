@@ -4,6 +4,7 @@ import { ArrowRight } from "lucide-react";
 import { api } from "../../lib/api";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { failureKind } from "../../lib/readFailure";
+import { barnTime } from "../../lib/barnTime";
 import { Card } from "../Primitives";
 
 // FF-01-R003 (R003-3), the lead (23 Nov 2026), SQ3: this person's messages in this barn not yet acknowledged (GET
@@ -11,10 +12,13 @@ import { Card } from "../Primitives";
 // the app has, so the line says exactly what it counts and never "unread". A failed or malformed read says
 // "Unavailable" with the time it was tried, never 0.
 const isRecord = (row) => Boolean(row) && typeof row === "object" && !Array.isArray(row);
+// A count is never shown without when it was read.
 const valid = (data) => isRecord(data) && Number.isInteger(data.count) && data.count >= 0 && Array.isArray(data.latest)
-  && data.latest.every(isRecord);
+  && data.latest.every(isRecord) && typeof data.as_of === "string" && data.as_of.length > 0;
+const TIME = { hour: "numeric", minute: "2-digit" };
 
-export default function MessagesForYouCard() {
+// timezone: the barn's, when the screen has read it (the barn's day read), so the as-of is said in barn time.
+export default function MessagesForYouCard({ timezone }) {
   // loading | answered (data) | failed (at, retrying) | refused
   const [read, setRead] = useState({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -67,7 +71,7 @@ export default function MessagesForYouCard() {
       )}
       {asOf && (
         <p className="mt-3 text-[11.5px] text-equine-inkMuted" data-testid="messages-for-you-as-of">
-          {answered ? "As of" : "Checked"} <time dateTime={asOf}>{new Date(asOf).toLocaleTimeString()}</time>
+          {answered ? "As of" : "Checked"} <time dateTime={asOf}>{barnTime(asOf, timezone, TIME, "")}</time>
         </p>
       )}
     </Card>

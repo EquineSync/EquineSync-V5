@@ -11,7 +11,9 @@ import { api } from "../../lib/api";
 import TodayForYou from "./TodayForYou";
 
 const DAY = { timezone: "America/Denver", local_date: "2026-11-23", groups: {} };
-const lesson = (id, start_time, extra = {}) => ({ id, start_time, rider_name: `Rider ${id}`, trainer_name: "Coach", ...extra });
+// start_at is the server's barn-read start (GET /lessons?day=), here the same as the stored one unless a test says.
+const lesson = (id, start_time, extra = {}) => ({ id, start_time, start_at: start_time, rider_name: `Rider ${id}`,
+  trainer_name: "Coach", ...extra });
 const settle = async () => { await act(async () => {}); };
 const show = () => render(<MemoryRouter><TodayForYou /></MemoryRouter>);
 const card = () => screen.getByTestId("todays-lessons-card");
@@ -102,4 +104,71 @@ test("a refused lessons read hides the card", async () => {
   show();
   await settle();
   expect(screen.queryByTestId("todays-lessons-card")).toBeNull();
+});
+
+// Review round 1.
+test("Try again after a failed day read reads the barn's day again, then the lessons", async () => {
+  let dayCalls = 0;
+  dayAnswer = () => (++dayCalls === 1 ? Promise.reject({ response: { status: 500 } }) : Promise.resolve({ data: DAY }));
+  lessonsAnswer = () => Promise.resolve({ data: [lesson("l1", "2026-11-23T16:00:00Z", { start_at: "2026-11-23T16:00:00Z" })] });
+  show();
+  await settle();
+  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  await settle();
+  await settle();
+  expect(api.get.mock.calls.filter(([path]) => path === "/tasks/today")).toHaveLength(2);
+  expect(screen.getByTestId("todays-lesson-l1")).toBeInTheDocument();
+});
+
+test("a refused day read hides the card", async () => {
+  dayAnswer = () => Promise.reject({ response: { status: 403 } });
+  show();
+  await settle();
+  expect(screen.queryByTestId("todays-lessons-card")).toBeNull();
+});
+
+test("a lessons retry in flight says so and cannot be pressed twice", async () => {
+  let calls = 0;
+  lessonsAnswer = () => (++calls === 1 ? Promise.reject({ response: { status: 500 } }) : new Promise(() => {}));
+  show();
+  await settle();
+  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  await settle();
+  expect(within(card()).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+});
+
+test("lessons sort by when they start, whatever form each start was stored in, and a naive one is barn time", async () => {
+  // As the Lessons page writes (Z), as the calendar import writes (barn offset) and naive (barn time); the server
+  // gives each as the barn reads it, in start_at.
+  lessonsAnswer = () => Promise.resolve({ data: [
+    lesson("offset_late", "2026-11-23T20:00:00-07:00", { start_at: "2026-11-23T20:00:00-07:00" }),
+    lesson("z_mid", "2026-11-23T16:00:00Z", { start_at: "2026-11-23T16:00:00Z" }),
+    lesson("naive", "2026-11-23T10:00:00", { start_at: "2026-11-23T10:00:00-07:00" }),
+    lesson("z_next_utc", "2026-11-24T01:00:00Z", { start_at: "2026-11-24T01:00:00Z" }),
+    lesson("date_only", "2026-11-23", { start_at: "2026-11-23" }),
+  ] });
+  show();
+  await settle();
+  const ids = [...card().querySelectorAll("[data-testid^='todays-lesson-']")].map((row) => row.dataset.testid.replace("todays-lesson-", ""));
+  expect(ids).toEqual(["z_mid", "naive", "z_next_utc", "offset_late", "date_only"]);
+  expect(screen.getByTestId("todays-lesson-naive")).toHaveTextContent(/10:00\sAM/);
+  expect(screen.getByTestId("todays-lesson-date_only")).toHaveTextContent("Time to be confirmed");
+});
+
+test("a lessons answer with no barn-read start is a failed read (a server without the day filter)", async () => {
+  lessonsAnswer = () => Promise.resolve({ data: [lesson("old", "2026-11-23T16:00:00Z", { start_at: undefined })] });
+  show();
+  await settle();
+  expect(within(card()).getByRole("alert")).toHaveTextContent("Today's lessons could not be loaded.");
+});
+
+test("a lesson waiting for review, or ridden on a substitute, says so", async () => {
+  lessonsAnswer = () => Promise.resolve({ data: [
+    lesson("review", "2026-11-23T16:00:00Z", { start_at: "2026-11-23T16:00:00Z", completion_review: { reason: "safety_stop" } }),
+    lesson("sub", "2026-11-23T17:00:00Z", { start_at: "2026-11-23T17:00:00Z", substitution_state: "substituted" }),
+  ] });
+  show();
+  await settle();
+  expect(screen.getByTestId("todays-lesson-review")).toHaveTextContent("Review needed");
+  expect(screen.getByTestId("todays-lesson-sub")).toHaveTextContent("Substituted");
 });

@@ -76,11 +76,41 @@ def test_an_acknowledgment_of_an_earlier_wording_does_not_count_for_a_corrected_
 
 
 def test_a_guardian_sees_a_message_to_their_minor(client, db):
-    me = _person(db, "guardian1", "parent")
+    """A barn manager who is also a minor rider's guardian: a message to the minor names them as guardian."""
+    me = _person(db, "guardian1", "barn_manager")
     db.messages.insert_one(_msg("to_minor", "2026-11-23T10:00:00+00:00", to_user_id="minor1",
                                 guardian_user_ids=["guardian1"]))
     body = _summary(client, me)
     assert body["count"] == 1 and body["latest"][0]["id"] == "to_minor"
+
+
+def test_it_is_never_wider_than_get_messages_its_newest_500(client, db):
+    """GET /messages lists the newest 500 this viewer may see (core.helpers.list_collection); a message older than those
+    cannot be acknowledged from Messages, so it is never counted or shown."""
+    me = _person(db, "mgr", "barn_manager")
+    db.messages.insert_one(_msg("old_to_me", "2026-01-01T00:00:00+00:00", to_user_id="mgr"))
+    db.messages.insert_many([_msg(f"n{n:03d}", f"2026-11-23T10:{n // 60:02d}:{n % 60:02d}+00:00", to_user_id="trainer1")
+                             for n in range(500)])
+    listed = client.get("/api/messages", headers=me).json()
+    assert "old_to_me" not in {row["id"] for row in listed}           # the inbox's own bound
+    assert _summary(client, me)["count"] == 0
+
+
+def test_a_message_with_no_subject_says_message_and_the_answer_is_never_cached(client, db):
+    me = _person(db, "mgr", "barn_manager")
+    db.messages.insert_one({**_msg("bare", "2026-11-23T10:00:00+00:00", to_user_id="mgr"), "subject": ""})
+    response = client.get("/api/messages/unread-summary", headers=me)
+    assert response.json()["latest"][0]["subject"] == "Message"
+    assert response.headers["cache-control"] == "no-store"
+    assert "X-Active-Barn" in response.headers["vary"]
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "parent", "rider", "veterinarian", "service_provider"])
+def test_only_barn_staff_read_it(client, db, role):
+    """Families read Messages through /messages/inbox and its own acknowledgment rules, so this count is for barn staff
+    (the operating center's readers), and a 403 hides the card."""
+    response = client.get("/api/messages/unread-summary", headers=_person(db, f"x_{role}", role))
+    assert response.status_code == 403
 
 
 def test_only_the_latest_three_subjects_are_given_and_no_body(client, db):

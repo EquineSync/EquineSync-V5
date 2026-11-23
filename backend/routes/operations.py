@@ -703,15 +703,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if day is not None:
             try:
                 local_day = date.fromisoformat(day)
-            except ValueError:
+                window = {"$gte": (local_day - timedelta(days=1)).isoformat(),
+                          "$lt": (local_day + timedelta(days=2)).isoformat()}
+            except (ValueError, OverflowError):
                 raise HTTPException(422, "day must be a date, YYYY-MM-DD")
             from core import barn_clock
             zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
-            q = {**q, "start_time": {"$gte": (local_day - timedelta(days=1)).isoformat(),
-                                     "$lt": (local_day + timedelta(days=2)).isoformat()}}
+            q = {**q, "start_time": window}
         rows = await list_collection("lessons", q, sort_field="start_time")
         if local_day is not None:
+            from core.own_lessons import with_offset
             rows = [row for row in rows if _on_local_day(row.get("start_time"), local_day, zone)]
+            # The start as the barn reads it (a naive time gets the barn's offset), so a screen never reads it in its own.
+            for row in rows:
+                row["start_at"] = with_offset(row.get("start_time"), zone)
         from core import lesson_coverage_safety as coverage
         from core import lesson_outcome
         for row in rows:

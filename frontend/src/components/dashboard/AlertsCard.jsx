@@ -24,7 +24,7 @@ const AlertRow = ({ icon: Icon, tone, attention = true, title, desc, to, testid 
     <Link
       to={to || "#"}
       data-testid={testid}
-      className="flex items-start gap-4 p-3 -mx-3 rounded-xl hover:bg-equine-soft/60 transition-colors"
+      className={`flex ${desc ? "items-start" : "items-center"} gap-4 p-3 -mx-3 rounded-xl hover:bg-equine-soft/60 transition-colors`}
     >
       <div className="w-10 h-10 rounded-xl bg-equine-soft border border-equine-graphite/40 flex items-center justify-center flex-shrink-0">
         <Icon

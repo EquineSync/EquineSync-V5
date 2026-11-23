@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Response
 
-from core import message_summary
+from core import barn_scope, message_summary
 
 
 def build_router(db, get_current_user) -> APIRouter:
@@ -12,6 +12,9 @@ def build_router(db, get_current_user) -> APIRouter:
 
     @router.get("/messages/unread-summary")
     async def unread_summary(response: Response, user=Depends(get_current_user)):
+        # The operating center's readers. Families read Messages through /messages/inbox, under its own acknowledgment
+        # rules, so a count from GET /messages' rules is not theirs to clear.
+        barn_scope.require_barn_staff(user)
         response.headers["Cache-Control"] = "no-store"
         response.headers["Vary"] = "Authorization, X-Active-Barn"
         return await message_summary.summary(db, user)
