@@ -2,6 +2,7 @@ import React from "react";
 import useBarnToday from "../../hooks/useBarnToday";
 import AssignedToYouCard from "./AssignedToYouCard";
 import TodaysLessonsCard from "./TodaysLessonsCard";
+import MessagesForYouCard from "./MessagesForYouCard";
 
 // FF-01-R003 (R003-3): "Show Today first: action-needed work, schedule, assigned tasks and scoped communication, each
 // with actual domain due state." The viewer's own day on the operating center. The barn's day is read once
@@ -13,6 +14,7 @@ export default function TodayForYou() {
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-12" data-testid="today-for-you">
       <AssignedToYouCard today={read} userId={user?.id} onRetry={retry} />
       <TodaysLessonsCard today={read} onRetryDay={retry} />
+      <MessagesForYouCard />
     </div>
   );
 }

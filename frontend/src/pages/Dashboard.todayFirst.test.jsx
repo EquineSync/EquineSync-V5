@@ -50,6 +50,7 @@ beforeEach(() => {
     // R003-3: the viewer's own day.
     if (path === "/tasks/today") return Promise.resolve({ data: TODAY });
     if (path === "/lessons") return Promise.resolve({ data: [] });
+    if (path === "/messages/unread-summary") return Promise.resolve({ data: { count: 0, latest: [], as_of: START } });
     throw new Error(`Unexpected GET ${path}`);
   });
 });
@@ -174,6 +175,7 @@ test("Today first: the day's work comes before the setup card, the proof panel a
       permissions: { state: "unavailable", words: "Not tracked yet", source: "platform", as_of: START } }, counts: {} } });
     if (path === "/tasks/today") return Promise.resolve({ data: TODAY });
     if (path === "/lessons") return Promise.resolve({ data: [] });
+    if (path === "/messages/unread-summary") return Promise.resolve({ data: { count: 0, latest: [], as_of: START } });
     throw new Error(`Unexpected GET ${path}`);
   });
   await show();
