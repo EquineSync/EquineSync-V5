@@ -361,3 +361,17 @@ def test_a_stale_reopen_changes_nothing(client, db, step_ups):
     out = client.post(f"/api/admin/provider-credentials/{cid}/reopen", headers=_h(SUPER),
                       json={"reason": "The board corrected its register.", "expected_revision": 0})
     assert out.status_code == 409 and _row(db, cid)["status"] == pc.REJECTED
+
+
+def test_a_stale_step_up_refuses_the_reopen_with_no_write(client, db, step_ups, monkeypatch):
+    """The reopen steps up in its own handler, before it reads anything (it is not on the central D-03 inventory)."""
+    from fastapi import HTTPException
+    cid = _final(client, db)
+    before = _row(db, cid)
+
+    def stale(user, now=None):
+        raise HTTPException(403, "step_up_required")
+    monkeypatch.setattr(tpc.privileged_session, "enforce_step_up", stale)
+    assert _reopen(client, db, cid).status_code == 403
+    assert _row(db, cid) == before
+
