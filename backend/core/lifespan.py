@@ -862,6 +862,26 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         if os.environ.get("DISABLE_RIDER_HEALTH_PURGE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_rider_health_purge_retry_loop())
 
+        # FF-30-R006: a completed DocuSign agreement whose signed copy could not be checked and kept right after
+        # completion is tried again hourly (at most 50 a pass, five tries each). No-op unless the switch is on.
+        async def _docusign_signed_copy_retry_loop():
+            await asyncio.sleep(13 * 60)
+            while True:
+                try:
+                    from core import docusign_signed_copies
+                    counts = await docusign_signed_copies.retry_due(db)
+                    if counts.get("selected"):
+                        logger.info("DocuSign signed copy retry: %s", counts)
+                    if counts.get("unrecorded"):  # a copy's check or its result could not be recorded
+                        runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                except Exception:
+                    logger.exception("DocuSign signed copy retry failed")
+                    runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_DOCUSIGN_SIGNED_COPY_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_docusign_signed_copy_retry_loop())
+
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
         # connection that a deletion could not remove is finished on the next hourly pass.
         async def _deletion_removal_retry_loop():

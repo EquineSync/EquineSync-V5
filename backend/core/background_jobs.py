@@ -139,6 +139,13 @@ JOBS: Tuple[JobSpec, ...] = (
             "Finishes deleting a deleted account's rider-health sessions and readings when the deletion's own purge "
             "failed; at most five tries per account, then the account is marked so support sees the purge failed "
             "(FF-48-R005, consent draft 7.3).", "AI owner", (DATA_DELETE, DATA_WRITE), "hourly after a 9 min warm-up"),
+    JobSpec("docusign_signed_copy_retry", "_docusign_signed_copy_retry_loop", "DISABLE_DOCUSIGN_SIGNED_COPY_RETRY",
+            True,
+            "Checks a completed DocuSign agreement against DocuSign and keeps its signed copy and certificate when the "
+            "first check after completion could not finish; at most 50 a pass, five tries each, then staff are "
+            "flagged (FF-30-R006). No-op unless COMMS_FEATURES names docusign_signed_copies and "
+            "signature_webhook_gate.", "Communications owner", (DATA_WRITE, PROVIDER_CALL),
+            "hourly after a 13 min warm-up"),
     JobSpec("deletion_removal_retry", "_deletion_removal_retry_loop", "DISABLE_DELETION_REMOVAL_RETRY", True,
             "Finishes removing a deleted account's tack list, recurring orders and saved report settings, and "
             "revoking its Gmail connection, when the deletion's own step failed (FF-43-R002: the deletion preview "
