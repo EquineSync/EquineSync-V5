@@ -1492,6 +1492,24 @@ def test_the_page_answers_a_replaced_link_as_no_link_even_while_the_new_one_is_b
     assert answer.status_code == 404 and answer.json()["detail"] == "Invalid invitation link", answer.text
 
 
+def test_the_page_answers_a_replaced_link_as_no_link_even_when_the_new_one_reads_expired(client, isolated_app_database,
+                                                                                         monkeypatch):
+    """As above, but the expiry write's fallback read finds the replacement expired. A link a resend replaced is no
+    link at all, whatever the replacement's status, so the page checks its own link whatever the expiry write says."""
+    db = isolated_app_database
+    _world(db)
+    invite_id, token = _invite(client)
+    db.invites.update_one({"id": invite_id}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+
+    async def resent_then_expired(*args, **kwargs):
+        db.invites.update_one({"id": invite_id}, {"$set": {"token_hash": "resent-link", "status": "expired"}})
+        return "expired"
+
+    monkeypatch.setattr(invite_acceptance, "expire", resent_then_expired)
+    answer = client.get(f"/api/invites/verify?token={token}")
+    assert answer.status_code == 404 and answer.json()["detail"] == "Invalid invitation link", answer.text
+
+
 def test_the_invitation_page_never_marks_a_revoked_invitation_expired(client, isolated_app_database, monkeypatch):
     """As on accept: the page marks a lapsed invitation expired only while it is still pending."""
     db = isolated_app_database
