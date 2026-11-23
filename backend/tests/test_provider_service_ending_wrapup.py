@@ -209,6 +209,33 @@ def test_the_plans_provider_opens_a_service_ending_linked_to_their_plan(client, 
     assert audited["metadata"]["horse_id"] == "sw-h1" and audited["metadata"]["kind"] == "departure"
 
 
+def test_opening_again_under_a_new_request_returns_their_own_wrap_up(client, isolated_app_database, enabled):
+    """Two tabs, or a resend after a lost answer: their wrap-up for this plan is theirs to see (HLC review)."""
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    first = open_ending(client, plan).json()
+    again = open_ending(client, plan, rid="sw-open-0009")
+    assert again.status_code == 200, again.text
+    assert again.json() == first and db.horse_stays.count_documents({}) == 1
+
+
+def test_a_replay_returns_the_case_that_request_opened(client, isolated_app_database, enabled):
+    """Not the plan's latest case: theirs was cancelled and management opened another for the same plan (HLC)."""
+    db = seed(isolated_app_database)
+    plan = agreed_plan(client)
+    mine = open_ending(client, plan).json()
+    stay = client.get(f"/api/horse-stays/{mine['id']}", headers=h(OWNER)).json()
+    assert client.post(f"/api/horse-stays/{mine['id']}/finish", headers=h(OWNER), json={
+        "request_id": "sw-fin-0004", "version": stay["version"], "outcome": "cancelled", "reason": "x"}).status_code == 200
+    theirs = client.post("/api/horse-stays", headers=h(MANAGER), json={
+        "horse_id": "sw-h1", "kind": "departure", "request_id": "sw-open-0010", "departure_type": "service_ending",
+        "planned_date": day(40), "engagement": {"kind": "provider_service_plan", "id": plan["id"]}})
+    assert theirs.status_code == 200, theirs.text
+    replay = open_ending(client, plan)                            # the provider's first request, sent again
+    assert replay.status_code == 200 and replay.json()["id"] == mine["id"]
+    assert replay.json()["status"] == "cancelled" and db.horse_stays.count_documents({}) == 2
+
+
 def test_a_provider_never_learns_the_barn_has_another_departure_open(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     plan = agreed_plan(client)

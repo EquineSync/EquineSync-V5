@@ -321,6 +321,19 @@ async def for_provider(db, user, plan_id: Any) -> Dict[str, Any]:
     return provider_projection(case)
 
 
+async def _provider_case(db, user, case_id: str) -> Dict[str, Any]:
+    """A provider's read of one case they opened (a retry of their own open), checked as ``for_provider``: the switch,
+    then that the plan it links is theirs and they still reach the horse. A case re-planned as a departure links no
+    plan, so it is not theirs to read."""
+    from core import provider_service_plans as sp   # Providers' module (call time)
+    if not sp.wrapup_enabled():
+        raise HTTPException(404, "Not found")
+    case = await db[COLLECTION].find_one({"id": case_id}, {"_id": 0}) or {}
+    if not case or not await sp.provider_may_read(db, user, (case.get("engagement") or {}).get("id")):
+        raise HTTPException(403, NOT_THEIRS)
+    return provider_projection(case)
+
+
 async def _provider_opener(db, case: Dict[str, Any]) -> Optional[Dict[str, str]]:
     """The provider who opened this case, with the page they can open, while they may still read it; else None. It
     runs after the change it reports was saved, so it can never fail that change."""
@@ -931,14 +944,13 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
     (S3), who holds no role here and gets back only their own read."""
     from core import horse_moves
     prior = await db[COLLECTION].find_one({"create_request_id": request_id, "created_by_user_id": user.get("id")},
-                                          {"_id": 0, "id": 1, "horse_id": 1, "kind": 1, "opened_as": 1,
-                                           "engagement": 1})
+                                          {"_id": 0, "id": 1, "horse_id": 1, "kind": 1, "opened_as": 1})
     if prior:
         if prior["horse_id"] != horse_id or prior.get("kind") != DEPARTURE:
             raise HTTPException(409, {"code": "request_id_reused",
                                       "message": "That request id was already used for a different horse."})
         if prior.get("opened_as") == PROVIDER:
-            return await for_provider(db, user, (prior.get("engagement") or {}).get("id"))
+            return await _provider_case(db, user, prior["id"])   # the case this request opened, not the plan's latest
         return await _view(db, user, prior["id"])
     horse = await _horse(db, horse_id)
     barn_id = horse.get("barn_id")
@@ -995,6 +1007,11 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         await db[COLLECTION].insert_one(dict(case))
     except DuplicateKeyError:
         if provider_link:   # what the barn has open is not theirs to learn: a miss, as for any provider today
+            mine = await db[COLLECTION].find_one(
+                {"horse_id": horse_id, "barn_id": barn_id, "kind": DEPARTURE, "status": OPEN,
+                 "engagement.kind": provider_link["kind"], "engagement.id": provider_link["id"]}, {"_id": 0})
+            if mine:   # unless it is the wrap-up for their own plan, opened under another request (HLC review)
+                return provider_projection(mine)
             raise HTTPException(404, "Horse not found") from None
         raise HTTPException(409, f"This horse already has an open departure from this barn. {_still_open()}") from None
     await notify(db, case, horse, event_key="opened",
