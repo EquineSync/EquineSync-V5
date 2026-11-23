@@ -107,21 +107,23 @@ export default function Today() {
     const mine = ++readSeq.current;
     const current = () => scoped() && mine === readSeq.current;
     setLoading(true);
+    // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date; a refused one removes them.
+    const said = (error) => {
+      const kind = failureKind(error);
+      // A refused refresh also ends bulk mode, so nothing can be sent for tasks no longer shown.
+      if (kind === "refused") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
+      setReadFailed(kind);
+    };
+    let reads = [];
     try {
-      const reads = [
+      reads = [
         api.get("/tasks/today", requestConfig),
         api.get("/horses", withMergedHorses(requestConfig)),
       ];
-      // A refusal is applied as soon as it arrives: it never waits for the other read, which has no timeout of its own.
-      const refusal = new Promise((_, reject) => {
-        reads.forEach((read) => read.catch((error) => { if (failureKind(error) === "refused") reject(error); }));
-      });
-      const settled = await Promise.race([Promise.allSettled(reads), refusal]);
+      // Either read's failure is said as soon as it arrives: it never waits for the other read, which has no timeout
+      // of its own.
+      const [todayRes, horsesRes] = await Promise.all(reads);
       if (!current()) return;
-      // A refusal from either read wins over the other failing, so a refused read always removes what it may not show.
-      const rejected = settled.filter((outcome) => outcome.status === "rejected").map((outcome) => outcome.reason);
-      if (rejected.length) throw rejected.find((reason) => failureKind(reason) === "refused") || rejected[0];
-      const [todayRes, horsesRes] = settled.map((outcome) => outcome.value);
       if (!readableDay(todayRes?.data)) throw new Error("Today's tasks answered in a shape this page cannot read");
       const horseRows = horsesRes?.data;   // a list, possibly empty; null or anything else is unreadable
       if (!Array.isArray(horseRows) || !horseRows.every(isRecord)) throw new Error("The horses answered in a shape this page cannot read");
@@ -134,12 +136,11 @@ export default function Today() {
       setLastSyncedAt(new Date());
     } catch (e) {
       console.error(e);
-      // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date; a refused one removes them.
-      if (current()) {
-        const kind = failureKind(e);
-        // A refused refresh also ends bulk mode, so nothing can be sent for tasks no longer shown.
-        if (kind === "refused") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
-        setReadFailed(kind);
+      if (current()) said(e);
+      // A refusal still wins when it arrives after the other read failed, so a refused read always removes what it
+      // may not show.
+      if (failureKind(e) !== "refused") {
+        reads.forEach((read) => read.catch((later) => { if (failureKind(later) === "refused" && current()) said(later); }));
       }
     } finally {
       if (current()) setLoading(false);
@@ -148,9 +149,12 @@ export default function Today() {
 
   useEffect(() => { reload(); }, [reload]);
 
-  // A task list that can no longer be drawn ends bulk mode, as a refused refresh does: nothing is sent for tasks
-  // that are not shown.
-  const endBulk = useCallback(() => { setSelected(new Set()); setBulkMode(false); }, []);
+  // The answer the task list could not draw. While it is still the answer held, the list is out. Bulk mode ends, as
+  // on a refused refresh, so nothing is sent for tasks that are not shown. A failed refresh is then said by the
+  // boundary's own line, never as "this list may be out of date" with no list on screen.
+  const [undrawn, setUndrawn] = useState(null);
+  const listCaught = useCallback((answer) => { setSelected(new Set()); setBulkMode(false); setUndrawn(answer); }, []);
+  const listOut = Boolean(data) && undrawn === data;
 
   // Periodic light refresh — no jank.
   useEffect(() => {
@@ -427,7 +431,7 @@ export default function Today() {
         </div>
       )}
       {/* FF-01-R006 (R006-1b): a failed refresh keeps the tasks, marked; a failed or refused first read says so. */}
-      {data && readFailed === "failed" && (
+      {data && readFailed === "failed" && !listOut && (
         <ReadProblem kind="failed" stale what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />
       )}
 
@@ -441,7 +445,7 @@ export default function Today() {
         // FF-01-R006 (R006-1b): a task this list cannot draw shows the list's failed-read state, never a blank page.
         // Try again reads the day again; the list comes back with a new answer, never the one that threw.
         <WidgetBoundary name="Today's task list" what="Today's tasks" testid="today-tasks-boundary"
-          onRetry={reload} retrying={loading} resetKey={data} onCaught={endBulk}>
+          onRetry={reload} retrying={loading} resetKey={data} onCaught={listCaught}>
           {GROUP_ORDER.map((k) => (
             <TodayGroup
               key={k}

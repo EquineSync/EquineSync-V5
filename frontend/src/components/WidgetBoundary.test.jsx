@@ -129,8 +129,17 @@ test("a new answer brings the widget back without Try again", () => {
   expect(screen.queryByTestId("fragile-boundary-read-failed")).not.toBeInTheDocument();
 });
 
-test("the page is told when a widget is caught, so it can end what depended on it", () => {
+test("the page is told when a widget is caught, and which answer it could not draw", () => {
   const onCaught = jest.fn();
   render(held("bad", { onCaught }));
   expect(onCaught).toHaveBeenCalledTimes(1);
+  expect(onCaught).toHaveBeenCalledWith("bad");
+});
+
+test("a card that throws again after Try again stays failed, and is reported once more", () => {
+  render(tree());
+  expect(reports()).toBe(1);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));   // it still throws
+  expect(screen.getByTestId("fragile-boundary-read-failed")).toBeInTheDocument();
+  expect(reports()).toBe(2);
 });

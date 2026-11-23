@@ -99,9 +99,45 @@ test('a task list that stops drawing ends bulk mode, so nothing can be sent for 
  await show();
  fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('pick-gate'));
  expect(screen.getByTestId('bulk-action-bar')).toBeInTheDocument();
+ expect(screen.getByTestId('bulk-mode-toggle')).toHaveTextContent(/^Exit bulk$/);
  today=()=>Promise.resolve(day('poison'));
  await refresh();
  expect(screen.getByTestId('today-tasks-boundary-read-failed')).toBeInTheDocument();
  expect(screen.queryByTestId('bulk-action-bar')).not.toBeInTheDocument();
+ expect(screen.getByTestId('bulk-mode-toggle')).toHaveTextContent(/^Bulk$/);   // bulk mode itself is off
  expect(reports(LIST)).toBe(1);
+});
+
+// The second independent review (at 89fa8577).
+test('a retry that fails leaves one line and one Try again: with the list out, nothing says it may be out of date',async()=>{
+ today=()=>Promise.resolve(day('poison'));
+ await show();
+ today=()=>Promise.reject({response:{status:500}});
+ await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Try again'}));});
+ expect(screen.getByTestId('today-tasks-boundary-read-failed')).toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-stale')).not.toBeInTheDocument();
+ expect(screen.getAllByRole('button',{name:'Try again'})).toHaveLength(1);
+ // The next good answer brings the list back.
+ today=()=>Promise.resolve(day('Check gate'));
+ await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Try again'}));});
+ expect(screen.getByTestId('group-due_now')).toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-boundary-read-failed')).not.toBeInTheDocument();
+});
+
+test('a failed refresh of a list that is drawn still says it may be out of date',async()=>{
+ await show();
+ today=()=>Promise.reject({response:{status:500}});
+ await refresh();
+ expect(screen.getByTestId('today-tasks-read-stale')).toBeInTheDocument();
+ expect(screen.getByTestId('group-due_now')).toBeInTheDocument();
+});
+
+test.each(CARDS)('Try again on a card, %s, brings the card back once it can be drawn',async(name,testid)=>{
+ mockThrowing.add(name);
+ await show();
+ expect(screen.getByTestId(`${testid}-read-failed`)).toBeInTheDocument();
+ mockThrowing.delete(name);
+ await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Try again'}));});
+ expect(screen.getByTestId(`card-${name}`)).toBeInTheDocument();
+ expect(screen.queryByTestId(`${testid}-read-failed`)).not.toBeInTheDocument();
 });

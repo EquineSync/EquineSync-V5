@@ -199,3 +199,47 @@ test('a refused horses read is applied at once, without waiting for the task rea
  expect(await screen.findByTestId('today-tasks-read-refused')).toBeInTheDocument();
  expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
 });
+
+// The second independent review (at 89fa8577).
+test('a failed refresh is said at once, and a refusal that arrives later from the other read still wins',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:500}});
+ let refuse;
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?new Promise((_resolve,reject)=>{refuse=reject;})
+   :Promise.reject({response:{status:404}}));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ // The 500 is said without waiting for the horses read: the tasks stay, marked as possibly out of date.
+ expect(screen.getByTestId('complete-btn-gate')).toBeInTheDocument();
+ expect(screen.getByTestId('today-tasks-read-stale')).toBeInTheDocument();
+ await act(async()=>{refuse({response:{status:403}});});
+ expect(screen.getByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+});
+
+test('a refusal from an older read is ignored once a newer read has answered',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ let refuseOlder;
+ today=()=>new Promise((_resolve,reject)=>{refuseOlder=reject;});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});   // the older refresh
+ today=()=>Promise.resolve(answer);
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'},
+                                       {id:'q2',state:'synced',task_id:'y',kind:'single'}]);});   // the newer one answers
+ await act(async()=>{refuseOlder({response:{status:403}});});
+ expect(screen.getByTestId('complete-btn-gate')).toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+});
+
+// CodeRabbit's summary (#1699, at 89fa8577): a failure is said as it arrives too, never held behind the other read.
+test('a failed first read is said at once, with Try again, even while the other read is still out',async()=>{
+ today=()=>Promise.reject({response:{status:500}});
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?new Promise(()=>{})
+   :Promise.reject({response:{status:404}}));
+ await show();
+ const said=screen.getByTestId('today-tasks-read-failed');
+ expect(said).toHaveTextContent("Today's tasks could not be loaded.");
+ expect(said.querySelector('button')).toHaveTextContent('Try again');
+ expect(said.querySelector('button')).toBeEnabled();
+ expect(screen.queryByText('Composing today…')).not.toBeInTheDocument();
+});

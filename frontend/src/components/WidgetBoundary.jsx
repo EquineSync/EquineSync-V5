@@ -9,9 +9,10 @@ import ReadProblem from "./ReadProblem";
 // - A widget whose data is held above it (Today's task list, `onRetry` and `resetKey`): Try again asks for the data
 //   again, and the widget stays out until a new answer arrives. The answer that threw is remembered, so only a newer
 //   one is drawn: the same answer is never drawn into the same throw again. `retrying` makes Try again wait.
+//   `onRetry` and `resetKey` are given together: without a `resetKey`, no new answer could bring the widget back.
 // - Never silent: logged here with the widget's name, and React's root onCaughtError (index.js) records every error a
-//   boundary catches in analytics and sends it to Sentry when Sentry is on. `onCaught` tells the page, so it can end
-//   what depended on the widget.
+//   boundary catches in analytics and sends it to Sentry when Sentry is on. `onCaught` tells the page, with the
+//   answer that threw, so it can end what depended on the widget.
 // - Scope: React boundaries catch render, lifecycle and constructor errors only. Throws in event handlers, in effects'
 //   async callbacks or in promises stay with each read's own handling.
 const UNSET = Symbol("no answer has thrown");
@@ -36,7 +37,7 @@ export default class WidgetBoundary extends React.Component {
 
   componentDidCatch(error) {
     console.error(`${this.props.name} could not be shown`, error);
-    if (this.props.onCaught) this.props.onCaught();
+    if (this.props.onCaught) this.props.onCaught(this.props.resetKey);
   }
 
   retry() {
