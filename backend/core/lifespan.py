@@ -419,12 +419,13 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 raise
 
         # FF-14-R002: agreement allowance uses (core/lesson_allowance): one use not returned per lesson, a backstop to
-        # the trainer's coverage fence, and the balance lookup by lesson date. Made here, never on a request. Its own
-        # step, outside the blocks above, so their failures can't skip it: its own failure is logged and costs the
-        # backstop and speed, never a start or a completion.
+        # the trainer's coverage fence, and the balance lookup by lesson date. Made here, never on a request, and only
+        # with allowance_counting on (off, startup is as on main). Its own step, outside the blocks above, so their
+        # failures can't skip it: its own failure is logged and costs the backstop and speed, never a start or a
+        # completion.
         try:
             from core import lesson_allowance
-            await lesson_allowance.ensure_indexes(db)
+            await lesson_allowance.at_startup(db)
         except Exception:
             logger.exception("lesson allowance index creation failed; counting stays fenced, without its backstop")
 

@@ -206,6 +206,7 @@ async def _counted_cancel(db, user, row, op, request) -> None:
     fence completion and every agreement writer increment), so a late cancel's use is counted against the uses already
     recorded."""
     from core import audit, lesson_allowance as allowance, lesson_coverage_safety as coverage
+    from core import lesson_op_identity as op_identity
     trainer = _trainer(row)
     recorded: list = []
 
@@ -213,6 +214,8 @@ async def _counted_cancel(db, user, row, op, request) -> None:
         recorded.clear()  # with_transaction may run this again
         fresh = await db.lessons.find_one({"barn_id": row["barn_id"], "id": row["id"]}, {"_id": 0}, session=session)
         if (not fresh or fresh.get("deleted_at") or fresh.get("rider_id") != row["rider_id"] or _trainer(fresh) != trainer
+                # the lesson as the family read it, by the ordinary path's own fence fields
+                or any((key in fresh, fresh.get(key)) != (key in row, row.get(key)) for key in op_identity.CANCEL_FENCE)
                 or not allowance.counts(fresh)):
             raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
         fields = await _apply_cancel(db, fresh, user, op, request, session=session, group=False, fenced=True)
@@ -247,11 +250,11 @@ async def cancel(db, user, lesson_id: str, body: Any, request: Any, *, operation
         await vacancies.transaction(db, apply)
     elif allowance.counts(row) and _trainer(row) and not op_identity.replayed(
             row, "cancel", op, user, outcome_holds=_is_cancelled(row)):
-        # FF-14-R002: only a late cancel can use a unit. One early when asked keeps today's ordinary path; one late by
-        # its write goes to the fenced path, as does one late (or with an unreadable start) when asked. A committed
-        # cancel's retry takes the ordinary path below, which answers it from the lesson without a write.
+        # FF-14-R002: only a late cancel can use a unit. One early when asked, or with a start that can't be read (refused
+        # there, as today), keeps today's ordinary path; one late by its write goes to the fenced path, as does one late
+        # when asked. A committed cancel's retry takes the ordinary path below, which answers it without a write.
         start = await _start(db, row)
-        if start is not None and not is_late(start, _clock()):
+        if start is None or not is_late(start, _clock()):
             try:
                 await _apply_cancel(db, row, user, op, request, early_only=True)
             except _TurnedLate:

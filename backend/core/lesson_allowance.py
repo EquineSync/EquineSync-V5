@@ -133,8 +133,8 @@ def _of_kind(accepted: List[Dict[str, Any]], version: Dict[str, Any], day: date)
     found = _version_on(accepted, day)
     if found is None:
         return False
-    if version["allowance_period"] == "contract_term":
-        return found["version"] == version["version"]
+    if version["allowance_period"] == "contract_term":  # a term is known by its start and number (_accepted's key)
+        return (found["effective_from"], found["version"]) == (version["effective_from"], version["version"])
     return found.get("allowance_period") == version["allowance_period"]
 
 
@@ -301,6 +301,12 @@ async def open_uses(db, user, agreement_id: str, first: date, last: Optional[dat
         **({"session": session} if session is not None else {}))
 
 
+def _evidenced(version: Dict[str, Any]) -> bool:
+    """The version's acceptance evidence, as needs_review reads it: the payer accepted these very terms."""
+    return bool(version.get("source_hash") and version.get("accepted_source_hash") == version.get("source_hash")
+                and version.get("payer_user_id") and version.get("accepted_by") == version.get("payer_user_id"))
+
+
 async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     """What this lesson's rider and student agreements say, read in the caller's transaction when it passes one.
     Checks the agreement rows as needs_review does, so whatever it would refuse is a review here too."""
@@ -360,8 +366,7 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
         program = next((p for p in programs if p["id"] == row.get("program_id")), None)
         if not program or program.get("status") != "active" or row.get("trainer_user_id") != trainer:
             return REVIEW
-        if (not version.get("source_hash") or version.get("accepted_source_hash") != version.get("source_hash")
-                or not version.get("payer_user_id") or version.get("accepted_by") != version.get("payer_user_id")):
+        if not _evidenced(version):
             return REVIEW
         count = _count(version)
         if count is None:
@@ -378,7 +383,7 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     row, version, accepted = found[0]
     start, end = period_bounds(version["allowance_period"], day, version)
     counted, count, segment_start, segment_end = period_count(accepted, version, start, end, day)
-    if count is None:
+    if count is None or not _evidenced(counted):  # the count's own version, when an earlier one starts the run
         return REVIEW
     used = await open_uses(db, user, row["id"], segment_start, segment_end, session)
     return Decision("use" if used < count else "none_left", agreement=row, version=version, count_version=counted,
@@ -396,6 +401,14 @@ async def prepare_collection(db) -> None:
         await db.create_collection(COLLECTION, check_exists=False)
     except (CollectionInvalid, PyMongoError):
         pass
+
+
+async def at_startup(db) -> None:
+    """core/lifespan's step: with the switch on, the indexes; with it off, nothing, as on main, so an unreachable Mongo
+    costs startup no wait for this module. A change to the switch restarts the service, so the start that turns
+    counting on makes them."""
+    if on():
+        await ensure_indexes(db)
 
 
 async def ensure_indexes(db) -> None:

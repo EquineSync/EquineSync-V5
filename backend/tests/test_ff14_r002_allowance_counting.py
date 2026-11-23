@@ -37,6 +37,23 @@ FAMILY_ON = "lessons,lesson_notices,client_cancel,allowance_counting"
 USES = "lesson_allowance_uses"
 
 
+def _started_with_counting_on(name):
+    """The test process boots with the switch off, so startup made no allowance index (as on main). This is the start
+    that turns counting on: core/lifespan's own step, with the switch on (set by ctx), on the app's database."""
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import lesson_allowance
+
+    async def start():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await lesson_allowance.at_startup(motor[name])
+        finally:
+            motor.close()
+    assert lesson_allowance.on()
+    asyncio.run(start())
+
+
 @pytest.fixture
 def ctx(app_client, isolated_app_database, monkeypatch):
     import server
@@ -63,6 +80,7 @@ def ctx(app_client, isolated_app_database, monkeypatch):
         headers[role] = {"Authorization": "Bearer " + response.json()["token"], "X-Active-Barn": barn}
     db.riders.insert_one({"id": rider, "barn_id": barn, "full_name": "Synthetic adult", "minor_status": "adult", "age": 30,
                           "account_user_id": payer, "trainer_id": trainer, "status": "active"})
+    _started_with_counting_on(db.name)
 
     def call(method, path, payload=None, role="trainer"):
         return client.request(method, "/api" + path, headers=headers[role], **({"json": payload} if payload is not None else {}))
@@ -309,6 +327,28 @@ def test_a_new_term_cuts_the_old_term_short(ctx):
     c.amend(agreement_id, "2026-04-01", allowance_count=2, effective_through="2026-06-30")
     assert _counts(c, [c.lesson(f"2026-02-{day:02d}T10:00:00-06:00") for day in (2, 3, 4)]) == ["used", "used", "none_left"]
     assert _counts(c, [c.lesson(f"2026-04-{day:02d}T10:00:00-05:00") for day in (2, 3, 6)]) == ["used", "used", "none_left"]
+
+
+def test_a_new_term_with_a_repeated_number_still_cuts_the_old_term_short(ctx):
+    """CodeRabbit on d4cc63c6: two accepted terms can share a version number when their starts differ, so a term is
+    known by its start and number. As above: the old term keeps 2 of its 4 for January to March."""
+    c = ctx
+    agreement_id = c.agreement(count=4, period="contract_term", start="2026-01-01", through="2026-06-30")
+    c.amend(agreement_id, "2026-04-01", version=1, allowance_count=2, effective_through="2026-06-30")
+    assert _counts(c, [c.lesson(f"2026-02-{day:02d}T10:00:00-06:00") for day in (2, 3, 4)]) == ["used", "used", "none_left"]
+    assert _counts(c, [c.lesson(f"2026-04-{day:02d}T10:00:00-05:00") for day in (2, 3, 6)]) == ["used", "used", "none_left"]
+
+
+def test_the_version_that_gives_the_count_needs_its_acceptance_evidence_too(ctx):
+    """CodeRabbit on d4cc63c6: a week's count comes from the version in force at its start; that version's acceptance
+    is checked as the lesson day's is, so a count it can't vouch for is a review."""
+    c = ctx
+    agreement_id = c.agreement(count=2, period="weekly")
+    c.amend(agreement_id, "2026-03-04", allowance_count=5)  # a Wednesday: the week of 2 March counts from version 1
+    c.db.trainer_billing_agreements.update_one({"id": agreement_id}, {"$set": {"versions.0.accepted_source_hash": "not-it"}})
+    lesson = c.lesson("2026-03-05T10:00:00-06:00")
+    refused(c.complete(lesson), "lesson_coverage_review_required")
+    assert c.db[USES].count_documents({}) == 0
 
 
 def _counts(c, lessons):
@@ -730,8 +770,7 @@ def test_a_unit_left_covers_the_lesson_even_when_its_package_would_need_review(c
 def test_no_request_path_sets_up_the_allowance_indexes(ctx, monkeypatch):
     """CodeRabbit on #1642: the indexes are made at startup, never on a request, so with index setup failing a counted
     completion, its replay, a group lesson and an early and a late cancel all go through. The unique index is there
-    before any use is written. That proves the startup step on a fresh database (each test process boots on one, with
-    the switch off); a database kept from an older head could still hold the index (the independent review)."""
+    before any use is written, made by the start with the switch on (ctx); the gate itself is the next test's."""
     from core import lesson_allowance
 
     def boom(*args, **kwargs):
@@ -795,10 +834,12 @@ def _count_fence_tries(monkeypatch):
     return tries, watch
 
 
-async def _rival_reaches_the_fence(watch, tries, rival):
-    """Start the rival and wait (at most 15 s) for its first attempt on the fence this transaction holds."""
+async def _rival_reaches_the_fence(watch, tries, rival, tasks):
+    """Start the rival, kept in ``tasks`` at once so _join_rival can stop it whatever happens next (CodeRabbit on
+    #1642), and wait (at most 15 s) for its first attempt on the fence this transaction holds."""
     watch.update(after=len(tries), reached=asyncio.Event(), loop=asyncio.get_running_loop())
     task = watch["loop"].create_task(rival())
+    tasks.append(task)
     try:
         await asyncio.wait_for(watch["reached"].wait(), timeout=15)
     except asyncio.TimeoutError:
@@ -844,8 +885,7 @@ def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
     async def counted_then_rival(*args, **kwargs):
         count = await original(*args, **kwargs)
         if not tasks:
-            task, reached = await _rival_reaches_the_fence(watch, fence_tries, rival_completion)
-            tasks.append(task)
+            task, reached = await _rival_reaches_the_fence(watch, fence_tries, rival_completion, tasks)
             # The rival tried the fence while this transaction held it, and couldn't finish before this one commits.
             held.append((reached, not results))
         return count
@@ -1071,6 +1111,90 @@ def test_the_authority_fences_own_wording_never_reaches_a_cancelling_family(ctx,
     assert not c.stored(lesson).get("cancelled") and c.db[USES].count_documents({}) == 0
 
 
+def test_a_lesson_moved_after_the_family_read_it_refuses_the_counted_cancel(ctx, monkeypatch):
+    """CodeRabbit on d4cc63c6: the counted cancel holds the lesson to what the family read (the ordinary path's fence
+    fields), so a move between that read and the transaction's is refused, as the ordinary path refuses it."""
+    from core import lesson_client_cancel
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+    original = lesson_client_cancel._family_lesson
+
+    async def read_then_moved(db, user, lesson_id):
+        row = await original(db, user, lesson_id)
+        await db.lessons.update_one({"id": lesson_id}, {"$set": {"start_time": _soon(3)}})
+        return row
+    monkeypatch.setattr(lesson_client_cancel, "_family_lesson", read_then_moved)
+    assert refused(_family_cancel(c, lesson), "lesson_changed")["message"] == "This lesson changed. Refresh it before cancelling."
+    assert not c.stored(lesson).get("cancelled") and c.db[USES].count_documents({}) == 0
+
+
+def test_an_unreadable_start_is_refused_before_the_coverage_transaction(ctx, monkeypatch):
+    """CodeRabbit on d4cc63c6: a lesson whose start can't be read is refused as today, without the trainer's fence."""
+    from core import lesson_coverage_safety
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+    c.db.lessons.update_one({"id": lesson}, {"$set": {"start_time": "2026-12-01"}})  # a date alone is not a time
+
+    async def no_transaction(*args, **kwargs):
+        raise AssertionError("an unreadable start took the coverage transaction")
+    monkeypatch.setattr(lesson_coverage_safety, "transaction", no_transaction)
+    refused(_family_cancel(c, lesson), "start_unknown")
+    assert not c.stored(lesson).get("cancelled")
+
+
+def test_a_committed_return_is_answered_on_retry_without_the_transaction(ctx, monkeypatch):
+    """CodeRabbit on d4cc63c6: a retry of a recorded return is answered from the lesson and its receipt before any
+    write transaction; a different reason under the same request id is still refused."""
+    from core import lesson_coverage_safety
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
+    c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
+    lesson = c.lesson(_soon(2))
+    assert ok(_family_cancel(c, lesson))["late"] is True
+    request = {"request_id": "return-" + uuid4().hex, "reason": "Synthetic return"}
+    assert ok(c.call("POST", f"/lessons/{lesson}/allowance-return", request))["allowance_state"] == "returned"
+
+    async def no_transaction(*args, **kwargs):
+        raise AssertionError("a recorded return's retry took the coverage transaction")
+    monkeypatch.setattr(lesson_coverage_safety, "transaction", no_transaction)
+    assert ok(c.call("POST", f"/lessons/{lesson}/allowance-return", request))["allowance_state"] == "returned"
+    refused(c.call("POST", f"/lessons/{lesson}/allowance-return", {**request, "reason": "Something else"}), "request_id_reused")
+    assert [use["state"] for use in c.uses(lesson_id=lesson)] == ["returned"]
+
+
+def test_the_startup_step_makes_the_indexes_only_with_the_switch_on(ctx, monkeypatch):
+    """CodeRabbit on d4cc63c6: with the switch off, startup leaves this module's collection alone, as on main, so an
+    unreachable Mongo costs it no wait. The start that turns counting on makes both indexes (a change to the switch
+    restarts the service). core/lifespan.py runs the step in its own try."""
+    import os
+    from pathlib import Path
+    from core import lesson_allowance
+    source = (Path(__file__).parents[1] / "core" / "lifespan.py").read_text()
+    assert "            await lesson_allowance.at_startup(db)\n" in source
+    name = "r002_start_" + uuid4().hex[:8]
+
+    async def start():
+        from motor.motor_asyncio import AsyncIOMotorClient
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await lesson_allowance.at_startup(motor[name])
+        finally:
+            motor.close()
+    try:
+        monkeypatch.setenv("TRAINING_FEATURES", "lessons")
+        asyncio.run(start())
+        assert USES not in ctx.db.client[name].list_collection_names()
+        monkeypatch.setenv("TRAINING_FEATURES", ON)
+        asyncio.run(start())
+        assert {"one_open_use_per_lesson", "uses_by_lesson_date"} <= set(ctx.db.client[name][USES].index_information())
+    finally:
+        ctx.db.client.drop_database(name)
+
+
 def test_a_late_cancel_that_used_no_unit_survives_an_audit_failure(ctx, monkeypatch):
     """CodeRabbit on #1642: the audit entry is written after the cancel commits, fail-open, as on the ordinary path, so
     an audit failure never rolls back a cancel."""
@@ -1188,8 +1312,7 @@ def test_a_late_cancel_racing_a_completion_for_the_last_unit_uses_it_once(ctx, m
     async def counted_then_rival(*args, **kwargs):
         count = await original(*args, **kwargs)
         if not tasks:
-            task, reached = await _rival_reaches_the_fence(watch, fence_tries, rival_cancel)
-            tasks.append(task)
+            task, reached = await _rival_reaches_the_fence(watch, fence_tries, rival_cancel, tasks)
             held.append((reached, not results))
         return count
     monkeypatch.setattr(lesson_allowance, "open_uses", counted_then_rival)

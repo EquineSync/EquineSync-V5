@@ -2071,6 +2071,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         not_returnable = {"code": "lesson_allowance_not_returnable", "effect": "not_recorded",
                           "message": "Nothing to return. Only a lesson cancelled late, with an allowance unit used, can have its unit returned here."}
 
+        async def recorded(existing, session=None) -> bool:
+            """Whether this request is the return already recorded on the lesson (same id, actor and note)."""
+            if not existing.get("allowance_returned_use_id"):
+                return False
+            prior = await db[allowance.COLLECTION].find_one(barn_filter(user, {
+                "id": existing["allowance_returned_use_id"], "lesson_id": lesson_id}), {"_id": 0},
+                **({"session": session} if session is not None else {}))
+            if not prior or prior.get("return_request_id") != body.request_id:
+                return False
+            if prior.get("returned_by_user_id") != user["id"] or prior.get("return_note") != note:
+                raise HTTPException(409, {"code": "request_id_reused", "effect": "not_recorded",
+                                          "message": "This request id was already used for a different return."})
+            return True
+
+        # A retry of a recorded return is answered before any write transaction (CodeRabbit on #1642); the check in
+        # apply stays for a retry racing the original.
+        if await recorded(initial):
+            return clean(initial)
+
         async def apply(session):
             scope = await _session_scope(user, lesson_id)
             existing = await db.lessons.find_one(scope, {"_id": 0}, session=session)
@@ -2078,14 +2097,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(404, "Lesson not found")
             if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
                 raise HTTPException(409, "The lesson trainer changed; refresh this lesson before acting.")
-            if existing.get("allowance_returned_use_id"):
-                prior = await db[allowance.COLLECTION].find_one(barn_filter(user, {
-                    "id": existing["allowance_returned_use_id"], "lesson_id": lesson_id}), {"_id": 0}, session=session)
-                if prior and prior.get("return_request_id") == body.request_id:
-                    if prior.get("returned_by_user_id") != user["id"] or prior.get("return_note") != note:
-                        raise HTTPException(409, {"code": "request_id_reused", "effect": "not_recorded",
-                                                  "message": "This request id was already used for a different return."})
-                    return existing, None  # a retry of the return that was recorded: nothing written
+            if await recorded(existing, session):
+                return existing, None  # a retry of the return that was recorded: nothing written
             cancelled = bool(existing.get("cancelled") or existing.get("status") == "cancelled")
             if not (cancelled and existing.get("cancel_late") is True and existing.get("allowance_state") == "used"
                     and existing.get("allowance_use_id")):

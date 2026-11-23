@@ -220,7 +220,7 @@ class _Probe:
                                    ensure_indexes=ensure("agreement_texts")),
                                # FF-14-R002: the allowance-use indexes' own startup step (core/lesson_allowance).
                                lesson_allowance=SimpleNamespace(
-                                   ensure_indexes=ensure("lesson_allowance")))
+                                   at_startup=ensure("lesson_allowance")))
         imports = {
             "asyncio": SimpleNamespace(sleep=self.timer.sleep, create_task=self.create_task),
             "os": SimpleNamespace(environ=self.env), "logging": logging, "core": core,
