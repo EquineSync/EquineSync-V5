@@ -149,3 +149,19 @@ test("a marking sends the version of the row it opened on", async () => {
   fireEvent.click(screen.getByTestId("marking-save"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/marking", expect.objectContaining({ version: 0 })));
 });
+
+test("a save refused because the entry changed closes the form and reloads, so the next one opens on the new version", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "This entry changed since you opened it. Reload it and try again." } } });
+  const onSaved = jest.fn();
+  render(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS} onSaved={onSaved} />);
+  fireEvent.click(screen.getByTestId("correct-v1"));
+  fireEvent.click(screen.getByTestId("correction-typed-wrong"));
+  fireEvent.change(screen.getByTestId("correction-field-title"), { target: { value: "Re-check" } });
+  fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "Typo" } });
+  fireEvent.click(screen.getByTestId("correction-on-file"));
+  fireEvent.click(screen.getByTestId("correction-save"));
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  expect(screen.queryByTestId("correction-form-v1")).toBeNull();
+  const { toast } = require("sonner");
+  expect(toast.error).toHaveBeenCalledWith("This entry changed since you opened it. Reload it and try again.");
+});

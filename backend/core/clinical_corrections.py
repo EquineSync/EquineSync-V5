@@ -193,8 +193,10 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
 async def _write_with_replacement(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any],
                                   entry: Dict[str, Any], expected: int, now: str, link: str) -> Dict[str, Any]:
     """The replacement is claimed in the marking's own transaction: it must still be in use, at this barn, when the
-    marking commits, and it records what it replaces (``replaces``). Two markings naming each other each write the
-    other's row, so they can't both commit: the later is read again and refused."""
+    marking commits. It records what it replaces (``replaces``), and its version moves on, so a correction or marking
+    of it made from a read before the claim is refused as changed. Two markings naming each other each write the
+    other's row, so they can't both commit: the later is read again and refused. Like the app's other transactional
+    writes, it needs a replica set."""
     from pymongo.errors import PyMongoError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
@@ -202,7 +204,8 @@ async def _write_with_replacement(db, collection: str, row: Dict[str, Any], fiel
 
     async def apply(session):
         claimed = await db[collection].update_one({"id": link, "barn_id": row["barn_id"], **NOT_MARKED},
-                                                  {"$addToSet": {"replaces": row["id"]}}, session=session)
+                                                  {"$addToSet": {"replaces": row["id"]}, "$inc": {"correction_version": 1}},
+                                                  session=session)
         if not claimed.matched_count:
             raise HTTPException(422, NOT_A_REPLACEMENT)
         written = await db[collection].update_one(

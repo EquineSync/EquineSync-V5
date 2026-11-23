@@ -114,7 +114,10 @@ function CorrectForm({ row: current, kind, fields, onDone, onCancel }) {
       });
       toast.success("Corrected. The earlier version is kept in its history.");
       onDone?.();
-    } catch (err) { toast.error(detail(err, "The correction wasn't saved.")); }
+    } catch (err) {
+      toast.error(detail(err, "The correction wasn't saved."));
+      if (err?.response?.status === 409) onDone?.();   // changed since it opened: close and reload, so it reopens on the new version
+    }
     finally { setBusy(false); }
   };
   return (
@@ -167,7 +170,10 @@ function MarkForm({ row: current, kind, replacements, onDone, onCancel }) {
       });
       toast.success(`Marked as ${CORRECTION_LABELS[state].toLowerCase()}. It stays in the record, labelled.`);
       onDone?.();
-    } catch (err) { toast.error(detail(err, "The marking wasn't saved.")); }
+    } catch (err) {
+      toast.error(detail(err, "The marking wasn't saved."));
+      if (err?.response?.status === 409) onDone?.();
+    }
     finally { setBusy(false); }
   };
   return (

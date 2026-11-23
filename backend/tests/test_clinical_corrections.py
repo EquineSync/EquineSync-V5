@@ -785,3 +785,15 @@ def test_what_a_replacement_replaces_stays_with_the_barns_staff(client, isolated
     owner = {r["id"]: r for r in client.get("/api/vet-records?horse_id=h1", headers=_as("owner_o")).json()}
     assert "replaces" not in owner[new]
     assert "replaces" not in {r["id"]: r for r in _granted(db, "h1")["health"]["vet_records"]}[new]
+
+
+def test_a_replacement_named_since_it_was_read_cant_be_marked_from_that_read(client, isolated_app_database, switched_on):
+    """B was read at version 0; A was then marked as replaced by B. Marking B from the version read before the claim is
+    refused as changed, so a pair is never left with both entries out of use by a marking made unseen."""
+    db = isolated_app_database
+    _seed(db)
+    a, b = _vet(client), _vet(client, title="Dental float")
+    assert _mark(client, "manager", "vet-records", a, "duplicate", reason="Twice", replaced_by=b).status_code == 200
+    stale = _mark(client, "groom_g", "vet-records", b, "entered_in_error", version=0, reason="Never happened")
+    assert stale.status_code == 409 and stale.json()["detail"] == cc.CHANGED, stale.text
+    assert db.vet_records.find_one({"id": b}).get("correction_state") is None
