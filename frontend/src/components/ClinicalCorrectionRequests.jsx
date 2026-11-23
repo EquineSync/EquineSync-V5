@@ -1,0 +1,345 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+import { api, fmtDate } from "../lib/api";
+import { putToIntent, sha256Hex } from "../lib/uploads";
+import { CORRECTION_LABELS, CorrectForm, INJURY_FIELDS, MARKS, MarkForm, VET_FIELDS, requestFilePath } from "./ClinicalCorrection";
+
+// FF-06-R008-B: the owner side asks for a correction of a vet record, an injury or a provider's result
+// (core/clinical_correction_requests.py). The server says whether this person may ask (can_ask) and what each request's
+// status reads as (words): while its switch is off every read here is a 404, and nothing is drawn. Staff answer a barn
+// entry's request through R008-A's own correction and marking forms, opened from the request.
+
+const FILE_TYPES = "application/pdf,image/jpeg,image/png";
+const AS = { owner: "owner", guardian: "guardian of the minor owner" };
+const KIND_CHOICES = {
+  vet_records: [["typed_wrong", "It was typed wrong"], ["marking", "It shouldn't be on the record as it is"], ["finding", "The vet's finding is wrong"]],
+  injuries: [["typed_wrong", "It was typed wrong"], ["marking", "It shouldn't be on the record as it is"]],
+};
+const FIELDS = { vet_records: VET_FIELDS, injuries: INJURY_FIELDS };
+const OPEN = ["pending", "unresolved"];
+
+const detail = (err, fallback) => {
+  const d = err?.response?.data?.detail;
+  return typeof d === "string" ? d : fallback;
+};
+const operationId = () => `ask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+async function uploadEvidence(file) {
+  const made = await api.post("/messages/attachments/upload-intent", { filename: file.name, mime_type: file.type, byte_size: file.size });
+  const id = made.data.attachment.id;
+  await putToIntent(made.data.upload, file);
+  const sha256 = await sha256Hex(file);
+  await api.post(`/messages/attachments/${encodeURIComponent(id)}/confirm`, { byte_size: file.size, ...(sha256 ? { sha256 } : {}) });
+  return id;
+}
+
+async function openFile(request, file) {
+  try {
+    const got = await api.get(requestFilePath(request, file), { responseType: "blob" });
+    const url = URL.createObjectURL(got.data);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = file.filename || "evidence";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (err) {
+    toast.error(detail(err, "The file couldn't be opened."));
+  }
+}
+
+function Files({ request }) {
+  const files = request?.attachments || [];
+  if (!files.length) return null;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {files.map((file) => (
+        <button key={file.id} type="button" className="text-equine-navy underline min-h-11 px-1" onClick={() => openFile(request, file)}
+          data-testid={`correction-request-file-${file.id}`}>{file.filename || "Evidence"}</button>
+      ))}
+    </div>
+  );
+}
+
+// ---------------- The owner side ----------------
+
+const AskContext = createContext(null);
+
+export function ClinicalAskProvider({ horseId, children }) {
+  const [state, setState] = useState({ canAsk: false, mine: [] });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const got = await api.get(`/horses/${encodeURIComponent(horseId)}/clinical-correction-requests`);
+        if (live) setState({ canAsk: got?.data?.can_ask === true, mine: got?.data?.requests || [] });
+      } catch (_) {
+        if (live) setState({ canAsk: false, mine: [] });   // a 404 while the switch is off, or nothing to ask about
+      }
+    })();
+    return () => { live = false; };
+  }, [horseId, attempt]);
+  const reload = useCallback(() => setAttempt((n) => n + 1), []);
+  const value = useMemo(() => ({ ...state, horseId, reload }), [state, horseId, reload]);
+  return <AskContext.Provider value={value}>{children}</AskContext.Provider>;
+}
+
+function AskedLine({ request, onChanged }) {
+  const [busy, setBusy] = useState(false);
+  const withdraw = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/clinical-correction-requests/${encodeURIComponent(request.id)}/withdraw`);
+      toast.success("Withdrawn.");
+      onChanged?.();
+    } catch (err) {
+      toast.error(detail(err, "It wasn't withdrawn."));
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-1.5 text-[12px] text-equine-inkMuted" data-testid={`correction-asked-${request.record_id}`}>
+      <span>Correction asked · {request.words}</span>
+      {request.status === "pending" && (
+        <button type="button" className="ml-2 text-equine-navy underline min-h-11 px-1" disabled={busy} onClick={withdraw}
+          data-testid={`correction-withdraw-${request.id}`}>Withdraw</button>
+      )}
+    </div>
+  );
+}
+
+function AskForm({ row, collection, resultVersion, horseId, onDone, onCancel }) {
+  const provider = collection === "provider_visits";
+  const fields = FIELDS[collection] || [];
+  const [kind, setKind] = useState(provider ? null : "typed_wrong");
+  const [values, setValues] = useState(() => Object.fromEntries(fields.map(([k]) => [k, row[k] ?? ""])));
+  const [state, setState] = useState("entered_in_error");
+  const [reason, setReason] = useState("");
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [operation] = useState(operationId);
+  const submit = async (e) => {
+    e.preventDefault();
+    const body = { collection, record_id: row.id, reason, operation_id: operation };
+    if (provider) body.result_version = resultVersion;
+    else body.kind = kind;
+    if (kind === "typed_wrong") {
+      body.changes = {};
+      fields.forEach(([k, , type]) => {
+        const raw = values[k];
+        const next = type === "number" ? (raw === "" ? null : Number(raw)) : (raw === "" ? null : raw);
+        const before = row[k] === "" ? null : (row[k] ?? null);
+        if (before !== next) body.changes[k] = next;
+      });
+    }
+    if (kind === "marking") body.state = state;
+    setBusy(true);
+    try {
+      if (file) body.attachment_ids = [await uploadEvidence(file)];
+      const made = await api.post(`/horses/${encodeURIComponent(horseId)}/clinical-correction-requests`, body);
+      toast.success(made.data?.request?.words || "Asked.");
+      onDone?.();
+    } catch (err) {
+      toast.error(detail(err, "The request wasn't sent."));
+    } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={submit} className="mt-2 space-y-2 text-[12px]" data-testid={`correction-ask-form-${row.id}`}>
+      {!provider && (
+        <label className="block text-equine-inkMuted">What's wrong with it?
+          <select className="input-field mt-1 w-full" value={kind} onChange={(e) => setKind(e.target.value)} data-testid="correction-ask-kind">
+            {(KIND_CHOICES[collection] || []).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+          </select>
+        </label>
+      )}
+      {kind === "typed_wrong" && fields.map(([k, label, type]) => (
+        <label key={k} className="block text-equine-inkMuted">{label}
+          {type === "textarea"
+            ? <textarea className="input-field mt-1 w-full" value={values[k]} onChange={(e) => setValues((v) => ({ ...v, [k]: e.target.value }))} data-testid={`correction-ask-field-${k}`} />
+            : <input className="input-field mt-1 w-full" type={type || "text"} value={values[k]} onChange={(e) => setValues((v) => ({ ...v, [k]: e.target.value }))} data-testid={`correction-ask-field-${k}`} />}
+        </label>
+      ))}
+      {kind === "marking" && (
+        <label className="block text-equine-inkMuted">It should be marked as
+          <select className="input-field mt-1 w-full" value={state} onChange={(e) => setState(e.target.value)} data-testid="correction-ask-state">
+            {MARKS.map((m) => <option key={m} value={m}>{CORRECTION_LABELS[m]}</option>)}
+          </select>
+        </label>
+      )}
+      <label className="block text-equine-inkMuted">{provider ? "What's wrong with this result, and why?" : "Why?"}
+        <textarea className="input-field mt-1 w-full" required value={reason} onChange={(e) => setReason(e.target.value)} data-testid="correction-ask-reason" />
+      </label>
+      <label className="block text-equine-inkMuted">A document or photo that shows it (optional: PDF, JPEG or PNG)
+        <input className="mt-1 block min-h-11" type="file" accept={FILE_TYPES} onChange={(e) => setFile(e.target.files?.[0] || null)} data-testid="correction-ask-file" />
+      </label>
+      <div className="flex gap-2">
+        <button type="submit" className="btn-primary min-h-11" disabled={busy} data-testid="correction-ask-send">Send the request</button>
+        <button type="button" className="btn-secondary min-h-11" onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+// "Ask for a correction" on an entry the owner side reads, or the request already open on it.
+export function AskForCorrection({ row, collection, resultVersion }) {
+  const ctx = useContext(AskContext);
+  const [open, setOpen] = useState(false);
+  if (!ctx?.canAsk || !row?.id) return null;
+  const current = ctx.mine.find((r) => r.record_id === row.id && r.collection === collection && OPEN.includes(r.status));
+  if (current) return <AskedLine request={current} onChanged={ctx.reload} />;
+  if (!open) {
+    return (
+      <button type="button" className="mt-1.5 text-[12px] text-equine-navy underline min-h-11 px-1" onClick={() => setOpen(true)}
+        data-testid={`correction-ask-${row.id}`}>Ask for a correction</button>
+    );
+  }
+  return <AskForm row={row} collection={collection} resultVersion={resultVersion} horseId={ctx.horseId}
+    onDone={() => { setOpen(false); ctx.reload(); }} onCancel={() => setOpen(false)} />;
+}
+
+// ---------------- The barn's staff ----------------
+
+const StaffContext = createContext(null);
+
+export function StaffCorrectionRequestsProvider({ children }) {
+  const [items, setItems] = useState([]);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const got = await api.get("/clinical-correction-requests");
+        if (live) setItems(got?.data?.requests || []);
+      } catch (_) {
+        if (live) setItems([]);   // a 404 while the switch is off
+      }
+    })();
+    return () => { live = false; };
+  }, [attempt]);
+  const reload = useCallback(() => setAttempt((n) => n + 1), []);
+  const value = useMemo(() => ({ items, reload }), [items, reload]);
+  return <StaffContext.Provider value={value}>{children}</StaffContext.Provider>;
+}
+
+function AskedFor({ request, fields }) {
+  const labels = Object.fromEntries(fields.map(([k, label]) => [k, label]));
+  if (request.kind === "typed_wrong") {
+    return Object.entries(request.changes || {}).map(([k, v]) => (
+      <div key={k}>{labels[k] || k.replace(/_/g, " ")}: {v === null || v === "" ? "nothing" : String(v)}</div>
+    ));
+  }
+  if (request.kind === "marking") return <div>Mark it as {(CORRECTION_LABELS[request.state] || "changed").toLowerCase()}</div>;
+  return <div>The vet's finding is wrong</div>;
+}
+
+function DeclineForm({ request, onDone, onCancel }) {
+  const [explanation, setExplanation] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api.post(`/clinical-correction-requests/${encodeURIComponent(request.id)}/decline`, { explanation });
+      toast.success("Declined. The owner is told why.");
+      onDone?.();
+    } catch (err) {
+      toast.error(detail(err, "It wasn't declined."));
+      if (err?.response?.status === 409) onDone?.();
+    } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={submit} className="mt-2 space-y-2" data-testid={`correction-decline-form-${request.id}`}>
+      <label className="block text-equine-inkMuted">Why isn't it being changed? The owner reads this.
+        <textarea className="input-field mt-1 w-full" required value={explanation} onChange={(e) => setExplanation(e.target.value)} data-testid="correction-decline-explanation" />
+      </label>
+      <div className="flex gap-2">
+        <button type="submit" className="btn-primary min-h-11" disabled={busy} data-testid="correction-decline-send">Decline</button>
+        <button type="button" className="btn-secondary min-h-11" onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+function StaffRequest({ request, row, kind, fields, replacements, onSaved }) {
+  const [mode, setMode] = useState(null);   // null, "correct", "mark" or "decline"
+  const done = () => { setMode(null); onSaved?.(); };
+  return (
+    <li className="rounded border border-equine-hairline p-2 space-y-1" data-testid={`correction-request-${request.id}`}>
+      <div className="text-equine-ink">Correction asked by {request.requested_by_name || "the owner"} ({AS[request.requested_as] || "owner"}) · {fmtDate(request.created_at)}</div>
+      <AskedFor request={request} fields={fields} />
+      <div>Their reason: {request.reason}</div>
+      <Files request={request} />
+      {!request.can_decide && <div data-testid={`correction-request-words-${request.id}`}>{request.words}</div>}
+      {request.can_decide && request.changed_since && <div>This entry changed since it was asked, so this request can't be applied. Declining tells the owner why; they may ask again.</div>}
+      {request.can_decide && mode === null && (
+        <div className="flex flex-wrap gap-2">
+          {!request.changed_since && request.kind !== "marking" && row.can_correct && (
+            <button type="button" className="btn-secondary min-h-11" onClick={() => setMode("correct")} data-testid={`correction-request-correct-${request.id}`}>Correct from this request</button>
+          )}
+          {!request.changed_since && row.can_correct && (
+            <button type="button" className="btn-secondary min-h-11" onClick={() => setMode("mark")} data-testid={`correction-request-mark-${request.id}`}>Mark from this request</button>
+          )}
+          <button type="button" className="btn-secondary min-h-11" onClick={() => setMode("decline")} data-testid={`correction-request-decline-${request.id}`}>Decline</button>
+        </div>
+      )}
+      {mode === "correct" && <CorrectForm row={row} kind={kind} fields={fields} request={request} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === "mark" && <MarkForm row={row} kind={kind} replacements={replacements} request={request} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === "decline" && <DeclineForm request={request} onDone={done} onCancel={() => setMode(null)} />}
+    </li>
+  );
+}
+
+// The owner side's open requests on one entry, for staff who may decide them (the server sends only theirs).
+export function RowCorrectionRequests({ row, kind, fields, replacements, onSaved }) {
+  const ctx = useContext(StaffContext);
+  const items = (ctx?.items || []).filter((r) => r.record_id === row?.id);
+  if (!items.length) return null;
+  const saved = () => { ctx.reload(); onSaved?.(); };
+  return (
+    <ul className="mt-1.5 space-y-2 text-[12px] text-equine-inkMuted" data-testid={`correction-requests-${row.id}`}>
+      {items.map((request) => <StaffRequest key={request.id} request={request} row={row} kind={kind} fields={fields}
+        replacements={replacements} onSaved={saved} />)}
+    </ul>
+  );
+}
+
+// ---------------- My Requests ----------------
+
+const WHAT = { vet_records: "A vet record", injuries: "An injury", provider_visits: "A provider's visit result" };
+
+export function ClinicalRequestReceipts({ wanted }) {
+  const [items, setItems] = useState(null);
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        const got = await api.get("/me/clinical-correction-requests");
+        if (live) setItems(got?.data?.requests || []);
+      } catch (_) {
+        if (live) setItems([]);   // a 404 while the switch is off: the section stays hidden
+      }
+    })();
+    return () => { live = false; };
+  }, []);
+  useEffect(() => {
+    if (!wanted || !items?.length) return;
+    document.querySelector(`[data-testid="clinical-receipt-${CSS.escape(wanted)}"]`)?.scrollIntoView?.({ block: "center" });
+  }, [wanted, items]);
+  if (!items?.length) return null;
+  return (
+    <section className="space-y-2" aria-labelledby="clinical-receipts-title" data-testid="clinical-receipts">
+      <h2 id="clinical-receipts-title" className="font-display text-2xl">Corrections you asked for</h2>
+      <ul className="space-y-3">
+        {items.map((r) => (
+          <li key={r.id} className={`rounded border p-3 text-sm space-y-1 ${r.id === wanted ? "border-equine-navy" : "border-equine-hairline"}`}
+            data-testid={`clinical-receipt-${r.id}`}>
+            <div className="font-medium">{WHAT[r.collection] || "An entry"}{r.horse_name ? ` · ${r.horse_name}` : ""}</div>
+            <div className="text-equine-inkMuted">Asked {fmtDate(r.created_at)}: {r.reason}</div>
+            <div data-testid={`clinical-receipt-words-${r.id}`}>{r.words}</div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

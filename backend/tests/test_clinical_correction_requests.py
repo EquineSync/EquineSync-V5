@@ -605,4 +605,20 @@ def test_the_receipt_stays_after_the_owner_side_stops_reading_the_horse_without_
     receipt = _mine(client)[request_id]
     assert receipt["limited"] is True and receipt["status"] == ccr.DECLINED and receipt["reason"]
     assert receipt["words"] == ccr.DECLINED_LIMITED_WORDS and "explanation" not in receipt
+    assert "horse_name" not in receipt   # a horse they can no longer open, as FF-06-R007's receipt reads
     assert _for_horse(client, "owner_o").status_code == 404
+
+
+def test_a_waiting_request_whose_horse_has_moved_says_so_and_nobody_can_apply_it(client, isolated_app_database,
+                                                                                switched_on):
+    """R008-A lets only the barn that entered an entry correct it, while the horse is there. After a move nobody can
+    apply a request still waiting there, so its owner reads why, and may withdraw it and ask about the entry's copy."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    request_id = _asked(client, rid)
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": OTHER}})
+    assert _mine(client)[request_id]["words"] == ccr.MOVED_WORDS
+    assert _decline(client, "manager", request_id).status_code == 404
+    assert client.get("/api/clinical-correction-requests", headers=_as("manager")).json()["requests"] == []
+    assert client.post(f"/api/clinical-correction-requests/{request_id}/withdraw", headers=_as("owner_o")).status_code == 200

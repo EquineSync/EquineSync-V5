@@ -65,6 +65,8 @@ ENDED_ACCOUNTS = ("deleted", "disabled", "suspended", "closed", "inactive")
 
 # What the person who asked reads.
 WAITING_FOR_THE_BARN = "Waiting for the barn"
+MOVED_WORDS = ("The horse has moved barns since you asked, so this can't be applied here. Withdraw it, and ask about the "
+               "entry at its new barn.")
 WITH_THE_PROVIDER = "With the provider"
 NEWER_RESULT = "A newer result was recorded on {day}; your request is still open."
 CORRECTED_WORDS = "Corrected."
@@ -397,12 +399,12 @@ async def _tell_the_requester(db, row: Dict[str, Any], *, now: str) -> None:
 
 # ---------------- What each reader sees ----------------
 
-def _words(row: Dict[str, Any], *, limited: bool, newer: Optional[Dict[str, Any]] = None) -> str:
+def _words(row: Dict[str, Any], *, limited: bool, newer: Optional[Dict[str, Any]] = None, moved: bool = False) -> str:
     status, decision = row.get("status"), row.get("decision") or {}
     if status == PENDING:
         if row.get("route") == PROVIDER:
             return NEWER_RESULT.format(day=str(newer.get("recorded_at") or "")[:10]) if newer else WITH_THE_PROVIDER
-        return WAITING_FOR_THE_BARN
+        return MOVED_WORDS if moved else WAITING_FOR_THE_BARN
     if status == APPLIED:
         if row.get("route") == PROVIDER:
             return PROVIDER_ANSWERED.format(day=str(decision.get("answered_at") or "")[:10])
@@ -430,12 +432,20 @@ async def _newer(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+async def _moved(db, row: Dict[str, Any]) -> bool:
+    """A waiting barn request whose horse has left the barn that entered the entry: R008-A lets nobody apply it now."""
+    if row.get("route") != BARN or row.get("status") != PENDING:
+        return False
+    entry, horse = await _entry_and_horse(db, row)
+    return bool(entry and horse) and entry.get("barn_id") != horse.get("barn_id")
+
+
 async def _shown(db, row: Dict[str, Any], *, limited: bool) -> Dict[str, Any]:
     newer = await _newer(db, row)
     decision = row.get("decision") or {}
-    out = {**{k: row.get(k) for k in SHOWN if row.get(k) is not None},
-           "attachments": [dict(a) for a in row.get("attachments") or []], "words": _words(row, limited=limited,
-                                                                                         newer=newer),
+    words = _words(row, limited=limited, newer=newer, moved=await _moved(db, row))
+    out = {**{k: row.get(k) for k in SHOWN if row.get(k) is not None and not (limited and k == "horse_name")},
+           "attachments": [dict(a) for a in row.get("attachments") or []], "words": words,
            "decided_at": decision.get("at"), "limited": limited}
     if newer:
         out["newer_result"] = newer

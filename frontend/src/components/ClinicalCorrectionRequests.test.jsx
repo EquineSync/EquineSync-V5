@@ -1,0 +1,170 @@
+// FF-06-R008-B: the owner side asks for a correction where the server says it may, with a file if it has one; staff
+// answer it through R008-A's own forms, opened from the request; My Requests keeps the receipt. With the switch off
+// every read is a 404 and nothing is drawn.
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { api } from "../lib/api";
+import { putToIntent, sha256Hex } from "../lib/uploads";
+import {
+  AskForCorrection, ClinicalAskProvider, ClinicalRequestReceipts, RowCorrectionRequests, StaffCorrectionRequestsProvider,
+} from "./ClinicalCorrectionRequests";
+import { INJURY_FIELDS, VET_FIELDS } from "./ClinicalCorrection";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
+jest.mock("../lib/uploads", () => ({ putToIntent: jest.fn(), sha256Hex: jest.fn() }));
+
+const injury = { id: "i1", horse_id: "h1", title: "Heel cut", description: "Small cut", status: "active", severity: "mild" };
+const waiting = { id: "ccr_1", collection: "injuries", record_id: "i1", kind: "typed_wrong", status: "pending",
+  words: "Waiting for the barn", reason: "It was a bruise", changes: { title: "Heel bruise" }, attachments: [] };
+const notFound = () => Promise.reject({ response: { status: 404 } });
+
+const owner = (ui, answer) => {
+  api.get.mockImplementation((url) => (url === "/horses/h1/clinical-correction-requests" ? answer() : notFound()));
+  return render(<ClinicalAskProvider horseId="h1">{ui}</ClinicalAskProvider>);
+};
+
+beforeEach(() => { jest.clearAllMocks(); api.post.mockResolvedValue({ data: { request: { words: "Waiting for the barn" } } }); });
+
+test("nothing is offered while the server says no, or with the switch off", async () => {
+  const { unmount } = owner(<AskForCorrection row={injury} collection="injuries" />, notFound);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  expect(screen.queryByTestId("correction-ask-i1")).toBeNull();
+  unmount();
+  owner(<AskForCorrection row={injury} collection="injuries" />, async () => ({ data: { can_ask: false, requests: [] } }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.queryByTestId("correction-ask-i1")).toBeNull();
+});
+
+test("the owner asks with only what changed, and then reads the request instead of the button", async () => {
+  let asked = false;
+  owner(<AskForCorrection row={injury} collection="injuries" />,
+    async () => ({ data: { can_ask: true, requests: asked ? [waiting] : [] } }));
+  fireEvent.click(await screen.findByTestId("correction-ask-i1"));
+  fireEvent.change(screen.getByTestId("correction-ask-field-title"), { target: { value: "Heel bruise" } });
+  fireEvent.change(screen.getByTestId("correction-ask-reason"), { target: { value: "It was a bruise" } });
+  asked = true;
+  fireEvent.click(screen.getByTestId("correction-ask-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  const [url, body] = api.post.mock.calls[0];
+  expect(url).toBe("/horses/h1/clinical-correction-requests");
+  expect(body).toMatchObject({ collection: "injuries", record_id: "i1", kind: "typed_wrong", changes: { title: "Heel bruise" },
+    reason: "It was a bruise" });
+  expect(body.operation_id).toMatch(/^[A-Za-z0-9_-]{8,80}$/);
+  expect(await screen.findByTestId("correction-asked-i1")).toHaveTextContent("Correction asked · Waiting for the barn");
+  fireEvent.click(screen.getByTestId("correction-withdraw-ccr_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/clinical-correction-requests/ccr_1/withdraw"));
+});
+
+test("a file goes up the message-attachment way, confirmed once, and the request names it", async () => {
+  sha256Hex.mockResolvedValue("a".repeat(64));
+  putToIntent.mockResolvedValue(undefined);
+  api.post.mockImplementation(async (url) => {
+    if (url === "/messages/attachments/upload-intent") return { data: { attachment: { id: "att_1" }, upload: { upload_method: "PUT" } } };
+    return { data: { request: { words: "Waiting for the barn" } } };
+  });
+  owner(<AskForCorrection row={injury} collection="injuries" />, async () => ({ data: { can_ask: true, requests: [] } }));
+  fireEvent.click(await screen.findByTestId("correction-ask-i1"));
+  fireEvent.change(screen.getByTestId("correction-ask-kind"), { target: { value: "marking" } });
+  fireEvent.change(screen.getByTestId("correction-ask-state"), { target: { value: "duplicate" } });
+  fireEvent.change(screen.getByTestId("correction-ask-reason"), { target: { value: "Entered twice" } });
+  const file = new File(["%PDF"], "invoice.pdf", { type: "application/pdf" });
+  fireEvent.change(screen.getByTestId("correction-ask-file"), { target: { files: [file] } });
+  fireEvent.click(screen.getByTestId("correction-ask-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[0]).toEqual(["/messages/attachments/upload-intent", { filename: "invoice.pdf", mime_type: "application/pdf", byte_size: 4 }]);
+  expect(putToIntent).toHaveBeenCalledWith({ upload_method: "PUT" }, file);
+  expect(api.post.mock.calls[1]).toEqual(["/messages/attachments/att_1/confirm", { byte_size: 4, sha256: "a".repeat(64) }]);
+  expect(api.post.mock.calls[2][1]).toMatchObject({ kind: "marking", state: "duplicate", attachment_ids: ["att_1"] });
+  expect(api.post.mock.calls[2][1]).not.toHaveProperty("changes");
+});
+
+test("a provider's result is asked about by the version the owner read", async () => {
+  owner(<AskForCorrection row={{ id: "visit_1" }} collection="provider_visits" resultVersion={2} />,
+    async () => ({ data: { can_ask: true, requests: [] } }));
+  fireEvent.click(await screen.findByTestId("correction-ask-visit_1"));
+  expect(screen.queryByTestId("correction-ask-kind")).toBeNull();
+  fireEvent.change(screen.getByTestId("correction-ask-reason"), { target: { value: "Not given today" } });
+  fireEvent.click(screen.getByTestId("correction-ask-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0][1]).toMatchObject({ collection: "provider_visits", record_id: "visit_1", result_version: 2 });
+  expect(api.post.mock.calls[0][1]).not.toHaveProperty("kind");
+});
+
+const staff = (requests, row = { ...injury, can_correct: true }, fields = INJURY_FIELDS, kind = "injuries") => {
+  api.get.mockImplementation((url) => (url === "/clinical-correction-requests" ? Promise.resolve({ data: { requests } }) : notFound()));
+  return render(<StaffCorrectionRequestsProvider>
+    <RowCorrectionRequests row={row} kind={kind} fields={fields} replacements={[]} onSaved={jest.fn()} />
+  </StaffCorrectionRequestsProvider>);
+};
+const forStaff = { ...waiting, requested_by_name: "Owner O", requested_as: "guardian", can_decide: true, changed_since: false,
+  attachments: [{ id: "att_1", filename: "photo.pdf" }] };
+
+test("staff read who asked, what and why, and correct from it: the form starts from the asked values", async () => {
+  staff([forStaff]);
+  const item = await screen.findByTestId("correction-request-ccr_1");
+  expect(item).toHaveTextContent("Correction asked by Owner O (guardian of the minor owner)");
+  expect(item).toHaveTextContent("Title: Heel bruise");
+  expect(item).toHaveTextContent("Their reason: It was a bruise");
+  expect(screen.getByTestId("correction-request-file-att_1")).toHaveTextContent("photo.pdf");
+  fireEvent.click(screen.getByTestId("correction-request-correct-ccr_1"));
+  expect(screen.getByTestId("correction-field-title")).toHaveValue("Heel bruise");
+  fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "The photo shows a bruise" } });
+  fireEvent.click(screen.getByTestId("correction-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0]).toEqual(["/injuries/i1/correction", {
+    version: 0, changes: { title: "Heel bruise" }, reason: "The photo shows a bruise", request_id: "ccr_1" }]);
+});
+
+test("a vet record's correction from a request cites the request's own file as its evidence", async () => {
+  const vet = { id: "v1", horse_id: "h1", title: "Lameness exam", date: "2026-11-02", can_correct: true };
+  staff([{ ...forStaff, collection: "vet_records", record_id: "v1" }], vet, VET_FIELDS, "vet-records");
+  fireEvent.click(await screen.findByTestId("correction-request-correct-ccr_1"));
+  expect(screen.getByTestId("correction-evidence")).toHaveValue("/api/clinical-correction-requests/ccr_1/evidence/att_1");
+});
+
+test("a marking request opens the marking form at the asked state, and declining needs words", async () => {
+  staff([{ ...forStaff, kind: "marking", state: "duplicate", changes: undefined }]);
+  expect(await screen.findByTestId("correction-request-ccr_1")).toHaveTextContent("Mark it as duplicate");
+  expect(screen.queryByTestId("correction-request-correct-ccr_1")).toBeNull();
+  fireEvent.click(screen.getByTestId("correction-request-mark-ccr_1"));
+  expect(screen.getByTestId("marking-state")).toHaveValue("duplicate");
+  fireEvent.click(screen.getByText("Cancel"));
+  fireEvent.click(screen.getByTestId("correction-request-decline-ccr_1"));
+  fireEvent.change(screen.getByTestId("correction-decline-explanation"), { target: { value: "It wasn't a duplicate" } });
+  fireEvent.click(screen.getByTestId("correction-decline-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/clinical-correction-requests/ccr_1/decline", { explanation: "It wasn't a duplicate" }));
+});
+
+test("a request nobody here can review is listed with its words and nothing to do", async () => {
+  staff([{ ...forStaff, kind: "finding", status: "unresolved", can_decide: false, words: "The vet who wrote this isn't on EquineSync" }]);
+  expect(await screen.findByTestId("correction-request-words-ccr_1")).toHaveTextContent("isn't on EquineSync");
+  expect(screen.queryByTestId("correction-request-decline-ccr_1")).toBeNull();
+  expect(screen.queryByTestId("correction-request-mark-ccr_1")).toBeNull();
+});
+
+test("My Requests lists each correction asked for with its words, and nothing with the switch off", async () => {
+  api.get.mockResolvedValueOnce({ data: { requests: [{ ...waiting, horse_name: "Comet", created_at: "2026-11-23" }] } });
+  const { unmount } = render(<ClinicalRequestReceipts />);
+  expect(await screen.findByTestId("clinical-receipt-ccr_1")).toHaveTextContent("An injury · Comet");
+  expect(screen.getByTestId("clinical-receipt-words-ccr_1")).toHaveTextContent("Waiting for the barn");
+  unmount();
+  api.get.mockRejectedValueOnce({ response: { status: 404 } });
+  render(<ClinicalRequestReceipts />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.queryByTestId("clinical-receipts")).toBeNull();
+});
+
+test("on the owner's health section, each vet record and injury may be asked about, and nothing else", async () => {
+  const { OwnerCareSection } = jest.requireActual("./OwnerCareDetails");
+  owner(<OwnerCareSection name="health" sections={{ health: {
+    medications: [{ id: "m1", name: "Bute" }],
+    vet_records_recent: [{ id: "v1", title: "Lameness exam", date: "2026-11-02" }],
+    injuries_active: [{ id: "i1", title: "Heel cut", status: "active" }],
+  } }} />, async () => ({ data: { can_ask: true, requests: [] } }));
+  expect(await screen.findByTestId("correction-ask-v1")).toBeInTheDocument();
+  expect(screen.getByTestId("correction-ask-i1")).toBeInTheDocument();
+  expect(screen.queryByTestId("correction-ask-m1")).toBeNull();
+  fireEvent.click(screen.getByTestId("correction-ask-v1"));
+  expect(screen.getByTestId("correction-ask-kind")).toHaveTextContent("The vet's finding is wrong");
+});

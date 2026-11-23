@@ -1,10 +1,12 @@
 // Founder 14b: My Requests, the durable receipts of the horse identity changes this person asked for. A notice about a
 // decision opens here (?request=<id>). Behind the server's identity_authority switch: while it is off the server answers
-// 404 and this page says there is nothing to show.
+// 404 and this page says there is nothing to show. FF-06-R008-B: the clinical corrections the owner side asked for are
+// listed below them, behind clinical_corrections (a 404 hides that section).
 import React, { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../lib/api";
 import IdentityRequestReceipt from "../components/IdentityRequestReceipt";
+import { ClinicalRequestReceipts } from "../components/ClinicalCorrectionRequests";
 
 export default function MyRequests() {
   const [query] = useSearchParams();
@@ -40,6 +42,7 @@ export default function MyRequests() {
               <ul className="space-y-3">{items.map((row) => <IdentityRequestReceipt key={row.id} row={row} highlight={row.id === wanted} />)}</ul>
               {more && <p className="text-sm text-equine-inkMuted" data-testid="my-requests-truncated">Only your most recent requests are shown. Ask the barn for older ones.</p>}
             </>}
+      {(items !== undefined || failed) && <ClinicalRequestReceipts wanted={wanted} />}
     </main>
   );
 }

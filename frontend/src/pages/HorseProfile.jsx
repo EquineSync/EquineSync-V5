@@ -36,6 +36,7 @@ import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import RiderRideEntriesPanel from "../components/RiderRideEntriesPanel";
 import MedicationOrderEntry from "../components/MedicationOrderEntry";
 import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
+import { RowCorrectionRequests, StaffCorrectionRequestsProvider } from "../components/ClinicalCorrectionRequests";
 
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
 const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
@@ -294,14 +295,16 @@ function HorseProfileBody({id,user}) {
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
       {/* FF-06-R008-A: each entry's label and history, and Correct or Mark where the server allows it. */}
-      {tab === "Health" && <List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => isRemoved(v) ? <Row title={REMOVED_LINE} /> : <Row title={<>{v.title}<CorrectionLabel row={v} /></>} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)}>
+      {tab === "Health" && <StaffCorrectionRequestsProvider><List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => isRemoved(v) ? <Row title={REMOVED_LINE} /> : <Row title={<>{v.title}<CorrectionLabel row={v} /></>} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)}>
         <CorrectionHistory row={v} fields={VET_FIELDS} />
         <CorrectionActions row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
-      </Row>} />}
-      {tab === "Injuries" && <List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => isRemoved(i) ? <Row title={REMOVED_LINE} /> : <Row title={<>{i.title}<CorrectionLabel row={i} /></>} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>}>
+        <RowCorrectionRequests row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
+      </Row>} /></StaffCorrectionRequestsProvider>}
+      {tab === "Injuries" && <StaffCorrectionRequestsProvider><List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => isRemoved(i) ? <Row title={REMOVED_LINE} /> : <Row title={<>{i.title}<CorrectionLabel row={i} /></>} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>}>
         <CorrectionHistory row={i} fields={INJURY_FIELDS} />
         <CorrectionActions row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
-      </Row>} />}
+        <RowCorrectionRequests row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
+      </Row>} /></StaffCorrectionRequestsProvider>}
       {tab === "Wellness" && <List items={wellness} failed={failedLists.wellness} onRetry={retry} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
       {tab === "Training" && <>
         {/* FF-13-R001 (D1): the horse's training programs, and End for whoever may end one; hidden while programs are off. */}
