@@ -992,7 +992,7 @@ def test_a_module_correction_never_changes_which_horse_or_person_the_record_is_f
                                                                                     switched_on):
     """CodeRabbit (security): who reads a module record and its history is set by the horse and the people it's linked
     to. A correction changes what the record says, never those links, so its earlier values never reach a new reader.
-    The typed horse name is part of what it says."""
+    How the horse's name is written is part of what it says."""
     db = isolated_app_database
     _seed(db)
     record = _case(client, module="health-documents")
@@ -1009,7 +1009,7 @@ def test_a_module_correction_never_changes_which_horse_or_person_the_record_is_f
                 seen_updated_at=row["updated_at"])
     assert ok.status_code == 200, ok.text
     typed = db.health_documents.find_one({"id": record["id"]}, {"_id": 0})   # the typed name is what it says
-    renamed = _patch(client, "manager", record, "health-documents", data={"horse_name": "Comet II"}, reason="Misspelt",
+    renamed = _patch(client, "manager", record, "health-documents", data={"horse_name": "COMET"}, reason="Written oddly",
                      seen_updated_at=typed["updated_at"])
     assert renamed.status_code == 200, renamed.text
     assert db.health_documents.find_one({"id": record["id"]})["data"]["horse_id"] == "h1"
@@ -1129,3 +1129,30 @@ def test_a_copy_labelled_removed_cant_be_corrected_from_a_read_made_before(clien
     assert asyncio.run(go()) == 409
     copy = db.vet_records.find_one({"carried_origin_id": rid}, {"_id": 0})
     assert copy["correction_state"] == "wrong_horse" and copy["title"] == "Lameness exam"
+
+
+def test_a_module_correction_keeps_the_horse_its_name_names(client, isolated_app_database, switched_on):
+    """CodeRabbit (Major, security): a module record names its horse in text, and the health fence (FD-27) and the
+    trainer's rights read that name. A correction may change how the name is written, never which horse it names: the
+    old and the new name must name the same live horse. One naming another horse, or none, is archived and recorded
+    again."""
+    db = isolated_app_database
+    _seed(db)
+    record = _case(client)   # "Comet": h1, whose trainer is trainer_t
+
+    def rename(name):
+        current = db.injury_lameness_cases.find_one({"id": record["id"]}, {"_id": 0})
+        return _patch(client, "trainer_t", record, data={"horse_name": name}, reason="The name",
+                      seen_updated_at=current["updated_at"])
+    for other in ("Dasher", "Comet II"):
+        refused = rename(other)
+        assert refused.status_code == 422 and refused.json()["detail"] == cc.SAME_HORSE_ONLY, (other, refused.text)
+    assert "corrections" not in db.injury_lameness_cases.find_one({"id": record["id"]})
+    assert rename("COMET").status_code == 200
+    row = db.injury_lameness_cases.find_one({"id": record["id"]})
+    assert row["data"]["horse_name"] == "COMET" and len(row["corrections"]) == 1
+    stray = _case(client, horse_name="Commet")   # names no horse: a correction can't point it at one either
+    current = db.injury_lameness_cases.find_one({"id": stray["id"]}, {"_id": 0})
+    pointed = _patch(client, "manager", stray, data={"horse_name": "Comet"}, reason="Misspelt",
+                     seen_updated_at=current["updated_at"])
+    assert pointed.status_code == 422 and pointed.json()["detail"] == cc.SAME_HORSE_ONLY, pointed.text

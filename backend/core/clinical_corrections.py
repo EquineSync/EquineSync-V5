@@ -69,6 +69,8 @@ NOT_A_REPLACEMENT = "Choose the entry that replaces this one: another entry reco
 REPLACED_ON_THE_SAME_HORSE = ("A duplicate, or an entry made in error, is replaced by an entry on the same horse. If it "
                               "belongs to another horse, mark it as recorded on the wrong horse.")
 REPLACED_ON_ANOTHER_HORSE = "An entry recorded on the wrong horse is replaced by the entry on the right horse."
+SAME_HORSE_ONLY = ("A correction can't change which horse this record is about. If it names the wrong horse, archive it "
+                   "and record it again on the right one.")
 NOT_WHO_IT_IS_FOR = ("A correction changes what this record says. It can't change the horse or person the record is "
                      "linked to, or who it's shared with. Archive it and record it again.")
 MARKING_NOT_SAVED = "The marking wasn't saved. Reload the entry and try again."
@@ -448,16 +450,22 @@ def require_seen(existing: Dict[str, Any], seen_updated_at: Any) -> None:
 
 
 def module_correction_fields(existing: Dict[str, Any], data: Dict[str, Any], user: Dict[str, Any], reason: Any, *,
-                             now: str) -> Dict[str, Any]:
+                             now: str, horses: List[Dict[str, Any]]) -> Dict[str, Any]:
     """The fields a module record's correction adds. ``{}`` when nothing changed, so nothing is written."""
     previous = existing.get("data") if isinstance(existing.get("data"), dict) else {}
     changed = sorted(k for k in set(previous) | set(data) if not _same(previous.get(k), data.get(k)))
     if not changed:
         return {}
     # The horse and people it's linked to (keys ending in _id or _ids) set who reads it and its history, so they never
-    # change here. The typed horse name is part of what it says, and stays correctable.
+    # change here.
     if any(k.endswith(("_id", "_ids")) for k in changed):
         raise HTTPException(422, NOT_WHO_IT_IS_FOR)
+    # Its horse is named in text, and the health fence (FD-27) and the trainer's rights read that name: how it's written
+    # may change, never which of the barn's live horses (``horses``) it names.
+    if "horse_name" in changed:
+        was, named = _named(horses, previous.get("horse_name")), _named(horses, data.get("horse_name"))
+        if not was or not named or was.get("id") != named.get("id"):
+            raise HTTPException(422, SAME_HORSE_ONLY)
     why = _reason(reason)
     entry = {"id": new_id(), "kind": CORRECTED, "before": {k: previous.get(k) for k in changed},
              "after": {k: data.get(k) for k in changed}, "reason": why, **_by(user, now)}

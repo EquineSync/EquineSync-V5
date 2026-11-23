@@ -2316,11 +2316,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             # FF-06-R008-A (lead ruling L4): an Injury & lameness case or a health document is no longer overwritten in
             # place by any health:write holder. A change is a correction by whoever recorded it or manages its care,
             # with a reason, made from the version they saw, and the version it replaces is kept. Off: as before.
-            refused = await clinical_corrections.module_refusal(db, user, existing)
+            horses = await clinical_corrections.live_horses(db, existing["barn_id"])
+            refused = await clinical_corrections.module_refusal(db, user, existing, horses=horses)
             if refused:
                 raise HTTPException(403, refused)
             clinical_corrections.require_seen(existing, body.seen_updated_at)
-            clinical_fields = clinical_corrections.module_correction_fields(existing, data, user, body.reason, now=now)
+            clinical_fields = clinical_corrections.module_correction_fields(existing, data, user, body.reason, now=now,
+                                                                            horses=horses)
             if not clinical_fields:
                 return existing  # nothing changed: nothing written, nothing to explain
         conflict = None
