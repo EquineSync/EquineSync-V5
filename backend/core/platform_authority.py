@@ -13,7 +13,7 @@ matrix's target, before any D-04 delegation:
   roles do not run the route. Three repair rows record none;
 - ``scoped``: roles that pass but see a narrower scope, which the route applies;
 - ``section``: for a read, the ``SECTION_CAPABILITIES`` key it follows, so the map
-  the portal shows is the map the server enforces;
+  the portal shows will be the map the server enforces;
 - ``non_production_only``: the matrix keeps the route out of production (the
   seed and tenant reset).
 

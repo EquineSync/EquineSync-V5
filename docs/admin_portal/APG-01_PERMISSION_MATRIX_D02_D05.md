@@ -17,10 +17,12 @@ Records step, 22 October 2026 (Codex REWORK R-483-01 … 04 and notes N-483-01 /
   - the two comp routes (28 October);
   - the KYC resync and the barn-credit give-back (9 November);
   - the digest and weekly-recap run-now (#1152).
-- `current_allowed` stays as recorded, except for grant-facility-access and legal-hold placement, read at `main` `983e9bb`.
+- `current_allowed` stays as recorded, with two exceptions:
+  - grant-facility-access and legal-hold placement, read at `main` `983e9bb`;
+  - the P01-E4 / P01-E6 rows, whose line references now name the function that checks the caller.
 - `source` is refreshed to `main` `983e9bb` from the app's own route table: each route's handler at its decorator line.
   - The provider-invoices run and the trainer-package resync cite their gate, from the decorator to the step-up.
-  - The P01-E4 / P01-E6 rows cite their handler and the core function behind it.
+  - The P01-E4 / P01-E6 rows cite their handler and the function that checks the caller.
   - The admin editor commands and sources cite their functions instead of lines, as the notification rows already did, and the SMS proof alias cites its handler.
   - Four billing rows keep their earlier citations: the KYC override, the KYC resync and the KYC reminders, whose lines are stale, and the barn-credit give-back, whose line is still right.
 - `backend/core/platform_authority.py` records, for every route P01-H gates, the target: who may run it once P01-H enforces it, who is eligible for a later D-04 delegation, who sees a narrower scope, and the section a read follows. It enforces nothing yet. `backend/tests/test_platform_authority_records.py` holds it to this matrix, to the portal's section map and to the app's routes.
