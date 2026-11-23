@@ -212,9 +212,13 @@ const searchSources = [
     label: "Document",
     endpoint: "/owner-portal/documents",
     roles: FAMILY,   // /owner-documents; the read serves these roles only
+    // Lead, 23:25Z: with contexts off the read is already the active barn's (document_signatures.py filters on
+    // resolve_barn_id), so its rows, which carry no barn, are kept; a row naming another barn never is.
     rows: (data, { barnId }) => {
       const documents = listUnder(data, "documents");
-      return data.contexts === true ? documents.filter((doc) => barnId && doc?.barn_id === barnId) : documents;
+      return data.contexts === true
+        ? documents.filter((doc) => Boolean(barnId) && doc.barn_id === barnId)
+        : documents.filter((doc) => !doc.barn_id || doc.barn_id === barnId);
     },
     values: (d) => [d.display_name, d.document_type],
     title: (d) => d.display_name || "Document",

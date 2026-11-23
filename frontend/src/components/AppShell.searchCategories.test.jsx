@@ -312,6 +312,19 @@ test("family documents come from the active barn only, and the withheld count is
   expect(panel).not.toHaveTextContent(/Barn B|withheld|2 barns|Valencia waiver|unknown barn/);
 });
 
+test("with barn contexts off, a row from another barn never reaches search", async () => {
+  // Lead, 23:25Z: "switch off, a row from another barn never reaches search". The server reads only the active barn
+  // (test_owner_document_contexts: off reads the active barn only); search refuses a row naming another all the same.
+  answers = { ...EMPTY, [FAMILY_DOCS]: { documents: [
+    { id: "a1", display_name: "Valencia lease" },
+    { id: "b1", barn_id: "barn-b", display_name: "Valencia waiver" },
+  ] } };
+  open("parent");
+  await search("Valencia");
+  expect(results().map((row) => row.textContent)).toEqual([expect.stringContaining("Valencia lease")]);
+  expect(screen.getByTestId("global-search-results")).not.toHaveTextContent("Valencia waiver");
+});
+
 test("with barn contexts off, family documents are the active barn's own read and all show", async () => {
   answers = { ...EMPTY, [FAMILY_DOCS]: { documents: [{ id: "a1", display_name: "Valencia lease" }, { id: "a2", display_name: "Valencia waiver" }] } };
   open("horse_owner");
