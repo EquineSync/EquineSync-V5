@@ -66,7 +66,7 @@ def test_the_database_orders_dates_alone_itself_in_one_page(client, isolated_app
     reads, items = _queue_with(client, db, monkeypatch, [
         {"id": f"day-{n}", "waiting_since": (today - timedelta(days=n + 1)).isoformat()} for n in range(600)])
     assert [k for k, _ in reads].count("page") == 1
-    assert dict((k, n) for k, n in reads if k == "others") == {"others": 0}
+    assert [r for r in reads if r[0] == "others"] == [("others", 0)]
     assert len(items) == 500 and items[0]["id"] == "day-599"
 
 
@@ -80,7 +80,7 @@ def test_the_database_falls_back_to_created_at_itself(client, isolated_app_datab
     reads, items = _queue_with(client, db, monkeypatch, [
         {"id": f"empty-{n}", "waiting_since": empties[n % 4],
          "created_at": (now - timedelta(minutes=n + 1)).isoformat()} for n in range(600)])
-    assert dict((k, n) for k, n in reads if k == "others") == {"others": 0}
+    assert [r for r in reads if r[0] == "others"] == [("others", 0)]
     assert [k for k, _ in reads].count("page") == 1
     assert len(items) == 500 and items[0]["id"] == "empty-599"
 
@@ -94,7 +94,7 @@ def test_year_0_is_left_to_python_and_never_paged_through(client, isolated_app_d
         {"id": f"zero-{n}", "waiting_since": "0000-01-01"} for n in range(600)])
     assert reads[0] == ("page", 1)
     assert [k for k, _ in reads].count("page") == 1
-    assert dict((k, n) for k, n in reads if k == "others") == {"others": 600}
+    assert [r for r in reads if r[0] == "others"] == [("others", 600)]
     assert len(items) == 500 and items[0]["id"] not in {f"zero-{n}" for n in range(600)}
 
 
@@ -130,7 +130,7 @@ def test_representative_waits_agree_with_python_on_the_first_page(client, isolat
         rows.append({"id": f"rep-{n:03d}", "waiting_since": ws, "created_at": at.isoformat()})
     reads, items = _queue_with(client, db, monkeypatch, rows)
     assert [k for k, _ in reads].count("page") == 1
-    assert dict((k, n) for k, n in reads if k == "others") == {"others": 0}
+    assert [r for r in reads if r[0] == "others"] == [("others", 0)]
     stored = list(db.provider_credentials.find({"status": pc.PENDING_REVIEW}, {"_id": 0}))
     expected = [r["id"] for r in sorted(stored, key=lambda r: (pc.waiting_instant(r), r["created_at"]))][:500]
     assert [r["id"] for r in items] == expected
