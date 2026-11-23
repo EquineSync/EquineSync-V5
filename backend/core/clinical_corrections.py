@@ -44,6 +44,11 @@ NOT_ON_THE_WRONG_HORSE = {"correction_state": {"$ne": WRONG_HORSE}}
 # A copy a move or sale carried to another barn, of an entry later found there to be on the wrong horse: another horse's
 # record where it is, so everyone there reads it as removed, staff included (the lead, 2026-11-23T07:26:07Z).
 REMOVED_COPY = "removed_copy"
+# A row's version moved on, as version() reads it: anything but a positive whole number is version 0, so a null or
+# missing one moves on to 1. A pipeline update's expression, since $inc can't add to a null.
+_STORED_VERSION = "$correction_version"
+_NEXT_VERSION = {"$add": [{"$cond": [{"$and": [{"$in": [{"$type": _STORED_VERSION}, ["int", "long"]]},
+                                               {"$gt": [_STORED_VERSION, 0]}]}, _STORED_VERSION, 0]}, 1]}
 # What a correction may change on each store: the fields the barn entered (routes/care.py VetRecordIn, InjuryIn). Never
 # the horse: a row on the wrong horse is marked, and its replacement is recorded on the right one.
 FIELDS = {
@@ -248,18 +253,15 @@ async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
     scope = {"id": row["id"], "barn_id": row["barn_id"]}
-    # As version() reads it: anything but a positive whole number is version 0, so a null or missing one moves on to 1.
-    stored = "$correction_version"
-    whole = {"$and": [{"$in": [{"$type": stored}, ["int", "long"]]}, {"$gt": [stored, 0]}]}
     # A row is marked once (a second marking of it is refused, and a racing one rolls back with its claim), so its id is
     # never on the list already. $literal keeps an id from being read as one of the replacement's own fields.
     claim = [{"$set": {
         "replaces": {"$concatArrays": [{"$ifNull": ["$replaces", []]}, [{"$literal": row["id"]}]]},
-        "correction_version": {"$add": [{"$cond": [whole, stored, 0]}, 1]}}}]
+        "correction_version": _NEXT_VERSION}}]
+    # Every copy not yet labelled, including one its own barn had marked as on the wrong horse.
     copies = {"carried_origin_id": row.get("carried_origin_id") or row["id"], "horse_id": row.get("horse_id"),
-              "id": {"$ne": row["id"]}, **NOT_ON_THE_WRONG_HORSE}
-    label = [{"$set": {"correction_state": WRONG_HORSE, REMOVED_COPY: True,
-                       "correction_version": {"$add": [{"$cond": [whole, stored, 0]}, 1]}}}]
+              "id": {"$ne": row["id"]}, REMOVED_COPY: {"$ne": True}}
+    label = [{"$set": {"correction_state": WRONG_HORSE, REMOVED_COPY: True, "correction_version": _NEXT_VERSION}}]
 
     async def apply(session):
         if target is not None:
@@ -282,6 +284,28 @@ async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields
     except PyMongoError:
         raise HTTPException(409, MARKING_NOT_SAVED) from None
     return await db[collection].find_one(scope, {"_id": 0})
+
+
+async def carry_copy(db, collection: str, entry: Dict[str, Any], copy: Dict[str, Any]) -> bool:
+    """A move or sale's copy of an entry, inserted in one transaction with a write on the entry itself: its version moves
+    on. A wrong-horse marking writes the entry too, so the two never interleave. A marking committed first leaves the
+    entry marked, and nothing is copied from a read made before it; a marking made from a read before the copy is
+    refused as changed, and made again it labels the copy. False when nothing was copied. Like the app's other
+    transactional writes, it needs a replica set."""
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    scope = {"id": entry["id"], "barn_id": entry["barn_id"], **NOT_ON_THE_WRONG_HORSE}
+
+    async def apply(session):
+        touched = await db[collection].update_one(scope, [{"$set": {"correction_version": _NEXT_VERSION}}], session=session)
+        if not touched.matched_count:
+            return False
+        await db[collection].insert_one(copy, session=session)
+        return True
+
+    async with await db.client.start_session() as session:
+        return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                              write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
 
 
 # ---------------- What each reader sees ----------------

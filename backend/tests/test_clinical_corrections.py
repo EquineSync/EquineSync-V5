@@ -1018,6 +1018,10 @@ def test_a_module_correction_never_changes_which_horse_or_person_the_record_is_f
 THIRD = "barn_r008_c"
 
 
+def _v(db, rid, collection="vet_records"):
+    return cc.version(db[collection].find_one({"id": rid}, {"_id": 0}))
+
+
 def _carry(db, destination=OTHER):
     """A move or sale's copy of h1's health rows from this barn to ``destination`` (the horse not yet moved)."""
     from core import horse_moves
@@ -1043,7 +1047,8 @@ def test_a_wrong_horse_marking_labels_the_copies_already_carried_and_they_read_a
     rid, kept = _vet(client), _vet(client, title="Dental float")   # kept: Comet's own, and its copies, stay as they are
     _carry(db, OTHER)
     _carry(db, THIRD)
-    marked = _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's float, typed on Comet")
+    marked = _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's float, typed on Comet",
+                   version=_v(db, rid))
     assert marked.status_code == 200, marked.text
     copies = list(db.vet_records.find({"carried_origin_id": rid}, {"_id": 0}))
     assert sorted(c["barn_id"] for c in copies) == [OTHER, THIRD]
@@ -1083,7 +1088,7 @@ def test_a_wrong_horse_marking_refused_in_its_transaction_leaves_the_copies_unla
     _carry(db, OTHER)
     stale = db.vet_records.find_one({"id": rid}, {"_id": 0})
     assert _correct(client, "manager", "vet-records", rid, changes={"title": "Lameness re-check"}, reason="Wrong page",
-                    evidence_on_file=True).status_code == 200
+                    evidence_on_file=True, version=_v(db, rid)).status_code == 200
     manager = db.users.find_one({"id": "manager"}, {"_id": 0})
     horse = db.horses.find_one({"id": "h1"}, {"_id": 0})
 
@@ -1091,7 +1096,7 @@ def test_a_wrong_horse_marking_refused_in_its_transaction_leaves_the_copies_unla
         mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
         try:
             await cc.mark(mongo[db.name], manager, "vet_records", stale, horse, state="wrong_horse", reason="Dasher's",
-                          expected_version=0, now="2026-11-23T00:00:00+00:00")
+                          expected_version=cc.version(stale), now="2026-11-23T00:00:00+00:00")
             return 200
         except HTTPException as exc:
             return exc.status_code
@@ -1111,7 +1116,7 @@ def test_a_copy_labelled_removed_cant_be_corrected_from_a_read_made_before(clien
     rid = _vet(client)
     _carry(db, OTHER)
     before = db.vet_records.find_one({"carried_origin_id": rid}, {"_id": 0})
-    assert _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's").status_code == 200
+    assert _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's", version=_v(db, rid)).status_code == 200
     there = db.users.find_one({"id": "manager_x"}, {"_id": 0})
     horse = {**db.horses.find_one({"id": "h1"}, {"_id": 0}), "barn_id": OTHER}   # the horse arrived
 
@@ -1166,8 +1171,10 @@ def test_a_duplicate_or_an_entry_made_in_error_leaves_the_copies_as_they_were_ca
     _seed(db)
     a, b, kept = _vet(client), _vet(client, title="Twice"), _vet(client, title="Dental float")
     _carry(db, OTHER)
-    assert _mark(client, "manager", "vet-records", a, "entered_in_error", reason="Never happened").status_code == 200
-    assert _mark(client, "manager", "vet-records", b, "duplicate", reason="Twice", replaced_by=kept).status_code == 200
+    assert _mark(client, "manager", "vet-records", a, "entered_in_error", reason="Never happened",
+                 version=_v(db, a)).status_code == 200
+    assert _mark(client, "manager", "vet-records", b, "duplicate", reason="Twice", replaced_by=kept,
+                 version=_v(db, b)).status_code == 200
     for rid in (a, b, kept):
         copy = db.vet_records.find_one({"carried_origin_id": rid}, {"_id": 0})
         assert "correction_state" not in copy and cc.REMOVED_COPY not in copy, rid
@@ -1193,3 +1200,71 @@ def test_a_copy_found_on_the_wrong_horse_labels_the_other_copies_and_leaves_the_
     other = db.vet_records.find_one({"carried_origin_id": rid, "barn_id": THIRD}, {"_id": 0})
     assert other["correction_state"] == "wrong_horse" and other[cc.REMOVED_COPY] is True
     assert "correction_state" not in db.vet_records.find_one({"id": rid}, {"_id": 0})
+
+
+def test_a_copy_is_never_made_from_an_entry_marked_on_the_wrong_horse_since_the_move_read_it(client, isolated_app_database,
+                                                                                            switched_on):
+    """CodeRabbit (Major): a move reads the entries, then copies them one by one. A copy is made in one transaction with
+    a write on the entry it copies, which a wrong-horse marking also writes. A marking committed since the read leaves
+    the entry marked, so nothing is copied from the stale read."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    read = db.vet_records.find_one({"id": rid}, {"_id": 0})   # what the move read
+    assert _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's").status_code == 200
+    copy = {"id": "vet_copy_from_the_read", "horse_id": "h1", "barn_id": OTHER, "title": read["title"], "carried_origin_id": rid}
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await cc.carry_copy(mongo[db.name], "vet_records", read, copy)
+        finally:
+            mongo.close()
+    assert asyncio.run(go()) is False
+    assert db.vet_records.count_documents({"carried_origin_id": rid}) == 0
+
+
+def test_a_move_moves_each_entrys_version_on_so_a_marking_from_before_it_is_read_again(client, isolated_app_database,
+                                                                                       switched_on):
+    """The other order: a copy made since the marking's read moves the entry's version on, so that marking is refused
+    as changed. Made again from the entry as it now stands, it sees the copy and labels it."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    _carry(db, OTHER)
+    assert _v(db, rid) == 1
+    stale = _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's", version=0)
+    assert stale.status_code == 409 and stale.json()["detail"] == cc.CHANGED, stale.text
+    assert _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's", version=1).status_code == 200
+    assert db.vet_records.find_one({"carried_origin_id": rid}, {"_id": 0})[cc.REMOVED_COPY] is True
+
+
+def test_with_the_switch_off_a_move_copies_as_before_and_leaves_each_entry_as_it_was(client, isolated_app_database,
+                                                                                     monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "historical_attribution")
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    before = db.vet_records.find_one({"id": rid}, {"_id": 0})
+    _carry(db, OTHER)
+    assert db.vet_records.find_one({"id": rid}, {"_id": 0}) == before
+    assert db.vet_records.count_documents({"carried_origin_id": rid, "barn_id": OTHER}) == 1
+
+
+def test_a_copy_its_own_barn_marked_on_the_wrong_horse_is_still_labelled_when_the_entry_is(client, isolated_app_database,
+                                                                                           switched_on):
+    """CodeRabbit: a copy already marked as on the wrong horse at the barn it reached is still labelled when the entry
+    it came from is, so that barn's staff read it as removed too."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _vet(client)
+    _carry(db, OTHER)
+    here = db.vet_records.find_one({"carried_origin_id": rid, "barn_id": OTHER}, {"_id": 0})
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": OTHER}})
+    assert client.post(f"/api/vet-records/{here['id']}/marking", headers=_headers("manager_x", "barn_manager", OTHER),
+                       json={"state": "wrong_horse", "version": 0, "reason": "Not ours"}).status_code == 200
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": BARN}})   # back home
+    assert _mark(client, "manager", "vet-records", rid, "wrong_horse", reason="Dasher's", version=_v(db, rid)).status_code == 200
+    assert db.vet_records.find_one({"id": here["id"]}, {"_id": 0})[cc.REMOVED_COPY] is True
+    there = client.get("/api/vet-records", headers=_headers("manager_x", "barn_manager", OTHER)).json()
+    assert set({r["id"]: r for r in there}[here["id"]]) <= {"id", "horse_id", "correction_state", "can_correct"}

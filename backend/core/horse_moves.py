@@ -440,7 +440,12 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
             # 14d: the copy goes without its author; the owner still reads who recorded it (core/authorship.py). Kept
             # first, so a copy is never left without it: a repeat keeps the first.
             await authorship.keep_for_the_owner(db, name, horse_id, origin, old, now=now)
-            await db[name].insert_one(new)
+            if corrected and clinical_corrections.enabled():
+                # FF-06-R008-A: in one transaction with a write on the entry, so a wrong-horse marking never misses it.
+                if not await clinical_corrections.carry_copy(db, name, old, new):
+                    continue   # marked on the wrong horse since it was read: it doesn't travel
+            else:
+                await db[name].insert_one(new)
             copied += 1
         carried[name] = copied
     return carried
