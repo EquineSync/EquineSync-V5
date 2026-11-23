@@ -827,12 +827,50 @@ def test_a_module_record_cleared_where_it_was_already_blank_records_no_correctio
 
 def test_a_replacement_whose_version_is_stored_as_null_can_still_be_claimed(client, isolated_app_database, switched_on):
     """version() and _at_version() read a null correction_version as 0, so the claim does too: it moves the version on
-    from 0 instead of failing to add to a null."""
+    from 0 instead of failing to add to a null. A null list of what it replaces starts empty."""
     db = isolated_app_database
     _seed(db)
     a, b = _vet(client), _vet(client, title="Dental float")
-    db.vet_records.update_one({"id": b}, {"$set": {"correction_version": None}})
+    db.vet_records.update_one({"id": b}, {"$set": {"correction_version": None, "replaces": None}})
     marked = _mark(client, "manager", "vet-records", a, "duplicate", reason="Twice", replaced_by=b)
     assert marked.status_code == 200, marked.text
     row = db.vet_records.find_one({"id": b})
     assert (row["replaces"], row["correction_version"]) == ([a], 1)
+
+
+def test_a_replacement_keeps_every_entry_it_replaces(client, isolated_app_database, switched_on):
+    """Two entries marked as duplicates of the same one: the replacement names both, in the order they were marked,
+    and its version moves on once for each."""
+    db = isolated_app_database
+    _seed(db)
+    a, c, b = _vet(client), _vet(client, title="Again"), _vet(client, title="Dental float")
+    assert _mark(client, "manager", "vet-records", a, "duplicate", reason="Twice", replaced_by=b).status_code == 200
+    assert _mark(client, "manager", "vet-records", c, "duplicate", reason="Three times", replaced_by=b).status_code == 200
+    row = db.vet_records.find_one({"id": b})
+    assert (row["replaces"], row["correction_version"]) == ([a, c], 2)
+
+
+def test_a_replacement_claim_reads_the_stored_version_as_the_guard_does(client, isolated_app_database, switched_on):
+    """Anything but a positive whole number is version 0 to version(), so the claim moves it on to 1; a whole number,
+    however it's stored, moves on by one. The guard and the claim never disagree."""
+    db = isolated_app_database
+    _seed(db)
+    for stored, after in ((True, 1), (-1, 1), (2.5, 1), ("3", 1), (4, 5), (2 ** 40, 2 ** 40 + 1)):
+        a, b = _vet(client), _vet(client, title="Dental float")
+        db.vet_records.update_one({"id": b}, {"$set": {"correction_version": stored}})
+        assert cc.version(db.vet_records.find_one({"id": b})) == after - 1, stored
+        marked = _mark(client, "manager", "vet-records", a, "duplicate", reason="Twice", replaced_by=b)
+        assert marked.status_code == 200, (stored, marked.text)
+        assert db.vet_records.find_one({"id": b})["correction_version"] == after, stored
+
+
+def test_a_replacement_records_the_id_it_replaces_as_written(client, isolated_app_database, switched_on):
+    """The id goes into the claim as a value: one that looks like a field name is never read as the replacement's own
+    field."""
+    db = isolated_app_database
+    _seed(db)
+    a, b = _vet(client), _vet(client, title="Dental float")
+    db.vet_records.update_one({"id": a}, {"$set": {"id": "$title"}})
+    marked = _mark(client, "manager", "vet-records", "$title", "duplicate", reason="Twice", replaced_by=b)
+    assert marked.status_code == 200, marked.text
+    assert db.vet_records.find_one({"id": b})["replaces"] == ["$title"]

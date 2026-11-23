@@ -209,9 +209,10 @@ async def _write_with_replacement(db, collection: str, row: Dict[str, Any], fiel
     # As version() reads it: anything but a positive whole number is version 0, so a null or missing one moves on to 1.
     stored = "$correction_version"
     whole = {"$and": [{"$in": [{"$type": stored}, ["int", "long"]]}, {"$gt": [stored, 0]}]}
-    replaces = {"$ifNull": ["$replaces", []]}
+    # A row is marked once (a second marking of it is refused, and a racing one rolls back with its claim), so its id is
+    # never on the list already. $literal keeps an id from being read as one of the replacement's own fields.
     claim = [{"$set": {
-        "replaces": {"$cond": [{"$in": [row["id"], replaces]}, replaces, {"$concatArrays": [replaces, [row["id"]]]}]},
+        "replaces": {"$concatArrays": [{"$ifNull": ["$replaces", []]}, [{"$literal": row["id"]}]]},
         "correction_version": {"$add": [{"$cond": [whole, stored, 0]}, 1]}}}]
 
     async def apply(session):
