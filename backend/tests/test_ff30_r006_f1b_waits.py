@@ -439,6 +439,47 @@ def test_a_follow_up_that_keeps_failing_backs_off_and_marks_the_pass_failed(_req
     run_db(check)
 
 
+def test_a_replay_of_a_final_copy_waits_for_its_follow_ups_backoff(_require_mongo, monkeypatch, leases):
+    # CodeRabbit on #1690: a follow-up that failed is not tried again by a replay before its backoff is due.
+    copies_on(monkeypatch)
+    wire(monkeypatch)
+    tries = []
+
+    async def broken(db, request_id):
+        tries.append(request_id)
+        raise RuntimeError("lease store unavailable")
+    monkeypatch.setattr(lease_agreements, "start_linked_lease", broken)
+
+    async def check(db):
+        _, row = await lease_request(db, signed_copy={"state": "verified"})
+        assert await copies.fetch_and_verify(db, row, now=NOW) == copies.VERIFIED and len(tries) == 1
+        stored = await db[REQUESTS].find_one({"id": row["id"]}, {"_id": 0})
+        assert await copies.fetch_and_verify(db, stored, now=NOW) == copies.VERIFIED and len(tries) == 1   # waits
+        assert await copies.fetch_and_verify(db, stored, now=NOW + copies.BACKOFF[0]) == copies.VERIFIED
+        assert len(tries) == 2                                                          # due: tried again
+    run_db(check)
+
+
+def test_a_follow_ups_backoff_runs_from_when_it_failed(_require_mongo, monkeypatch, leases):
+    # CodeRabbit on #1690: a check that took six minutes before its follow-up failed still waits the full backoff.
+    copies_on(monkeypatch)
+    wire(monkeypatch)
+    late = NOW + timedelta(minutes=6)
+    times = iter([NOW, late])                          # the check's own time, then when the follow-up failed
+    monkeypatch.setattr(copies, "_now", lambda now=None: next(times, late))
+
+    async def broken(db, request_id):
+        raise RuntimeError("lease store unavailable")
+    monkeypatch.setattr(lease_agreements, "start_linked_lease", broken)
+
+    async def check(db):
+        _, row = await lease_request(db, signed_copy={"state": "verified"})
+        assert await copies.fetch_and_verify(db, row) == copies.VERIFIED
+        signed = (await db[REQUESTS].find_one({"id": row["id"]}))["signed_copy"]
+        assert signed["follow_up_next_at"] == (late + copies.BACKOFF[0]).isoformat()
+    run_db(check)
+
+
 def test_with_the_switch_off_the_first_completed_copy_counts_as_before(on_mongo, ds, voids, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", "docusign_send,signature_webhook_gate")
 

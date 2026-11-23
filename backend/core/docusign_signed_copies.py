@@ -466,8 +466,11 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             return None
         signed = row.get(FIELD) or {}
         if signed.get("state") in FINAL:
-            if not signed.get(FOLLOWED_UP):
-                await _follow_up(db, row, at, report)        # what waited on it has not run yet (reviews at c74c9382, 75e707f3)
+            due = signed.get("follow_up_next_at")
+            if not signed.get(FOLLOWED_UP) and (not due or datetime.fromisoformat(due) <= at):
+                # What waited on it has not run yet (reviews at c74c9382, 75e707f3), and any backoff is over
+                # (CodeRabbit on #1690).
+                await _follow_up(db, row, report, now)
             return signed["state"]
         if signed.get("state") == PENDING and signed.get("next_at") and \
                 datetime.fromisoformat(signed["next_at"]) > at:
@@ -520,7 +523,7 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         except Mismatch as exc:
             if not (exc.args[0].endswith("_not_found") and not sent.get("account_id")):
                 return await _finish(db, row, {"state": MISMATCH, "reason": exc.args[0], "attempts": attempts,
-                                               "at": at.isoformat()}, at, claim, report)
+                                               "at": at.isoformat()}, at, claim, report, now)
             # Sent before its account was recorded: "not found" may only mean another account, so it is tried
             # again and, if it keeps failing, ends failed for staff, never a mismatch.
             code = "docusign_not_found_account_unknown"
@@ -533,10 +536,10 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             code = "unexpected"
         else:
             return await _finish(db, row, {"state": VERIFIED, **kept, "attempts": attempts,
-                                           "fetched_at": at.isoformat()}, at, claim, report)
+                                           "fetched_at": at.isoformat()}, at, claim, report, now)
         if attempts >= MAX_ATTEMPTS:
             return await _finish(db, row, {"state": FAILED, "attempts": attempts, "last_error": code,
-                                           "failed_at": at.isoformat()}, at, claim, report)
+                                           "failed_at": at.isoformat()}, at, claim, report, now)
         return await _write(db, row, {"state": PENDING, "attempts": attempts,
                                       "next_at": (at + BACKOFF[attempts - 1]).isoformat(), "last_error": code,
                                       "last_attempt_at": at.isoformat()}, at, claim)
@@ -548,15 +551,16 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
 
 
 async def _finish(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime, claim: Optional[str],
-                  report: Optional[Dict[str, bool]]) -> str:
+                  report: Optional[Dict[str, bool]], now: Optional[datetime]) -> str:
     """A final write, then its follow-up when the stored state is final (whoever wrote it)."""
     state = await _write(db, row, fields, at, claim)
     if state in FINAL:
-        await _follow_up(db, row, at, report)
+        await _follow_up(db, row, report, now)
     return state
 
 
-async def _follow_up(db, row: Dict[str, Any], at: datetime, report: Optional[Dict[str, bool]] = None) -> None:
+async def _follow_up(db, row: Dict[str, Any], report: Optional[Dict[str, bool]] = None,
+                     now: Optional[datetime] = None) -> None:
     """FF-30-R006 F1b (lead FQ-1): once a copy is final, what waited on it goes ahead: the request's guardian copies are
     settled (a copy that failed or mismatched lets the next in order count, or sends the request to staff) and its
     lease is started (only on a verified copy), as the webhook does. Both change nothing when repeated. The copy is
@@ -584,8 +588,9 @@ async def _follow_up(db, row: Dict[str, Any], at: datetime, report: Optional[Dic
         try:
             current = await requests_.find_one(final, {"_id": 0, FIELD: 1}) or {}
             tries = int((current.get(FIELD) or {}).get("follow_up_attempts") or 0)
+            failed_at = _now(now)          # from when it failed, not when the check began (CodeRabbit on #1690)
             await requests_.update_one(final, {
-                "$set": {f"{FIELD}.follow_up_next_at": (at + BACKOFF[min(tries, len(BACKOFF) - 1)]).isoformat()},
+                "$set": {f"{FIELD}.follow_up_next_at": (failed_at + BACKOFF[min(tries, len(BACKOFF) - 1)]).isoformat()},
                 "$inc": {f"{FIELD}.follow_up_attempts": 1}})
         except Exception:  # noqa: BLE001 - the retry still finds it, only without the backoff
             pass
