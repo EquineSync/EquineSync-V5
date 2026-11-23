@@ -14,7 +14,7 @@ import uuid
 
 import pytest
 
-from _signup_fixtures import signup_fields
+from _signup_fixtures import presented_versions, signup_fields
 from core import limited_trial
 from core import provider_entitlements as pe
 from core import paywall_gate
@@ -44,7 +44,7 @@ ACCOUNTS = [
 def _sign_up(client, db, role, tier, profile_type):
     email = f"p1_{uuid.uuid4().hex[:10]}@example.com"
     if profile_type:
-        body = {"email": email, "password": "securepass1", "full_name": "Lee Limited", "phone": "555-0100",
+        body = {**presented_versions(), "email": email, "password": "securepass1", "full_name": "Lee Limited", "phone": "555-0100",
                 "country": "US", "state": "KY", "accept_terms": True, "accept_privacy": True,
                 "profile_type": profile_type, "profile": dict(DECIDED[profile_type]), "birthdate": _age_birthdate(30)}
     else:
@@ -200,7 +200,7 @@ def test_the_legacy_request_shape_is_refused_too(monkeypatch, tier):
     """An older client sends a role and an enrolment path, and no profile type."""
     monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
     client, db = _harness()
-    body = {"email": "legacy@example.com", "password": "longenough1", "full_name": "Lee Legacy", "phone": "555-0100",
+    body = {**presented_versions(), "email": "legacy@example.com", "password": "longenough1", "full_name": "Lee Legacy", "phone": "555-0100",
             "country": "US", "state": "KY", "accept_terms": True, "accept_privacy": True, "role": "horse_owner",
             "enrollment_path": "limited_trial_prospective_owner", "tier": tier,
             "profile": signup_fields("horse_owner")["profile"], "birthdate": _age_birthdate(30)}

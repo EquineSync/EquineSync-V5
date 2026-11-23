@@ -277,8 +277,11 @@ def build_rf5_readiness(root: Path = ROOT) -> Dict[str, object]:
         ),
         ProofRow(
             key="signup_backend_contract_not_expanded",
-            status="ready" if "class MarketplaceSignupBody(BaseModel)" in auth and "profile: Optional[dict]" in auth else "blocked",
-            evidence="RF5 does not add signup schema or auth permission changes; extra client enrollment context remains non-authoritative evidence.",
+            status="ready" if "class MarketplaceSignupBody(signup_rules.AgreementChoices)" in auth
+            and "profile: Optional[dict]" in auth
+            and _contains_all(signup_rules_src, ["class AgreementChoices(BaseModel)", "terms_version: Optional[str]",
+                                                "privacy_version: Optional[str]", "require_presented_versions(body)"]) else "blocked",
+            evidence="The public signup contract carries the versions of both documents shown with the user's choices. Enrollment context remains non-authoritative.",
             next_action="Backend persistence and validation for enrollment-specific data should be explicit future work.",
         ),
         ProofRow(

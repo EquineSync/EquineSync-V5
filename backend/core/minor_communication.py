@@ -583,6 +583,14 @@ async def account_minor_status(db: Any, *, barn_id: str, user_id: str) -> str:
     return normalize_minor_status(found[0].get("minor_status")) if found else MINOR_STATUS_ADULT
 
 
+async def protected_account_student_id(db: Any, *, barn_id: str, user_id: str) -> Optional[str]:
+    """The authoritative rider whose invitation needs a guardian, independent of any eligible guardian."""
+    student = await _student_for_user(db, barn_id=barn_id, user_id=user_id)
+    if student and recipient_rule_for(minor_status_for_student(student)) != RULE_DIRECT:
+        return str(student.get("id") or "")
+    return None
+
+
 async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[Any]) -> List[Dict[str, Any]]:
     """For every user id that belongs to a minor (or an unknown-age student):
     the rule that applies and the active guardians who stand in or are

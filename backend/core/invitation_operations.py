@@ -14,7 +14,7 @@ COLLECTION = 'invitation_destination_claims'
 # an account (Reliability R1(b), lead 12 Nov 2026): not before acceptance (existing_user_id, still on rows written before
 # then) and not after it (accepted_existing_user, which the accept step records for its own audit).
 RESPONSE_PROJECTION = {'_id': 0, 'token_hash': 0, 'existing_user_id': 0, 'accepted_existing_user': 0,
-                       'held_for_guardian': 0}   # C47 silent hold: never shown to the sender (core/invite_holds)
+                       'held_for_guardian': 0, 'signup_consent': 0, 'guardian_legal_request': 0}   # C47 silent hold: never shown to the sender (core/invite_holds)
 
 async def reserve(db, barn_id, email, invitation_id):
     key = hashlib.sha256((barn_id + '\0' + email.strip().lower()).encode()).hexdigest()

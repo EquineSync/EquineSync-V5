@@ -10,6 +10,8 @@ writer. Only the Stripe client is a stand-in, and the clock is the product's own
 """
 from __future__ import annotations
 
+from _signup_fixtures import presented_versions
+
 import asyncio
 import os
 import uuid
@@ -99,6 +101,7 @@ def _clock(monkeypatch, day):
 
 def _signup(client, profile_type="prospective_horse_owner", **extra):
     signed = client.post("/api/auth/signup", json={
+        **presented_versions(),
         "email": f"trial_{uuid.uuid4().hex[:10]}@example.com", "password": "longenough1", "full_name": "Pat Prospect",
         "phone": "555-0100", "country": "US", "state": "KY", "accept_terms": True, "accept_privacy": True,
         "profile_type": profile_type, "profile": dict(PROFILES[profile_type]), **extra})

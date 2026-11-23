@@ -50,6 +50,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 
 from core import audit
+from core.tenancy import PRIMARY_BARN_ID, barn_filter
 
 COLLECTION = "horse_access_grants"
 GRANT_TYPE = "lessee"
@@ -587,12 +588,21 @@ def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any
 
 # --- writes ------------------------------------------------------------------------------
 
-async def _add_to_horse(db, horse_id: str, user_id: str) -> None:
-    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
+def pending_grant_scope(record, **fields):
+    """Unstamped grant and horse rows belong to the primary barn, as in the startup backfill."""
+    query = barn_filter(record, fields)
+    if query["barn_id"] == PRIMARY_BARN_ID:
+        query["barn_id"] = {"$in": [PRIMARY_BARN_ID, None]}
+    return query
+
+
+async def _add_to_horse(db, horse_id: str, user_id: str, *, horse_query=None) -> None:
+    query = horse_query or {"id": horse_id}
+    horse = await db.horses.find_one(query, {"_id": 0, HORSE_FIELD: 1})
     current = list((horse or {}).get(HORSE_FIELD) or [])
     if user_id not in current:
         current.append(user_id)
-        await access_update(db, "horses", {"id": horse_id}, {"$set": {HORSE_FIELD: current}})
+        await access_update(db, "horses", query, {"$set": {HORSE_FIELD: current}})
 
 
 async def _remove_from_horse(db, horse_id: str, user_id: Optional[str]) -> None:
@@ -940,17 +950,25 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
     email = (user.get("email") or "").strip().lower()
     if not email or not is_lessee_role(user):
         return 0
+    if "barn_id" in user and user["barn_id"] is None:
+        # Explicit null marks a standalone owner; only an absent legacy user barn defaults to primary.
+        return 0
     if not via_invite and not inbox_proven(user):
         return 0
     current = now or now_utc()
     rows = await db[COLLECTION].find(
-        {"grant_type": GRANT_TYPE, "status": STATUS_PENDING, "grantee_email": email,
-         "barn_id": user.get("barn_id")}, {"_id": 0},
+        pending_grant_scope(user, grant_type=GRANT_TYPE, status=STATUS_PENDING, grantee_email=email), {"_id": 0},
     ).to_list(200)
     activated = 0
     for row in rows:
+        # A workspace reset or barn move can leave the grant without a horse in its issuing barn.
+        horse_query = pending_grant_scope(row, id=row["horse_id"])
+        if await db.horses.find_one(horse_query, {"id": 1}) is None:
+            continue
         if row.get("awaiting_agreement"):
-            # FF-07-R002: the account names the lessee; the lease still starts only with its signed agreement.
+            # The grant may already name this rider; only the separate lease agreement can activate it.
+            if row.get("grantee_user_id") == user["id"]:
+                continue
             await access_update(db, COLLECTION, {"id": row["id"], "status": STATUS_PENDING, "grantee_user_id": None},
                                 {"$set": {"grantee_user_id": user.get("id"), "updated_at": iso(current)}})
             continue
@@ -960,8 +978,9 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
             {"$set": {"status": STATUS_ACTIVE, "grantee_user_id": user.get("id"), "activated_at": iso(current),
                       "history": history, "updated_at": iso(current)}},
         )
-        await _add_to_horse(db, row["horse_id"], user["id"])
+        await _add_to_horse(db, row["horse_id"], user["id"], horse_query=horse_query)
         await audit.record(
+            _db=db,
             action="leasee_grant.activated", actor_role="system", barn_id=row.get("barn_id"),
             resource_type="horse_access_grant", resource_id=row["id"],
             metadata={"horse_id": row.get("horse_id"), "grantee_user_id": user.get("id")},

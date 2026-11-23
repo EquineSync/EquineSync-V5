@@ -12,7 +12,7 @@ import {
 import {
   ENROLLMENT_CONTEXT_BY_ID, ENROLLMENT_PATH_BY_ROLE, FACILITY_CONTACT_FIELDS, FACILITY_SERVICES, PROFILE_TYPE_BY_ID,
 } from "../lib/enrollmentPaths";
-import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
+import AccountAgreements, { presentedAgreements, uncheckedAgreements } from "../components/AccountAgreements";
 import { isNativeShell } from "../lib/nativeShell";
 
 // Phase 15.C — these recommendations map the marketplace role pick (Step 0)
@@ -438,8 +438,7 @@ export default function Signup() {
         location: form.location || null,
         country: form.country.trim() || null,
         state: form.state.trim() || null,
-        accept_terms: form.accept_terms,
-        accept_privacy: form.accept_privacy,
+        ...presentedAgreements(form),
         // Persist the intended plan at account creation so email verification
         // can return paid self-signups to Membership instead of dropping them
         // into a completed-service state before Stripe Checkout.
@@ -462,6 +461,7 @@ export default function Signup() {
     } catch (e) {
       setErr(describeSignupError(e?.response?.data?.detail));
       const detail = e?.response?.data?.detail;
+      if (detail?.code === "legal_versions_changed") setForm(previous => ({ ...previous, ...uncheckedAgreements }));
       const next = detail?.next;
       setErrNext(next && typeof next.path === "string" && next.path.startsWith("/signup?")
         ? { ...next, forErr: describeSignupError(detail) } : null);
@@ -957,40 +957,7 @@ export default function Signup() {
                 ))}
               </div>
 
-              <div className="mt-8 space-y-3" data-testid="signup-consent">
-                <label className="flex items-start gap-3 text-[13px] text-white/75 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.accept_terms}
-                    onChange={(e) => updateForm("accept_terms", e.target.checked)}
-                    className="mt-0.5"
-                    data-testid="signup-accept-terms"
-                  />
-                  <span>
-                    I agree to the EquineSync{" "}
-                    <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-brand-lilac underline" data-testid="signup-terms-link">
-                      Terms of Service
-                    </Link>
-                    {" "}(version {TERMS_VERSION}).<span className="text-brand-lilac ml-1">*</span>
-                  </span>
-                </label>
-                <label className="flex items-start gap-3 text-[13px] text-white/75 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.accept_privacy}
-                    onChange={(e) => updateForm("accept_privacy", e.target.checked)}
-                    className="mt-0.5"
-                    data-testid="signup-accept-privacy"
-                  />
-                  <span>
-                    I agree to the EquineSync{" "}
-                    <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-brand-lilac underline" data-testid="signup-privacy-link">
-                      Privacy Policy
-                    </Link>
-                    {" "}(version {PRIVACY_VERSION}).<span className="text-brand-lilac ml-1">*</span>
-                  </span>
-                </label>
-              </div>
+              <div className="mt-8"><AccountAgreements prefix="signup" values={form} onChange={updateForm} /></div>
 
               <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 

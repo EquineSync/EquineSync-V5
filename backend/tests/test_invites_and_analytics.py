@@ -1,4 +1,6 @@
 """Backend tests for invite flow, analytics events, tenant-reset, onboarding reset, deep-merge progress."""
+
+from _signup_fixtures import presented_versions
 import uuid
 import requests
 import pytest
@@ -120,7 +122,7 @@ class TestInvitesResendRevokeVerifyAccept:
     def test_accept_creates_user_with_auto_launch(self, admin_h, created):
         token = created["dev_accept_url"].split("token=")[-1]
         r = requests.post(f"{API}/invites/accept",
-                          json={"token": token, "password": DEMO_PASSWORD,
+                          json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": DEMO_PASSWORD,
                                 "full_name": "TEST_ Flow User"}, timeout=30)
         assert r.status_code == 200, r.text
         d = r.json()
@@ -163,7 +165,7 @@ class TestAcceptNonSetupRole:
         assert r.status_code == 200
         token = r.json()["dev_accept_url"].split("token=")[-1]
         ar = requests.post(f"{API}/invites/accept",
-                           json={"token": token, "password": DEMO_PASSWORD}, timeout=30)
+                           json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": DEMO_PASSWORD}, timeout=30)
         assert ar.status_code == 200, ar.text
         assert ar.json()["auto_launch_onboarding"] is False
 

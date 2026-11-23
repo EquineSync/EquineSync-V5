@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from _signup_fixtures import signup_fields
+from _signup_fixtures import presented_versions, signup_fields
 from core import paywall_gate as gate
 from core.auth import create_token, hash_pwd
 from core.billing_workspace import personal_workspace_id
@@ -286,7 +286,7 @@ def test_an_invited_owner_stays_on_the_free_plan_and_is_not_gated(client, isolat
     invite = client.post("/api/invites", headers=admin, json={"email": email, "role": "horse_owner", "full_name": "Invited"})
     assert invite.status_code in (200, 201), invite.text
     token = parse_qs(urlparse(invite.json()["dev_accept_url"]).query)["token"][0]
-    accepted = client.post("/api/invites/accept", json={"token": token, "password": "securepass1", "full_name": "Invited"})
+    accepted = client.post("/api/invites/accept", json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": "securepass1", "full_name": "Invited"})
     assert accepted.status_code == 200, accepted.text
     row = db.users.find_one({"email": email})
     assert row["role"] == "horse_owner" and row.get("signup_source") != "marketplace"

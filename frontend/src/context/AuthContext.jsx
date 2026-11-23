@@ -166,7 +166,7 @@ export const AuthProvider = ({ children }) => {
     return data.user;
   }, [restoreVisibility]);
 
-  const login = useCallback(async (email, password) => {
+  const login = useCallback(async (email, password, agreements) => {
     const attempt = ++generation.current;
     // A remembered device (see verifyMfa) skips the second factor for 30 days.
     track(EVENTS.LOGIN_STARTED);
@@ -174,7 +174,7 @@ export const AuthProvider = ({ children }) => {
     try { device_token = localStorage.getItem(DEVICE_KEY); } catch { device_token = null; }
     let data;
     try {
-      ({ data } = await api.post("/auth/login", device_token ? { email, password, device_token } : { email, password }));
+      ({ data } = await api.post("/auth/login", { email, password, ...(device_token ? { device_token } : {}), ...agreements }));
     } catch (err) {
       track(EVENTS.LOGIN_FAILED, { failure_status: err?.response?.status || 0 });
       throw err;

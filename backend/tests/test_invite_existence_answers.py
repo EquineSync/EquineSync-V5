@@ -91,11 +91,16 @@ def test_the_link_check_never_returns_the_account_id(client, isolated_app_databa
     _seed_known(db, client)
     known, unknown = _create(client, KNOWN).json(), _create(client, UNKNOWN).json()
     db.invites.update_one({"id": known["id"]}, {"$set": {"existing_user_id": "known-acct"}})   # a legacy row
+    db.invites.update_one({"id": known["id"]}, {"$set": {
+        "signup_consent": {"ip": "192.0.2.17"},
+        "guardian_legal_request": {"student_id": "synthetic-child", "receipt": {"accepted_by_user_id": "synthetic-guardian"}},
+    }})
     answers = []
     for row in (known, unknown):
         token = row["dev_accept_url"].split("token=", 1)[1]
         answer = client.get(f"/api/invites/verify?token={token}")
         assert answer.status_code == 200, answer.text
+        assert "signup_consent" not in answer.json() and "guardian_legal_request" not in answer.json()
         answers.append(answer.json())
     a, b = answers
     assert set(a) == set(b)
@@ -173,7 +178,7 @@ def test_the_editor_commands_answer_alike(_require_mongo):
 def test_the_shared_projection_drops_the_token_hash_and_the_account_id():
     from core.invitation_operations import RESPONSE_PROJECTION
     assert RESPONSE_PROJECTION == {"_id": 0, "token_hash": 0, "existing_user_id": 0, "accepted_existing_user": 0,
-                                   "held_for_guardian": 0}   # C47 silent hold (core/invite_holds)
+                                   "held_for_guardian": 0, "signup_consent": 0, "guardian_legal_request": 0}
 
 
 @pytest.mark.requires_mongo

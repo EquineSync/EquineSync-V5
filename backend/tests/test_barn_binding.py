@@ -8,6 +8,8 @@ Option A (invite-only / founder-provisioned):
 - a missing/deleted invite barn falls back to primary (legacy-safe);
 - public registration stays bound to primary with role horse_owner (2E).
 """
+
+from _signup_fixtures import accepted_documents, presented_versions
 import hashlib
 import os
 import pathlib
@@ -48,7 +50,7 @@ def _mongo():
 
 def _headers(creds):
     r = requests.post(f"{API}/auth/login",
-                      json={"email": creds["email"], "password": creds["password"]}, timeout=30)
+                      json=creds, timeout=30)
     r.raise_for_status()
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
@@ -96,7 +98,7 @@ def test_create_barn_denied_for_non_primary_admin():
     barn2 = r.json()["barn"]["id"]
     try:
         # The new barn-2 admin tries to create yet another barn → founder-gate 403.
-        H2 = _headers({"email": admin2_email, "password": PW})
+        H2 = _headers({"email": admin2_email, "password": PW, **accepted_documents()})
         r2 = requests.post(f"{API}/barns", headers=H2, json={
             "name": "Child", "admin_email": f"c_{uuid.uuid4().hex[:8]}@e.com",
             "admin_full_name": "C", "admin_password": PW,
@@ -124,7 +126,7 @@ def test_primary_admin_creates_barn_and_first_admin():
         assert "password_hash" not in body["admin"]
         # the provisioned admin can log in (email_verified=True)
         lr = requests.post(f"{API}/auth/login",
-                           json={"email": admin2_email, "password": PW}, timeout=30)
+                           json={"email": admin2_email, "password": PW, **accepted_documents()}, timeout=30)
         assert lr.status_code == 200, lr.text
     finally:
         db.barn.delete_many({"id": barn2})
@@ -143,7 +145,7 @@ def test_second_barn_invite_accept_binds_to_barn2():
     barn2 = r.json()["barn"]["id"]
     invitee_email = f"member_{uuid.uuid4().hex[:10]}@example.com"
     try:
-        H2 = _headers({"email": admin2_email, "password": PW})
+        H2 = _headers({"email": admin2_email, "password": PW, **accepted_documents()})
         # barn-2 admin invites → invite must bind to barn 2
         ir = requests.post(f"{API}/invites", headers=H2, json={
             "email": invitee_email, "role": "groom", "full_name": "Member Two",
@@ -155,7 +157,7 @@ def test_second_barn_invite_accept_binds_to_barn2():
         assert token, f"no dev accept token in {out}"
         # accept → new user + onboarding progress bound to barn 2
         ar = requests.post(f"{API}/invites/accept",
-                           json={"token": token, "password": PW, "full_name": "Member Two"}, timeout=30)
+                           json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PW, "full_name": "Member Two"}, timeout=30)
         assert ar.status_code == 200, ar.text
         new_uid = ar.json()["user"]["id"]
         u = db.users.find_one({"id": new_uid})
@@ -176,7 +178,7 @@ def test_barn2_admin_invites_only_into_barn2():
     barn2 = r.json()["barn"]["id"]
     invitee_email = f"scoped_{uuid.uuid4().hex[:10]}@example.com"
     try:
-        H2 = _headers({"email": admin2_email, "password": PW})
+        H2 = _headers({"email": admin2_email, "password": PW, **accepted_documents()})
         ir = requests.post(f"{API}/invites", headers=H2, json={
             "email": invitee_email, "role": "groom",
         }, timeout=30)
@@ -213,7 +215,7 @@ def test_invite_with_missing_barn_falls_back_to_primary():
     })
     try:
         r = requests.post(f"{API}/invites/accept",
-                          json={"token": raw, "password": PW}, timeout=30)
+                          json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": raw, "password": PW}, timeout=30)
         assert r.status_code == 200, r.text
         uid = r.json()["user"]["id"]
         u = db.users.find_one({"id": uid})
@@ -228,7 +230,7 @@ def test_public_registration_stays_primary_horse_owner():
     db = _mongo()
     email = f"selfserve_{uuid.uuid4().hex[:10]}@example.com"
     try:
-        r = requests.post(f"{API}/auth/register", json={
+        r = requests.post(f"{API}/auth/register", json={**presented_versions(), "accept_terms": True, "accept_privacy": True,
             "email": email, "full_name": "Self Serve", "password": PW,
         }, timeout=30)
         assert r.status_code == 200, r.text

@@ -81,6 +81,15 @@ async def leads_for(db, barn_id: str, *, excluding: Optional[Set[str]] = None) -
     return [r["id"] for r in rows if r.get("id") and r["id"] not in (excluding or set())]
 
 
+async def advance_admission_fence(db, barn_id: str, student_id: str, *, session) -> None:
+    """Reports and account admissions must contend on a row outside staff reads and billing guard tokens."""
+    if not session.in_transaction:
+        raise RuntimeError("A student admission fence requires its owning transaction")
+    key = {"barn_id": barn_id, "student_profile_id": student_id}
+    await db.student_guardian_admission_fences.update_one(
+        {"_id": key}, {"$inc": {"revision": 1}}, upsert=True, session=session)
+
+
 async def create_report(db, user: Dict[str, Any], *, details: str, about_user_id: Optional[str], about_description: Optional[str],
                         student_profile_id: Optional[str], anonymous: bool, evidence_urls: List[str]) -> Dict[str, Any]:
     details = (details or "").strip()
@@ -99,24 +108,52 @@ async def create_report(db, user: Dict[str, Any], *, details: str, about_user_id
         student = await db.student_profiles.find_one({"id": student_profile_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
         if not student:
             raise HTTPException(404, "Student not found")
-    is_guardian_of_student = False
-    if about_user_id and student_profile_id:
-        is_guardian_of_student = bool(await db.guardian_links.find_one(
-            {"student_profile_id": student_profile_id, "guardian_user_id": about_user_id, "status": "active"}, {"_id": 0, "id": 1}))
     row = {
         "id": new_id("sgr"), "barn_id": barn_id, "status": REPORT_OPEN,
         "details": details[:5000], "evidence_urls": [u for u in (evidence_urls or []) if isinstance(u, str) and u.startswith(("http://", "https://"))][:10],
         "about_user_id": about_user_id, "about_role": (about or {}).get("role"), "about_description": (about_description or "").strip()[:300] or None,
         "student_profile_id": student_profile_id,
         # the exception applies when the subject is a guardian of the named student
-        "guardian_notice_exception": is_guardian_of_student,
+        "guardian_notice_exception": False,
         "reported_by_user_id": user.get("id"), "reported_by_name": user.get("full_name") or user.get("email"), "reported_by_role": user.get("role"),
         "anonymous": bool(anonymous), "created_at": _now_iso(), "closed_at": None,
     }
     told = await leads_for(db, barn_id, excluding={about_user_id, user.get("id")} - {None})
-    if not told: await final_insert(db, REPORTS_COLLECTION, row)
+    async def insert_report(session=None):
+        report = dict(row)
+        if session is not None:
+            link = await db.guardian_links.find_one(
+                {"student_profile_id": student_profile_id, "guardian_user_id": about_user_id, "status": "active"},
+                {"_id": 1}, session=session)
+            if link:
+                current = await db.student_profiles.find_one(
+                    {"id": student_profile_id, "barn_id": barn_id}, {"_id": 1}, session=session)
+                if not current:
+                    raise HTTPException(404, "Student not found")
+                await advance_admission_fence(db, barn_id, student_profile_id, session=session)
+                report["guardian_notice_exception"] = True
+        if told:
+            options = {"session": session} if session is not None else {}
+            await db[REPORTS_COLLECTION].insert_one(dict(report), **options)
+        else:
+            await final_insert(db, REPORTS_COLLECTION, report, session=session)
+        return report
+
+    if about_user_id and student_profile_id:
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+
+        try:
+            async with await db.client.start_session() as session:
+                row = await session.with_transaction(insert_report, read_concern=ReadConcern("snapshot"),
+                    write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except PyMongoError:
+            raise HTTPException(503, "The report could not be confirmed. Check with a safeguarding lead.") from None
     else:
-        await db[REPORTS_COLLECTION].insert_one(dict(row))
+        row = await insert_report()
+
+    if told:
         await notify_final(db, told, result=row, event_type="safeguarding.report_opened",
                            title="A protected safeguarding report was opened",
                            summary="Open Incident Reports to read it. It is visible to safeguarding leads only.",

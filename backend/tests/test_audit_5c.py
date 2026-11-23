@@ -11,6 +11,8 @@ delete every record they touch; the founder barn settings are never mutated
 Guardrails proven: responses/status/messages unchanged; metadata stays minimal
 and non-PII (role only / field names only / reason boolean / numeric amount).
 """
+
+from _signup_fixtures import accepted_documents, presented_versions
 import os
 import pathlib
 import time
@@ -96,8 +98,11 @@ def _capture(query, timeout=6.0):
     return None
 
 
-def _login(email, password):
-    r = requests.post(f"{API}/auth/login", json={"email": email, "password": password}, timeout=30)
+def _login(email, password, *, provisioned=False):
+    body = {"email": email, "password": password}
+    if provisioned:
+        body.update(accepted_documents())
+    r = requests.post(f"{API}/auth/login", json=body, timeout=30)
     r.raise_for_status()
     out = r.json()
     _capture({"action": "auth.login.success", "actor_email": email.lower()})
@@ -164,7 +169,7 @@ def test_invite_accept_audited():
     token = accept_url.split("token=", 1)[1]
 
     ac = requests.post(f"{API}/invites/accept",
-                       json={"token": token, "password": PW, "full_name": "Owner C"}, timeout=30)
+                       json={**presented_versions(), "accept_terms": True, "accept_privacy": True, "token": token, "password": PW, "full_name": "Owner C"}, timeout=30)
     assert ac.status_code == 200, ac.text
     row = _capture({"action": "invite.accepted", "resource_id": invite_id})
     assert row and row["metadata"] == {"role": "horse_owner", "existing_user": False}
@@ -183,7 +188,7 @@ def test_barn_settings_updated_audited():
     barn_id = cb.json()["barn"]["id"]
     STATE["barn_ids"].add(barn_id)
 
-    barn_admin = _login(admin_email, PW)
+    barn_admin = _login(admin_email, PW, provisioned=True)
     up = requests.put(f"{API}/barn", json={"name": "Renamed Barn", "timezone": "America/Chicago"},
                       headers=_headers(barn_admin["token"]), timeout=30)
     assert up.status_code == 200

@@ -13,6 +13,7 @@ import { Toaster } from "sonner";
 import { ROLE_GROUPS, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
+import { GuardianAgreementLanding } from "./components/GuardianAccountAgreements";
 import Login from "./pages/Login";
 import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
@@ -404,20 +405,24 @@ function App() {
 
             <Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>
               <Route path="/dashboard" element={<DashboardResolver />} />
-              <Route path="/dashboard/facility" element={permit(<FacilityDashboard />, ROLE_DASHBOARD_ROLES.facility)} />
-              <Route path="/dashboard/manager" element={permit(<ManagerDashboard />, ROLE_DASHBOARD_ROLES.manager)} />
-              <Route path="/dashboard/staff" element={permit(<StaffDashboard />, ROLE_DASHBOARD_ROLES.staff)} />
-              <Route path="/dashboard/trainer" element={permit(<TrainerDashboard />, ROLE_DASHBOARD_ROLES.trainer)} />
-              <Route path="/dashboard/owner" element={permit(<OwnerDashboard />, ROLE_DASHBOARD_ROLES.owner)} />
-              <Route path="/dashboard/guardian" element={permit(<GuardianDashboard />, ROLE_DASHBOARD_ROLES.guardian)} />
-              <Route path="/dashboard/rider" element={permit(<RiderDashboard />, ROLE_DASHBOARD_ROLES.rider)} />
-              <Route path="/dashboard/service-provider" element={permit(<ServiceProviderDashboard />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route element={<GuardianAgreementLanding />}>
+                <Route path="/dashboard/facility" element={permit(<FacilityDashboard />, ROLE_DASHBOARD_ROLES.facility)} />
+                <Route path="/dashboard/manager" element={permit(<ManagerDashboard />, ROLE_DASHBOARD_ROLES.manager)} />
+                <Route path="/dashboard/staff" element={permit(<StaffDashboard />, ROLE_DASHBOARD_ROLES.staff)} />
+                <Route path="/dashboard/trainer" element={permit(<TrainerDashboard />, ROLE_DASHBOARD_ROLES.trainer)} />
+                <Route path="/dashboard/owner" element={permit(<OwnerDashboard />, ROLE_DASHBOARD_ROLES.owner)} />
+                <Route path="/dashboard/guardian" element={permit(<GuardianDashboard />, ROLE_DASHBOARD_ROLES.guardian)} />
+                <Route path="/dashboard/rider" element={permit(<RiderDashboard />, ROLE_DASHBOARD_ROLES.rider)} />
+                <Route path="/dashboard/service-provider" element={permit(<ServiceProviderDashboard />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+                <Route path="/role-intake/:profile" element={<RoleIntake />} />
+                <Route path="/barn-access" element={<BarnAccess />} />
+                <Route path="/setup/facility" element={<SetupProtected><Onboarding /></SetupProtected>} />
+              </Route>
               <Route path="/service-provider/invoices" element={permit(<ProviderInvoices />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/visits" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/visit-requests" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/recommendations" element={permit(<ProviderRecommendations />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
-              <Route path="/role-intake/:profile" element={<RoleIntake />} />
               <Route path="/role-home/:profile" element={<RoleHome />} />
               <Route path="/intake/facility-founder" element={<Navigate to="/role-intake/barn-owner" replace />} />
               <Route path="/intake/manager" element={<Navigate to="/role-intake/manager" replace />} />
@@ -438,7 +443,6 @@ function App() {
               <Route path="/owner-invitation" element={<OwnerInvitation />} />
               <Route path="/community-help" element={permit(<CommunityHelp />, ROLE_GROUPS.communityHelp)} />
               <Route path="/barn-board" element={<Navigate to="/today" replace />} />
-              <Route path="/setup/facility" element={<SetupProtected><Onboarding /></SetupProtected>} />
               <Route path="/onboarding" element={<Navigate to={SETUP_ROUTE} replace />} />
               <Route path="/horses" element={permit(<Horses />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
@@ -557,7 +561,6 @@ function App() {
               {/* Not role-gated: the page must always mount to clear the sign-in code from the address; the API checks the role. */}
               <Route path="/settings/inbox/gmail/callback" element={<InboxGmailCallback />} />
               <Route path="/support" element={<Support />} />
-              <Route path="/barn-access" element={<BarnAccess />} />
               <Route path="/horse-moves" element={permit(<HorseMoves />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "parent"])} />
               <Route path="/horse-stays" element={permit(<HorseStaysList />, HORSE_STAY_ROLES)} />
               <Route path="/horse-stays/:stayId" element={permit(<HorseStayDetail />, HORSE_STAY_ROLES)} />

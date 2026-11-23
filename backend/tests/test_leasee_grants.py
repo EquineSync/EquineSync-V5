@@ -366,3 +366,15 @@ def test_frontend_surfaces_use_the_grant_routes_and_keep_owner_oversight():
     assert "usesOwnerSafeHorseList && <MyLeaseeAccessCard" in portal
     doc = (ROOT / "docs" / "LEASEE_ACCESS.md").read_text(encoding="utf-8")
     assert "LeaseeGrantsPanel.jsx" in doc
+
+def test_a_standalone_owner_cannot_activate_an_unstamped_primary_lease():
+    db = _db()
+    horse = {"id": "legacy-horse"}
+    db.horses.rows.append(horse)
+    user = {**LESSEE, "barn_id": None, "email_verified": True}
+    row = lg.new_grant(horse=horse, grantor=OWNER, grantor_kind="owner", grantee_user_id=None,
+                       grantee_email=user["email"], ends_at=None, note=None, now=NOW)
+    db.horse_access_grants.rows.append(row)
+    assert asyncio.run(lg.activate_pending_grants(db, user)) == 0
+    assert _grant_row(db, row["id"])["status"] == "pending"
+    assert not horse.get(lg.HORSE_FIELD)

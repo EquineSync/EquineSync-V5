@@ -844,6 +844,7 @@ def guardian_minor_workflow_gate(
     policy_version: Optional[str] = None,
     consent_required: Optional[bool] = None,
     require_guardian_participant: bool = False,
+    existing_account_invitation: bool = False,
     action: str = "write",
     expected_state_token: Optional[str] = None,
     as_of: Optional[datetime] = None,
@@ -920,7 +921,11 @@ def guardian_minor_workflow_gate(
         status = minor_status_for_student(student, as_of=as_of.date())
         if status == MINOR_STATUS_ADULT:
             continue
-        if status == MINOR_STATUS_UNKNOWN:
+        # An invitation for a linked, existing account can be reviewed by a
+        # qualified guardian even if the barn has not yet recorded a birthdate.
+        # The rider keeps their recorded age and every guardian check below.
+        reviewing_existing_invite = (existing_account_invitation and workflow_key == WORKFLOW_ACCOUNT_CREATION and consent_required is False)
+        if status == MINOR_STATUS_UNKNOWN and not reviewing_existing_invite:
             return _block_decision(
                 workflow=workflow_key,
                 reason=INTERNAL_MINOR_STATUS_UNKNOWN,

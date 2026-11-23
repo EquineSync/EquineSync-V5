@@ -13,6 +13,8 @@ Fake DB (the repo's in-process auth harness), no Mongo, no network.
 """
 from __future__ import annotations
 
+from _signup_fixtures import presented_versions
+
 import os
 import re
 import sys
@@ -39,7 +41,7 @@ from core import signup_profile_types as pt  # noqa: E402
 from core import signup_requirements as rules  # noqa: E402
 from routes.auth import MARKETPLACE_ROLES, build_router as build_auth_router  # noqa: E402
 
-BASE = {"email": "who@example.com", "password": "longenough1", "full_name": "Who Ever",
+BASE = {**presented_versions(), "email": "who@example.com", "password": "longenough1", "full_name": "Who Ever",
         "phone": "555-0100", "country": "US", "state": "KY", "accept_terms": True, "accept_privacy": True}
 FACILITY_CONTACT = {"facility_name": "Willow Barn", "facility_point_of_contact": "Mo Manager",
                     "facility_or_trainer_phone": "555-0199", "facility_city": "Lexington", "facility_state": "KY"}

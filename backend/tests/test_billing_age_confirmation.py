@@ -3,6 +3,8 @@
 No message/payment providers: sign-up mail is a test double, and these cases
 only save a local invoice draft. The test runner blocks external networking.
 """
+
+from _signup_fixtures import presented_versions
 from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from unittest.mock import AsyncMock
@@ -48,7 +50,7 @@ def invite(client, db, role, email):
         'full_name': 'Synthetic client', 'role': role, 'barn_id': 'age-barn', 'status': 'pending',
         'invited_by_id': 'age-manager', 'invited_by': 'Synthetic manager',
         'expires_at': (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
-    result = client.post('/api/invites/accept', json={'token': token, 'password': PASSWORD, 'full_name': 'Synthetic client'})
+    result = client.post('/api/invites/accept', json={**presented_versions(), "accept_terms": True, "accept_privacy": True, 'token': token, 'password': PASSWORD, 'full_name': 'Synthetic client'})
     assert result.status_code == 200, result.text
     return db.users.find_one({'id': result.json()['user']['id']}, {'_id': 0})
 
@@ -73,7 +75,7 @@ def test_real_enrollment_confirmation_and_payer_discovery(client, isolated_app_d
         profile = {'horse_name': 'Synthetic horse', 'horse_relationship': 'owner'} if role == 'horse_owner' else {
             'facility_name': 'Synthetic barn', 'facility_point_of_contact': 'Manager',
             'facility_or_trainer_phone': '555-0100', 'facility_city': 'Lexington', 'facility_state': 'KY'}
-        signup = client.post('/api/auth/signup', json={'email': email, 'password': PASSWORD,
+        signup = client.post('/api/auth/signup', json={**presented_versions(), 'email': email, 'password': PASSWORD,
             'full_name': 'Synthetic client', 'phone': '555-0101', 'country': 'US', 'state': 'KY',
             'accept_terms': True, 'accept_privacy': True, 'profile_type': profile_type, 'profile': profile})
         assert signup.status_code == 200, signup.text

@@ -10,7 +10,7 @@ import pathlib
 import time
 
 import requests
-from _signup_fixtures import signup_fields  # noqa: E402
+from _signup_fixtures import presented_versions, signup_fields  # noqa: E402
 from core import paywall_gate  # noqa: E402
 
 
@@ -124,7 +124,7 @@ def test_register_endpoint_still_role_locked():
         "full_name": "Locked",
         "role": "admin",
     }
-    r = requests.post(f"{API}/auth/register", json=payload, timeout=15)
+    r = requests.post(f"{API}/auth/register", json={**presented_versions(), **payload, "accept_terms": True, "accept_privacy": True}, timeout=15)
     assert r.status_code == 200, r.text
     assert r.json()["user"]["role"] == "horse_owner"  # forced
 

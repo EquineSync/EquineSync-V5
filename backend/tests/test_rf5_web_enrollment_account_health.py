@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import re
-
 from pathlib import Path
 
 from core.rf5_web_enrollment_account_health import (
@@ -140,20 +138,13 @@ def test_rf5_admin_account_health_inventory_is_present():
 
 
 def test_rf5_signup_backend_contract_carries_only_the_decided_fields():
-    """RF5 itself added nothing to the sign-up contract. FD-2026-09-09-06
-    later decided the required fields per path, so the body carries
-    country/state, consent, and the enrollment path, and FD-2026-09-09-30
-    added the profile type that fixes the role and the path. The route
-    enforces both through core/signup_requirements.py. Nothing else was added."""
+    """Public signup accepts the decided enrollment fields and the editions personally reviewed."""
+    from routes.auth import MarketplaceSignupBody
     auth = _read("backend/routes/auth.py")
-
-    assert "class MarketplaceSignupBody(BaseModel)" in auth
-    assert "profile: Optional[dict]" in auth
-    body = auth.split("class MarketplaceSignupBody(BaseModel)", 1)[1].split("\nclass ", 1)[0].split("\ndef ", 1)[0]
-    declared = re.findall(r"^    ([a-z_]+): ", body, flags=re.M)
-    assert declared == ["email", "password", "full_name", "role", "phone", "location", "tier", "profile",
-                        "birthdate", "country", "state", "accept_terms", "accept_privacy", "enrollment_path",
-                        "profile_type"]
+    assert set(MarketplaceSignupBody.model_fields) == {
+        "email", "password", "full_name", "role", "phone", "location", "tier", "profile", "birthdate", "country", "state",
+        "accept_terms", "accept_privacy", "terms_version", "privacy_version", "enrollment_path", "profile_type",
+    }
     assert "signup_rules.validate_marketplace_signup(" in auth
     assert "role, body.model_dump(), body.profile, profile_type=ptype.id if ptype else None)" in auth
 

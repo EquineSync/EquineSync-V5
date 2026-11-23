@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import pytest
 
-from _signup_fixtures import signup_fields
+from _signup_fixtures import presented_versions, signup_fields
 from core import paywall_gate as gate
 from core.auth import PENDING_REFUSAL, create_token, hash_pwd
 from core.billing_workspace import personal_workspace_id
@@ -194,6 +194,7 @@ def test_nobody_else_is_refused(client, isolated_app_database, gate_on, who):
     db = isolated_app_database
     if who == "limited_trial":
         r = client.post("/api/auth/signup", json={
+            **presented_versions(),
             "email": f"lt_{uuid.uuid4().hex[:10]}@example.com", "password": "securepass1", "full_name": "Lee Looker",
             "phone": "555-0100", "country": "US", "state": "KY", "accept_terms": True, "accept_privacy": True,
             "profile_type": "prospective_horse_owner", "profile": {"ownership_interest": "A schoolmaster"}})

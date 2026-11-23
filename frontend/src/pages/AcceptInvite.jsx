@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, tokens, fmtDate } from "../lib/api";
+import AccountAgreements, { presentedAgreements, uncheckedAgreements } from "../components/AccountAgreements";
 import { Logo } from "../components/Logo";
 import { useAuth } from "../context/AuthContext";
 import { SETUP_ROUTE } from "../lib/roleLanding";
@@ -19,6 +20,10 @@ export default function AcceptInvite() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [birthdate, setBirthdate] = useState("");
+  const [needsRiderBirthdate, setNeedsRiderBirthdate] = useState(false);
+  const [requestMessage, setRequestMessage] = useState("");
+  const [agreementActor, setAgreementActor] = useState(null);
+  const [agreements, setAgreements] = useState(uncheckedAgreements);
   const [submitting, setSubmitting] = useState(false);
   const { setSession } = useAuth();
 
@@ -31,17 +36,29 @@ export default function AcceptInvite() {
 
   const isRider = invite?.role === "rider";
   // IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): every new account gives a date of birth.
-  const asksBirthdate = isRider || invite?.birthdate_required === true;
+  const asksBirthdate = isRider || invite?.birthdate_required === true || needsRiderBirthdate;
 
   const submit = async (e) => {
     e.preventDefault();
     if (password.length < 8) return toast.error("Password must be at least 8 characters");
     if (password !== confirm) return toast.error("Passwords don't match");
     setSubmitting(true);
+    setRequestMessage("");
     try {
       // FF-04-R008: a rider invitation records the rider's date of birth.
       const body = { token, password, full_name: fullName, ...(asksBirthdate && birthdate ? { birthdate } : {}) };
-      const r = await api.post("/invites/accept", body);
+      if (!agreementActor) {
+        const { data } = await api.post("/invites/accept", { ...body, agreement_preview: true });
+        if (!["self", "guardian"].includes(data?.agreement_actor)) {
+          setRequestMessage("Could not check this invitation. Try again.");
+          return;
+        }
+        setAgreementActor(data.agreement_actor);
+        return;
+      }
+      const r = await api.post("/invites/accept", {
+        ...body, ...(agreementActor === "self" ? presentedAgreements(agreements) : {}),
+      });
       tokens.set({ token: r.data.token, refresh_token: r.data.refresh_token });
       if (setSession) setSession(r.data.user);
       toast.success("Welcome to the barn");
@@ -52,6 +69,22 @@ export default function AcceptInvite() {
       }
     } catch (e) {
       const detail = e?.response?.data?.detail;
+      if (detail?.code === "legal_versions_changed") {
+        setAgreements(uncheckedAgreements);
+        setRequestMessage(detail.message);
+        return;
+      }
+      if (detail?.code === "invite_birthdate_required") {
+        setNeedsRiderBirthdate(true);
+        setAgreementActor(null);
+        setAgreements(uncheckedAgreements);
+      }
+      if (detail?.code === "guardian_invitation_agreement_required") {
+        setAgreementActor("guardian");
+        setAgreements(uncheckedAgreements);
+        setRequestMessage(detail.message);
+        return;
+      }
       toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
     } finally { setSubmitting(false); }
   };
@@ -104,37 +137,50 @@ export default function AcceptInvite() {
               </p>
 
               <form onSubmit={submit} className="mt-8 space-y-5" data-testid="accept-form">
-                <div>
-                  <label className="label-eyebrow block mb-2">Email</label>
-                  <div className="text-[14px] text-equine-silver bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3">{invite.email}</div>
-                </div>
-                <div>
-                  <label className="label-eyebrow block mb-2">Full name</label>
-                  <input value={fullName} onChange={(e) => setFullName(e.target.value)} required data-testid="accept-name"
-                    className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
-                </div>
-                {asksBirthdate && (
+                <fieldset disabled={submitting || Boolean(agreementActor)} className="space-y-5">
                   <div>
-                    <label className="label-eyebrow block mb-2">Date of birth</label>
-                    <input type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} required data-testid="accept-birthdate"
-                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
-                    <div className="mt-1 text-[11px] text-equine-inkMuted" data-testid="accept-birthdate-hint">
-                      {invite?.birthdate_required ? "Every account gives a date of birth. Anyone under 18 joins through a parent or guardian." : "Riders under 18 join through a parent or guardian."}
-                    </div>
+                    <label className="label-eyebrow block mb-2">Email</label>
+                    <div className="text-[14px] text-equine-silver bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3">{invite.email}</div>
                   </div>
-                )}
-                <div>
-                  <label className="label-eyebrow block mb-2">New password</label>
-                  <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} data-testid="accept-password"
-                    className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
-                </div>
-                <div>
-                  <label className="label-eyebrow block mb-2">Confirm password</label>
-                  <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required minLength={8} data-testid="accept-confirm"
-                    className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
-                </div>
-                <button disabled={submitting} data-testid="accept-submit" className="btn-primary w-full disabled:opacity-60 inline-flex items-center justify-center gap-2">
-                  <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting up…" : "Accept & enter the barn"}
+                  <div>
+                    <label className="label-eyebrow block mb-2">Full name</label>
+                    <input value={fullName} onChange={(e) => setFullName(e.target.value)} required data-testid="accept-name"
+                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
+                  </div>
+                  {asksBirthdate && (
+                    <div>
+                      <label className="label-eyebrow block mb-2">Date of birth</label>
+                      <input type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} required data-testid="accept-birthdate"
+                        className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
+                      <div className="mt-1 text-[11px] text-equine-inkMuted" data-testid="accept-birthdate-hint">
+                        {invite?.birthdate_required ? "Every account gives a date of birth. Anyone under 18 joins through a parent or guardian." : "Riders under 18 join through a parent or guardian."}
+                      </div>
+                    </div>
+                  )}
+                  <div>
+                    <label className="label-eyebrow block mb-2">New password</label>
+                    <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} data-testid="accept-password"
+                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
+                  </div>
+                  <div>
+                    <label className="label-eyebrow block mb-2">Confirm password</label>
+                    <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required minLength={8} data-testid="accept-confirm"
+                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
+                  </div>
+                </fieldset>
+                {agreementActor && <button type="button" className="btn-secondary" onClick={() => {
+                  setAgreementActor(null);
+                  setAgreements(uncheckedAgreements);
+                  setRequestMessage("");
+                }}>Change details</button>}
+                {agreementActor === "guardian" && !requestMessage &&
+                  <p>This invitation needs an authorized guardian’s agreement. Request a review below or check for an existing approval. Contact the barn if you need help.</p>}
+                {requestMessage && <p role="status">{requestMessage}</p>}
+                {agreementActor === "self" && <AccountAgreements prefix="invite" values={agreements}
+                  onChange={(field, value) => setAgreements(previous => ({ ...previous, [field]: value }))} />}
+                <button disabled={submitting || (agreementActor === "self" && (!agreements.accept_terms || !agreements.accept_privacy))} data-testid="accept-submit" className="btn-primary w-full disabled:opacity-60 inline-flex items-center justify-center gap-2">
+                  <ShieldCheck className="w-4 h-4" /> {submitting ? "Checking…" : !agreementActor ? "Continue"
+                    : agreementActor === "guardian" ? "Request or check guardian review" : "Accept & enter the barn"}
                 </button>
                 <div className="text-[11px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
               </form>

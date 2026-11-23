@@ -15,6 +15,8 @@ guardian links, and the new `/issue-login` endpoint).
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import asyncio
 import os
 from datetime import date
@@ -45,7 +47,7 @@ from core.minor_safety import (
 )
 from routes.auth import build_router as build_auth_router
 from routes.student_guardians import build_router as build_student_guardians_router
-from _signup_fixtures import signup_fields  # noqa: E402
+from _signup_fixtures import presented_versions, signup_fields  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -153,8 +155,8 @@ class _Collection:
                 row.update(update.get("$set", {}))
                 for field, amount in (update.get("$inc") or {}).items():
                     row[field] = (row.get(field) or 0) + amount
-                return
-        raise AssertionError(f"update_one matched nothing: {query}")
+                return SimpleNamespace(matched_count=1)
+        return SimpleNamespace(matched_count=0)
 
     async def update_many(self, query, update):
         count = 0
@@ -175,6 +177,7 @@ class _FakeDB:
         self.student_profiles = _Collection([])
         self.guardian_links = _Collection([])
         self.guardian_workflow_consents = _Collection([])
+        self.safeguarding_reports = _Collection([])
         self.account_memberships = _Collection([])
         self.invites = _Collection([])
         self.audit_log = _Collection([])
@@ -234,8 +237,9 @@ def _auth_client():
 def test_signup_rider_requires_birthdate():
     client, _ = _auth_client()
     resp = client.post("/api/auth/signup", json={
+        **presented_versions(),
         "email": "rider@example.com", "password": "longenough1", "full_name": "R",
-        "role": "rider",
+        "role": "rider", "accept_terms": True, "accept_privacy": True,
     })
     assert resp.status_code == 422
 
@@ -243,8 +247,9 @@ def test_signup_rider_requires_birthdate():
 def test_signup_rider_under_13_blocked():
     client, db = _auth_client()
     resp = client.post("/api/auth/signup", json={
+        **presented_versions(),
         "email": "rider@example.com", "password": "longenough1", "full_name": "R",
-        "role": "rider", "birthdate": _age_birthdate(11),
+        "role": "rider", "accept_terms": True, "accept_privacy": True, "birthdate": _age_birthdate(11),
     })
     assert resp.status_code == 403
     assert resp.json()["detail"]["code"] == ACCOUNT_CREATION_BLOCKED_UNDER_13
@@ -254,8 +259,9 @@ def test_signup_rider_under_13_blocked():
 def test_signup_rider_13_to_17_blocked_from_self_service():
     client, db = _auth_client()
     resp = client.post("/api/auth/signup", json={
+        **presented_versions(),
         "email": "rider@example.com", "password": "longenough1", "full_name": "R",
-        "role": "rider", "birthdate": _age_birthdate(15),
+        "role": "rider", "accept_terms": True, "accept_privacy": True, "birthdate": _age_birthdate(15),
     })
     assert resp.status_code == 403
     assert resp.json()["detail"]["code"] == ACCOUNT_CREATION_GUARDIAN_MUST_INITIATE
@@ -265,8 +271,9 @@ def test_signup_rider_13_to_17_blocked_from_self_service():
 def test_signup_rider_adult_allowed():
     client, db = _auth_client()
     resp = client.post("/api/auth/signup", json={
+        **presented_versions(),
         "email": "rider@example.com", "password": "longenough1", "full_name": "R",
-        "role": "rider", "birthdate": _age_birthdate(30),
+        "role": "rider", "accept_terms": True, "accept_privacy": True, "birthdate": _age_birthdate(30),
     })
     assert resp.status_code == 200, resp.text
     assert len(db.users.rows) == 1
@@ -412,8 +419,7 @@ def test_issue_login_blocked_without_guardian_consent():
     assert db.users.rows == []
 
 
-def test_issue_login_succeeds_with_granted_consent():
-    db = _FakeDB()
+def _child_agreement_fixture(db):
     db.student_profiles.rows.append({
         "id": "student-1", "barn_id": "primary", "display_name": "Teen Rider",
         "birthdate": _age_birthdate(15), "minor_status": MINOR_STATUS_MINOR_13_TO_17,
@@ -431,18 +437,61 @@ def test_issue_login_succeeds_with_granted_consent():
         "guardian_user_id": "guardian-1", "workflow": "account_creation",
         "scope_reference": scope_ref, "policy_version": "v1", "status": "granted",
     })
-    client = _sg_client(db, _staff())
 
-    resp = client.post("/api/student-profiles/student-1/issue-login", json={
-        "email": "teen@example.com", "password": "longenough1",
-        "scope_reference": scope_ref,
+    return scope_ref
+
+
+def test_staff_workflow_grant_alone_cannot_sign_legal_texts_for_a_child():
+    db = _FakeDB()
+    scope = _child_agreement_fixture(db)
+    client = _sg_client(db, _staff())
+    response = client.post("/api/student-profiles/student-1/issue-login", json={
+        **presented_versions(),
+        "email": "teen@example.com", "password": "longenough1", "scope_reference": scope,
+        "accept_terms": True, "accept_privacy": True,
     })
-    assert resp.status_code == 200, resp.text
-    assert len(db.users.rows) == 2  # pre-seeded guardian + the newly issued minor login
-    new_user = next(row for row in db.users.rows if row.get("email") == "teen@example.com")
-    assert new_user["role"] == "rider"
-    assert db.student_profiles.rows[0]["linked_user_id"] == new_user["id"]
-    assert db.student_profiles.rows[0]["status"] == "lesson_ready"
+    assert response.status_code == 403
+    assert not any(u.get("email") == "teen@example.com" for u in db.users.rows)
+
+
+@pytest.fixture
+def approved_child_login(client, isolated_app_database, monkeypatch):
+    from unittest.mock import AsyncMock
+    from _signup_fixtures import accepted_documents
+    from test_guardian_account_agreements import setup_student
+    from test_invite_barn_binding import _seed_admin
+    from routes import auth
+
+    db = isolated_app_database
+    _, guardian, profile = setup_student(db, with_account=False)
+    _, admin = _seed_admin(db, "primary")
+    db.student_profiles.update_one({"id": profile["id"]}, {"$set": {"status": "guardian_pending"}})
+    signed = client.post("/api/student-profiles/student/account-agreements/consent",
+                         headers=guardian, json=accepted_documents())
+    assert signed.status_code == 200, signed.text
+    send_mail = AsyncMock(return_value={"status": "sent"})
+    monkeypatch.setattr(auth, "send_email", send_mail)
+
+    def issue():
+        return client.post("/api/student-profiles/student/issue-login", headers=admin, json={
+            "email": "teen@example.com", "password": "longenough1", "scope_reference": "login",
+        })
+
+    return issue, send_mail
+
+
+def test_issue_login_succeeds_with_granted_consent(approved_child_login, isolated_app_database):
+    db = isolated_app_database
+    issue, _ = approved_child_login
+    expected = db.guardian_workflow_consents.find_one({"id": "consent"})["signup_consent"]
+    response = issue()
+    assert response.status_code == 200, response.text
+    assert db.users.count_documents({"email": "teen@example.com"}) == 1
+    rider = db.users.find_one({"id": response.json()["user_id"]})
+    assert rider["email"] == "teen@example.com" and rider["role"] == "rider"
+    assert rider["signup_consent"] == expected
+    profile = db.student_profiles.find_one({"id": "student"})
+    assert profile["linked_user_id"] == rider["id"] and profile["status"] == "lesson_ready"
 
 
 def test_issue_login_rejects_already_linked_student():
@@ -488,36 +537,71 @@ def test_guardian_consent_response_is_the_row_without_the_mongo_id():
     run_db(check)
 
 
-def test_issue_login_sends_the_address_verification_so_the_minor_can_sign_in():
-    """Directive 19 finding F-19-3: the issued login was created unverified
-    with no verification mail, so the minor could never sign in where
-    ENFORCE_EMAIL_VERIFICATION is on."""
-    db = _FakeDB()
-    db.student_profiles.rows.append({
-        "id": "student-1", "barn_id": "primary", "display_name": "Teen Rider",
-        "birthdate": _age_birthdate(15), "minor_status": MINOR_STATUS_MINOR_13_TO_17,
-        "status": "guardian_pending",
-    })
-    db.users.rows.append({"id": "guardian-1", "barn_id": "primary", "role": "parent"})
-    db.guardian_links.rows.append({
-        "id": "link-1", "barn_id": "primary", "student_profile_id": "student-1",
-        "guardian_user_id": "guardian-1", "status": GUARDIAN_LINK_ACTIVE,
-        "authority_scopes": ["ACCOUNT_CREATION"],
-    })
-    scope_ref = "student_profile:student-1:account_creation"
-    db.guardian_workflow_consents.rows.append({
-        "id": "consent-1", "barn_id": "primary", "student_profile_id": "student-1",
-        "guardian_user_id": "guardian-1", "workflow": "account_creation",
-        "scope_reference": scope_ref, "policy_version": "v1", "status": "granted",
-    })
-    client = _sg_client(db, _staff())
-    resp = client.post("/api/student-profiles/student-1/issue-login", json={
-        "email": "teen@example.com", "password": "longenough1", "scope_reference": scope_ref,
-    })
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
+def test_issue_login_sends_the_address_verification_so_the_minor_can_sign_in(approved_child_login, isolated_app_database):
+    """The issued login has a usable email verification even when verification is mandatory to sign in."""
+    issue, send_mail = approved_child_login
+    response = issue()
+    assert response.status_code == 200, response.text
+    body = response.json()
     assert body["verification_email_sent"] is True
-    assert body.get("dev_verification_token")  # APP_ENV=test is not production
-    tokens = [t for t in db.auth_tokens.rows if t.get("user_id") == body["user_id"]]
+    token = body["dev_verification_token"]
+    assert token and "password" not in str(body).lower()
+    send_mail.assert_awaited_once()
+    message = send_mail.await_args.kwargs
+    assert message["to"] == "teen@example.com" and message["template"] == "verify_email"
+    assert message["variables"]["verify_url"].endswith(f"?token={token}")
+    tokens = list(isolated_app_database.auth_tokens.find({"user_id": body["user_id"]}))
     assert len(tokens) == 1 and tokens[0]["purpose"] == "email_verify"
-    assert "password" not in str(body).lower()
+
+
+def test_a_changed_guardian_revision_stops_child_login_creation(approved_child_login, isolated_app_database, monkeypatch):
+    from routes import student_guardians as guardians
+
+    db = isolated_app_database
+    issue, _ = approved_child_login
+    original = guardians._signed_guardian_agreement
+    changed = False
+
+    async def authority_changed(*args, **kwargs):
+        nonlocal changed
+        receipt = await original(*args, **kwargs)
+        if not changed:
+            changed = True
+            db.student_profiles.update_one({"id": "student"}, {"$inc": {"guardian_safeguarding_version": 1}})
+        return receipt
+
+    monkeypatch.setattr(guardians, "_signed_guardian_agreement", authority_changed)
+    assert issue().status_code == 409
+    assert changed
+    assert db.users.find_one({"email": "teen@example.com"}) is None
+    assert not db.student_profiles.find_one({"id": "student"}).get("linked_user_id")
+
+
+def test_agreement_must_match_the_named_guardian_and_both_current_versions():
+    from core import signup_requirements
+    from routes.student_guardians import _current_guardian_receipt
+    receipt = signup_requirements.consent_record({**presented_versions(), "accept_terms": True, "accept_privacy": True},
+        now_iso="2026-11-21T12:00:00Z", ip=None, source="guardian_account_creation")
+    signed = {**receipt, "accepted_by_user_id": "parent-1"}
+    def current(record):
+        return _current_guardian_receipt({"guardian_user_id": "parent-1", "signup_consent": record})
+    assert current(signed) == signed
+    assert current({**signed, "accepted_by_user_id": "different-person"}) is None
+    assert current({**signed, "terms_version": "old"}) is None
+    assert current({**signed, "privacy_version": "old"}) is None
+    assert current({**signed, "source": "registration"}) is None
+    assert current("old record") is None
+
+
+def test_guardian_invitation_receipt_requires_the_same_invitation_rider_and_current_signer():
+    from routes.student_guardians import _signed_invitation
+    from core.signup_requirements import TERMS_VERSION, PRIVACY_VERSION
+    receipt = {"source": "guardian_invitation", "invite_id": "west", "accepted_by_user_id": "parent",
+               "terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION}
+    subject = {"student_id": "rider", "user_id": "account"}
+    invite = {"id": "west", "guardian_legal_request": {**subject, "receipt": receipt}}
+    assert _signed_invitation(invite, subject, ["parent"]) == receipt
+    assert _signed_invitation({**invite, "id": "east"}, subject, ["parent"]) is None
+    assert _signed_invitation(invite, {**subject, "student_id": "sibling"}, ["parent"]) is None
+    assert _signed_invitation(invite, {**subject, "user_id": "other"}, ["parent"]) is None
+    assert _signed_invitation(invite, subject, ["replacement"]) is None

@@ -506,6 +506,19 @@ def test_a_leaked_token_cannot_pass_through_redaction(monkeypatch):
     assert "SENTINEL-raw-token" not in json.dumps(m["responses"])  # evidence is sanitized after evaluation
 
 
+def test_legal_agreement_data_is_flagged_and_its_values_are_removed_from_capture(monkeypatch):
+    fixture = {"accepted_by_user_id": "synthetic-guardian", "ip": "192.0.2.17", "terms_version": "fixture-edition"}
+    private = {"signup_consent": fixture, "signup_consent_pending": True,
+               "guardian_legal_request": {"user_id": "synthetic-rider", "receipt": fixture}}
+    results, manifest = _run_with(monkeypatch, "/accounts/", lambda account: {**account, "fixture": [private]})
+    assert results["account: 200 and no forbidden field or sentinel (raw response)"] == "FAIL"
+    assert set(s.forbidden_paths(private)) == set(private)
+    stored = json.dumps(manifest["responses"])
+    for value in ("synthetic-guardian", "synthetic-rider", "192.0.2.17", "fixture-edition"):
+        assert value not in stored
+    assert all(value == "[forbidden field present: value removed]" for value in s.sanitize(private).values())
+
+
 def test_dry_run_connects_to_nothing_and_writes_nothing(capsys, tmp_path, monkeypatch):
     called = []
     monkeypatch.delenv("RENDER_API_KEY", raising=False)

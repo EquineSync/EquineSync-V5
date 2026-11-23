@@ -64,10 +64,10 @@ async def fence(store, collection, row):
 async def current_actor(store, actor, barn_id, actor_scope):
     person = await unique(store, 'users', {'id': actor['id']})
     require_active(person)
-    if actor_scope == 'guardian':
-        # Stop-contact is an existing guardian-link authority across the
-        # child's barns, not a new facility-membership requirement. The owning
-        # callback rechecks the exact active guardian link in this session.
+    if actor_scope in {'guardian', 'own_account'}:
+        # A guardian acts through their link; an invited rider acts for their
+        # own existing account. The callback must bind the student and signer
+        # in this session. Neither action requires membership in the new barn.
         return [('users', person)]
     if str(person.get('role_status') or 'active').lower() != 'active':
         unavailable(403)
@@ -107,7 +107,7 @@ async def mutate(db, *, actor, barn_id, student_id, apply, project_result=lambda
         store = Store(db, session)
         student = await unique(store, 'student_profiles', {'id': student_id, 'barn_id': barn_id})
         editors.guarded_source('student_profiles', student)
-        if actor_scope not in {'facility', 'guardian'}:
+        if actor_scope not in {'facility', 'guardian', 'own_account'}:
             unavailable()
         authority = await current_actor(store, actor, barn_id, actor_scope)
         for collection, row in authority:
