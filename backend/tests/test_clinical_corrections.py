@@ -823,3 +823,16 @@ def test_a_module_record_cleared_where_it_was_already_blank_records_no_correctio
     assert same.status_code == 200, same.text
     row = db.injury_lameness_cases.find_one({"id": record["id"]})
     assert "corrections" not in row and "correction_state" not in row
+
+
+def test_a_replacement_whose_version_is_stored_as_null_can_still_be_claimed(client, isolated_app_database, switched_on):
+    """version() and _at_version() read a null correction_version as 0, so the claim does too: it moves the version on
+    from 0 instead of failing to add to a null."""
+    db = isolated_app_database
+    _seed(db)
+    a, b = _vet(client), _vet(client, title="Dental float")
+    db.vet_records.update_one({"id": b}, {"$set": {"correction_version": None}})
+    marked = _mark(client, "manager", "vet-records", a, "duplicate", reason="Twice", replaced_by=b)
+    assert marked.status_code == 200, marked.text
+    row = db.vet_records.find_one({"id": b})
+    assert (row["replaces"], row["correction_version"]) == ([a], 1)

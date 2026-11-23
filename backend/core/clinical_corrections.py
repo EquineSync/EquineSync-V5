@@ -206,10 +206,16 @@ async def _write_with_replacement(db, collection: str, row: Dict[str, Any], fiel
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
     scope = {"id": row["id"], "barn_id": row["barn_id"]}
+    # As version() reads it: anything but a positive whole number is version 0, so a null or missing one moves on to 1.
+    stored = "$correction_version"
+    whole = {"$and": [{"$in": [{"$type": stored}, ["int", "long"]]}, {"$gt": [stored, 0]}]}
+    replaces = {"$ifNull": ["$replaces", []]}
+    claim = [{"$set": {
+        "replaces": {"$cond": [{"$in": [row["id"], replaces]}, replaces, {"$concatArrays": [replaces, [row["id"]]]}]},
+        "correction_version": {"$add": [{"$cond": [whole, stored, 0]}, 1]}}}]
 
     async def apply(session):
-        claimed = await db[collection].update_one({"id": link, "barn_id": row["barn_id"], **NOT_MARKED},
-                                                  {"$addToSet": {"replaces": row["id"]}, "$inc": {"correction_version": 1}},
+        claimed = await db[collection].update_one({"id": link, "barn_id": row["barn_id"], **NOT_MARKED}, claim,
                                                   session=session)
         if not claimed.matched_count:
             raise HTTPException(422, NOT_A_REPLACEMENT)
