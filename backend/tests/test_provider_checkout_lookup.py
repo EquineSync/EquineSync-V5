@@ -1,0 +1,704 @@
+"""FF-33-R001 PR 3: a provider-invoice checkout whose Stripe reply was lost.
+
+The provider checkout claims the invoice (`core/financial_effect_claims.py`) and then asks Stripe for a Checkout
+Session. When that call raises, the claim stays pending and the invoice is held for good: no webhook can match it
+(`_provider_session_matches` needs no pending claim and a recorded session). An operator now asks Stripe which
+session, if any, the attempt made, and binds exactly one matching session as the checkout would have recorded it,
+so its own webhooks finish the attempt.
+
+Real loopback Mongo replica set (PAYER_TEST_MONGO_URL); Stripe is always a fake that never leaves the process.
+Behind FINANCE_FEATURES=checkout_lookup.
+"""
+import asyncio
+import os
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from urllib.parse import urlparse
+from uuid import uuid4
+
+import httpx
+import pymongo
+import pytest
+import stripe
+from fastapi import FastAPI
+from motor.motor_asyncio import AsyncIOMotorClient
+
+import routes.service_provider_payments as spp
+from audit_test_support import capture_audit
+from privileged_session_support import proven_verdict
+from routes.admin_billing_actions import build_router as build_admin_router
+
+LOOKUP = "/api/admin/billing/provider-invoices/{}/checkout-lookup"
+WEBHOOK = "/api/webhook/stripe-provider-payments"
+AUDIT = "admin.billing.provider_invoice.checkout_lookup"
+BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "role": "admin", "barn_id": "primary"}
+REASON = {"reason": "Stripe timed out on the provider checkout; finding its session"}
+LINES = [{"description": "Spring shots", "quantity": 1, "unit_amount": 120.0, "amount": 120.0}]
+ACCOUNT = "acct_vet_payee"
+# What the provider checkout records on the invoice once Stripe answers with a session.
+RECORD_FIELDS = ("platform_fee_cents", "platform_service_fee_cents", "platform_service_fee_bps", "buyer_price_cents",
+                 "discount_cents", "amount_charged_cents", "payment_rail", "settlement_status", "pricing_version",
+                 "payee_kind", "payee_connect_account_id")
+
+
+class _Stripe:
+    """Stands in for Stripe. `create` makes a session and may lose the reply; `list` pages the sessions that exist,
+    newest first, as Stripe does; a paid session's PaymentIntent carries where its money went."""
+
+    def __init__(self):
+        self.sessions, self.created, self.list_calls, self.made, self.intents = [], [], [], {}, {}
+        self.lose_reply, self.list_error, self.intent_error = True, None, None
+        self.v1 = self
+        self.checkout = SimpleNamespace(sessions=SimpleNamespace(create=self._create, list=self._list))
+        self.payment_intents = SimpleNamespace(retrieve=self._retrieve)
+
+    def add(self, **fields):
+        now = int(time.time())
+        row = {"id": f"cs_test_{len(self.sessions) + 1}", "object": "checkout.session", "mode": "payment",
+               "currency": "usd", "status": "open", "payment_status": "unpaid", "created": now,
+               "expires_at": now + 86400, "livemode": False, "metadata": {}, "payment_intent": None,
+               "payment_method_types": ["card"], **fields}
+        self.sessions.append(row)
+        return row
+
+    def _create(self, params, options=None):
+        self.created.append({"params": params, "options": options})
+        made = self.add(amount_total=params["line_items"][0]["price_data"]["unit_amount"],
+                        metadata=dict(params["metadata"]), payment_method_types=list(params["payment_method_types"]))
+        intent = params["payment_intent_data"]
+        self.made[made["id"]] = {"destination": intent["transfer_data"]["destination"],
+                                 "fee": intent["application_fee_amount"]}
+        if self.lose_reply:
+            raise stripe.APIConnectionError("Read timed out")
+        return {"id": made["id"], "url": "https://checkout.stripe.com/c/test"}
+
+    def pay(self, session, intent_id="pi_test_1", **intent):
+        """The buyer pays: Stripe completes the session and its PaymentIntent shows the destination charge."""
+        made = self.made[session["id"]]
+        session.update(status="complete", payment_status="paid", payment_intent=intent_id)
+        self.intents[intent_id] = {"id": intent_id, "object": "payment_intent",
+                                   "transfer_data": {"destination": made["destination"]},
+                                   "application_fee_amount": made["fee"], **intent}
+
+    def _list(self, params=None, options=None):
+        params = dict(params or {})
+        self.list_calls.append(params)
+        if self.list_error:
+            raise self.list_error
+        window = params.get("created") or {}
+        rows = [s for s in sorted(self.sessions, key=lambda s: (-s["created"], s["id"]))
+                if window.get("gte", 0) <= s["created"] <= window.get("lte", 10 ** 12)]
+        if params.get("starting_after"):
+            rows = rows[[r["id"] for r in rows].index(params["starting_after"]) + 1:]
+        limit = params.get("limit", 10)
+        return {"object": "list", "data": [dict(r) for r in rows[:limit]], "has_more": len(rows) > limit}
+
+    def _retrieve(self, intent, params=None, options=None):
+        if self.intent_error:
+            raise self.intent_error
+        return dict(self.intents[intent])
+
+
+def run(callback, monkeypatch, *, features="checkout_lookup"):
+    url = os.environ.get("PAYER_TEST_MONGO_URL")
+    if not url:
+        pytest.skip("Set PAYER_TEST_MONGO_URL to an isolated loopback Mongo replica set to run these cases")
+    parsed = urlparse(url)
+    if parsed.scheme != "mongodb" or parsed.hostname not in {"127.0.0.1", "localhost"} or parsed.username:
+        raise RuntimeError("These cases need an isolated loopback Mongo")
+    for name in ("PROVIDER_FEATURES", "STRIPE_PROVIDER_WEBHOOK_SECRET", "STRIPE_PROVIDER_CONNECT_WEBHOOK_SECRET"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_no_provider")
+    monkeypatch.setenv("FINANCE_FEATURES", features)
+    fake = _Stripe()
+    monkeypatch.setattr(spp, "stripe_client", lambda *a, **k: fake)
+    monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: fake)
+    monkeypatch.setattr(spp.payee_rules, "checkout_block_reason", lambda row, kind: None)
+
+    async def go():
+        mongo = AsyncIOMotorClient(url, serverSelectionTimeoutMS=3000)
+        db = mongo["equinesync_provider_lookup_" + uuid4().hex[:12]]
+        actors = {"owner": {"id": "owner", "barn_id": "barn", "role": "horse_owner", "minor_status": "adult",
+                            "full_name": "Owner", "email": "owner@example.invalid", "account_status": "active"},
+                  "vet": {"id": "vet", "barn_id": "barn", "role": "veterinarian", "minor_status": "adult",
+                          "full_name": "Dr Vet", "email": "vet@example.invalid", "account_status": "active",
+                          "stripe_connect_account_id": ACCOUNT}}
+        await db.users.insert_many([dict(a) for a in actors.values()])
+        await db.barns.insert_many([{"id": "barn", "name": "Barn"}, {"id": "vetbarn", "name": "Practice"}])
+        await db.horses.insert_one({"id": "horse", "name": "Bella", "barn_id": "barn", "owner_id": "owner"})
+        await db.horse_provider_assignments.insert_one({"id": "hpa", "horse_id": "horse", "barn_id": "barn",
+                                                        "provider_user_id": "vet", "status": "active",
+                                                        "category": "vet"})
+        actor = {"value": actors["owner"]}
+
+        async def current():
+            return dict(actor["value"])
+        app = FastAPI()
+        app.include_router(spp.build_router(db=db, get_current_user=current), prefix="/api")
+        world = SimpleNamespace(db=db, fake=fake, actors=actors, actor=actor)
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+                await callback(c, world)
+        finally:
+            await mongo.drop_database(db.name)
+            mongo.close()
+    asyncio.run(go())
+
+
+async def _issue(c, world):
+    world.actor["value"] = world.actors["vet"]
+    r = await c.post("/api/service-provider/invoices", json={"horse_id": "horse", "items": LINES})
+    assert r.status_code == 200, r.text
+    world.actor["value"] = world.actors["owner"]
+    return r.json()
+
+
+async def _checkout(c, row, rail="card"):
+    return await c.post(f"/api/provider-invoices/{row['id']}/checkout", json={"payment_rail": rail})
+
+
+async def _lose_reply(c, world, row, rail="card", *, age_minutes=6):
+    with pytest.raises(stripe.APIConnectionError):
+        await _checkout(c, row, rail)
+    if age_minutes:
+        await _age(world.db, row, minutes=age_minutes)
+
+
+async def _age(db, row, *, minutes):
+    """Move the held claim's start back, as if the checkout request ended that long ago."""
+    held = await db.provider_invoices.find_one({"id": row["id"]})
+    started = datetime.fromisoformat(held["financial_effect"]["started_at"]) - timedelta(minutes=minutes)
+    await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"financial_effect.started_at": started.isoformat()}})
+    return started
+
+
+def _admin(db, user=None):
+    who = dict(user or BILLING_ADMIN)
+    who.setdefault("_privileged_session", proven_verdict())
+
+    async def current():
+        return dict(who)
+    app = FastAPI()
+    app.include_router(build_admin_router(db=db, get_current_user=current), prefix="/api")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+async def _lookup(db, row, body=REASON, user=None):
+    async with _admin(db, user) as admin:
+        return await admin.post(LOOKUP.format(row["id"]), json=body)
+
+
+def _event(event_id, kind, session, row, **fields):
+    return {"id": event_id, "type": kind, "data": {"object": {
+        "id": session["id"], "object": "checkout.session", "metadata": {"provider_invoice_id": row["id"]},
+        "currency": "usd", "amount_total": session.get("amount_total"), **fields}}}
+
+
+def _outcomes(sink):
+    return [a for a in sink if a["action"] == AUDIT]
+
+
+async def _unchanged(db, row, held):
+    assert await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
+
+
+def test_switched_off_the_lookup_is_absent_and_a_lost_reply_stays_held(monkeypatch):
+    async def check(c, world):
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        held = await world.db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        assert held["financial_effect"]["state"] == "pending" and "stripe_checkout_session_id" not in held
+        r = await _lookup(world.db, row)
+        assert r.status_code == 404, r.text
+        assert world.fake.list_calls == [] and await world.db.billing_actions.count_documents({}) == 0
+        await _unchanged(world.db, row, held)
+        assert (await _checkout(c, row)).status_code == 409  # still held, exactly as before
+    run(check, monkeypatch, features="")
+
+
+def test_only_platform_billing_authority_with_a_step_up_and_a_reason(monkeypatch):
+    async def check(c, world):
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        barn_admin = {"id": "barn-admin", "role": "admin", "barn_id": "barn"}
+        assert (await _lookup(world.db, row, user=barn_admin)).status_code == 403
+        no_step_up = {**BILLING_ADMIN, "_privileged_session": None}
+        assert (await _lookup(world.db, row, user=no_step_up)).status_code in (401, 403)
+        assert (await _lookup(world.db, row, body={"reason": "x"})).status_code == 422
+        assert world.fake.list_calls == [] and await world.db.billing_actions.count_documents({}) == 0
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatch, rail):
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        # The checkout as it records a session when Stripe answers, on an invoice just like it.
+        fake.lose_reply = False
+        reference = await _issue(c, world)
+        assert (await _checkout(c, reference, rail)).status_code == 200
+        expected = await db.provider_invoices.find_one({"id": reference["id"]}, {"_id": 0})
+        fake.lose_reply = True
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row, rail)
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        effect = held["financial_effect"]
+        session = fake.sessions[-1]
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["verdict"], body["bound"], body["bound_session"]["id"]) == ("bound", True, session["id"])
+        stored = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        assert stored["stripe_checkout_session_id"] == session["id"] and stored["financial_effect"] is None
+        assert {f: stored.get(f) for f in RECORD_FIELDS} == {f: expected.get(f) for f in RECORD_FIELDS}
+        assert stored["payee_connect_account_id"] == ACCOUNT and stored["status"] == "open"
+        # The held claim is completed with the session, as the checkout completes it, and names the lookup.
+        [proof] = stored["financial_effects"]
+        assert {k: proof[k] for k in effect} == {**effect, "state": "completed"}
+        assert proof["provider_id"] == session["id"] and proof["bound_by_lookup"] == body["action"]["lookup_id"]
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert (entry["action"], entry["verdict"], entry["session_id"]) == ("provider_invoice.checkout_lookup", "bound",
+                                                                           session["id"])
+        assert (entry["invoice_id"], entry["command_id"], entry["reason"]) == (row["id"], effect["id"], REASON["reason"])
+        assert entry == body["action"]
+        assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("success", "bound")]
+        # The provider invoice is not released by an expiry yet (FF-33-R001 PR 4), and the next step says so.
+        assert "does not release a provider invoice yet" in body["next_step"]
+        # Its own webhooks now finish it.
+        if rail == "card":
+            fake.pay(session)
+            done = _event("evt_done", "checkout.session.completed", session, row, payment_status="paid",
+                          payment_intent=session["payment_intent"])
+            assert (await c.post(WEBHOOK, json=done)).status_code == 200
+        else:
+            fake.pay(session)
+            authorised = _event("evt_auth", "checkout.session.completed", session, row, payment_status="unpaid",
+                                payment_intent=session["payment_intent"])
+            assert (await c.post(WEBHOOK, json=authorised)).status_code == 200
+            assert (await db.provider_invoices.find_one({"id": row["id"]}))["settlement_status"] == "processing"
+            settled = _event("evt_settled", "checkout.session.async_payment_succeeded", session, row,
+                             payment_status="paid", payment_intent=session["payment_intent"])
+            assert (await c.post(WEBHOOK, json=settled)).status_code == 200
+        paid = await db.provider_invoices.find_one({"id": row["id"]})
+        assert paid["status"] == "paid" and paid["stripe_payment_intent_id"] == session["payment_intent"]
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("case", ["not_held", "other_kind", "completed_claim", "session_recorded"])
+def test_only_a_held_checkout_with_no_session_is_looked_up(monkeypatch, case):
+    async def check(c, world):
+        db = world.db
+        row = await _issue(c, world)
+        if case != "not_held":
+            await _lose_reply(c, world, row)
+        if case == "other_kind":
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"financial_effect.kind": "refund"}})
+        if case == "completed_claim":
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"financial_effect.state": "completed"}})
+        if case == "session_recorded":
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"stripe_checkout_session_id": "cs_x"}})
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 409, r.text
+        expected = {"not_held": "not held by a payment attempt", "other_kind": "held by another change",
+                    "completed_claim": "not waiting on a lost Stripe reply",
+                    "session_recorded": "already records a Stripe session"}[case]
+        assert expected in r.json()["detail"]
+        assert world.fake.list_calls == [] and await db.billing_actions.count_documents({}) == 0
+        await _unchanged(db, row, held)
+    run(check, monkeypatch)
+
+
+def test_an_attempt_younger_than_five_minutes_is_not_looked_up(monkeypatch):
+    async def check(c, world):
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row, age_minutes=4)  # its checkout request may still be waiting on Stripe
+        capture_audit(monkeypatch, [])
+        r = await _lookup(world.db, row)
+        assert r.status_code == 409 and "may still be waiting on Stripe" in r.json()["detail"], r.text
+        assert world.fake.list_calls == [] and await world.db.billing_actions.count_documents({}) == 0
+        await _age(world.db, row, minutes=2)  # five minutes and more since the claim
+        r = await _lookup(world.db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+    run(check, monkeypatch)
+
+
+def test_the_window_is_read_from_the_attempts_own_claim(monkeypatch):
+    async def check(c, world):
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row, age_minutes=0)
+        started = await _age(world.db, row, minutes=180)  # the claim and its session, three hours before the lookup
+        world.fake.sessions[-1]["created"] = int(started.timestamp()) + 2
+        capture_audit(monkeypatch, [])
+        r = await _lookup(world.db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        [listed] = world.fake.list_calls
+        assert listed["created"] == {"gte": int(started.timestamp()) - 600, "lte": int(started.timestamp()) + 3600}
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("case, verdict, differs", [
+    ("another_invoice", "not_found", None),
+    ("before_the_window", "not_found", None),
+    ("recorded_by_an_earlier_attempt", "not_found", None),
+    ("two_sessions", "ambiguous", None),
+    ("other_amount", "mismatch", ["amount"]),
+    ("other_currency", "mismatch", ["currency"]),
+    ("setup_mode", "mismatch", ["mode"]),
+    ("other_payment_method", "mismatch", ["payment_method"]),
+])
+def test_a_session_outside_the_attempt_is_never_bound(monkeypatch, case, verdict, differs):
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        session = fake.sessions[-1]
+        if case == "another_invoice":
+            session["metadata"] = {"provider_invoice_id": "pinv_someone_else"}
+        if case == "before_the_window":
+            session["created"] -= 3600
+        if case == "recorded_by_an_earlier_attempt":
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$push": {"financial_effects": {
+                "id": "earlier", "kind": "checkout", "state": "completed", "provider_id": session["id"]}}})
+        if case == "two_sessions":
+            fake.add(amount_total=session["amount_total"], metadata=dict(session["metadata"]))
+        if case == "other_amount":
+            session["amount_total"] += 1
+        if case == "other_currency":
+            session["currency"] = "cad"
+        if case == "setup_mode":
+            session["mode"] = "setup"
+        if case == "other_payment_method":
+            session["payment_method_types"] = ["card", "link"]
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["verdict"], body["bound"]) == (verdict, False)
+        if differs:
+            assert [s["differs"] for s in body["sessions"]] == [differs]
+        assert "stays held" in body["next_step"]
+        await _unchanged(db, row, held)
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert (entry["verdict"], entry["session_id"]) == (verdict, None)
+    run(check, monkeypatch)
+
+
+def test_a_payee_account_that_changed_since_issue_is_not_bound(monkeypatch):
+    """Stripe shows no destination for an unpaid session. The checkout pays the payee's current account, so a bind
+    needs that account to be the one stored on the invoice at issue (Q34 on #1670)."""
+    async def check(c, world):
+        db = world.db
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        await db.users.update_one({"id": "vet"}, {"$set": {"stripe_connect_account_id": "acct_vet_new"}})
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        assert (r.json()["verdict"], r.json()["bound"]) == ("mismatch", False)
+        assert [s["differs"] for s in r.json()["sessions"]] == [["destination"]]
+        await _unchanged(db, row, held)
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("case", ["as_claimed", "other_destination", "other_fee"])
+def test_a_paid_session_is_bound_only_where_its_money_went(monkeypatch, case):
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        session = fake.sessions[-1]
+        fake.pay(session)
+        if case == "other_destination":
+            fake.intents["pi_test_1"]["transfer_data"] = {"destination": "acct_someone_else"}
+        if case == "other_fee":
+            fake.intents["pi_test_1"]["application_fee_amount"] += 1
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        if case == "as_claimed":
+            assert r.json()["verdict"] == "bound" and r.json()["bound_session"]["status"] == "complete"
+            stored = await db.provider_invoices.find_one({"id": row["id"]})
+            assert stored["payee_connect_account_id"] == ACCOUNT
+            return
+        assert (r.json()["verdict"], r.json()["bound"]) == ("mismatch", False)
+        assert [s["differs"] for s in r.json()["sessions"]] == [[{"other_destination": "destination",
+                                                                    "other_fee": "fee"}[case]]]
+        await _unchanged(db, row, held)
+    run(check, monkeypatch)
+
+
+def test_a_payment_stripe_cannot_show_changes_nothing(monkeypatch):
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        fake.pay(fake.sessions[-1])
+        fake.intent_error = stripe.APIConnectionError("Read timed out")
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _lookup(db, row)
+        assert r.status_code == 502 and "nothing was changed" in r.json()["detail"], r.text
+        await _unchanged(db, row, held)
+        assert await db.billing_actions.count_documents({}) == 0 and _outcomes(sink) == []
+    run(check, monkeypatch)
+
+
+def test_no_session_found_keeps_the_invoice_held_and_records_the_lookup(monkeypatch):
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        fake.sessions.clear()  # Stripe made no session
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["verdict"], body["bound"], body["bound_session"], body["sessions"]) == ("not_found", False, None, [])
+        assert "stays held" in body["next_step"] and "releasing it is not available yet" in body["next_step"]
+        await _unchanged(db, row, held)
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert (entry["verdict"], entry["session_id"], entry["command_id"]) == ("not_found", None,
+                                                                               held["financial_effect"]["id"])
+        assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("success", "not_found")]
+        assert (await _checkout(c, row)).status_code == 409  # still held for the release
+        again = await _lookup(db, row)
+        assert again.status_code == 200 and again.json()["verdict"] == "not_found", again.text
+    run(check, monkeypatch)
+
+
+def test_stripe_unreadable_changes_nothing_and_a_page_cap_keeps_it_held(monkeypatch):
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        fake.list_error = stripe.APIConnectionError("down")
+        r = await _lookup(db, row)
+        assert r.status_code == 502 and "nothing was changed" in r.json()["detail"], r.text
+        assert await db.billing_actions.count_documents({}) == 0
+        fake.list_error = None
+        later = int(time.time()) + 60
+        for n in range(1001):  # more sessions in the window than the lookup reads
+            fake.add(amount_total=1, created=later, metadata={"provider_invoice_id": f"pinv_other_{n}"})
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and (r.json()["verdict"], r.json()["bound"]) == ("incomplete", False), r.text
+        await _unchanged(db, row, held)
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["found", "not_found"])
+def test_a_late_reply_while_stripe_is_read_binds_nothing(monkeypatch, found):
+    """The checkout's own late reply completes the claim while Stripe is read: the lookup finds the invoice moved."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        if not found:
+            fake.sessions.clear()
+        listing = fake._list
+        writer = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
+
+        def list_then_reply(params=None, options=None):
+            writer[db.name].provider_invoices.update_one(
+                {"id": row["id"]}, {"$set": {"financial_effect": None, "stripe_checkout_session_id": "cs_late_reply"}})
+            return listing(params, options)
+        fake.checkout.sessions.list = list_then_reply
+        capture_audit(monkeypatch, [])
+        try:
+            r = await _lookup(db, row)
+        finally:
+            writer.close()
+        assert r.status_code == 409 and "nothing was bound" in r.json()["detail"], r.text
+        stored = await db.provider_invoices.find_one({"id": row["id"]})
+        assert stored["stripe_checkout_session_id"] == "cs_late_reply" and "financial_effects" not in stored
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
+    run(check, monkeypatch)
+
+
+async def _expired_days_ago(db, row, session, *, days):
+    """Make the held attempt and its session as old as a session Stripe expired `days` days ago, a day after
+    it made it."""
+    started = await _age(db, row, minutes=(days + 1) * 24 * 60)
+    created = int(started.timestamp()) + 2
+    session.update(created=created, expires_at=created + 86400, status="expired")
+
+
+@pytest.mark.parametrize("days, verdict", [(29, "bound"), (31, "expired_past_resend")], ids=["29_days", "31_days"])
+def test_a_session_stripe_expired_more_than_30_days_ago_is_left_held(monkeypatch, days, verdict):
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        session = fake.sessions[-1]
+        await _expired_days_ago(db, row, session, days=days)
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["verdict"] == verdict, body
+        if verdict == "bound":
+            ends = datetime.fromtimestamp(session["expires_at"], tz=timezone.utc) + timedelta(days=30)
+            assert ends.strftime("%d %b %Y %H:%M UTC") in body["next_step"]
+            assert "does not release a provider invoice yet" in body["next_step"]
+            stored = await db.provider_invoices.find_one({"id": row["id"]})
+            assert stored["stripe_checkout_session_id"] == session["id"] and stored["financial_effect"] is None
+            return
+        assert body["bound"] is False and "needs the release" in body["next_step"]
+        await _unchanged(db, row, held)
+    run(check, monkeypatch)
+
+
+def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
+    """A bind's answer can be lost. A lookup again finds the claim completed by that lookup and answers from its
+    row, with the deliveries to resend; Stripe is not read again and nothing is written."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        capture_audit(monkeypatch, [])
+        first = await _lookup(db, row)
+        assert first.status_code == 200 and first.json()["verdict"] == "bound", first.text
+        stored = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        again = await _lookup(db, row)
+        assert again.status_code == 409, again.text
+        detail = again.json()["detail"]
+        assert detail["code"] == "already_bound_by_lookup" and detail["action"] == first.json()["action"]
+        assert detail["events_to_resend"] == []
+        assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
+        await _unchanged(db, row, stored)
+    run(check, monkeypatch)
+
+
+def test_an_event_answered_before_the_bind_is_named_and_applies_when_resent(monkeypatch):
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        session = fake.sessions[-1]
+        fake.pay(session)
+        done = _event("evt_early", "checkout.session.completed", session, row, payment_status="paid",
+                      payment_intent=session["payment_intent"])
+        assert (await c.post(WEBHOOK, json=done)).status_code == 200
+        assert (await db.provider_billing_events.find_one({"id": "evt_early"}))["processing_status"] == "failed"
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        assert [e["id"] for e in r.json()["events_to_resend"]] == ["evt_early"]
+        assert "evt_early" in r.json()["next_step"] and "`stripe events resend` for 30" in r.json()["next_step"]
+        assert (await c.post(WEBHOOK, json=done)).status_code == 200  # Stripe resends it
+        assert (await db.provider_invoices.find_one({"id": row["id"]}))["status"] == "paid"
+    run(check, monkeypatch)
+
+
+def _failing(monkeypatch, db, collection_name, method):
+    """Make the first `method` call on `collection_name` raise, as a database that stops mid-write."""
+    cls = type(db[collection_name])
+    original = getattr(cls, method)
+    state = {"failed": False}
+
+    def failing(coll, *args, **kwargs):
+        if coll.name == collection_name and not state["failed"]:
+            state["failed"] = True
+            raise RuntimeError(f"{collection_name} unavailable")
+        return original(coll, *args, **kwargs)
+    monkeypatch.setattr(cls, method, failing)
+    return lambda: monkeypatch.setattr(cls, method, original)
+
+
+@pytest.mark.parametrize("collection_name, method", [("provider_invoices", "update_one"),
+                                                     ("billing_actions", "insert_one")])
+def test_a_failure_inside_the_bind_writes_nothing_and_the_next_lookup_binds(monkeypatch, collection_name, method):
+    async def check(c, world):
+        db = world.db
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        sink = []
+        capture_audit(monkeypatch, sink)
+        restore = _failing(monkeypatch, db, collection_name, method)
+        r = await _lookup(db, row)
+        restore()
+        assert r.status_code == 500 and "nothing is recorded unless all of its writes were" in r.json()["detail"], r.text
+        await _unchanged(db, row, held)
+        assert await db.billing_actions.count_documents({}) == 0
+        assert [a["outcome"] for a in _outcomes(sink)] == ["uncertain"]
+        again = await _lookup(db, row)
+        assert again.status_code == 200 and again.json()["verdict"] == "bound", again.text
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("collection_name, method", [("provider_invoices", "update_one"),
+                                                     ("billing_actions", "insert_one")])
+def test_a_failure_recording_an_answer_that_binds_nothing_writes_nothing(monkeypatch, collection_name, method):
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        fake.sessions.clear()
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        sink = []
+        capture_audit(monkeypatch, sink)
+        restore = _failing(monkeypatch, db, collection_name, method)
+        r = await _lookup(db, row)
+        restore()
+        assert r.status_code == 500 and "the invoice was not changed" in r.json()["detail"], r.text
+        await _unchanged(db, row, held)
+        assert await db.billing_actions.count_documents({}) == 0
+        assert [a["outcome"] for a in _outcomes(sink)] == ["uncertain"]
+    run(check, monkeypatch)
+
+
+def test_an_invoice_not_payable_today_names_its_hold(monkeypatch):
+    async def check(c, world):
+        db = world.db
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"currency": "CAD"}})
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        assert (r.json()["verdict"], r.json()["bound"]) == ("quote_changed", False)
+        assert r.json()["next_step"].startswith("The invoice has no payment quote today: ")
+        assert "currency" in r.json()["next_step"]
+        await _unchanged(db, row, held)
+    run(check, monkeypatch)
+
+
+def test_two_lookups_at_once_bind_once(monkeypatch):
+    async def check(c, world):
+        db = world.db
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        capture_audit(monkeypatch, [])
+        gate = threading.Barrier(2)
+        listing = world.fake._list
+
+        def list_together(params=None, options=None):
+            gate.wait(timeout=10)
+            return listing(params, options)
+        world.fake.checkout.sessions.list = list_together
+        first, second = await asyncio.gather(_lookup(db, row), _lookup(db, row))
+        answers = sorted([first.status_code, second.status_code])
+        assert answers == [200, 409], (first.text, second.text)
+        assert sorted(e["verdict"] for e in await db.billing_actions.find({}).to_list(10)) == ["bound",
+                                                                                                "changed_during_read"]
+        [proof] = (await db.provider_invoices.find_one({"id": row["id"]}))["financial_effects"]
+        assert proof["state"] == "completed"
+    run(check, monkeypatch)

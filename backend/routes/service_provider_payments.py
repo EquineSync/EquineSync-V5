@@ -276,6 +276,30 @@ class LogoConfirmIn(BaseModel):
     byte_size: Optional[int] = None
 
 
+def provider_checkout_record(*, session_id: str, pricing: Dict[str, Any], charge: Dict[str, Any], rail: str,
+                             payee_kind: str, connect_account_id: Optional[str],
+                             payer: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """What the checkout records on the invoice once Stripe answers with a session. The checkout lookup
+    (core/provider_checkout_lookup.py, FF-33-R001) records the same for a session whose reply was lost."""
+    return {
+        "stripe_checkout_session_id": session_id,
+        "platform_fee_cents": charge["application_fee_cents"],
+        "platform_service_fee_cents": charge["application_fee_cents"],
+        "platform_service_fee_bps": pricing["platform_service_fee_bps"],
+        "buyer_price_cents": pricing["buyer_price_cents"],
+        "discount_cents": charge["discount_cents"],
+        "amount_charged_cents": charge["amount_cents"],
+        "payment_rail": rail,
+        "settlement_status": "awaiting_authorization" if rail == psf.RAIL_BANK_TRANSFER else None,
+        "pricing_version": psf.PRICING_VERSION,
+        # The account the money actually went to, for the refund path.
+        "payee_kind": payee_kind,
+        "payee_connect_account_id": connect_account_id,
+        # FF-27-R010: who opened this payment, so a returned transfer reaches them.
+        **({"checkout_payer": payer} if payer else {}),
+    }
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["service-provider-payments"])
 
@@ -1061,25 +1085,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         if not session_obj.get("id") or not session_obj.get("url"):
             raise HTTPException(409, "The payment attempt is unconfirmed; do not repeat it")
-        await effects.complete(db.provider_invoices, invoice, effect, {
-                "stripe_checkout_session_id": session_obj.get("id"),
-                "platform_fee_cents": fee_cents,
-                "platform_service_fee_cents": fee_cents,
-                "platform_service_fee_bps": pricing["platform_service_fee_bps"],
-                "buyer_price_cents": pricing["buyer_price_cents"],
-                "discount_cents": charge["discount_cents"],
-                "amount_charged_cents": amount_cents,
-                "payment_rail": rail,
-                "settlement_status": "awaiting_authorization" if rail == psf.RAIL_BANK_TRANSFER else None,
-                "pricing_version": psf.PRICING_VERSION,
-                # The account the money actually went to, for the refund path.
-                "payee_kind": payee_kind,
-                "payee_connect_account_id": connect_account_id,
-                # FF-27-R010: who opened this payment, so a returned transfer reaches them.
-                **({"checkout_payer": {"kind": payer_access["payer_kind"], "id": payer_access["payer_id"],
-                                       "basis_ref": payer_access["basis_ref"], "by": user.get("id")}}
-                   if payer_access else {}),
-            }, provider_id=session_obj["id"])
+        await effects.complete(db.provider_invoices, invoice, effect, provider_checkout_record(
+            session_id=session_obj.get("id"), pricing=pricing, charge=charge, rail=rail, payee_kind=payee_kind,
+            connect_account_id=connect_account_id,
+            payer=({"kind": payer_access["payer_kind"], "id": payer_access["payer_id"],
+                    "basis_ref": payer_access["basis_ref"], "by": user.get("id")} if payer_access else None),
+        ), provider_id=session_obj["id"])
         await audit.record(
             action="provider_invoice.checkout_created", user=user, request=request,
             resource_type="provider_invoice", resource_id=invoice_id,

@@ -1,0 +1,248 @@
+"""A provider-invoice checkout whose Stripe reply was lost (FF-33-R001, PR 3).
+
+The provider checkout (`routes/service_provider_payments.py`) claims the invoice
+(`core/financial_effect_claims.py`: a pending `financial_effect` on the invoice
+itself), then asks Stripe for a Checkout Session. When that call raises, the
+claim stays pending and the invoice is held for good: the projection refuses
+every payment while a claim is pending, and no webhook can match an attempt
+that recorded no session (`_provider_session_matches`).
+
+An operator asks Stripe which session, if any, the attempt made, as for barn
+invoices (`core/invoice_checkout_lookup.py`, whose window, Stripe read, minimum
+age and 30-day rule this reuses). Stripe is read, never written, and no money
+moves. One session is bound, and only when:
+
+* its metadata names this invoice;
+* Stripe created it within the attempt's window, measured from the claim;
+* no earlier attempt on this invoice recorded it (`financial_effects`);
+* it is the only such session in the window;
+* Stripe has not expired it more than RESEND_WINDOW ago;
+* today's quote for the invoice exists, and the session is a payment-mode
+  session in USD, on a known rail, for that quote's charge on that rail (the
+  provider claim freezes nothing, so the quote is today's, as the checkout's
+  was computed from the same invoice);
+* the account the checkout would pay today is the one stored on the invoice at
+  issue: Stripe shows no destination for an unpaid session (Q34 on #1670);
+* for a session that has a PaymentIntent, that PaymentIntent's destination and
+  application fee are that account and that charge's fee.
+
+Binding records on the invoice what the checkout records when Stripe answers
+(the same function, `routes.service_provider_payments.provider_checkout_record`)
+and completes the held claim with the session, as `financial_effect_claims.
+complete` does, in one transaction with the lookup's billing-actions row. Every
+other answer is reported, its row written in a transaction whose first write
+holds the invoice as read (a private field set and removed), and the invoice
+stays held. Both are conditioned on the invoice as read before Stripe was asked,
+so the checkout's own late reply, or another lookup, that wrote it first makes
+the lookup refused as changed_during_read, and one that comes after waits.
+
+A provider invoice is not released by its session's expiry yet (FF-33-R001
+PR 4), and the next step says so. Behind FINANCE_FEATURES=checkout_lookup.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+from core import invoice_checkout_lookup as shared
+from core import platform_service_fee as psf
+
+LEDGER_ACTION = "provider_invoice.checkout_lookup"
+AUDIT_ACTION = "admin.billing.provider_invoice.checkout_lookup"
+EVENTS = "provider_billing_events"
+RAILS = {tuple(types): rail for rail, types in psf.STRIPE_PAYMENT_METHOD_TYPES.items()}
+
+NO_EXPIRY_RELEASE = (" An expiry does not release a provider invoice yet (FF-33-R001 PR 4): until it does, an expired "
+                     "session leaves the invoice held.")
+
+
+def refusal(invoice: Dict[str, Any]) -> Optional[str]:
+    """Why this provider invoice has no lost checkout reply to look up, or None."""
+    effect = invoice.get("financial_effect")
+    if not effect:
+        return "This invoice is not held by a payment attempt; there is nothing to look up."
+    if effect.get("kind") != "checkout":
+        return "This invoice is held by another change, not a checkout; there is nothing to look up."
+    if effect.get("state") != "pending":
+        return "This checkout is not waiting on a lost Stripe reply; there is nothing to look up."
+    if invoice.get("stripe_checkout_session_id"):
+        return ("This invoice already records a Stripe session beside its held checkout. This lookup does not cover "
+                "that; it needs manual reconciliation.")
+    return None
+
+
+def recorded_elsewhere(invoice: Dict[str, Any]) -> List[str]:
+    """Sessions earlier attempts on this invoice recorded, from their completed claims."""
+    return [p["provider_id"] for p in invoice.get("financial_effects") or [] if p.get("provider_id")]
+
+
+def rail_of(session: Dict[str, Any]) -> Optional[str]:
+    return RAILS.get(tuple(session.get("payment_method_types") or ()))
+
+
+def candidates(sessions: Iterable[Dict[str, Any]], *, invoice_id: str, gte: int, lte: int,
+               elsewhere: Iterable[str]) -> List[Dict[str, Any]]:
+    """Sessions for this invoice that Stripe created in the attempt's window and no earlier attempt recorded."""
+    skip = set(elsewhere)
+    return [s for s in sessions
+            if (s.get("metadata") or {}).get("provider_invoice_id") == invoice_id
+            and isinstance(s.get("created"), int) and gte <= s["created"] <= lte
+            and s.get("id") not in skip]
+
+
+def charge_on(projection: Dict[str, Any], rail: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Today's charge for the invoice on this rail, or None when it has no quote or the rail is unknown."""
+    if rail is None or not projection.get("collectable") or not projection.get("quote"):
+        return None
+    return psf.charge_for_rail(projection["quote"], rail)
+
+
+def differs(session: Dict[str, Any], *, charge: Optional[Dict[str, Any]], account: Optional[str],
+            stored_account: Optional[str], intent: Optional[Dict[str, Any]]) -> List[str]:
+    """What in this session differs from what the checkout would have made today."""
+    out = []
+    if session.get("mode") != "payment":
+        out.append("mode")
+    if str(session.get("currency") or "").upper() != "USD":
+        out.append("currency")
+    if charge is None:
+        out.append("payment_method")
+    elif session.get("amount_total") != charge["amount_cents"]:
+        out.append("amount")
+    if not account or account != stored_account:
+        out.append("destination")
+    elif intent is not None and (intent.get("transfer_data") or {}).get("destination") != account:
+        out.append("destination")
+    if intent is not None and charge is not None and intent.get("application_fee_amount") != charge["application_fee_cents"]:
+        out.append("fee")
+    return out
+
+
+def shown(session: Dict[str, Any], found: List[str]) -> Dict[str, Any]:
+    return {"id": session.get("id"), "status": session.get("status"), "payment_status": session.get("payment_status"),
+            "amount_total": session.get("amount_total"), "currency": session.get("currency"),
+            "created": session.get("created"), "expires_at": session.get("expires_at"),
+            "payment_method_types": session.get("payment_method_types"), "differs": found}
+
+
+def read_intent(client, intent_id: str) -> Dict[str, Any]:
+    """The session's PaymentIntent, which carries where its money went. Raises what Stripe raises."""
+    return shared.plain(client.v1.payment_intents.retrieve(intent_id))
+
+
+def no_quote(projection: Dict[str, Any], invoice: Dict[str, Any]) -> Dict[str, Any]:
+    """The projection with its hold named, for an invoice with no payment quote today."""
+    hold = projection.get("collection_hold") or f"The invoice is {invoice.get('status')}, not open for payment."
+    return {**projection, "collection_hold": hold}
+
+
+def checkout_payer(session: Dict[str, Any], effect: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Who opened the payment, as the checkout records it (FF-27-R010), from the session's own metadata: the
+    checkout writes the payer there when it has one, and the claim names who pressed pay."""
+    meta = session.get("metadata") or {}
+    if not meta.get("payer_kind"):
+        return None
+    return {"kind": meta["payer_kind"], "id": meta.get("payer_id") or None, "basis_ref": meta.get("payer_basis_ref"),
+            "by": effect.get("actor_id")}
+
+
+def _as_read(invoice: Dict[str, Any]) -> Dict[str, Any]:
+    """The invoice exactly as read before Stripe was asked: the same held claim, no session, the same payee."""
+    return {"id": invoice["id"], "financial_effect": invoice["financial_effect"],
+            "stripe_checkout_session_id": invoice.get("stripe_checkout_session_id"),
+            "status": invoice.get("status"), "total": invoice.get("total"),
+            "payee_connect_account_id": invoice.get("payee_connect_account_id")}
+
+
+async def bind_and_record(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str, Any],
+                          row: Dict[str, Any], now_iso: str) -> Optional[Dict[str, Any]]:
+    """Record the session on the invoice as the checkout would have, complete the held claim with it (as
+    `financial_effect_claims.complete` does), and write the lookup's row, in one transaction: all of it stands
+    or none does. The invoice write is conditioned on the invoice as read; when it has moved, nothing is written
+    and None is returned."""
+    proof = {**invoice["financial_effect"], "state": "completed", "completed_at": now_iso, "provider_id": session_id,
+             "bound_by_lookup": row["lookup_id"]}
+
+    async def apply(session):
+        changed = await db.provider_invoices.update_one(
+            _as_read(invoice), {"$set": {**record, "financial_effect": None}, "$push": {"financial_effects": proof}},
+            session=session)
+        if changed.matched_count != 1:
+            raise shared._InvoiceMoved()
+        stored = {**row, "bound_at": now_iso}
+        await db.billing_actions.insert_one(dict(stored), session=session)
+        return stored
+
+    return await shared._in_transaction(db, apply)
+
+
+async def record_unbound(db, invoice: Dict[str, Any], row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Write the row of a lookup that binds nothing, in one transaction whose first write holds the invoice as
+    read (it sets HOLD_FIELD and removes it again, so the invoice commits unchanged but is in the transaction's
+    writes). A late reply or a bind that wrote the invoice first makes it find the invoice moved: None, and
+    nothing written; one that writes after the hold waits for this commit."""
+    scope = _as_read(invoice)
+
+    async def apply(session):
+        held = await db.provider_invoices.update_one(scope, {"$set": {shared.HOLD_FIELD: row["lookup_id"]}},
+                                                     session=session)
+        if held.matched_count != 1:
+            raise shared._InvoiceMoved()
+        released = await db.provider_invoices.update_one(
+            {"id": scope["id"], shared.HOLD_FIELD: row["lookup_id"]}, {"$unset": {shared.HOLD_FIELD: ""}},
+            session=session)
+        if released.modified_count != 1:
+            raise RuntimeError("the invoice's lookup hold was not removed; nothing is written")
+        await db.billing_actions.insert_one(dict(row), session=session)
+        return row
+
+    return await shared._in_transaction(db, apply)
+
+
+async def earlier_bind(db, invoice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The row of the lookup that recorded this invoice's session, or None: its answer may never have reached
+    the operator, so a lookup again is answered from this row, never by binding again."""
+    session_id = invoice.get("stripe_checkout_session_id")
+    if invoice.get("financial_effect") or not session_id:
+        return None
+    return await db.billing_actions.find_one(
+        {"action": LEDGER_ACTION, "invoice_id": invoice["id"], "session_id": session_id, "verdict": shared.BOUND},
+        {"_id": 0})
+
+
+def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+    out = shared.already_bound(row, resend)
+    if row.get("session_status") in {"open", "expired"}:
+        out["next_step"] += NO_EXPIRY_RELEASE
+    return out
+
+
+def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *, now: datetime) -> str:
+    status, expires = session.get("status"), session.get("expires_at")
+    unread, resend = resend is None, resend or []
+    if resend:
+        text = (f"The session is recorded on the invoice. Stripe reports it {status}. These deliveries of its events "
+                "reached us before it was recorded, so they may not have been applied; resend them from Stripe (one "
+                "already applied is answered as a duplicate): " + ", ".join(r["id"] for r in resend) + ".")
+    elif status == "open":
+        when = (datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%d %b %Y %H:%M UTC")
+                if isinstance(expires, int) else "its expiry time")
+        text = (f"The session is recorded on the invoice. Stripe expires it unpaid at {when} unless it is completed "
+                "first. A card payment settles it through checkout.session.completed. A bank transfer completes "
+                "unpaid and stays processing until checkout.session.async_payment_succeeded settles it, or "
+                "checkout.session.async_payment_failed marks it returned.")
+    elif status == "expired":
+        text = ("The session is recorded on the invoice. Stripe reports it expired; once an expiry releases a "
+                "provider invoice, resend its expiry event from Stripe.")
+    else:
+        text = (f"The session is recorded on the invoice. Stripe reports it {status}, and no unapplied delivery of its "
+                "events is on record here; if the invoice still shows this attempt held, resend its events from "
+                "Stripe.")
+    if unread:
+        text += (" The webhook record could not be read, so deliveries answered before the bind are not listed; "
+                 "check this session's events in Stripe and resend any that failed.")
+    if status in {"open", "expired"}:
+        text += NO_EXPIRY_RELEASE
+    if resend or unread or status != "open":  # the text asks for a resend
+        text += shared.RESEND_LIMIT
+    return text + shared.resend_deadline(status, expires)

@@ -2003,6 +2003,170 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "action": entry,
         }
 
+    @router.post("/admin/billing/provider-invoices/{invoice_id}/checkout-lookup")
+    async def look_up_lost_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
+                                                     user=Depends(get_current_user)):
+        """FF-33-R001 PR 3: the checkout lookup for a provider invoice whose Stripe reply was lost (rules in
+        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own webhooks
+        finish it. Reads Stripe, never writes to it; no money moves. Every answer but a bind leaves the invoice
+        held. Behind FINANCE_FEATURES=checkout_lookup."""
+        _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
+        if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
+            raise HTTPException(404, "Not found")
+        from core import provider_checkout_lookup as plookup
+        from core import provider_payee
+        from core.billing_projection import project_provider_invoice
+        from routes.service_provider_payments import provider_checkout_record
+        invoice = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        refused = plookup.refusal(invoice)
+        if refused:
+            earlier = await plookup.earlier_bind(db, invoice)
+            if earlier is None:
+                raise HTTPException(409, refused)
+            # An earlier lookup bound this checkout and its answer may have been lost: answer again from
+            # its row, with the deliveries to resend. Stripe is not read and nothing is written.
+            try:
+                resend = await lookup.events_to_resend(db, earlier["session_id"], before=lookup.now_iso(),
+                                                       collection=plookup.EVENTS)
+            except Exception:
+                logger.exception("provider checkout lookup: the webhook record could not be read for %s", invoice_id)
+                resend = None
+            raise HTTPException(409, plookup.already_bound(earlier, resend))
+        effect = invoice["financial_effect"]
+        young = lookup.too_recent(effect["started_at"], datetime.now(timezone.utc))
+        if young:
+            raise HTTPException(409, young)
+        gte, lte = lookup.window(effect["started_at"])
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        try:
+            sessions, complete = await asyncio.to_thread(lookup.list_sessions, client, gte=gte, lte=lte)
+        except stripe.StripeError as exc:
+            logger.warning("provider checkout lookup: Stripe could not be read (%s)", type(exc).__name__)
+            raise HTTPException(502, "Stripe could not be read; nothing was changed. Try again.")
+        ours = plookup.candidates(sessions, invoice_id=invoice_id, gte=gte, lte=lte,
+                                  elsewhere=plookup.recorded_elsewhere(invoice))
+        listed = [plookup.shown(s, []) for s in ours]
+        verdict = lookup.NOT_FOUND if not ours else (lookup.AMBIGUOUS if len(ours) > 1 else lookup.BOUND)
+        session = ours[0] if verdict == lookup.BOUND else None
+        if not complete:
+            verdict, session = lookup.INCOMPLETE, None
+        try:
+            too_old = verdict == lookup.BOUND and lookup.expired_past_resend(session, now=datetime.now(timezone.utc))
+        except lookup.UnreadableExpiry:
+            raise HTTPException(502, lookup.UNREADABLE_EXPIRY)
+        if too_old:
+            verdict, session = lookup.EXPIRED_PAST_RESEND, None  # Q32: left held, for the release
+        record, projection = None, None
+        if verdict == lookup.BOUND:
+            projection = project_provider_invoice({**invoice, "financial_effect": None})
+            if not projection.get("collectable") or not projection.get("quote"):
+                verdict, session, projection = lookup.QUOTE_CHANGED, None, plookup.no_quote(projection, invoice)
+            else:
+                rail = plookup.rail_of(session)
+                charge = plookup.charge_on(projection, rail)
+                payee_row, payee_kind = await provider_payee.load_payee_row(db, invoice)
+                account = (payee_row or {}).get("stripe_connect_account_id")
+                intent_ref = session.get("payment_intent")
+                intent_id = intent_ref.get("id") if isinstance(intent_ref, dict) else intent_ref
+                intent = None
+                if intent_id:  # a session that has a PaymentIntent shows where its money went
+                    try:
+                        intent = await asyncio.to_thread(plookup.read_intent, client, intent_id)
+                    except stripe.StripeError as exc:
+                        logger.warning("provider checkout lookup: the PaymentIntent could not be read (%s)",
+                                       type(exc).__name__)
+                        raise HTTPException(502, "Stripe could not show this session's payment; nothing was changed. "
+                                                 "Try again.")
+                found = plookup.differs(session, charge=charge, account=account,
+                                        stored_account=invoice.get("payee_connect_account_id"), intent=intent)
+                listed = [plookup.shown(session, found)]
+                if found:
+                    verdict, session = lookup.MISMATCH, None
+                else:
+                    record = provider_checkout_record(
+                        session_id=session["id"], pricing=projection["quote"], charge=charge, rail=rail,
+                        payee_kind=payee_kind, connect_account_id=account,
+                        payer=plookup.checkout_payer(session, effect))
+        now = lookup.now_iso()
+        candidate = session["id"] if record is not None else None
+        before = {"claim_state": effect.get("state"), "session_id": None}
+        sessions_seen = [s["id"] for s in listed]
+        bound, resend, entry, refused_detail = False, [], None, None
+        # Stripe has been read; from here the lookup is audited fail-closed: a durable intent row before
+        # anything is written, and an outcome row after ("uncertain" if its transaction cannot be confirmed).
+        async with audit.required_action(
+            action=plookup.AUDIT_ACTION, user=user, request=request, resource_type="provider_invoice",
+            resource_id=invoice_id,
+            metadata={"claim_id": effect["id"], "verdict": verdict, "session_id": candidate,
+                      "sessions_seen": sessions_seen, "window": {"gte": gte, "lte": lte},
+                      "reason": body.reason, "before": before},
+        ) as act:
+            row = {**lookup.ledger_entry(
+                lookup_id=act.action_id, invoice=invoice, command_id=effect["id"], verdict=verdict,
+                session_id=candidate, sessions_seen=sessions_seen, window={"gte": gte, "lte": lte},
+                reason=body.reason, user=user, now=now), "action": plookup.LEDGER_ACTION}
+            act.effect_started()  # every branch below writes
+            if record is None:
+                try:
+                    entry = await plookup.record_unbound(db, invoice, row)
+                except Exception:
+                    logger.exception("provider checkout lookup %s: its record could not be confirmed", act.action_id)
+                    raise HTTPException(500, lookup.UNRECORDED)
+            else:
+                try:
+                    # The session's status and expiry go on the bind's row: a lookup again is answered from it.
+                    bound_row = {**row, "session_status": session.get("status"),
+                                 "session_expires_at": session.get("expires_at")}
+                    entry = await plookup.bind_and_record(db, invoice, session_id=candidate, record=record,
+                                                          row=bound_row, now_iso=now)
+                except Exception:
+                    logger.exception("provider checkout lookup %s: the bind's transaction could not be confirmed",
+                                     act.action_id)
+                    raise HTTPException(500, lookup.UNCONFIRMED)
+            if entry is None:
+                refused_detail = ("This invoice changed while Stripe was being read; nothing was bound. "
+                                  "Open it again to see the latest.")
+                entry = await lookup.insert_row(db, {**row, "verdict": lookup.CHANGED_DURING_READ, "session_id": None})
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(verdict=lookup.CHANGED_DURING_READ, session_id=None, billing_action_id=entry["id"],
+                         before=before, after=before)
+            elif record is None:
+                act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
+            else:
+                bound = True
+                try:
+                    resend = await lookup.events_to_resend(db, candidate, before=lookup.now_iso(),
+                                                           collection=plookup.EVENTS)
+                except Exception:
+                    logger.exception("provider checkout lookup %s: the webhook record could not be read",
+                                     act.action_id)
+                    resend = None
+                act.note(verdict=verdict, session_id=candidate, billing_action_id=entry["id"], before=before,
+                         after={"claim_state": "completed", "session_id": candidate})
+        if refused_detail is not None:
+            raise HTTPException(409, refused_detail)
+        summary = act.summary()
+        try:
+            await lookup.note_audit(db, act.action_id, summary["audit_outcome_recorded"], action=plookup.LEDGER_ACTION)
+            entry, status_stored = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}, True
+        except Exception:
+            logger.exception("provider checkout lookup %s: the audit outcome status was not stored on its row",
+                             act.action_id)
+            status_stored = False
+        return {
+            "audit": summary, "audit_status_stored": status_stored,
+            "verdict": verdict, "bound": bound, "invoice_id": invoice_id, "command_id": effect["id"],
+            "sessions": listed,
+            "bound_session": plookup.shown(session, []) if bound else None,
+            "events_to_resend": resend,
+            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc)) if bound
+                          else lookup.next_step(verdict, projection)),
+            "action": entry,
+        }
+
     @router.post("/admin/billing/barn-credit/applications/{entry_id}/give-back")
     async def give_back_abandoned_barn_credit(entry_id: str, body: BarnCreditGiveBackBody, request: Request,
                                               user=Depends(get_current_user)):

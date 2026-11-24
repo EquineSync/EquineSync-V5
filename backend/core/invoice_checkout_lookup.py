@@ -411,21 +411,21 @@ async def record_unbound(db, invoice: Dict[str, Any], row: Dict[str, Any], *,
     return await _in_transaction(db, apply)
 
 
-async def events_to_resend(db, session_id: str, *, before: str) -> List[Dict[str, Any]]:
+async def events_to_resend(db, session_id: str, *, before: str, collection: str = EVENTS) -> List[Dict[str, Any]]:
     """Deliveries for this session that reached us before the bind committed (`before`) and are not
     recorded as applied: failed ones could not match an attempt with no session, and one still being
     processed may have read the invoice before the bind. Resending one that turns out applied is
-    answered as a duplicate."""
-    rows = await db[EVENTS].find({"object_id": session_id, "processing_status": {"$in": ["failed", "processing"]},
-                                  "received_at": {"$lt": before}},
-                                 {"_id": 0, "id": 1, "type": 1, "processing_status": 1}).to_list(50)
+    answered as a duplicate. `collection` is the webhook ledger (provider invoices keep their own)."""
+    rows = await db[collection].find({"object_id": session_id, "processing_status": {"$in": ["failed", "processing"]},
+                                      "received_at": {"$lt": before}},
+                                     {"_id": 0, "id": 1, "type": 1, "processing_status": 1}).to_list(50)
     return [{"id": r.get("id"), "type": r.get("type"), "processing_status": r.get("processing_status")} for r in rows]
 
 
-async def note_audit(db, lookup_id: str, recorded: Optional[bool]) -> None:
+async def note_audit(db, lookup_id: str, recorded: Optional[bool], *, action: str = LEDGER_ACTION) -> None:
     """Keep on the row whether the audit outcome row was stored: required_action reports its loss
     on the handle and never raises, because the effect has already happened."""
-    await db.billing_actions.update_one({"lookup_id": lookup_id, "action": LEDGER_ACTION},
+    await db.billing_actions.update_one({"lookup_id": lookup_id, "action": action},
                                         {"$set": {"audit_outcome_recorded": recorded}})
 
 
