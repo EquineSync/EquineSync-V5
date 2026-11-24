@@ -53,7 +53,8 @@ _UNITS = _words(
     'flake flakes handful handfuls portion portions ration rations scoop scoops scoopful scoopfuls cup cups cupful '
     'cupfuls teaspoon teaspoons teaspoonful teaspoonfuls tablespoon tablespoons tablespoonful tablespoonfuls capful '
     'capfuls syringeful syringefuls puff puffs bolus boluses bag bags bucket buckets net nets bottle bottles can cans '
-    'packet packets pack packs tub tubs bin bins tube tubes syringe syringes unit units percent')
+    'packet packets pack packs tub tubs bin bins tube tubes syringe syringes unit units percent cent haynet haynets spoon '
+    'spoons spoonful spoonfuls gramme grammes kilogramme kilogrammes slab slabs')
 _SINGLE_LETTERS = _words('g l u')   # a unit only right after a number, and not joined on by a hyphen ("4 L-wing")
 _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet slice biscuit wedge measure serving cap '
                   'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
@@ -65,22 +66,30 @@ _NUMBER_WORDS = _words('one two three four five six seven eight nine ten eleven 
                        'thousand million half quarter third dozen couple few twice')
 _GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills put puts use '
                  'uses hang hangs administer administers administered mix mixes top get gets getting receive receives '
-                 'receiving need needs have has take takes')
-_FEED = _words('feed feeds')        # giving only as a verb: "feed her 2 flakes", never "the 8am feed"
+                 'receiving need needs have has take takes provide provides provided providing serve serves served serving supply '
+                 'supplies supplied apply applies applied pour pours poured sprinkle sprinkles sprinkled')
+_FEED = _words('feed feeds fed')    # giving only as a verb: "feed her 2 flakes", never "the 8am feed" or "fed as a flake"
 _FEED_OBJECTS = _words('a an another her him them each every the this that his')
 _PLACES = _words('stall stalls paddock paddocks pasture pastures barn barns field fields box aisle shelf row wing group '
                  'block room bay pen lot area zone run turnout section gate trailer door')
 _MONTHS = _words('jan january feb february mar march apr april may jun june jul july aug august sep sept september oct '
                  'october nov november dec december')
-_CHANGES = _words('double doubled halve halved triple tripled increase increased decrease decreased reduce reduced '
-                  'raise raised lower lowered')
+# Doubling, halving, tripling, increasing or decreasing changes any of the broad things; raising, lowering and
+# reducing only a dose, ration or grain ("raise the feed bucket", "reduce the hay waste" aren't changes to either).
+_CHANGES_BROAD = _words('double doubles doubled doubling halve halves halved halving triple triples tripled tripling '
+                        'increase increases increased increasing decrease decreases decreased decreasing')
+_CHANGES_NARROW = _words('reduce reduces reduced reducing raise raises raised raising lower lowers lowered lowering')
 _CHANGED = _words('dose doses ration rations amount portion grain')
+_CHANGED_BROAD = _CHANGED | _words('feed hay bute medication medications meds supplement supplements')
 _OF = _words('of per each')
 _VAGUE = _words('portion portions percent')   # "a portion of the hay" names no amount
 _NOT_COUNTS = _words('st nd rd th am pm')
-_CLOCK = re.compile(r'\b\d{1,2}:\d{2}(?::\d{2})?\b')
+_CLOCK = re.compile(r'\b\d{1,2}:\d{2}(?::\d{2})?\b|\b(?:at|by|from|until|till|before|after)\s+\d{1,2}\.\d{2}\b')
+_DOTTED = re.compile(r'\b([a-z])\.([a-z])\.?(?![a-z])')   # i.u., m.l., c.c. read as iu, ml, cc
+_NOT_ONE = _words('the this that which each every right other same new old last first next another any no only wrong '
+                  'current correct a')   # "the right one" is not a count
 _SENTENCE = re.compile(r'[?!;\n]|\.(?=\s|$)')
-_TOKEN = re.compile(r'(\d+(?:[.,/]\d+)*[½¼¾⅓⅔⅛]?|\.\d+|[½¼¾⅓⅔⅛])([a-zµ%]*)|([a-zµ]+)|(%)')
+_TOKEN = re.compile(r'(\d+(?:[.,/]\d+)*[½¼¾⅓⅔⅛]?|\.\d+|[½¼¾⅓⅔⅛])([a-zµ%#]*)|([a-zµ]+)|([%#])')
 
 
 def _sentence_has_amount(sentence):
@@ -90,50 +99,59 @@ def _sentence_has_amount(sentence):
         if match.group(1):
             tokens.append((True, match.group(1), match.group(2), joined))
         elif match.group(3):
-            tokens.append((match.group(3) in _NUMBER_WORDS, match.group(3), '', joined))
+            word = match.group(3)
+            is_number = word in _NUMBER_WORDS and not (word == 'one' and tokens and tokens[-1][1] in _NOT_ONE)
+            tokens.append((is_number, word, '', joined))
         else:
-            tokens.append((False, '%', '', joined))
+            tokens.append((False, match.group(4), '', joined))
     words = [token[1] for token in tokens]
     at = lambda k: words[k] if 0 <= k < len(words) else ''
+    ordinal = lambda k: 0 <= k < len(tokens) and tokens[k][0] and tokens[k][2] in ('st', 'nd', 'rd', 'th')
 
     def unit_after(k):
-        """The word right after a number is a unit (single letters only here)."""
+        """The word at k, right after a number (and its filler words), is a unit."""
         word = at(k)
         if word in _SINGLE_LETTERS:
             return not tokens[k][3]
-        return word in _UNITS or word == '%'
+        return word in _UNITS or word in ('%', '#')
+
+    def past_fillers(k, limit=3):
+        start = k
+        while k < len(tokens) and k < start + limit and (words[k] in _FILLERS or ordinal(k)):
+            k += 1
+        return k
 
     giving = any(word in _GIVING or (word in _FEED and (at(i + 1) in _FEED_OBJECTS or (i + 1 < len(tokens) and tokens[i + 1][0])))
                  for i, word in enumerate(words))
-    counted, measure, changes, changed = False, False, False, False
+    if any(word in _CHANGES_BROAD for word in words) and any(word in _CHANGED_BROAD for word in words):
+        return True                                                               # double the feed; should her bute be increased
+    if any(word in _CHANGES_NARROW for word in words) and any(word in _CHANGED for word in words):
+        return True                                                               # reduce her grain; lower the dose
+    counted, measure = False, False
     for i, (is_number, word, suffix, joined) in enumerate(tokens):
-        measure = measure or word in _UNITS or word == '%'
-        changes = changes or word in _CHANGES
-        changed = changed or word in _CHANGED
+        measure = measure or word in _UNITS or word in ('%', '#')
         if is_number:
             if suffix and suffix not in _NOT_COUNTS:
-                if suffix == '%' or suffix in _UNITS or suffix in _SINGLE_LETTERS:
+                if suffix in ('%', '#') or suffix in _UNITS or suffix in _SINGLE_LETTERS:
                     if not (suffix in _SINGLE_LETTERS and at(i - 1) in _PLACES):   # "stall 4L" is a stall
-                        return True                                               # 5mL, 2g, 10U, 2%
+                        return True                                               # 5mL, 2g, 10U, 2%, 3#
                 continue
             if suffix or at(i + 1) in ('am', 'pm'):
                 continue                                                          # 2nd, 8am, 5 pm
-            if unit_after(i + 1):
-                return True                                                       # 5 mL, 2000 IU, 2 L of water
+            if unit_after(i + 1) or unit_after(past_fillers(i + 1)):
+                return True                                                       # 5 mL, 2000 IU, 2 big flakes
             if word.isdigit() and len(word) == 4 and word[:2] in ('19', '20'):
                 continue                                                          # a year
             if at(i - 1) in _PLACES or at(i - 1) in _MONTHS or at(i + 1) in _MONTHS:
                 continue                                                          # stall 4, May 3, 24 November
             counted = True
         if word in ('a', 'an', 'another'):
-            j = i + 1
-            while j < len(tokens) and j <= i + 3 and words[j] in _FILLERS:
-                j += 1
+            j = past_fillers(i + 1)
             if at(j) in _A_UNITS and giving:
                 return True                                                       # give a scoop; she gets a flake
             if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and at(j + 1) in _OF:
                 return True                                                       # a pound of pulp, a dose of bute
-    return (counted and measure) or (changes and changed)
+    return counted and measure
 
 
 def source_gaps_enabled(env=None):
@@ -144,7 +162,7 @@ def names_an_amount(text):
     """Whether a line the model wrote names an amount (see the word lists above)."""
     if not isinstance(text, str) or not text:
         return False
-    text = _CLOCK.sub(' ', text.lower())
+    text = _CLOCK.sub(' ', _DOTTED.sub(r'\1\2', text.lower()))
     return any(_sentence_has_amount(part) for part in _SENTENCE.split(text))
 
 

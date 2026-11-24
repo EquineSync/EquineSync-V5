@@ -405,7 +405,14 @@ AMOUNTS = [
     'Give one 5 mL syringe of Regumate.', 'Give 2 x 1 g sachets.', 'GastroGard 1/4 tube daily?', 'Omeprazole 1 tube daily?',
     'Is the dose 1 tube?', 'Dewormer: 1 tube.', 'Should the dose be doubled?', 'Should the dose be halved?',
     'Should the grain be reduced?', 'Give twice the dose?', 'Give half the usual dose?', 'Feed 1.5 percent of body weight?',
-    'Should she have a tablet?', 'Does she take a tablet daily?', 'Give a dose of bute']
+    'Should she have a tablet?', 'Does she take a tablet daily?', 'Give a dose of bute',
+    'Consider increasing the grain ration?', 'Doubling the dose?', 'Increases the dose?', 'Should we be reducing her grain?',
+    'Should her feed be doubled?', 'Should her bute be increased?', 'Halve her hay?', 'Is she fed a flake at noon?',
+    'Should she be fed a scoop at night?', 'Provide a scoop at night?', 'Serve a flake at noon?',
+    'Sprinkle a handful on her feed', 'Pour a cup into the bucket', 'Feed 2 per cent of body weight in hay',
+    'Hang 2 haynets at night', 'Add 2 spoonfuls of salt', 'Give 2 grammes of bute', 'Give 2 slabs of hay',
+    'Give 3# of senior feed', 'Give 500 i.u. of vitamin E', 'Should she receive a 2nd flake?',
+    'At turnout, 2 big flakes?', 'In the field 2 large flakes']
 # Ordinary questions withheld on purpose: a number and a measure word in one sentence is the plain rule, because a
 # missed dose costs more than a hidden question (the reviewer still sees every recorded source exactly).
 WITHHELD_ON_PURPOSE = [
@@ -431,7 +438,8 @@ ORDINARY = [
     'Raise the feed bucket?', 'Reduce the hay waste?', 'Is the gate at stall 4 closed?',
     'Is the 3rd scoop from the bin current?', 'For the 8am feed, is a dose recorded?',
     'Feed room: is a measure posted?', 'Is the feed chart showing a dose?', 'Is a single dose recorded?',
-    'Is she on first cut hay?', 'Does she need a dose recorded by her vet?', 'Does she have a dose recorded?']
+    'Is she on first cut hay?', 'Does she need a dose recorded by her vet?', 'Is the hay net refilled at 7.30?', 'Is the scoop the right one?',
+    'Is hay fed as a flake or loose?', 'Raise the feed bucket?', 'Reduce the hay waste?', 'Lower the hay net?', 'Does she have a dose recorded?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
