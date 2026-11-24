@@ -295,6 +295,9 @@ def _hold_in_the_driver(monkeypatch, watch, operation, hold):
     Motor's operation is in flight and using the session. ``watch["events"]`` records "<operation> started" before
     ``hold`` and "<operation> finished" once the operation returns or fails."""
     def held(session, call):
+        if watch.get("held"):
+            return call()  # only the transaction's own operation is held, never a later one (a test's own probe)
+        watch["held"] = True
         watch["lsid"] = _session_id(session)
         watch["events"].append(f"{operation} started")
         try:
@@ -330,12 +333,20 @@ def _cancel_from_the_driver(task):
     task.get_loop().call_soon_threadsafe(task.cancel)
 
 
-def _until_done(task, seconds=10):
+def _until_done(task, watch, seconds=10):
     """From Motor's worker thread: wait until ``task`` has ended, so the operation goes on only after it, as Motor's
-    thread would after a cancellation it never sees."""
+    thread would after a cancellation it never sees. A wait that runs out is recorded, so it shows in the events."""
     deadline = time.monotonic() + seconds
     while not task.done() and time.monotonic() < deadline:
         time.sleep(0.01)
+    if not task.done():
+        watch["events"].append("hold timed out")
+
+
+def _released(release, watch, seconds=10):
+    """From Motor's worker thread: wait for the test to release the held operation; a wait that runs out is recorded."""
+    if not release.wait(seconds):
+        watch["events"].append("hold timed out")
 
 
 def _watch_the_transaction_task(monkeypatch, watch):
@@ -434,7 +445,7 @@ def test_a_request_cancelled_while_its_claim_is_in_flight_never_touches_the_sess
 
     def claim_in_flight(session):
         _cancel_from_the_driver(request["task"])  # the request is cancelled while the driver runs its claim
-        release.wait(10)
+        _released(release, watch)
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", insert_one)
     _watch_the_transaction_task(monkeypatch, watch)
@@ -526,6 +537,10 @@ def test_a_failed_message_write_inside_the_transaction_leaves_the_files_free(
     assert client.get(f"/api/messages/send-receipts/r2a-lost-{failure.replace('_', '-')}",
                       headers=admin).json() == NOT_STORED_RECEIPT
     assert not any("private-host-17" in r.getMessage() for r in caplog.records)
+    # Where it was raised is logged, so a fault doesn't pass for the database's: here, the test's own failing write.
+    raised = type(FAILED_WRITES[failure]()).__name__
+    assert any(f"{raised} raised at test_ff31_r002_atomic_claim.py:" in r.getMessage() for r in caplog.records), \
+        [r.getMessage() for r in caplog.records]
 
     # Nothing was committed, so nothing had to be undone: the only write to the files is the claim itself, in the
     # transaction, and no compensating "release" write (which could itself be lost) was needed.
@@ -746,8 +761,9 @@ def test_a_commit_whose_answer_is_lost_and_not_applied_answers_unknown_and_leave
 
 
 def test_a_lost_commit_answer_with_a_store_that_cannot_be_read_stays_unknown(client, replica_set, monkeypatch):
-    """When the read that would confirm the message fails too, that is no proof either way: the answer stays unknown
-    and the command pending."""
+    """The commit applies but its answer is lost, and the read that would confirm the message fails too. That read
+    proves nothing either way, so the answer stays unknown, never "sent" and never "declined". The message was stored
+    with its completed command in one transaction, so the receipt then reads completed."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -755,31 +771,76 @@ def test_a_lost_commit_answer_with_a_store_that_cannot_be_read_stays_unknown(cli
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     original_find_one = motor.motor_asyncio.AsyncIOMotorCollection.find_one
+    unread = []
 
-    lost = set()
-
-    async def lose_the_commit(self, *args, **kwargs):
-        error = ConnectionFailure("connection closed before commit")
+    async def commit_then_lose_the_answer(self, *args, **kwargs):
+        await original_commit(self, *args, **kwargs)
+        error = ConnectionFailure("connection closed after commit")
         error._add_error_label("UnknownTransactionCommitResult")
-        _fail_commit(self, error, lost=lost)
+        raise error
 
     def unreadable(self, *args, **kwargs):
         if self.name == "messages" and self.read_concern.level == "majority":
+            unread.append(True)
             raise ConnectionFailure("the store can't be read")
         return original_find_one(self, *args, **kwargs)
 
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", lose_the_commit)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", commit_then_lose_the_answer)
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "find_one", unreadable)
     try:
         answered = _send(client, admin, [att], subject="Unreadable", request_id="r2a-unreadable")
     finally:
         monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original_commit)
         monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "find_one", original_find_one)
+
+    assert unread == [True], "the read that would confirm the message was not tried"
+    assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
+    stored = db.messages.find_one({"subject": "Unreadable"})
+    assert stored is not None and db.message_attachments.find_one({"id": att})["message_id"] == stored["id"]
+    receipt = client.get("/api/messages/send-receipts/r2a-unreadable", headers=admin).json()
+    assert receipt == {"state": "completed", "result": {"id": stored["id"]}}
+
+
+def test_a_commit_with_no_server_to_reach_is_answered_unknown_at_once(client, replica_set, monkeypatch):
+    """The commit can't reach any server. Asking it again, or reading the store, would each wait out server selection
+    (30 s by default) once more, so neither happens: the answer is unknown at once and the command stays pending (a
+    commit an earlier attempt sent may still have applied)."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from pymongo.errors import ServerSelectionTimeoutError
+    original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+    original_find_one = motor.motor_asyncio.AsyncIOMotorCollection.find_one
+    asked, read, lost = [], [], set()
+
+    async def no_server(self, *args, **kwargs):
+        asked.append(True)
+        error = ServerSelectionTimeoutError("no primary at private-host-17:27017")
+        error._add_error_label("UnknownTransactionCommitResult")  # as pymongo labels a commit's network failure
+        _fail_commit(self, error, lost=lost)
+
+    def find_one(self, *args, **kwargs):
+        if self.name == "messages" and self.read_concern.level == "majority":
+            read.append(True)
+        return original_find_one(self, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", no_server)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "find_one", find_one)
+    try:
+        answered = _send(client, admin, [att], subject="No server", request_id="r2a-no-server-commit")
+    finally:
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original_commit)
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "find_one", original_find_one)
         for lsid in lost:
             _end_dead_session(db, lsid)
 
+    assert asked == [True], "the commit was asked again with no server to reach"
+    assert read == [], "the store was read with no server to reach"
     assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
-    assert client.get("/api/messages/send-receipts/r2a-unreadable", headers=admin).json()["state"] == "pending"
+    receipt = client.get("/api/messages/send-receipts/r2a-no-server-commit", headers=admin).json()
+    assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
 
 
 def test_a_request_cancelled_while_its_commit_runs_leaves_the_session_alone_until_the_commit_ends(
@@ -798,7 +859,7 @@ def test_a_request_cancelled_while_its_commit_runs_leaves_the_session_alone_unti
 
     def commit_in_flight(session):
         _cancel_from_the_driver(request["task"])  # the request is cancelled while the driver runs the commit
-        release.wait(10)
+        _released(release, watch)
 
     _hold_in_the_driver(monkeypatch, watch, "commit", commit_in_flight)
     _watch_the_transaction_session(monkeypatch, watch)
@@ -1074,7 +1135,7 @@ def _cancel_the_transaction_task_in_flight(monkeypatch, watch, *, during):
 
     def cancelled_in_flight(session):
         _cancel_from_the_driver(watch["task"])
-        _until_done(watch["task"])
+        _until_done(watch["task"], watch)
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", insert_one)
     _watch_the_transaction_task(monkeypatch, watch)
@@ -1107,9 +1168,13 @@ def test_a_transaction_cancelled_by_the_event_loop_leaves_its_session_to_the_ser
                                    "abort": ["abort", "abort started", "abort finished"]}[during], watch
         assert any("left to the server" in r.getMessage() for r in caplog.records)
     finally:
-        # The driver's operation has finished (or its 10 s hold ran out) before the server ends the transaction.
-        _wait_for(lambda: f"{during} finished" in watch["events"])
-        _end_dead_session(db, watch.get("lsid"))
+        # The server's transaction is ended only once the driver's operation on its session has finished, on every
+        # path. An operation still running after this wait is never cut off: the test fails below instead, and the
+        # server ends the transaction after its lifetime.
+        finished = _wait_for(lambda: f"{during} finished" in watch["events"], 60)
+        if finished:
+            _end_dead_session(db, watch.get("lsid"))
+    assert finished, f"the driver's {during} was still running on the session: {watch}"
     assert db.messages.count_documents({"subject": "Shutdown"}) == 0
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
 
@@ -1128,7 +1193,7 @@ def test_a_transaction_that_fails_after_its_request_was_cancelled_logs_its_error
 
     def taken_while_cancelled(session):
         _cancel_from_the_driver(request["task"])  # the request is cancelled while the driver runs its claim
-        _until_done(request["task"])
+        _until_done(request["task"], watch)
         db.message_attachments.update_one({"id": att}, {"$set": {"message_id": "msg-rival"}})  # meanwhile, taken
 
     _hold_in_the_driver(monkeypatch, watch, "claim", taken_while_cancelled)
@@ -1245,12 +1310,14 @@ def test_a_refusal_whose_code_is_not_text_is_declined_as_any_refusal():
     (row,) = db.message_send_commands.rows.values()
     assert (row["state"], row["status_code"], row.get("reason")) == ("rejected", 403, None)
 
-@pytest.mark.parametrize("commit_outcome", ["aborted_by_the_server", "answer_lost"])
+@pytest.mark.parametrize("commit_outcome", ["aborted_by_the_server", "answer_lost", "answer_lost_but_applied"])
 def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_can_have_been_stored(
-        client, replica_set, monkeypatch, commit_outcome):
+        client, replica_set, monkeypatch, caplog, commit_outcome):
     """The request is cancelled while its commit is on the wire, and the commit then fails. A commit the server aborted
     stored nothing, so the send is declined as such. A commit whose answer was lost may still have applied, so the
-    send stays "not yet confirmed": declining it could say "nothing was stored" about a stored message."""
+    send stays "not yet confirmed": declining it could say "nothing was stored" about a stored message. One that did
+    apply is found in the store: the send reads completed, and the log says it was stored after its request was
+    cancelled (its notices were not sent)."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -1259,9 +1326,16 @@ def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_
     request = _watch_the_request(monkeypatch)
     lost = set()
 
+    original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+
     async def fails_after_the_cancellation(self, *args, **kwargs):
         request["task"].cancel()
         await asyncio.sleep(0.2)
+        if commit_outcome == "answer_lost_but_applied":
+            await original_commit(self, *args, **kwargs)
+            error = ConnectionFailure("connection closed after commit")
+            error._add_error_label("UnknownTransactionCommitResult")
+            raise error
         if commit_outcome == "aborted_by_the_server":
             error = OperationFailure("the commit hit a write conflict", code=112)
             error._add_error_label("TransientTransactionError")
@@ -1272,20 +1346,27 @@ def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", fails_after_the_cancellation)
     try:
-        with pytest.raises(BaseException) as raised:
-            _send(client, admin, [att], subject="Commit failed", request_id="r2a-commit-failed")
-        assert "CancelledError" in type(raised.value).__name__
-        from core import provider_messaging
-        assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20)
+        with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
+            with pytest.raises(BaseException) as raised:
+                _send(client, admin, [att], subject="Commit failed", request_id="r2a-commit-failed")
+            assert "CancelledError" in type(raised.value).__name__
+            from core import provider_messaging
+            assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20)
         receipt = client.get("/api/messages/send-receipts/r2a-commit-failed", headers=admin).json()
+        stored = db.messages.find_one({"subject": "Commit failed"})
         if commit_outcome == "aborted_by_the_server":
             assert receipt == NOT_STORED_RECEIPT
-        else:
+        elif commit_outcome == "answer_lost":
             assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
+        else:
+            assert stored is not None and receipt == {"state": "completed", "result": {"id": stored["id"]}}
     finally:
         for lsid in lost:
             _end_dead_session(db, lsid)
-    assert db.messages.count_documents({"subject": "Commit failed"}) == 0
+    noted = any("stored after its request was cancelled" in r.getMessage() for r in caplog.records)
+    assert noted == (commit_outcome == "answer_lost_but_applied"), [r.getMessage() for r in caplog.records]
+    if commit_outcome != "answer_lost_but_applied":
+        assert db.messages.count_documents({"subject": "Commit failed"}) == 0
 
 def test_a_request_cancelled_just_after_its_try_ended_with_nothing_stored_is_declined(client, replica_set, monkeypatch):
     """The cancellation lands after the try has finished (another transaction holds the file, so nothing was stored)

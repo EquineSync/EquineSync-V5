@@ -250,17 +250,35 @@ async def claim_attachments(db, user: Dict[str, Any], attachment_ids: List[str],
 
 
 async def _commit(session) -> None:
-    """Commit, asking again while the answer is lost (pymongo allows a commit to be retried; it is applied once)."""
-    from pymongo.errors import PyMongoError
+    """Commit, asking again while the answer is lost (pymongo allows a commit to be retried; it is applied once). Not
+    when no server could be reached to ask: each ask would wait out server selection (30 s by default) again."""
+    from pymongo.errors import PyMongoError, ServerSelectionTimeoutError
     for attempt in range(COMMIT_ATTEMPTS):
         try:
             await session.commit_transaction()
             return
         except PyMongoError as exc:
             if (attempt + 1 < COMMIT_ATTEMPTS and exc.has_error_label("UnknownTransactionCommitResult")
-                    and getattr(exc, "code", None) != _MAX_TIME_EXPIRED):
+                    and getattr(exc, "code", None) != _MAX_TIME_EXPIRED
+                    and not isinstance(exc, ServerSelectionTimeoutError)):
                 continue
             raise
+
+
+def _raised_at(exc: BaseException) -> str:
+    """Where a failure was raised (the file and line of its last frame), so a fault can be found; never its text."""
+    import os
+    import traceback
+    frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ is not None else []
+    return f"{os.path.basename(frames[-1].filename)}:{frames[-1].lineno}" if frames else "unknown"
+
+
+def _note_stored(stop, doc: Dict[str, Any]) -> bool:
+    if stop.is_set():
+        # Stored together with its files and its completed send command, but the request is gone: its notices and
+        # outcomes were not recorded.
+        logger.warning("message %s was stored after its request was cancelled; its notices were not sent", doc["id"])
+    return True
 
 
 async def _end_session(session) -> None:
@@ -299,7 +317,7 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
     request only sets ``stop``: the operation in flight finishes, the transaction stops at its next step, and its
     session is aborted and ended here, never while an operation is still using it."""
     import asyncio
-    from pymongo.errors import PyMongoError
+    from pymongo.errors import PyMongoError, ServerSelectionTimeoutError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
 
@@ -343,8 +361,9 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
         except HTTPException:
             raise  # a refusal (a file that can't be claimed): nothing stored, answered as it is
         except Exception as exc:
-            # Any other failure before the commit (bson refusing the document, or a fault) stored nothing either.
-            _log_database_error(doc, "not stored", exc)
+            # Any other failure before the commit (bson refusing the document, or a fault) stored nothing either. Its
+            # class and where it was raised are logged, so a fault doesn't pass for the database's; never its text.
+            logger.warning("message %s not stored: %s raised at %s", doc["id"], type(exc).__name__, _raised_at(exc))
             raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
         nothing_stored = False
         try:
@@ -357,16 +376,13 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
                     return False
                 _log_database_error(doc, "not stored", exc)
                 raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
-            # The commit's answer was lost: the message itself says whether it applied.
-            if await _stored(db, doc):
-                return True
+            # The commit's answer was lost: the message itself says whether it applied, unless no server could be
+            # reached (the read would wait out server selection again, and fail).
+            if not isinstance(exc, ServerSelectionTimeoutError) and await _stored(db, doc):
+                return _note_stored(stop, doc)
             _log_database_error(doc, "not confirmed", exc)
             raise HTTPException(503, dict(MESSAGE_SEND_UNKNOWN)) from None
-        if stop.is_set():
-            # Stored together with its files and its completed send command, but the request is gone: its notices and
-            # outcomes were not recorded.
-            logger.warning("message %s was stored after its request was cancelled; its notices were not sent", doc["id"])
-        return True
+        return _note_stored(stop, doc)
     except asyncio.CancelledError:
         # Only the event loop at shutdown, or the shutdown drain at its time limit, cancels this task; an operation may
         # still be running on the session, so it is left to the server, which ends its transaction after the
