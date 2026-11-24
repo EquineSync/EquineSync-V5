@@ -826,11 +826,11 @@ def test_a_lost_commit_answer_with_a_store_that_cannot_be_read_stays_unknown(cli
 @pytest.mark.parametrize("ask", ["first_ask", "ask_again"])
 def test_a_commit_that_finds_no_server_is_not_asked_again_or_read_back(client, replica_set, monkeypatch, ask):
     """A commit ask finds no server. Asking again, or reading the store, would each wait out server selection (30 s by
-    default) once more, so neither happens: the answer is unknown at once and the command stays pending. On an ask
-    again, the earlier ask (its connection lost) may have applied. On the first ask no commit was sent (pymongo raises
-    a selection timeout only when a call's first selection fails), but the transaction is still open on the server,
-    holding the command row and the files until the server ends it after its lifetime: declining the send would wait
-    that long, so it stays pending and the receipt reconciliation (FF-31-R012 PR 2) declines it after that."""
+    default) once more, so neither happens. On the first ask no commit was sent (pymongo raises a selection timeout
+    only when a call's first selection fails), so nothing can have been stored: the send is answered not sent, and its
+    decline lands once the server has ended the transaction still open there, which holds the command's row (ended
+    here by the test). On an ask again, the earlier ask (its connection lost) may have applied: the answer is unknown
+    at once and the command stays pending."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -867,6 +867,13 @@ def test_a_commit_that_finds_no_server_is_not_asked_again_or_read_back(client, r
 
     assert asked == {"first_ask": [True], "ask_again": [True, True]}[ask], "asked again with no server to reach"
     assert read == [], "the store was read with no server to reach"
+    if ask == "first_ask":
+        assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+        assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-no-server-commit", headers=admin).json()
+                         == NOT_STORED_RECEIPT, 20)
+        assert db.messages.count_documents({"subject": "No server"}) == 0
+        assert db.message_attachments.find_one({"id": att})["message_id"] is None
+        return
     assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
     receipt = client.get("/api/messages/send-receipts/r2a-no-server-commit", headers=admin).json()
     assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
@@ -946,9 +953,11 @@ def test_where_transactions_are_unavailable_the_send_answers_not_sent_and_stores
     assert db.messages.count_documents({"subject": "Standalone"}) == 0
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
     assert client.get("/api/messages/send-receipts/r2a-standalone", headers=admin).json() == NOT_STORED_RECEIPT
-    logged = [r.getMessage() for r in caplog.records if "not stored" in r.getMessage()]
-    assert logged and "OperationFailure" in logged[0] and "code=20" in logged[0]
-    assert "replica set member" not in " ".join(logged)
+    logged = [r for r in caplog.records if "not stored" in r.getMessage()]
+    assert logged and "OperationFailure" in logged[0].getMessage() and "code=20" in logged[0].getMessage()
+    assert "replica set member" not in " ".join(r.getMessage() for r in logged)
+    # Every send with files fails on such a server, so it is logged as an error (alerted on), never as a passing fault.
+    assert logged[0].levelno == logging.ERROR, logged[0].levelname
 
 
 def test_the_claim_helper_only_binds_files_to_a_message():
@@ -1129,7 +1138,9 @@ def test_a_commit_asked_again_or_read_back_runs_within_the_commits_remaining_tim
             return await original_commit(self, *args, **kwargs)
         error = ConnectionFailure("connection closed during commit")
         error._add_error_label("UnknownTransactionCommitResult")
-        raise error
+        if step == "read_back":
+            raise error
+        _fail_commit(self, error)  # not applied, and read as committed by pymongo, as after a real failed ask
 
     def find_one(self, *args, **kwargs):
         if self.name == "messages" and self.read_concern.level == "majority":
@@ -1160,8 +1171,8 @@ def test_a_commit_asked_again_or_read_back_runs_within_the_commits_remaining_tim
 def test_a_commit_asked_again_or_read_back_that_runs_out_of_time_stays_unknown(client, replica_set, monkeypatch, step):
     """A fast failure leaves little of the commit's time; then the ask again (or the read back) really runs out of it:
     pymongo's own time limit stops it before it reaches the server. The commit never applied, but nothing proves that,
-    so the answer is unknown and the command stays pending. The clock is simulated up to the last 0.3 s, which pass for
-    real."""
+    so the answer is unknown and the command stays pending. For the read back, the commit applied: only the read the
+    limit cut off leaves the answer unknown. The clock is simulated up to the last 0.3 s, which pass for real."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -1178,12 +1189,16 @@ def test_a_commit_asked_again_or_read_back_that_runs_out_of_time_stays_unknown(c
     async def fast_failure(self, *args, **kwargs):
         watch["asks"] += 1
         watch["lsid"] = _session_id(self)
-        if watch["asks"] == 1 or step == "read_back":
-            if watch["asks"] == 1:
-                clock["now"] += provider_messaging.COMMIT_SECONDS - 0.3  # all but 0.3 s spent on the first ask
-            error = ConnectionFailure("connection closed during commit")  # not applied
-            error._add_error_label("UnknownTransactionCommitResult")
-            raise error
+        error = ConnectionFailure("connection closed during commit")
+        error._add_error_label("UnknownTransactionCommitResult")
+        if watch["asks"] == 1:
+            clock["now"] += provider_messaging.COMMIT_SECONDS - 0.3  # all but 0.3 s spent on the first ask
+            if step == "read_back":
+                await original_commit(self, *args, **kwargs)  # applied; only its answer is lost
+                raise error
+            _fail_commit(self, error)  # not applied, and read as committed by pymongo, as after a real failed ask
+        if step == "read_back":
+            raise error  # asked again, and lost again
         return await original_commit(self, *args, **kwargs)
 
     def run_out():
@@ -1221,6 +1236,12 @@ def test_a_commit_asked_again_or_read_back_that_runs_out_of_time_stays_unknown(c
     assert 0 < watch["limits"][0] <= 0.3 + 1e-6, watch
     assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
     receipt = client.get(f"/api/messages/send-receipts/r2a-ran-out-{step.replace('_', '-')}", headers=admin).json()
+    if step == "read_back":
+        # The commit applied, so only a read the limit cut off can have left the answer unknown.
+        stored = db.messages.find_one({"subject": "Ran out"})
+        assert stored is not None
+        assert receipt == {"state": "completed", "result": {"id": stored["id"]}}
+        return
     assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
     assert db.messages.count_documents({"subject": "Ran out"}) == 0
 
@@ -1273,8 +1294,8 @@ def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, m
         assert noted, [r.getMessage() for r in caplog.records]
         # The driver's own limit ended that write on the server (freeing Motor's thread), not only the request's wait.
         assert ": TimeoutError;" not in noted[0], noted
-        errors = watch["decline errors"]
-        assert len(errors) == 1 and isinstance(errors[0], PyMongoError) and errors[0].timeout, errors
+        errors = watch["decline errors"]  # the request's own decline comes first; a background try may follow
+        assert errors and isinstance(errors[0], PyMongoError) and errors[0].timeout, errors
         receipt = client.get("/api/messages/send-receipts/r2a-row-held", headers=admin).json()
         assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}  # still held
     finally:
@@ -1301,10 +1322,15 @@ def test_a_not_sent_answer_is_not_held_up_by_a_decline_that_waits_for_the_driver
     async def no_server(self, *args, **kwargs):
         raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
 
+    queued_calls = []
+
     def queued(self, filter, update, *args, **kwargs):
-        if self.name == "message_send_commands" and kwargs.get("session") is None and filter.get("state") == "pending":
+        if (self.name == "message_send_commands" and kwargs.get("session") is None and filter.get("state") == "pending"
+                and not queued_calls):
+            queued_calls.append(True)
+
             async def behind_busy_workers():
-                await asyncio.sleep(6)  # the driver call waits for a free worker thread
+                await asyncio.sleep(6)  # the request's own decline waits for a free worker thread
                 return await original_update_one(self, filter, update, *args, **kwargs)
             return behind_busy_workers()
         return original_update_one(self, filter, update, *args, **kwargs)
@@ -1320,7 +1346,7 @@ def test_a_not_sent_answer_is_not_held_up_by_a_decline_that_waits_for_the_driver
     assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
     assert took < 5, f"the answer waited {took:.1f} s on the decline"
     assert any("not declined" in r.getMessage() for r in caplog.records), [r.getMessage() for r in caplog.records]
-    # The decline is made again in the background, and lands once the driver gets to it.
+    # The decline is made again in the background, and lands.
     assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-queued-decline", headers=admin).json()
                      == NOT_STORED_RECEIPT, 20)
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
@@ -1367,6 +1393,136 @@ def test_a_request_cancelled_while_its_not_sent_decline_waits_for_the_driver_is_
     monkeypatch.undo()
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
     assert db.messages.count_documents({"subject": "Cancelled decline"}) == 0
+
+
+def _decline_calls(self, filter, kwargs):
+    """A decline of a send known to have stored nothing: outside any session, and only while the command is pending."""
+    return self.name == "message_send_commands" and kwargs.get("session") is None and filter.get("state") == "pending"
+
+
+def test_a_background_decline_is_tried_again_each_time_under_a_short_limit_until_it_lands(client, replica_set,
+                                                                                         monkeypatch):
+    """The database is out: the send is answered not sent, and its decline fails, at once and then in the background.
+    The background decline is tried again, with pauses, until the database is back. Each try runs under a short limit
+    (pymongo.timeout), so one blocked behind the send's own open transaction never holds a Motor worker thread for
+    long. The pauses are shortened here."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from core import communication_commands
+    from pymongo import _csot
+    from pymongo.errors import ServerSelectionTimeoutError
+    monkeypatch.setattr(communication_commands, "DECLINE_PAUSES", (0.05, 0.1), raising=False)
+    original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
+    limits = []
+
+    async def no_server(self, *args, **kwargs):
+        raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+
+    async def out_then_back(self, filter, update, *args, **kwargs):
+        if _decline_calls(self, filter, kwargs):
+            limits.append(_csot.get_timeout())
+            if len(limits) <= 3:  # the request's own decline, then the first two tries in the background
+                raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+        return await original_update_one(self, filter, update, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClient, "start_session", no_server)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", out_then_back)
+    answered = _send(client, admin, [att], subject="Outage", request_id="r2a-outage-decline")
+    assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+    assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-outage-decline", headers=admin).json()
+                     == NOT_STORED_RECEIPT, 20), limits
+    monkeypatch.undo()
+    assert len(limits) == 4, limits
+    assert limits[0] == 2.0, limits  # the request's own decline
+    assert all(limit is not None and 0 < limit <= 5.0 for limit in limits[1:]), limits  # each try in the background
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+
+
+def test_a_background_decline_that_never_lands_gives_up_and_leaves_the_send_pending(client, replica_set, monkeypatch,
+                                                                                    caplog):
+    """A database that stays out: the background decline is tried a few times, with pauses (never a tight loop), and
+    gives up once its time is spent, so it ends. The command stays pending, never shown as sent, and that is logged by
+    class only. The pauses and the time are shortened here."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from core import communication_commands, provider_messaging
+    from pymongo.errors import ServerSelectionTimeoutError
+    monkeypatch.setattr(communication_commands, "DECLINE_PAUSES", (0.1, 0.2), raising=False)
+    monkeypatch.setattr(communication_commands, "DECLINE_LATER_SECONDS", 1.0, raising=False)
+    original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
+    tries = []
+
+    async def no_server(self, *args, **kwargs):
+        raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+
+    async def out(self, filter, update, *args, **kwargs):
+        if _decline_calls(self, filter, kwargs):
+            tries.append(True)
+            raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+        return await original_update_one(self, filter, update, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClient, "start_session", no_server)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", out)
+    with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
+        answered = _send(client, admin, [att], subject="Out for good", request_id="r2a-out-for-good")
+        assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+        assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 10), "the background decline never ended"
+    monkeypatch.undo()
+    assert 3 <= len(tries) <= 12, len(tries)  # the request's own, then a few paced tries
+    gave_up = [r.getMessage() for r in caplog.records if "stays pending" in r.getMessage()]
+    assert gave_up and "ServerSelectionTimeoutError" in gave_up[0], [r.getMessage() for r in caplog.records]
+    assert "private-host-17" not in " ".join(r.getMessage() for r in caplog.records)
+    receipt = client.get("/api/messages/send-receipts/r2a-out-for-good", headers=admin).json()
+    assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
+
+
+def test_a_decline_after_a_cancelled_request_is_tried_again_until_it_lands(client, replica_set, monkeypatch):
+    """The request is cancelled while its session is being started, the start fails, and the decline that follows
+    finds the database still out: it is tried again, each try under a short limit, until it lands."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from core import communication_commands
+    from pymongo import _csot
+    from pymongo.errors import ServerSelectionTimeoutError
+    monkeypatch.setattr(communication_commands, "DECLINE_PAUSES", (0.05, 0.1), raising=False)
+    request = _watch_the_request(monkeypatch)
+    original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
+    limits = []
+
+    async def cancelled_then_no_server(self, *args, **kwargs):
+        request["task"].cancel()
+        deadline = time.monotonic() + 10
+        while not request["task"].done() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+
+    async def out_then_back(self, filter, update, *args, **kwargs):
+        if _decline_calls(self, filter, kwargs):
+            limits.append(_csot.get_timeout())
+            if len(limits) <= 2:
+                raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+        return await original_update_one(self, filter, update, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClient, "start_session", cancelled_then_no_server)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", out_then_back)
+    with pytest.raises(BaseException) as raised:
+        _send(client, admin, [att], subject="Cancelled in an outage", request_id="r2a-cancelled-outage")
+    assert "CancelledError" in type(raised.value).__name__
+    assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-cancelled-outage", headers=admin).json()
+                     == NOT_STORED_RECEIPT, 20), limits
+    monkeypatch.undo()
+    assert len(limits) == 3, limits
+    assert all(limit is not None and 0 < limit <= 5.0 for limit in limits), limits
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
 
 
 def test_a_session_that_cannot_be_started_is_answered_not_sent(client, replica_set, monkeypatch):
@@ -1672,11 +1828,13 @@ def test_a_refusal_whose_code_is_not_text_is_declined_as_any_refusal():
     (row,) = db.message_send_commands.rows.values()
     assert (row["state"], row["status_code"], row.get("reason")) == ("rejected", 403, None)
 
-@pytest.mark.parametrize("commit_outcome", ["aborted_by_the_server", "answer_lost", "answer_lost_but_applied"])
+@pytest.mark.parametrize("commit_outcome", ["aborted_by_the_server", "no_server_at_first_ask", "answer_lost",
+                                            "answer_lost_but_applied"])
 def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_can_have_been_stored(
         client, replica_set, monkeypatch, caplog, commit_outcome):
     """The request is cancelled while its commit is on the wire, and the commit then fails. A commit the server aborted
-    stored nothing, so the send is declined as such. A commit whose answer was lost may still have applied, so the
+    stored nothing, so the send is declined as such, as is one whose first ask found no server (no commit was sent;
+    the server then ends the transaction). A commit whose answer was lost may still have applied, so the
     send stays "not yet confirmed": declining it could say "nothing was stored" about a stored message. One that did
     apply is found in the store: the send reads completed, and the log says it was stored after its request was
     cancelled (its notices were not sent)."""
@@ -1702,6 +1860,11 @@ def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_
             error = OperationFailure("the commit hit a write conflict", code=112)
             error._add_error_label("TransientTransactionError")
             _fail_commit(self, error, aborted_on_server=True)
+        if commit_outcome == "no_server_at_first_ask":
+            from pymongo.errors import ServerSelectionTimeoutError
+            error = ServerSelectionTimeoutError("no primary at private-host-17:27017")
+            error._add_error_label("UnknownTransactionCommitResult")  # as pymongo labels a commit's network failure
+            _fail_commit(self, error, aborted_on_server=True)
         error = ConnectionFailure("connection lost during commit")
         error._add_error_label("UnknownTransactionCommitResult")
         _fail_commit(self, error, lost=lost)
@@ -1716,7 +1879,7 @@ def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_
             assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20)
         receipt = client.get("/api/messages/send-receipts/r2a-commit-failed", headers=admin).json()
         stored = db.messages.find_one({"subject": "Commit failed"})
-        if commit_outcome == "aborted_by_the_server":
+        if commit_outcome in ("aborted_by_the_server", "no_server_at_first_ask"):
             assert receipt == NOT_STORED_RECEIPT
         elif commit_outcome == "answer_lost":
             assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}

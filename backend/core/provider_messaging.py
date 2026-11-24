@@ -230,6 +230,9 @@ COMMIT_SECONDS = 15.0
 # It bounds the driver's call, not a wait for a free Motor worker thread.
 ABORT_SECONDS = 2.0
 _MAX_TIME_EXPIRED = 50
+# IllegalOperation: a server that isn't a replica set member refuses transactions, so every send with files fails. A
+# fault to fix (logged as an error), not one that passes.
+_ILLEGAL_OPERATION = 20
 _LOGGED_LABELS = ("TransientTransactionError", "UnknownTransactionCommitResult", "RetryableWriteError")
 _BIND_FIELDS = {"message_id", "barn_id"}
 
@@ -237,8 +240,9 @@ _BIND_FIELDS = {"message_id", "barn_id"}
 def _log_database_error(doc: Dict[str, Any], outcome: str, exc: Exception) -> None:
     # Class, code and labels only: a database error's text can carry key values and host names.
     labels = [label for label in _LOGGED_LABELS if getattr(exc, "has_error_label", lambda _l: False)(label)]
-    logger.warning("message %s %s: %s code=%s labels=%s", doc["id"], outcome, type(exc).__name__,
-                   getattr(exc, "code", None), labels)
+    log = logger.error if getattr(exc, "code", None) == _ILLEGAL_OPERATION else logger.warning
+    log("message %s %s: %s code=%s labels=%s", doc["id"], outcome, type(exc).__name__, getattr(exc, "code", None),
+        labels)
 
 
 async def claim_attachments(db, user: Dict[str, Any], attachment_ids: List[str], *, bind: Dict[str, Any], session) -> None:
@@ -271,10 +275,16 @@ def _within(deadline: float):
     return pymongo.timeout(max(deadline - _now(), 0.001))
 
 
+class _CommitNeverSent(Exception):
+    """The commit's first ask found no server: pymongo raises a selection timeout only when a call's first server
+    selection fails, so no commit was sent and the transaction can't have committed."""
+
+
 async def _commit(session, deadline: float) -> None:
     """Commit, asking again while the answer is lost (pymongo allows a commit to be retried; it is applied once), but
     not when no server could be reached to ask, nor once the commit's time (``deadline``) is spent: each such ask would
-    wait out server selection (30 s by default) again. An ask again runs within what is left of that time."""
+    wait out server selection (30 s by default) again. An ask again runs within what is left of that time. A first ask
+    that finds no server raises ``_CommitNeverSent``."""
     from pymongo.errors import PyMongoError, ServerSelectionTimeoutError
     for attempt in range(COMMIT_ATTEMPTS):
         try:
@@ -285,6 +295,8 @@ async def _commit(session, deadline: float) -> None:
                     await session.commit_transaction()
             return
         except PyMongoError as exc:
+            if attempt == 0 and isinstance(exc, ServerSelectionTimeoutError):
+                raise _CommitNeverSent() from exc
             if (attempt + 1 < COMMIT_ATTEMPTS and exc.has_error_label("UnknownTransactionCommitResult")
                     and getattr(exc, "code", None) != _MAX_TIME_EXPIRED
                     and not isinstance(exc, ServerSelectionTimeoutError) and _now() < deadline):
@@ -415,6 +427,13 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
         deadline = _now() + COMMIT_SECONDS
         try:
             await _commit(session, deadline)
+        except _CommitNeverSent as never:
+            # Nothing was stored. The transaction stays open on the server, holding the files and the command's row,
+            # until the server ends it (after its lifetime, or when its session is next used): the send's decline,
+            # bounded and then made in the background, lands after that.
+            nothing_stored = True
+            _log_database_error(doc, "not stored", never.__cause__)
+            raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
         except PyMongoError as exc:
             if exc.has_error_label("TransientTransactionError") and not exc.has_error_label("UnknownTransactionCommitResult"):
                 # The server aborted it: nothing was stored.
@@ -449,13 +468,11 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
 
 async def _decline_unsent(db, doc: Dict[str, Any]) -> None:
     """A request cancelled before its commit: nothing was stored, so its send command is declined as such (only while
-    still pending), rather than left "not yet confirmed" for good. Runs once the transaction's session has ended."""
-    from pymongo.errors import PyMongoError
-    try:
-        await db.message_send_commands.update_one({"_id": doc["send_command_key"], "state": "pending"},
-                                                  {"$set": {"state": "rejected", "reason": "not_stored"}})
-    except PyMongoError as exc:
-        _log_database_error(doc, "not declined after its request was cancelled", exc)
+    still pending), rather than left "not yet confirmed" for good. Runs once the transaction's session has ended; tried
+    again for a while, each try bounded, if it can't land at once."""
+    from core import communication_commands
+    await communication_commands._decline_later(db, doc["send_command_key"],
+                                                {"state": "rejected", "reason": "not_stored"})
 
 
 async def drain_transactions() -> None:
