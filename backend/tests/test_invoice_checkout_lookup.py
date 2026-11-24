@@ -932,6 +932,11 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_for_the_release(
         if verdict == "bound":  # within Stripe's resend window: bound, and its resent expiry releases the invoice
             assert body["bound_session"]["status"] == "expired"
             assert "`stripe events resend` for 30" in body["next_step"]
+            # The next step names when the 30 days end, measured from the session's expiry, as the lookup measures.
+            ends = datetime.fromtimestamp(session["expires_at"], tz=timezone.utc) + timedelta(days=30)
+            assert body["next_step"].endswith(
+                f" For this session's expiry event, the 30 days end at {ends.strftime('%d %b %Y %H:%M UTC')}."), body
+            assert ends - datetime.now(timezone.utc) < timedelta(days=1)  # under a day left at 29 days and 6 minutes
             stored = await db.invoices.find_one({"id": row["id"]})
             assert stored["financial_command"]["state"] == "provider_pending"
             assert stored["stripe_checkout_session_id"] == session["id"]
@@ -956,6 +961,27 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_for_the_release(
         again = await _lookup(db, row)
         assert again.status_code == 200 and again.json()["verdict"] == verdict, again.text
         assert len(fake.list_calls) == 2
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_an_expiry_older_than_30_days_is_named_even_when_the_quote_also_changed(monkeypatch):
+    """The age is checked before the quote: for an attempt this old the answer is the release, so the next step
+    says so whether or not today's quote still matches the claim."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        session = fake.sessions[0]
+        await _session_from_days_ago(db, row, session, expired_days_ago=31, status="expired", payment_status="unpaid")
+        held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        await db.invoice_financial_commands.update_one({"_id": held["financial_command"]["id"]},
+                                                       {"$set": {"details.amount_cents": 1}})
+        session["amount_total"] = 1  # the session agrees with the claim; today's quote does not
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        assert (r.json()["verdict"], r.json()["bound"]) == ("expired_past_resend", False)
+        assert "needs the release" in r.json()["next_step"]
     asyncio.run(scenario(check, monkeypatch))
 
 

@@ -1855,8 +1855,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """FF-33-R001: find the Checkout Session of a barn-invoice checkout whose
         Stripe reply was lost, and bind it when exactly one matches the attempt
         (rules in core/invoice_checkout_lookup.py), so its own webhooks finish it.
-        Reads Stripe, never writes to it; no money moves. Anything but one match
-        leaves the invoice held. Behind FINANCE_FEATURES=checkout_lookup."""
+        Reads Stripe, never writes to it; no money moves. Every answer but a bind
+        leaves the invoice held: no match, more than one, a match that differs,
+        a list not read to its end, a changed quote, or a session Stripe expired
+        more than 30 days ago.
+        Behind FINANCE_FEATURES=checkout_lookup."""
         _require_platform_billing_authority(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
         if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):

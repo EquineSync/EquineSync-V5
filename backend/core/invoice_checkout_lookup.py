@@ -1,4 +1,4 @@
-"""A barn-invoice checkout whose Stripe reply was lost (FF-33-R001, PR 1).
+"""A barn-invoice checkout whose Stripe reply was lost (FF-33-R001, PRs 1 and 2).
 
 The checkout route claims the invoice, then asks Stripe for a Checkout Session
 (`routes/billing.py`). When that call raises or answers with no id, the claim
@@ -18,7 +18,8 @@ read, never written, and no money moves. One session is bound, and only when:
 * it is the only session for this invoice in the window that no other attempt
   recorded (a second one, matching or not, makes the answer ambiguous);
 * today's quote for the invoice is still the claim's quote: the same proceeds,
-  amount, fee and pricing version.
+  amount, fee and pricing version;
+* Stripe has not expired it more than RESEND_WINDOW ago (checked before the quote).
 
 A lookup waits until the claim is MIN_AGE old, so the checkout request that made
 it has almost certainly ended: the Stripe client makes one attempt with an
@@ -34,11 +35,14 @@ with the request, so a bind keeps the invoice's stored guard fields; the guard
 runs again on the next payment action. Every other
 answer is reported and the invoice stays held. A complete negative answer does
 not release the hold: that is a later PR (plan #1670, Q4).
-A session Stripe expired more than RESEND_WINDOW ago is not bound either (Q32):
-a bind's only exit is the session's expiry event, and Stripe resends an event for
-30 days at most, so it is recorded as EXPIRED_PAST_RESEND and the claim stays
-processing, where the release acts.
-Its record. The bind, the claim receipt's move and the lookup's billing-actions
+
+A session Stripe expired more than RESEND_WINDOW ago is not bound (Q32): a bind's
+only exit is the session's expiry event, and Stripe resends an event for 30 days
+at most, so it is recorded as EXPIRED_PAST_RESEND and the claim stays
+processing, where the release acts. One expired more recently is bound, and its
+next step names when the 30 days end.
+
+What a lookup writes. The bind, the claim receipt's move and the lookup's billing-actions
 row are written in one MongoDB transaction (as `core/trainer_credit_ledger.py`
 does), so either all of them stand or none does: there is no half-written
 lookup to recover. Every other answer writes its row in a transaction too. Its
@@ -228,7 +232,9 @@ def expired_past_resend(session: Dict[str, Any], *, now: datetime) -> bool:
     """Whether Stripe expired this session more than RESEND_WINDOW ago, measured from its `expires_at` (an int
     Stripe always sends: stripe 15.1.0's Session). Stripe expires only an open session, which has taken no
     payment. Its expiry event can no longer be resent, and that event is a bind's only exit, so the session
-    is not bound (Q32 on #1670). A session that took a payment is bound however old it is."""
+    is not bound (Q32 on #1670). A session that took a payment is bound however old it is. An expired session
+    without `expires_at` raises here, before anything is written: its age is unknown, and a bind could leave
+    the invoice held for good."""
     return (session.get("status") == "expired"
             and now.timestamp() - session["expires_at"] > RESEND_WINDOW.total_seconds())
 
@@ -471,6 +477,9 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
                  "check this session's events in Stripe and resend any that failed.")
     if resend or unread or status != "open":  # the text asks for a resend
         text += RESEND_LIMIT
+    if status == "expired" and isinstance(expires, int):  # measured from expires_at, as expired_past_resend is
+        ends = datetime.fromtimestamp(expires, tz=timezone.utc) + RESEND_WINDOW
+        text += f" For this session's expiry event, the 30 days end at {ends.strftime('%d %b %Y %H:%M UTC')}."
     return text
 
 
