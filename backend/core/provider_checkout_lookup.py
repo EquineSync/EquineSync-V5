@@ -27,14 +27,17 @@ moves. One session is bound, and only when:
   application fee are that account and that charge's fee.
 
 Binding records on the invoice what the checkout records when Stripe answers
-(the same function, `routes.service_provider_payments.provider_checkout_record`)
-and completes the held claim with the session, as `financial_effect_claims.
+(the same function, `routes.service_provider_payments.provider_checkout_record`),
+so the session's own payment webhooks finish the attempt, and completes the held claim with the session, as `financial_effect_claims.
 complete` does, in one transaction with the lookup's billing-actions row. Every
 other answer is reported, its row written in a transaction whose first write
 holds the invoice as read (a private field set and removed), and the invoice
-stays held. Both are conditioned on the invoice as read before Stripe was asked,
-so the checkout's own late reply, or another lookup, that wrote it first makes
-the lookup refused as changed_during_read, and one that comes after waits.
+stays held. Both are conditioned on the invoice as read before Stripe was asked:
+the held claim exactly, no session, and every field the lookup reads to decide
+and to record (AS_READ_FIELDS). So the checkout's own late reply, another
+lookup, or any other write to those fields that wrote it first makes the lookup
+refused as changed_during_read; one that comes after waits for the commit, and
+the checkout's late reply then matches nothing, as its claim is completed.
 
 A provider invoice is not released by its session's expiry yet (FF-33-R001
 PR 4), and the next step says so. Behind FINANCE_FEATURES=checkout_lookup.
@@ -118,7 +121,9 @@ def differs(session: Dict[str, Any], *, charge: Optional[Dict[str, Any]], accoun
     return out
 
 
-def shown(session: Dict[str, Any], found: List[str]) -> Dict[str, Any]:
+def shown(session: Dict[str, Any], found: Optional[List[str]]) -> Dict[str, Any]:
+    """A session as the answer lists it. `differs` is None for a session not compared with the attempt (when there
+    are several, or the lookup stopped first), so none reads as matching."""
     return {"id": session.get("id"), "status": session.get("status"), "payment_status": session.get("payment_status"),
             "amount_total": session.get("amount_total"), "currency": session.get("currency"),
             "created": session.get("created"), "expires_at": session.get("expires_at"),
@@ -146,12 +151,17 @@ def checkout_payer(session: Dict[str, Any], effect: Dict[str, Any]) -> Optional[
             "by": effect.get("actor_id")}
 
 
+# Every field the lookup reads to decide and to record: the projection's inputs and the payee.
+AS_READ_FIELDS = ("status", "total", "currency", "settlement_status", "stripe_payment_intent_id",
+                  "amount_charged_cents", "refunded_amount_cents", "payee_kind", "payee_id", "payee_connect_account_id")
+
+
 def _as_read(invoice: Dict[str, Any]) -> Dict[str, Any]:
-    """The invoice exactly as read before Stripe was asked: the same held claim, no session, the same payee."""
+    """The invoice as read before Stripe was asked: the same held claim exactly, no session, and every field in
+    AS_READ_FIELDS as it was (or still absent)."""
     return {"id": invoice["id"], "financial_effect": invoice["financial_effect"],
             "stripe_checkout_session_id": invoice.get("stripe_checkout_session_id"),
-            "status": invoice.get("status"), "total": invoice.get("total"),
-            "payee_connect_account_id": invoice.get("payee_connect_account_id")}
+            **{k: invoice[k] if k in invoice else {"$exists": False} for k in AS_READ_FIELDS}}
 
 
 async def bind_and_record(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str, Any],
@@ -210,11 +220,35 @@ async def earlier_bind(db, invoice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         {"_id": 0})
 
 
+MISMATCH_STEP = ("Stripe has a Checkout Session for this invoice whose amount, currency, mode, payment method, recipient "
+                 "or fee differs from what the checkout would make today. Nothing was bound and the invoice stays held; "
+                 "review the session in Stripe.")
+
+
+def next_step(verdict: str, projection: Optional[Dict[str, Any]] = None) -> str:
+    """The barn lookup's words for an answer that binds nothing, except a mismatch, which here can also be the
+    payment method or the fee."""
+    return MISMATCH_STEP if verdict == shared.MISMATCH else shared.next_step(verdict, projection)
+
+
 def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
-    out = shared.already_bound(row, resend)
-    if row.get("session_status") in {"open", "expired"}:
-        out["next_step"] += NO_EXPIRY_RELEASE
-    return out
+    """The 409 answer to a lookup of a checkout an earlier lookup bound, from that lookup's row. Its payment
+    webhooks finish it; an expiry does not release a provider invoice yet, whatever the session's status now."""
+    if resend is None:
+        step = ("The webhook record could not be read, so deliveries of its events that may not have been applied "
+                "are not listed; check this session's events in Stripe and resend any that failed.")
+    elif resend:
+        step = ("These deliveries of its events are not recorded as applied; resend them from Stripe (one already "
+                "applied is answered as a duplicate): " + ", ".join(r["id"] for r in resend) + ".")
+    else:
+        step = ("No unapplied delivery of its events is on record here; its payment webhooks finish the attempt. If "
+                "the invoice still shows this attempt held once the session is paid, resend its events from Stripe.")
+    return {"code": shared.ALREADY_BOUND,
+            "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
+                        "looked up again."),
+            "action": row, "events_to_resend": resend,
+            "next_step": (step + NO_EXPIRY_RELEASE + shared.RESEND_LIMIT
+                          + shared.resend_deadline(row.get("session_status"), row.get("session_expires_at")))}
 
 
 def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *, now: datetime) -> str:
@@ -224,6 +258,9 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
         text = (f"The session is recorded on the invoice. Stripe reports it {status}. These deliveries of its events "
                 "reached us before it was recorded, so they may not have been applied; resend them from Stripe (one "
                 "already applied is answered as a duplicate): " + ", ".join(r["id"] for r in resend) + ".")
+    elif status == "open" and isinstance(expires, int) and expires <= now.timestamp():
+        text = ("The session is recorded on the invoice. Stripe still lists it open, but its expiry time has passed; "
+                "Stripe expires it unpaid unless it is completed first.")
     elif status == "open":
         when = (datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%d %b %Y %H:%M UTC")
                 if isinstance(expires, int) else "its expiry time")

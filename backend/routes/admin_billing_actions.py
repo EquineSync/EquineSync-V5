@@ -2007,9 +2007,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def look_up_lost_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
                                                      user=Depends(get_current_user)):
         """FF-33-R001 PR 3: the checkout lookup for a provider invoice whose Stripe reply was lost (rules in
-        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own webhooks
-        finish it. Reads Stripe, never writes to it; no money moves. Every answer but a bind leaves the invoice
-        held. Behind FINANCE_FEATURES=checkout_lookup."""
+        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own payment
+        webhooks finish it (an expiry does not release a provider invoice yet, FF-33-R001 PR 4). Reads Stripe,
+        never writes to it; no money moves. Every answer but a bind leaves the invoice held. Behind
+        FINANCE_FEATURES=checkout_lookup."""
         _require_platform_billing_authority(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
         if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
@@ -2048,7 +2049,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(502, "Stripe could not be read; nothing was changed. Try again.")
         ours = plookup.candidates(sessions, invoice_id=invoice_id, gte=gte, lte=lte,
                                   elsewhere=plookup.recorded_elsewhere(invoice))
-        listed = [plookup.shown(s, []) for s in ours]
+        listed = [plookup.shown(s, None) for s in ours]  # compared below only when it is the one
         verdict = lookup.NOT_FOUND if not ours else (lookup.AMBIGUOUS if len(ours) > 1 else lookup.BOUND)
         session = ours[0] if verdict == lookup.BOUND else None
         if not complete:
@@ -2163,7 +2164,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "bound_session": plookup.shown(session, []) if bound else None,
             "events_to_resend": resend,
             "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc)) if bound
-                          else lookup.next_step(verdict, projection)),
+                          else plookup.next_step(verdict, projection)),
             "action": entry,
         }
 

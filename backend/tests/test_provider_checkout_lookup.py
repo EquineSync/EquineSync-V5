@@ -268,6 +268,7 @@ def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatc
         assert entry == body["action"]
         assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("success", "bound")]
         # The provider invoice is not released by an expiry yet (FF-33-R001 PR 4), and the next step says so.
+        assert "Stripe expires it unpaid at" in body["next_step"]
         assert "does not release a provider invoice yet" in body["next_step"]
         # Its own webhooks now finish it.
         if rail == "card":
@@ -384,6 +385,10 @@ def test_a_session_outside_the_attempt_is_never_bound(monkeypatch, case, verdict
         assert (body["verdict"], body["bound"]) == (verdict, False)
         if differs:
             assert [s["differs"] for s in body["sessions"]] == [differs]
+            # The words name every difference the list can hold.
+            assert "payment method" in body["next_step"] and "fee" in body["next_step"]
+        if case == "two_sessions":  # neither was compared with the attempt, so neither reads as matching
+            assert [s["differs"] for s in body["sessions"]] == [None, None]
         assert "stays held" in body["next_step"]
         await _unchanged(db, row, held)
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
@@ -500,9 +505,23 @@ def test_stripe_unreadable_changes_nothing_and_a_page_cap_keeps_it_held(monkeypa
     run(check, monkeypatch)
 
 
+CHANGES = {  # what may land on the invoice while Stripe is read: each one is in the writes' condition
+    "late_reply": {"financial_effect": None, "stripe_checkout_session_id": "cs_late_reply"},
+    "claim_changed": {"financial_effect.request_id": "another-request"},
+    "session_recorded": {"stripe_checkout_session_id": "cs_elsewhere"},
+    "payee_changed": {"payee_connect_account_id": "acct_other"},
+    "status_changed": {"status": "void"},
+    "total_changed": {"total": 999.0},
+    "currency_changed": {"currency": "CAD"},
+    "settlement_changed": {"settlement_status": "processing"},
+}
+
+
 @pytest.mark.parametrize("found", [True, False], ids=["found", "not_found"])
-def test_a_late_reply_while_stripe_is_read_binds_nothing(monkeypatch, found):
-    """The checkout's own late reply completes the claim while Stripe is read: the lookup finds the invoice moved."""
+@pytest.mark.parametrize("change", list(CHANGES))
+def test_a_change_while_stripe_is_read_binds_nothing(monkeypatch, change, found):
+    """The checkout's own late reply, or any other write to what the lookup read, lands while Stripe is read:
+    the lookup finds the invoice moved and writes nothing to it."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
@@ -511,22 +530,99 @@ def test_a_late_reply_while_stripe_is_read_binds_nothing(monkeypatch, found):
             fake.sessions.clear()
         listing = fake._list
         writer = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
+        moved = {}
 
-        def list_then_reply(params=None, options=None):
-            writer[db.name].provider_invoices.update_one(
-                {"id": row["id"]}, {"$set": {"financial_effect": None, "stripe_checkout_session_id": "cs_late_reply"}})
+        def list_then_change(params=None, options=None):
+            coll = writer[db.name].provider_invoices
+            coll.update_one({"id": row["id"]}, {"$set": CHANGES[change]})
+            moved["invoice"] = coll.find_one({"id": row["id"]}, {"_id": 0})
             return listing(params, options)
-        fake.checkout.sessions.list = list_then_reply
-        capture_audit(monkeypatch, [])
+        fake.checkout.sessions.list = list_then_change
+        sink = []
+        capture_audit(monkeypatch, sink)
         try:
             r = await _lookup(db, row)
         finally:
             writer.close()
         assert r.status_code == 409 and "nothing was bound" in r.json()["detail"], r.text
-        stored = await db.provider_invoices.find_one({"id": row["id"]})
-        assert stored["stripe_checkout_session_id"] == "cs_late_reply" and "financial_effects" not in stored
+        await _unchanged(db, row, moved["invoice"])
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
         assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
+        assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("refused",
+                                                                                        "changed_during_read")]
+    run(check, monkeypatch)
+
+
+def test_the_checkouts_late_reply_after_a_bind_is_refused_and_changes_nothing(monkeypatch):
+    """The checkout request that lost its reply completes its claim late, after the lookup bound it: the claim is
+    no longer the one it holds, so its write matches nothing."""
+    from fastapi import HTTPException
+    from core import financial_effect_claims as effects
+
+    async def check(c, world):
+        db = world.db
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        bound = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        with pytest.raises(HTTPException) as late:
+            await effects.complete(db.provider_invoices, held, held["financial_effect"],
+                                   {"stripe_checkout_session_id": "cs_other"}, provider_id="cs_other")
+        assert late.value.status_code == 409
+        await _unchanged(db, row, bound)
+    run(check, monkeypatch)
+
+
+def test_a_payer_is_recorded_as_the_checkout_records_it(monkeypatch):
+    """With payer designation on, the checkout records who opened the payment (FF-27-R010), so a returned
+    transfer reaches them; a bind records the same, from the session's metadata and the claim."""
+    async def check(c, world):
+        monkeypatch.setenv("PROVIDER_FEATURES", "payer_designation")
+        db, fake = world.db, world.fake
+        fake.lose_reply = False
+        reference = await _issue(c, world)
+        assert (await _checkout(c, reference)).status_code == 200
+        expected = (await db.provider_invoices.find_one({"id": reference["id"]}))["checkout_payer"]
+        assert expected["kind"] and expected["by"] == "owner"
+        fake.lose_reply = True
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        assert (await db.provider_invoices.find_one({"id": row["id"]}))["checkout_payer"] == expected
+    run(check, monkeypatch)
+
+
+def test_an_open_session_past_its_expiry_time_says_so(monkeypatch):
+    async def check(c, world):
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        world.fake.sessions[-1]["expires_at"] = int(time.time()) - 60
+        capture_audit(monkeypatch, [])
+        r = await _lookup(world.db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        assert "its expiry time has passed" in r.json()["next_step"]
+        assert "Stripe expires it unpaid at" not in r.json()["next_step"]
+    run(check, monkeypatch)
+
+
+def test_an_expired_session_stripe_gives_no_expiry_time_for_changes_nothing(monkeypatch):
+    async def check(c, world):
+        db = world.db
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        world.fake.sessions[-1].update(status="expired", expires_at=None)
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _lookup(db, row)
+        assert r.status_code == 502 and "did not give its expiry time" in r.json()["detail"], r.text
+        await _unchanged(db, row, held)
+        assert await db.billing_actions.count_documents({}) == 0 and _outcomes(sink) == []
     run(check, monkeypatch)
 
 
@@ -555,6 +651,7 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_held(monkeypatch
         if verdict == "bound":
             ends = datetime.fromtimestamp(session["expires_at"], tz=timezone.utc) + timedelta(days=30)
             assert ends.strftime("%d %b %Y %H:%M UTC") in body["next_step"]
+            assert "once an expiry releases a provider invoice, resend its expiry event" in body["next_step"]
             assert "does not release a provider invoice yet" in body["next_step"]
             stored = await db.provider_invoices.find_one({"id": row["id"]})
             assert stored["stripe_checkout_session_id"] == session["id"] and stored["financial_effect"] is None
@@ -580,6 +677,11 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
         detail = again.json()["detail"]
         assert detail["code"] == "already_bound_by_lookup" and detail["action"] == first.json()["action"]
         assert detail["events_to_resend"] == []
+        # Its payment webhooks finish it; an expiry does not release a provider invoice yet, so no resend of one is
+        # promised to.
+        assert "its payment webhooks finish the attempt" in detail["next_step"]
+        assert "does not release a provider invoice yet" in detail["next_step"]
+        assert "paid or expired" not in detail["next_step"]
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
         await _unchanged(db, row, stored)
     run(check, monkeypatch)
@@ -621,8 +723,29 @@ def _failing(monkeypatch, db, collection_name, method):
     return lambda: monkeypatch.setattr(cls, method, original)
 
 
-@pytest.mark.parametrize("collection_name, method", [("provider_invoices", "update_one"),
-                                                     ("billing_actions", "insert_one")])
+def _failing_commit(monkeypatch):
+    """Make the next transaction's commit fail after its writes, as a primary that steps down first."""
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    original = AsyncIOMotorClientSession.commit_transaction
+    state = {"failed": False}
+
+    async def failing(session, *args, **kwargs):
+        if not state["failed"]:
+            state["failed"] = True
+            raise pymongo.errors.OperationFailure("commit failed")
+        return await original(session, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", failing)
+    return lambda: monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", original)
+
+
+def _fail(monkeypatch, db, collection_name, method):
+    return _failing_commit(monkeypatch) if collection_name == "commit" else _failing(monkeypatch, db, collection_name, method)
+
+
+FAILURES = [("provider_invoices", "update_one"), ("billing_actions", "insert_one"), ("commit", None)]
+
+
+@pytest.mark.parametrize("collection_name, method", FAILURES)
 def test_a_failure_inside_the_bind_writes_nothing_and_the_next_lookup_binds(monkeypatch, collection_name, method):
     async def check(c, world):
         db = world.db
@@ -631,7 +754,7 @@ def test_a_failure_inside_the_bind_writes_nothing_and_the_next_lookup_binds(monk
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
         sink = []
         capture_audit(monkeypatch, sink)
-        restore = _failing(monkeypatch, db, collection_name, method)
+        restore = _fail(monkeypatch, db, collection_name, method)
         r = await _lookup(db, row)
         restore()
         assert r.status_code == 500 and "nothing is recorded unless all of its writes were" in r.json()["detail"], r.text
@@ -643,8 +766,7 @@ def test_a_failure_inside_the_bind_writes_nothing_and_the_next_lookup_binds(monk
     run(check, monkeypatch)
 
 
-@pytest.mark.parametrize("collection_name, method", [("provider_invoices", "update_one"),
-                                                     ("billing_actions", "insert_one")])
+@pytest.mark.parametrize("collection_name, method", FAILURES)
 def test_a_failure_recording_an_answer_that_binds_nothing_writes_nothing(monkeypatch, collection_name, method):
     async def check(c, world):
         db, fake = world.db, world.fake
@@ -654,7 +776,7 @@ def test_a_failure_recording_an_answer_that_binds_nothing_writes_nothing(monkeyp
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
         sink = []
         capture_audit(monkeypatch, sink)
-        restore = _failing(monkeypatch, db, collection_name, method)
+        restore = _fail(monkeypatch, db, collection_name, method)
         r = await _lookup(db, row)
         restore()
         assert r.status_code == 500 and "the invoice was not changed" in r.json()["detail"], r.text
@@ -664,19 +786,22 @@ def test_a_failure_recording_an_answer_that_binds_nothing_writes_nothing(monkeyp
     run(check, monkeypatch)
 
 
-def test_an_invoice_not_payable_today_names_its_hold(monkeypatch):
+@pytest.mark.parametrize("change, hold", [({"currency": "CAD"}, "currency"),
+                                          ({"status": "void"}, "The invoice is void, not open for payment.")],
+                         ids=["currency", "void"])
+def test_an_invoice_not_payable_today_names_its_hold(monkeypatch, change, hold):
     async def check(c, world):
         db = world.db
         row = await _issue(c, world)
         await _lose_reply(c, world, row)
-        await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"currency": "CAD"}})
+        await db.provider_invoices.update_one({"id": row["id"]}, {"$set": change})
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
         assert (r.json()["verdict"], r.json()["bound"]) == ("quote_changed", False)
         assert r.json()["next_step"].startswith("The invoice has no payment quote today: ")
-        assert "currency" in r.json()["next_step"]
+        assert hold in r.json()["next_step"]
         await _unchanged(db, row, held)
     run(check, monkeypatch)
 
