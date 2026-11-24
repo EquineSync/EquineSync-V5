@@ -422,7 +422,15 @@ AMOUNTS = [
     'Give 1x tube of dewormer', 'Give 2x scoops of grain', 'Feed 3x flakes', 'Give 1 Equioxx daily',
     'Is she on 2 Equioxx a day?', 'Should she be on 1 bute at night?', 'Give 2 bute twice daily',
     'Give her more grain at night', 'Give less bute', 'Cut her grain back?', 'Should she get extra feed?',
-    'Give a one-gram sachet', 'Give 2000 international units of vitamin E', 'Turnout, 2 of the big flakes']
+    'Give a one-gram sachet', 'Give 2000 international units of vitamin E', 'Turnout, 2 of the big flakes',
+    # the ninth review: "one" before a unit, a count with a drug name, short frequencies, abbreviation periods
+    'Give only one tablet daily', 'Should she get only one sachet of bute a day?',
+    'Give the one scoop of grain at night', 'Is she on 2 Equioxx?', 'Should she be on 1 bute?', 'Continue 2 Equioxx',
+    'Start 1 Previcox', 'Keep her on 2 bute', 'Resume 1 Equioxx', 'Increase to 2 Equioxx?', 'Reduce her to 1 bute?',
+    'Should the Equioxx be increased by 1?', 'Equioxx 1/day', 'Bute 2x/day', 'Bute 1 q12h', 'Bute 1 q 24 h',
+    'Bute 1 every 12 hours', 'Bute 1 every other day', 'Bute 1 every 2nd day', 'Bute 1 with each feed',
+    'A flake each feed', 'Bute: 1 t.i.d.', 'Bute 1 b.i.d.', 'Bute 1 bd', 'Bute 1 prn', 'Salt: a tsp. daily',
+    'Is it a tsp. of salt?', 'Give approx. 2 bute', 'Give min. 1 Equioxx', 'Is it 500 i.u.?', 'A flake before turnout?']
 # Ordinary questions withheld on purpose: a number and a measure word in one sentence is the plain rule, because a
 # missed dose costs more than a hidden question (the reviewer still sees every recorded source exactly).
 WITHHELD_ON_PURPOSE = [
@@ -432,7 +440,8 @@ WITHHELD_ON_PURPOSE = [
     'Which rug applies below 5°C: the 100g or the 200g?', 'Should she wear her 150 g rug in rain?',
     'Is the rug a lightweight (0g) or medium (200g)?', 'Is the hay 100% timothy?', 'Is it a 5 gallon bucket?',
     'Are the 50 lb bags in the feed room?', 'Use the 20 L bucket?', 'Is the 1 lb scoop in the bin?',
-    'Does she weigh 500 kg?']
+    'Does she weigh 500 kg?', 'Increase turnout to 2 hours?', 'Was she lame on 2 occasions?',
+    'Keep 2 horses apart?']
 ORDINARY = [
     'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Turn out with 2 horses',
     'Which of the two sources is current?', 'Which of the two sections is current?', 'Stall 4 L-wing',
@@ -451,7 +460,10 @@ ORDINARY = [
     'Feed room: is a measure posted?', 'Is the feed chart showing a dose?', 'Is a single dose recorded?',
     'Is she on first cut hay?', 'Does she need a dose recorded by her vet?', 'Is the hay net refilled at 7.30?',
     'Is the scoop the right one?', 'Double-check the dose', 'Double-check which feed is current',
-    'Turn out with 2 horses after lunch', 'Does she have a dose recorded?']
+    'Turn out with 2 horses after lunch', 'Does she have a dose recorded?', 'Check her every 2 hours',
+    'Turn her out every 2 days?', 'Is she brought in every morning?', 'Which one is hers?', 'Is she the one in stall 4?',
+    'Keep her in for 2 days?', 'Start turnout at 7.30?', 'Is the rug on hook 2?', 'Keep stall 4 clean',
+    'Start in paddock 2?', 'Is the water checked with each feed in stall 4?', 'Can she go out on 3 May?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
@@ -537,8 +549,10 @@ def test_photo_observations_written_by_ai_are_read_the_same_way(monkeypatch):
 
 @pytest.mark.parametrize('text', [
     'add ' * 83 + 'half ' * 133, 'give ' * 100 + 'double ' * 100, ('give 1 ' * 140)[:1000], 'a ' * 499,
-    ('stall 4 ' * 125), '1' * 1000, ('half a ' * 140)[:1000]],
-    ids=['add-half', 'give-double', 'give-1', 'a-a', 'stall-4', 'digits', 'half-a'])
+    ('stall 4 ' * 125), '1' * 1000, ('half a ' * 140)[:1000], ' ' * 999 + '/', 'q' + '1' * 999,
+    ('every ' * 170)[:1000], ('approx. ' * 125), ('a.b.' * 250)],
+    ids=['add-half', 'give-double', 'give-1', 'a-a', 'stall-4', 'digits', 'half-a', 'spaces-slash', 'q-digits',
+         'every', 'approx', 'dotted'])
 def test_reading_a_long_line_is_quick(text):
     """A model line is up to 1000 characters, and a photo observation up to 2000: reading one stays well under a
     hundredth of a second, whatever its words, so the read and the review never wait on it."""

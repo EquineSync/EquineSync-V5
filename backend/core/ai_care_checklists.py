@@ -40,7 +40,9 @@ def _words(*names):
 
 # The plain rule, read sentence by sentence and word by word (one pass, nothing backtracks). A sentence names an amount
 # when it holds:
-# - a number with a unit of measure anywhere in it, or with a giving verb or a frequency ("give 1 Equioxx daily");
+# - a number with a unit of measure anywhere in it, or with a giving verb or a frequency ("give 1 Equioxx daily"), or
+#   right after "on", a verb that keeps or starts a dose, or "to"/"by" after a change ("on 2 Equioxx", "continue 1
+#   Previcox", "increase to 2");
 # - "a"/"an"/"another" before a measuring unit, with a giving verb, a dose or ration word, "of"/"per"/"each" after it,
 #   or a time or frequency after it ("a flake at noon");
 # - a percentage of something; or
@@ -48,7 +50,9 @@ def _words(*names):
 # A number that is a clock time, a date, a year, an ordinal or the number of a place ("stall 4") is not counted, unless
 # a unit follows it (after at most a few filler words). Some ordinary questions are hidden by this ("which of the 2
 # buckets is hers?"), on purpose: a missed dose costs more than a hidden question, and every recorded source is shown
-# exactly. A drug name standing alone as the unit, with no number and no giving verb, is not caught.
+# exactly. Short frequencies are read as "daily" first ("1/day", "q12h", "every 12 hours", "t.i.d."), and a period after
+# a known abbreviation ("a tsp. daily", "approx. 2") doesn't end the sentence. A drug name standing alone as the unit,
+# with no number and no giving verb, is not caught.
 _UNITS = _words(
     'ml mls millilitre millilitres milliliter milliliters cc ccs mg mgs milligram milligrams mcg mcgs microgram '
     'micrograms µg ug gm gms gram grams kg kgs kilo kilos kilogram kilograms lb lbs pound pounds oz ounce ounces '
@@ -92,12 +96,21 @@ _VAGUE = _words('portion portions percent')   # "a portion of the hay" names no 
 _NOT_COUNTS = _words('st nd rd th am pm')
 _CLOCK = re.compile(r'\b\d{1,2}:\d{2}(?::\d{2})?\b')
 _TIME_WORDS = _words('at by from until till before after')   # "at 7.30" is a time when no unit follows
-_FREQUENCY = _words('daily twice thrice nightly bid sid tid qid')
+_FREQUENCY = _words('daily twice thrice nightly bid sid tid qid qd qod bd tds qds prn')
 _PERIODS = _words('day night morning evening noon')   # a frequency after a, at, per, each or every
 _PERIOD_LEADS = _words('a at per each every')
+_MEALS = _words('feed feeds feeding feedings meal meals')   # a frequency after each, every or per ("with each feed")
+_MEAL_LEADS = _words('each every per')
+_KEEPING = _words('continue continues continued continuing start starts started starting keep keeps kept resume '
+                  'resumes resumed restart restarts restarted stop stops stopped maintain maintains maintained')
 _DOSE_WORDS = _words('dose doses ration rations')
 _MORE = _words('more less extra additional')
-_DOTTED = re.compile(r'\b([a-z])\.([a-z])\.?(?![a-z])')   # i.u., m.l., c.c. read as iu, ml, cc
+_DOTTED = re.compile(r'\b([a-z])\.([a-z])(?:\.([a-z]))?\.?(?![a-z])')   # i.u., m.l., t.i.d. read as iu, ml, tid
+_ABBREVIATED = re.compile(r'\b(approx|appx|min|max|est|ca|tsp|tsps|tbsp|tbsps|tbs|lb|lbs|oz|kg|kgs|mg|mgs|mcg|mcgs|ml|mls|'
+                          r'qt|qts|pt|pts|gal|cc|ccs|iu|ius|tab|tabs|cap|caps|gm|gms|ltr|ltrs|no|vs|etc)\.(?=\s)')
+_PER_DAY = re.compile(r'/\s*(?:day|d|dy)\b')                                  # 1/day, 2x/d
+_EVERY = re.compile(r'\bq\s*\d+\s*(?:h|hr|hrs|hour|hours)\b'                 # q12h, q 24 h
+                    r'|\bevery\s+(?:other|\d+(?:st|nd|rd|th)?)\s*(?:h|hr|hrs|hours?|days?|nights?|mornings?|evenings?)\b')
 _NOT_ONE = _words('the this that which each every right other same new old last first next another any no only wrong '
                   'current correct a')   # "the right one" is not a count
 _SENTENCE = re.compile(r'[?!;\n]|\.(?=\s|$)')
@@ -112,8 +125,7 @@ def _sentence_has_amount(sentence):
             tokens.append((True, match.group(1), match.group(2), joined))
         elif match.group(3):
             word = match.group(3)
-            is_number = word in _NUMBER_WORDS and not (word == 'one' and tokens and tokens[-1][1] in _NOT_ONE and not joined)
-            tokens.append((is_number, word, '', joined))
+            tokens.append((word in _NUMBER_WORDS, word, '', joined))
         else:
             tokens.append((False, match.group(4), '', joined))
     words = [token[1] for token in tokens]
@@ -133,10 +145,18 @@ def _sentence_has_amount(sentence):
             k += 1
         return k
 
+    def period_at(k):
+        """A frequency starts at k: daily, a day, each morning, every feed."""
+        return (at(k) in _FREQUENCY or (at(k) in _PERIOD_LEADS and at(k + 1) in _PERIODS)
+                or (at(k) in _MEAL_LEADS and at(k + 1) in _MEALS))
+
     giving = any(word in _GIVING or (word in _FEED and (at(i + 1) in _FEED_OBJECTS or (i + 1 < len(tokens) and tokens[i + 1][0])))
                  for i, word in enumerate(words))
-    frequency = any(word in _FREQUENCY or (word in _PERIODS and at(i - 1) in _PERIOD_LEADS) for i, word in enumerate(words))
-    changes = [word for i, word in enumerate(words) if not (word == 'double' and tokens[i][3] and at(i + 1) == 'check')]
+    frequency = any(period_at(i) for i in range(len(words)))
+    dose_word = any(word in _DOSE_WORDS for word in words)
+    change_at = {i for i, word in enumerate(words) if (word in _CHANGES_BROAD or word in _CHANGES_NARROW)
+                 and not (word == 'double' and tokens[i][3] and at(i + 1) == 'check')}
+    changes = [words[i] for i in sorted(change_at)]
     if any(word in _CHANGES_BROAD for word in changes) and any(word in _CHANGED_BROAD for word in words):
         return True                                                               # double the feed; should her bute be increased
     if any(word in _CHANGES_NARROW for word in changes) and any(word in _CHANGED for word in words):
@@ -147,6 +167,10 @@ def _sentence_has_amount(sentence):
     for i, (is_number, word, suffix, joined) in enumerate(tokens):
         measure = measure or word in _UNITS or word in ('%', '#')
         if is_number:
+            if word == 'one' and at(i - 1) in _NOT_ONE and not joined:
+                if unit_after(i + 1) or unit_after(past_fillers(i + 1)):
+                    return True                                                   # only one tablet; the one scoop
+                continue                                                          # the right one; which one
             if suffix == 'x':
                 suffix = ''                                                       # "1x tube" is a count of tubes
             if suffix and suffix not in _NOT_COUNTS:
@@ -164,12 +188,14 @@ def _sentence_has_amount(sentence):
                 continue                                                          # at 7.30
             if at(i - 1) in _PLACES or at(i - 1) in _MONTHS or at(i + 1) in _MONTHS:
                 continue                                                          # stall 4, May 3, 24 November
+            if at(i - 1) == 'on' or at(i - 1) in _KEEPING:
+                return True                                                       # on 2 Equioxx; continue 1 Previcox
+            if at(i - 1) in ('to', 'by') and (i - 2 in change_at or i - 3 in change_at):
+                return True                                                       # increase to 2; reduce her by 1
             counted = True
         if word in ('a', 'an', 'another'):
             j = past_fillers(i + 1)
-            if at(j) in _A_UNITS and (giving or any(w in _DOSE_WORDS for w in words)
-                                      or at(j + 1) in _FREQUENCY or at(j + 1) in _TIME_WORDS
-                                      or (at(j + 1) in _PERIOD_LEADS and at(j + 2) in _PERIODS)):
+            if at(j) in _A_UNITS and (giving or dose_word or at(j + 1) in _TIME_WORDS or period_at(j + 1)):
                 return True                                                       # give a scoop; the dose a gram; a flake at noon
             if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and at(j + 1) in _OF:
                 return True                                                       # a pound of pulp, a dose of bute
@@ -184,7 +210,8 @@ def names_an_amount(text):
     """Whether a line the model wrote names an amount (see the word lists above)."""
     if not isinstance(text, str) or not text:
         return False
-    text = _CLOCK.sub(' ', _DOTTED.sub(r'\1\2', text.lower()))
+    text = _ABBREVIATED.sub(r'\1', _DOTTED.sub(r'\1\2\3', text.lower()))
+    text = _CLOCK.sub(' ', _EVERY.sub(' daily', _PER_DAY.sub(' daily', text)))
     return any(_sentence_has_amount(part) for part in _SENTENCE.split(text))
 
 
