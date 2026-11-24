@@ -574,7 +574,14 @@ AMOUNTS = [
     'Half the Equioxx might be enough.', 'Try half the Equioxx.', 'Maybe half the bute?', 'Equioxx: try half.',
     'More grain at night?', 'More bute?', 'Less grain in the morning?', 'Boost her ration.', 'Step down the bute.',
     'Scale back her grain.', 'Lessen the dose.', 'Give her bute thrice a day.', 'Give t\ufe0fwo tablets',
-    'Give t\u034fwo tablets', 'Give 10:30-mL', 'Give 10:00 of bute']
+    'Give t\u034fwo tablets', 'Give 10:30-mL', 'Give 10:00 of bute',
+    # cases only one rule decides, so each rule has its own test
+    'Hay half twice daily', 'Hay half/day', 'Hay half every other day', 'Hay half t.i.d.', 'Hay half each feed',
+    'Hay half after breakfast', 'Is it half a carrot?', 'Is she on half hay now?', 'Is it a bucket of water?',
+    'Give approx. half', 'Hay half in the morning', 'Hay half with her evening feed', 'Feed her a bolus',
+    'Bute is a bolus.', 'No dose is recorded. A bolus is usual.', 'Keep her on a bolus.', 'Hay: half.', 'Hay: a quarter.',
+    'Is it a bolus weekly?', 'Is it a bolus every month?', 'Is it a bolus AM and PM?',
+    'No dose is recorded. We recommend a bolus.', 'Drop a bolus', 'Is a bolus enough?', 'Would a bolus be enough?']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
