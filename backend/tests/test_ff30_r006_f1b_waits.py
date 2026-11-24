@@ -653,24 +653,23 @@ def test_a_lessee_is_missing_from_the_horse_exactly_when_a_retried_start_would_a
     # leasee_grants.lessee_missing_from_horse sits beside ensure_lessee_on_horse and is true exactly when that would
     # put someone on a horse that exists (HLC's module-owner read, 24 Nov 2026).
     async def check(db):
-        grant = {"id": "g-1", "horse_id": "h-1", "status": lg.STATUS_ACTIVE, "grantee_user_id": "lessee-1"}
-        horse = {"id": "h-1", "barn_id": "barn-1"}
+        gid = await _seed(db)                                      # the FF-07 horse and its lease
+        grant = {**(await db[lg.COLLECTION].find_one({"id": gid}, {"_id": 0})), "status": lg.STATUS_ACTIVE}
         if state == "active-and-on-the-horse":
-            horse[lg.HORSE_FIELD] = ["lessee-1"]
+            await db.horses.update_one({"id": "h-bella"}, {"$set": {lg.HORSE_FIELD: ["lessee-1"]}})
         elif state == "active-on-a-horse-with-another-lessee":
-            horse[lg.HORSE_FIELD] = ["someone-else"]
+            await db.horses.update_one({"id": "h-bella"}, {"$set": {lg.HORSE_FIELD: ["someone-else"]}})
         elif state in ("revoked", "pending"):
             grant["status"] = state
         elif state == "active-with-no-lessee":
             grant["grantee_user_id"] = None
-        if state != "horse-gone":
-            await db.horses.insert_one(dict(horse))
+        elif state == "horse-gone":
+            await db.horses.delete_one({"id": "h-bella"})
         assert await lg.lessee_missing_from_horse(db, grant) is missing
         if state == "horse-gone":
             return
         await lg.ensure_lessee_on_horse(db, grant)                 # adds the lessee exactly when they were missing
-        on_it = "lessee-1" in ((await db.horses.find_one({"id": "h-1"})).get(lg.HORSE_FIELD) or [])
-        assert on_it is (missing or state == "active-and-on-the-horse")
+        assert ("lessee-1" in await lessees_on_the_horse(db)) is (missing or state == "active-and-on-the-horse")
         assert await lg.lessee_missing_from_horse(db, grant) is False
     run_db(check)
 
