@@ -212,3 +212,16 @@ test("a 401 shows no count either", async () => {
   await screen.findByTestId("sync-conflicts-read-signed-out");
   expect(screen.queryByTestId("sync-conflicts-count")).not.toBeInTheDocument();
 });
+
+// The independent check of the 401 change: nothing from before the 401 stays beside the sign-in line.
+test("a 401 leaves no error line from an earlier decision", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [held], count: 1 } }).mockRejectedValueOnce({ response: { status: 401 } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "Already decided elsewhere." } } });
+  const view = render(<SyncConflictsCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  expect(await screen.findByText("Already decided elsewhere.")).toBeInTheDocument();
+  view.rerender(<SyncConflictsCard horseId="h2" />);
+  expect(await screen.findByTestId("sync-conflicts-read-signed-out")).toBeInTheDocument();
+  expect(screen.queryByText("Already decided elsewhere.")).not.toBeInTheDocument();
+});

@@ -55,7 +55,7 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
         <ReadProblem kind="failed" what="Held writes" testid="sync-conflicts" onRetry={load} retrying={read.retrying} />
       )}
       {read.status === "signedOut" && <SignInAgain testid="sync-conflicts" />}
-      {error && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
+      {error && read.status !== "signedOut" && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
       <ul className="space-y-2">
         {items.map((c) => (
           <li key={c.id} data-testid={`sync-conflict-${c.id}`} className="rounded border border-equine-silver/15 bg-equine-black/30 px-3 py-2">

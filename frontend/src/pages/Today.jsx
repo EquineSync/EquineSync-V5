@@ -60,6 +60,9 @@ const readAs = (request, readable, problem) => request.then((response) => {
   if (!readable(response?.data)) throw new Error(problem);
   return response.data;
 });
+// How much of the display a failed read ends: a failed read keeps the tasks, a refusal removes them, and an ended
+// sign-in removes them and asks for a new one. Of two reads' failures, the one that ends more is the one said.
+const FINALITY = { failed: 0, refused: 1, signedOut: 2 };
 // While the held-instruction check could not run, a completion is sent but not called settled (the server holds).
 const UNCHECKED_ONE = "Sent. Held instructions couldn't be checked, so this may still be refused.";
 const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these may still be refused.";
@@ -142,10 +145,11 @@ export default function Today() {
     } catch (e) {
       console.error(e);
       if (current()) said(e);
-      // A refusal or an ended sign-in still wins when it arrives after the other read failed, so such a read always
-      // removes what it may not show.
-      if (readFailure(e) === "failed") {
-        reads.forEach((read) => read.catch((later) => { if (readFailure(later) !== "failed" && current()) said(later); }));
+      // The other read's failure still wins when it arrives later and ends more: a refusal over a failed read, and an
+      // ended sign-in over either. So such a read always removes what it may not show, in the words true of it.
+      const first = FINALITY[readFailure(e)];
+      if (first < FINALITY.signedOut) {
+        reads.forEach((read) => read.catch((later) => { if (FINALITY[readFailure(later)] > first && current()) said(later); }));
       }
     } finally {
       if (current()) setLoading(false);
@@ -407,19 +411,25 @@ export default function Today() {
       <PendingWrites kinds={["daily_check", "daily_check_amend", "incident", "medication_log"]} testid="today-pending-writes" />
       {/* FF-01-R006 (R006-1b): each card says when it read, on the barn's clock: the zone this page's own read named. */}
       {/* Each card in its own boundary: one that cannot draw its answer says so, and the others still render. */}
-      <WidgetBoundary name="SyncConflictsCard" what="Held writes" testid="sync-conflicts-boundary">
-        <SyncConflictsCard timezone={data?.timezone} />
-      </WidgetBoundary>
-      {/* G1 WS-E (ES-FEAT-TASKS-013): tasks scheduled over a conflict, with the reason */}
-      <WidgetBoundary name="ScheduleConflictsCard" what="Schedule conflicts" testid="schedule-conflicts-boundary">
-        <ScheduleConflictsCard className="mb-6" timezone={data?.timezone} />
-      </WidgetBoundary>
-      <WidgetBoundary name="RehabReviewItems" what="Rehab sessions over their limits" testid="rehab-review-items-boundary">
-        <RehabReviewItems className="mb-6" timezone={data?.timezone} />
-      </WidgetBoundary>
-      <WidgetBoundary name="DocumentReviewQueue" what="Documents to review" testid="document-review-queue-boundary">
-        <DocumentReviewQueue className="mb-6" timezone={data?.timezone} />
-      </WidgetBoundary>
+      {/* The cards read once, so their rows would outlast this page's own 401: while the sign-in has ended they are off
+          the page, and they read afresh when an answer returns. */}
+      {readFailed !== "signedOut" && (
+        <>
+          <WidgetBoundary name="SyncConflictsCard" what="Held writes" testid="sync-conflicts-boundary">
+            <SyncConflictsCard timezone={data?.timezone} />
+          </WidgetBoundary>
+          {/* G1 WS-E (ES-FEAT-TASKS-013): tasks scheduled over a conflict, with the reason */}
+          <WidgetBoundary name="ScheduleConflictsCard" what="Schedule conflicts" testid="schedule-conflicts-boundary">
+            <ScheduleConflictsCard className="mb-6" timezone={data?.timezone} />
+          </WidgetBoundary>
+          <WidgetBoundary name="RehabReviewItems" what="Rehab sessions over their limits" testid="rehab-review-items-boundary">
+            <RehabReviewItems className="mb-6" timezone={data?.timezone} />
+          </WidgetBoundary>
+          <WidgetBoundary name="DocumentReviewQueue" what="Documents to review" testid="document-review-queue-boundary">
+            <DocumentReviewQueue className="mb-6" timezone={data?.timezone} />
+          </WidgetBoundary>
+        </>
+      )}
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
       <CareWatch recoveryMissId={new URLSearchParams(window.location.search).get("missId")} />
       <LegacyNotesReview />

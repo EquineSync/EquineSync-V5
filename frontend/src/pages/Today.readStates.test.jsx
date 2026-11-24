@@ -305,6 +305,7 @@ test('a 401 on a refresh removes the tasks, ends bulk mode, and says to sign in 
  expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
  expect(screen.queryByTestId('today-tasks-read-stale')).not.toBeInTheDocument();
  expect(screen.queryByTestId('bulk-action-bar')).not.toBeInTheDocument();
+ expect(screen.getByTestId('bulk-mode-toggle')).toHaveTextContent(/^Bulk$/);   // bulk mode itself is off
  expect(screen.getByTestId('last-synced')).toHaveTextContent('never synced');
 });
 
@@ -324,10 +325,67 @@ test('a 401 from the horses read ends the display too, even after the task read 
 
 test("a 401 does not trip the task list's boundary: nothing is reported as undrawable",async()=>{
  const logged=jest.spyOn(console,'error').mockImplementation(()=>{});
- today=()=>Promise.reject({response:{status:401}});
  await show();
- expect(screen.getByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ await screen.findByTestId('complete-btn-gate');   // the list is drawn, inside its boundary
+ today=()=>Promise.reject({response:{status:401}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
  expect(screen.queryByTestId('today-tasks-boundary-read-failed')).not.toBeInTheDocument();
  expect(logged.mock.calls.filter(([first])=>typeof first==='string'&&first.endsWith('could not be shown'))).toHaveLength(0);
  logged.mockRestore();
+});
+
+// CodeRabbit (#1699, at 61caaa4c) and the independent check: an ended sign-in wins over a refusal, in either order.
+test('a 401 that arrives after the other read was refused still says to sign in again',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:403}});
+ let end;
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?new Promise((_resolve,reject)=>{end=reject;})
+   :Promise.reject({response:{status:404}}));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(screen.getByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ await act(async()=>{end({response:{status:401}});});
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toHaveTextContent('Sign in again to see this.');
+ expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+});
+
+test('a 403 that arrives after a 401 does not replace the sign-in line',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:401}});
+ let refuse;
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?new Promise((_resolve,reject)=>{refuse=reject;})
+   :Promise.reject({response:{status:404}}));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ await act(async()=>{refuse({response:{status:403}});});
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+});
+
+// The cards read once, so their rows would outlast Today's own 401. While the sign-in has ended they are off the page,
+// and they read afresh when an answer returns.
+test("a 401 on Today's own read takes the cards off the page too, and they return with the next answer",async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ expect(screen.getByTestId('card-zone')).toBeInTheDocument();
+ today=()=>Promise.reject({response:{status:401}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ expect(screen.queryByTestId('card-zone')).not.toBeInTheDocument();
+ today=()=>Promise.resolve(answer);
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'},
+                                       {id:'q2',state:'synced',task_id:'y',kind:'single'}]);});
+ expect(await screen.findByTestId('complete-btn-gate')).toBeInTheDocument();
+ expect(screen.getByTestId('card-zone')).toBeInTheDocument();
+});
+
+test('a refused or failed read of the day leaves the cards on the page',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:403}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ expect(screen.getByTestId('card-zone')).toBeInTheDocument();
 });
