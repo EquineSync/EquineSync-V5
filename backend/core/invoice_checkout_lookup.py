@@ -40,7 +40,9 @@ A session Stripe expired more than RESEND_WINDOW ago is not bound (Q32): a bind'
 only exit is the session's expiry event, and Stripe resends an event for 30 days
 at most, so it is recorded as EXPIRED_PAST_RESEND and the claim stays
 processing, where the release acts. One expired more recently is bound, and its
-next step names when the 30 days end.
+next step names when the 30 days end, as does a lookup again (from its row). An
+expired session with no readable expiry time is answered 502, as an unreadable
+Stripe is, before anything is written.
 
 What a lookup writes. The bind, the claim receipt's move and the lookup's billing-actions
 row are written in one MongoDB transaction (as `core/trainer_credit_ledger.py`
@@ -228,15 +230,38 @@ def classify(sessions: Iterable[Dict[str, Any]], *, invoice_id: str, details: Di
     return BOUND, ours[0], listed
 
 
+class UnreadableExpiry(Exception):
+    """Stripe lists the session as expired with no readable `expires_at`, so its age cannot be checked."""
+
+
+UNREADABLE_EXPIRY = ("Stripe lists this attempt's session as expired but did not give its expiry time, so its age "
+                     "cannot be checked; nothing was changed. Try again.")
+
+
 def expired_past_resend(session: Dict[str, Any], *, now: datetime) -> bool:
     """Whether Stripe expired this session more than RESEND_WINDOW ago, measured from its `expires_at` (an int
     Stripe always sends: stripe 15.1.0's Session). Stripe expires only an open session, which has taken no
     payment. Its expiry event can no longer be resent, and that event is a bind's only exit, so the session
     is not bound (Q32 on #1670). A session that took a payment is bound however old it is. An expired session
-    without `expires_at` raises here, before anything is written: its age is unknown, and a bind could leave
-    the invoice held for good."""
-    return (session.get("status") == "expired"
-            and now.timestamp() - session["expires_at"] > RESEND_WINDOW.total_seconds())
+    with no readable `expires_at` raises UnreadableExpiry: its age is unknown, and a bind could leave the
+    invoice held for good, so the route answers as for a Stripe it could not read, before anything is written."""
+    if session.get("status") != "expired":
+        return False
+    expires = session.get("expires_at")
+    if not isinstance(expires, int):
+        raise UnreadableExpiry()
+    return now.timestamp() - expires > RESEND_WINDOW.total_seconds()
+
+
+def resend_deadline(status: Optional[str], expires: Any) -> str:
+    """The sentence naming when the 30 days to resend an expired session's expiry event end, or "" for a
+    session not expired. Measured from `expires_at`, as expired_past_resend is; Stripe counts from when the
+    event was created, which is sooner for a session expired early by hand."""
+    if status != "expired" or not isinstance(expires, int):
+        return ""
+    ends = datetime.fromtimestamp(expires, tz=timezone.utc) + RESEND_WINDOW
+    return (" For this session's expiry event, the 30 days from its scheduled expiry time end at "
+            f"{ends.strftime('%d %b %Y %H:%M UTC')} (sooner if it was expired early by hand).")
 
 
 def claimed_quote(projection: Dict[str, Any], details: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -405,8 +430,7 @@ async def note_audit(db, lookup_id: str, recorded: Optional[bool]) -> None:
 
 
 RESEND_LIMIT = (" Stripe resends an event from its Dashboard for 15 days after the event was created, and with "
-                "`stripe events resend` for 30; an older event cannot be resent, and the invoice then stays held, "
-                "since releasing it is not available yet.")
+                "`stripe events resend` for 30; an older event cannot be resent, and the invoice then stays held.")
 
 UNCONFIRMED = ("The lookup could not confirm whether it recorded the session; nothing is recorded unless all of its "
                "writes were. Run the lookup again: if the session was recorded, it answers with the earlier lookup "
@@ -445,7 +469,8 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
     return {"code": ALREADY_BOUND,
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),
-            "action": row, "events_to_resend": resend, "next_step": step + RESEND_LIMIT}
+            "action": row, "events_to_resend": resend,
+            "next_step": step + RESEND_LIMIT + resend_deadline(row.get("session_status"), row.get("session_expires_at"))}
 
 
 def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *, now: datetime) -> str:
@@ -477,10 +502,7 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
                  "check this session's events in Stripe and resend any that failed.")
     if resend or unread or status != "open":  # the text asks for a resend
         text += RESEND_LIMIT
-    if status == "expired" and isinstance(expires, int):  # measured from expires_at, as expired_past_resend is
-        ends = datetime.fromtimestamp(expires, tz=timezone.utc) + RESEND_WINDOW
-        text += f" For this session's expiry event, the 30 days end at {ends.strftime('%d %b %Y %H:%M UTC')}."
-    return text
+    return text + resend_deadline(status, expires)
 
 
 def now_iso() -> str:

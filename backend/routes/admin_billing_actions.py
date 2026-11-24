@@ -1905,7 +1905,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                    recorded_elsewhere=elsewhere)
         if not complete:
             verdict, session = lookup.INCOMPLETE, None
-        if verdict == lookup.BOUND and lookup.expired_past_resend(session, now=datetime.now(timezone.utc)):
+        try:
+            too_old = verdict == lookup.BOUND and lookup.expired_past_resend(session, now=datetime.now(timezone.utc))
+        except lookup.UnreadableExpiry:
+            raise HTTPException(502, lookup.UNREADABLE_EXPIRY)
+        if too_old:
             verdict, session = lookup.EXPIRED_PAST_RESEND, None  # Q32: left processing, for the release
         record, projection = None, None
         if verdict == lookup.BOUND:
@@ -1948,8 +1952,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     raise HTTPException(500, lookup.UNRECORDED)
             else:
                 try:
-                    entry = await lookup.bind_and_record(db, invoice, session_id=candidate, record=record, row=row,
-                                                         now_iso=now)
+                    # The session's status and expiry go on the bind's row: a lookup again is answered from it
+                    # and names when an expired session's 30 days to resend end.
+                    bound_row = {**row, "session_status": session.get("status"),
+                                 "session_expires_at": session.get("expires_at")}
+                    entry = await lookup.bind_and_record(db, invoice, session_id=candidate, record=record,
+                                                         row=bound_row, now_iso=now)
                 except Exception:
                     logger.exception("invoice checkout lookup %s: the bind's transaction could not be confirmed",
                                      act.action_id)

@@ -932,11 +932,18 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_for_the_release(
         if verdict == "bound":  # within Stripe's resend window: bound, and its resent expiry releases the invoice
             assert body["bound_session"]["status"] == "expired"
             assert "`stripe events resend` for 30" in body["next_step"]
-            # The next step names when the 30 days end, measured from the session's expiry, as the lookup measures.
+            # The next step names when the 30 days end, measured from the session's scheduled expiry as the lookup
+            # measures, and does not suggest that a release will rescue a bound attempt that misses them.
             ends = datetime.fromtimestamp(session["expires_at"], tz=timezone.utc) + timedelta(days=30)
+            deadline = (" For this session's expiry event, the 30 days from its scheduled expiry time end at "
+                        f"{ends.strftime('%d %b %Y %H:%M UTC')} (sooner if it was expired early by hand).")
             assert body["next_step"].endswith(
-                f" For this session's expiry event, the 30 days end at {ends.strftime('%d %b %Y %H:%M UTC')}."), body
+                " an older event cannot be resent, and the invoice then stays held." + deadline), body
             assert ends - datetime.now(timezone.utc) < timedelta(days=1)  # under a day left at 29 days and 6 minutes
+            # A lookup again, as after a lost answer, is answered from the lookup's row and names the same end.
+            again = await _lookup(db, row)
+            assert again.status_code == 409 and again.json()["detail"]["code"] == "already_bound_by_lookup", again.text
+            assert again.json()["detail"]["next_step"].endswith(deadline), again.text
             stored = await db.invoices.find_one({"id": row["id"]})
             assert stored["financial_command"]["state"] == "provider_pending"
             assert stored["stripe_checkout_session_id"] == session["id"]
@@ -1000,6 +1007,7 @@ def test_a_paid_session_is_bound_however_long_ago_it_was_made(monkeypatch):
         assert r.status_code == 200, r.text
         assert r.json()["verdict"] == "bound" and r.json()["bound_session"]["status"] == "complete"
         assert (await db.invoices.find_one({"id": row["id"]}))["stripe_checkout_session_id"] == session["id"]
+        assert "expiry event" not in r.json()["next_step"]  # a paid session has none to resend
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -1012,6 +1020,28 @@ def test_the_30_days_run_from_the_sessions_expiry_time():
     assert lookup.expired_past_resend({**expired, "expires_at": thirty_days_before - 1}, now=now) is True
     assert lookup.expired_past_resend({**expired, "status": "complete", "expires_at": thirty_days_before - 1},
                                       now=now) is False
+    with pytest.raises(lookup.UnreadableExpiry):  # its age cannot be checked
+        lookup.expired_past_resend({**expired, "expires_at": None}, now=now)
+
+
+def test_an_expired_session_stripe_gives_no_expiry_time_for_changes_nothing(monkeypatch):
+    """Stripe always sends `expires_at`; if an expired session ever came without it, its age could not be checked,
+    and the lookup answers as for a Stripe it could not read: 502, nothing written, nothing audited."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        fake.sessions[0].update(status="expired", expires_at=None)
+        held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _lookup(db, row)
+        assert r.status_code == 502 and "did not give its expiry time" in r.json()["detail"], r.text
+        assert "nothing was changed" in r.json()["detail"]
+        assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
+        assert await db.billing_actions.count_documents({}) == 0
+        assert [a for a in sink if a["action"].startswith("admin.billing.invoice.checkout_lookup")] == []
+    asyncio.run(scenario(check, monkeypatch))
 
 
 def test_two_lookups_at_once_bind_once(monkeypatch):
