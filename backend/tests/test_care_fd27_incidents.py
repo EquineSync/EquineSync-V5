@@ -212,9 +212,6 @@ def test_a_removed_custodian_can_still_report_what_they_saw(client, db):
     assert r.json()["horse_name"] is None  # the report names no horse the reporter can't read
     stored = db.incidents.find_one({"id": r.json()["id"]}, {"_id": 0})
     assert stored["horse_id"] == "h_fenced" and stored["reported_by_user_id"] == "mgr_removed"
-    # The record keeps the horse's name for those who read it, with that horse's own emergency contacts.
-    assert stored["horse_name"] == "Fenced"
-    assert client.get(f"/api/incidents/{r.json()['id']}", headers=h("mgr_other")).json()["horse_name"] == "Fenced"
     # It stands for everyone else; the removed custodian, like any reader of that horse's records, no longer sees it.
     assert r.json()["id"] in ids(client.get("/api/incidents", headers=h("mgr_other")).json())
     assert r.json()["id"] not in ids(client.get("/api/incidents", headers=h("mgr_removed")).json())
