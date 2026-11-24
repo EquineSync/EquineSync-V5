@@ -502,6 +502,45 @@ def test_a_row_that_changes_while_it_is_being_closed_is_read_again(monkeypatch):
     run_db(check)
 
 
+def test_a_delivered_notice_keeps_its_warning_without_the_label_the_provider_typed():
+    """The lead, 24 Nov 2026: an owner's delivered notice stays as written, warning included (the Founder's F-4:
+    "their own history"), except anything beyond the credential's kind, jurisdiction and status word. The warning
+    names the credential by the label the provider typed, so that part gives way to the kind and the rest stays."""
+    from core import provider_booking_requests as pbr
+
+    def notice(nid, request):
+        return {"id": nid, "user_id": "owner-1", "event_id": request["id"],
+                "event_type": "provider_booking_request.share_asked", "category": "providers",
+                "title": "Pat Manager asked Dr Synthetic about Comet",
+                "summary": "Nothing is shared with Dr Synthetic unless you choose to share the care records. "
+                           + pbr._warning_text(request["credential_warning"])}
+
+    async def check(db):
+        await _gone(db)
+        mine, theirs = _booking("br-2", "vet-gone", "suspended"), _booking("br-other", "vet-alive", "suspended")
+        mine["credential_warning"][0]["credential_label"] = theirs["credential_warning"][0]["credential_label"] = \
+            "Dr S, DVM, licence 4471"
+        await db[pbr.COLLECTION].insert_many([dict(mine), dict(theirs)])
+        await db.notifications.insert_many([notice("n-mine", mine), notice("n-other", theirs),
+                                            {"id": "n-plain", "user_id": "owner-1", "event_id": "br-2",
+                                             "event_type": "provider_booking_request.accepted",
+                                             "title": "Dr Synthetic accepted", "summary": "Dr S, DVM, licence 4471"}])
+        other = await db.notifications.find_one({"id": "n-other"})
+        plain = await db.notifications.find_one({"id": "n-plain"})
+        assert "Dr S, DVM, licence 4471 (US-KY) reads suspended." in (await db.notifications.find_one(
+            {"id": "n-mine"}))["summary"]
+        await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00")
+        kept = await db.notifications.find_one({"id": "n-mine"})
+        assert kept["summary"] == ("Nothing is shared with Dr Synthetic unless you choose to share the care records. "
+                                   "Warning: veterinary_license (US-KY) reads suspended.")
+        assert kept["title"] == "Pat Manager asked Dr Synthetic about Comet"   # the name stays as it was written
+        assert await db.notifications.find_one({"id": "n-other"}) == other     # a living provider's is untouched
+        assert await db.notifications.find_one({"id": "n-plain"}) == plain     # and so is any other kind of notice
+        await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00")
+        assert await db.notifications.find_one({"id": "n-mine"}) == kept       # run again: nothing more changes
+    run_db(check)
+
+
 def test_the_hourly_pass_empties_a_copy_left_on_a_booking_request():
     """A booking request written while the account was being deleted, or a close that stopped after its stamps, can
     leave a copy with nothing else to select the account by: a deleted provider's request that still holds a copy
@@ -644,6 +683,19 @@ def test_only_records_of_accounts_deleted_seven_years_ago_go_and_a_held_persons_
 
 
 # ---- what the deletion page says -----------------------------------------------------------------------------------
+
+def test_a_notice_already_delivered_to_someone_else_stays_as_the_deletion_page_says(client, db, step_ups):
+    line = _line("kept", "Messages you sent and reports you filed")
+    assert "notices already delivered to other people" in line
+    assert line.endswith("your name stays as it was written.")
+    delivered = {"id": "n-delivered", "user_id": tpc.OWNER, "event_id": "br-x",
+                 "event_type": "provider_booking_request.share_asked", "category": "providers",
+                 "title": "Pat Manager asked Pcred-Vet about Comet",
+                 "summary": "Nothing is shared with Pcred-Vet unless you choose to share the care records."}
+    db.notifications.insert_one(dict(delivered))
+    _delete_the_vet(client, db)
+    assert db.notifications.find_one({"id": "n-delivered"}, {"_id": 0}) == delivered
+
 
 def test_the_kept_block_says_what_is_kept_of_a_licence_check_and_for_how_long():
     line = _line("kept", "If you are a provider, the record of each licence check")

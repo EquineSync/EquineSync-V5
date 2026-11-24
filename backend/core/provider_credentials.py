@@ -488,6 +488,10 @@ async def close_for_deleted_account(db, provider_user_id: str, *, at: str) -> in
             # Rows kept changing under it: the caller records the step as unfinished and the hourly pass tries again.
             raise RuntimeError("provider credential records kept changing while the account was being closed")
     await db[ANSWERS].delete_many({"provider_user_id": provider_user_id})
+    # An owner's delivered notice of such a request stays, without the label the provider typed (imported here: that
+    # module imports this one). It reads the request's stored warning, so it runs before that is emptied.
+    from core import provider_booking_requests
+    await provider_booking_requests.forget_credential_labels(db, provider_user_id)
     # The copy of the summary on each booking request (``credentials_at_request``, and the warning made from it) is
     # what barns and owners were shown: it is emptied, and the request itself stays as the owner's history.
     await db[BOOKING_REQUESTS].update_many(

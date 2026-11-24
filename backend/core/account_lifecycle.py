@@ -1080,8 +1080,8 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "stay on it.",
         "A barn's client and rider records about you, which belong to the barn.",
         "Bills, payments and your plan's history: they are financial records.",
-        "Messages you sent and reports you filed: they stay with the people they were sent to, and where they name "
-        "you, your name stays as it was written.",
+        "Messages you sent and reports you filed, and notices already delivered to other people: they stay with the "
+        "people they were sent to, and where they name you, your name stays as it was written.",
         "If you are a provider, the record of each licence check: your licence number, who issued it, and each "
         "decision with its date and reason. A check still waiting is withdrawn, and only EquineSync's reviewers can "
         "see the record: kept for at least seven years.",

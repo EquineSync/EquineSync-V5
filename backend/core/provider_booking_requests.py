@@ -196,6 +196,35 @@ def _warning_text(warning: List[Dict[str, Any]]) -> str:
     return f"Warning: {named}." if named else ""
 
 
+SHARE_ASKED_EVENT = "provider_booking_request.share_asked"   # the owner side's notice (_ask_owner_side)
+
+
+async def forget_credential_labels(db, provider_user_id: str) -> int:
+    """At a provider's deletion (board #1708; the lead, 24 Nov 2026): an owner's delivered notice stays as written,
+    warning included, as their own history (the Founder's F-4), except what goes beyond the credential's kind,
+    jurisdiction and status word. ``_warning_text`` names a credential by the label the provider typed, so in each
+    such notice of this provider's requests the label gives way to the kind and the rest stays. Run before the
+    request's own ``credential_warning`` is emptied; run again, it finds nothing to change. Returns the notices
+    changed."""
+    from core import in_app_notices
+    changed = 0
+    async for row in db[COLLECTION].find({"provider_user_id": provider_user_id, "credential_warning.0": {"$exists": True}},
+                                         {"_id": 0, "id": 1, "credential_warning": 1}):
+        warning = [w for w in row.get("credential_warning") or [] if isinstance(w, dict)]
+        written = _warning_text(warning)
+        without = _warning_text([{**w, "credential_label": None} for w in warning])
+        if not written or written == without:
+            continue
+        async for notice in db[in_app_notices.COLLECTION].find(
+                {"event_id": row["id"], "event_type": SHARE_ASKED_EVENT}, {"_id": 1, "summary": 1}):
+            summary = notice.get("summary") or ""
+            if written in summary:
+                await db[in_app_notices.COLLECTION].update_one(
+                    {"_id": notice["_id"]}, {"$set": {"summary": summary.replace(written, without)}})
+                changed += 1
+    return changed
+
+
 def requester_view(row: Dict[str, Any]) -> Dict[str, Any]:
     out = {k: row.get(k) for k in REQUESTER_KEYS}
     out["shared_horse_ids"] = list(row.get("shared_horse_ids") or [])
@@ -351,7 +380,7 @@ async def _ask_owner_side(db, row: Dict[str, Any], horses: List[Dict[str, Any]],
         names = ", ".join(h.get("name") or "a horse" for h in theirs)
         await in_app_notices.insert_one(db, {
             "id": str(uuid.uuid4()), "user_id": uid, "event_id": row["id"],
-            "event_type": "provider_booking_request.share_asked", "category": "providers",
+            "event_type": SHARE_ASKED_EVENT, "category": "providers",
             "title": f"{row.get('requester_name') or 'Someone'} asked {row.get('provider_name')} about {names}",
             "summary": " ".join(x for x in (f"Nothing is shared with {row.get('provider_name')} unless you choose to "
                                              f"share the care records.", warning) if x),
