@@ -27,6 +27,7 @@ from test_clinical_corrections import (  # noqa: F401  (switched_on is a fixture
 
 ASKED = "clinical_correction.requested"
 ANSWERED = "clinical_correction.answered"
+ASKED_AT = "2026-11-24T00:00:00+00:00"   # when a request asked through the core, not a route, says it was asked
 PDF = {"filename": "photo-notes.pdf", "mime_type": "application/pdf", "byte_size": 2048}
 
 
@@ -1238,16 +1239,12 @@ def test_a_request_declined_just_before_its_reviewers_are_told_tells_nobody_and_
 
 
 def _in_a_database_of_its_own(db, scenario):
-    """Runs ``scenario(mdb)`` on a copy of the test's world, in a database no other test opens, dropped afterwards. So a
-    commit whose result is unknown, or that is still in flight when the test ends, can only ever land there, never in
-    the shared database a later test reads (CodeRabbit on #1702)."""
+    """Runs ``scenario(mdb)`` in a database no other test opens, holding a copy of the documents in the test's own
+    (not its indexes, nor a collection with no rows), and drops it when the scenario ends. So a commit whose result is
+    unknown, or that is still in flight then, can only ever land in a database of that name, never in the shared one a
+    later test reads (CodeRabbit on #1702)."""
     import uuid
     name = f"{db.name}_own_{uuid.uuid4().hex[:10]}"
-    own = db.client[name]
-    for collection in db.list_collection_names():
-        rows = [] if collection.startswith("system.") else list(db[collection].find({}))
-        if rows:
-            own[collection].insert_many(rows)
 
     async def go():
         mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
@@ -1256,6 +1253,10 @@ def _in_a_database_of_its_own(db, scenario):
         finally:
             mongo.close()
     try:
+        for collection in db.list_collection_names():
+            rows = [] if collection.startswith("system.") else list(db[collection].find({}))
+            if rows:
+                db.client[name][collection].insert_many(rows)
         return asyncio.run(go())
     finally:
         db.client.drop_database(name)
@@ -1282,7 +1283,7 @@ def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_f
             raise RuntimeError("the commit's answer was lost")
         monkeypatch.setattr(ccr, "_transact", its_answer_is_lost)
         try:
-            with pytest.raises(RuntimeError):
+            with pytest.raises(RuntimeError, match="answer was lost"):
                 await ccr.ask(mdb, owner, "h1", dict(body), now=ASKED_AT)
         finally:
             monkeypatch.setattr(ccr, "_transact", real)
@@ -1291,12 +1292,13 @@ def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_f
         await real(*held[0])   # the commit lands now
         (stored,) = await mdb[ccr.COLLECTION].find({}).to_list(5)
         assert (await mdb.message_attachments.find_one({"id": att}))["correction_request_id"] == stored["id"]
+        assert await mdb.notifications.count_documents({"event_type": ASKED}) == 0   # nobody has been told yet
         again, created = await ccr.ask(mdb, owner, "h1", dict(body), now=ASKED_AT)
         assert not created and again["id"] == stored["id"]
         told = await mdb.notifications.find({"event_type": ASKED, "event_id": f"clinical_request:{stored['id']}"}).to_list(20)
         assert {n["user_id"] for n in told} == {"groom_g", "manager", "barn_owner", "trainer_t"}   # told on the resend
     _in_a_database_of_its_own(db, scenario)
-    assert db[ccr.COLLECTION].count_documents({}) == 0   # and nothing of it in the shared database
+    assert db[ccr.COLLECTION].count_documents({}) == 0   # and no request or file claim of it in the shared database
     assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
 
 
@@ -1311,7 +1313,6 @@ HELD_WHILE_OFF = {"code": "open_clinical_correction_requests",
                   "message": "This profile has a correction request waiting for a decision. Keep that profile instead: "
                              "correction requests are switched off here, so it can't be decided or withdrawn until "
                              "they're back on."}
-ASKED_AT = "2026-11-24T00:00:00+00:00"
 
 
 def _merge(client, uid="manager", keep="h2", away="h1", moving=True):
