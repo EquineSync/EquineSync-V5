@@ -1265,11 +1265,16 @@ def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_f
     finally:
         monkeypatch.setattr(ccr, "_transact", real)
         release.set()   # the commit lands now
-        for _ in range(200):   # and is waited for, whatever happened above
-            if late and late[0].done():
-                break
+        task = late[0] if late else None
+        deadline = time.monotonic() + 30   # and is waited for, whatever happened above
+        while task is not None and not task.done() and time.monotonic() < deadline:
             time.sleep(0.05)
-    assert late and late[0].done(), "the late commit never finished"
+        if task is not None and not task.done():   # never left running into a later test: cancelled on its own loop, and joined
+            task.get_loop().call_soon_threadsafe(task.cancel)
+            deadline = time.monotonic() + 10
+            while not task.done() and time.monotonic() < deadline:
+                time.sleep(0.05)
+    assert task is not None and task.done() and not task.cancelled(), "the late commit never finished"
     (stored,) = db[ccr.COLLECTION].find({})
     assert db.message_attachments.find_one({"id": att})["correction_request_id"] == stored["id"]
     again = _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
