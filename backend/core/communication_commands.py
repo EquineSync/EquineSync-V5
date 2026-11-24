@@ -92,10 +92,11 @@ async def _decline_not_stored(db, key, rejected):
     is still pending. Both the driver's call and the request's wait for it are bounded (the call can also wait for a
     free Motor worker thread), so the refusal is answered at once. A decline that can't land in time (the send's own
     transaction may still be open on the server, holding the command's row) is made again in the background, without
-    a time limit, as after a cancelled request: it lands once the server has ended that transaction. Either write can
-    only move a command still pending, and a failure is logged by class only."""
+    a time limit, as after a cancelled request: it lands once the server has ended that transaction. So is one whose
+    request is cancelled while it waits (a call still queued for a worker thread never runs once cancelled), and the
+    cancellation then goes on. Either write can only move a command still pending, and a failure is logged by class
+    only."""
     import asyncio
-    import logging
     import pymongo
     from pymongo.errors import PyMongoError
     try:
@@ -104,10 +105,19 @@ async def _decline_not_stored(db, key, rejected):
                 db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected}),
                 NOT_STORED_WAIT_SECONDS)
     except (PyMongoError, asyncio.TimeoutError) as exc:
-        logging.getLogger(__name__).warning("send command %s not declined as not stored yet: %s; declining it in the "
-                                            "background", key[:12], type(exc).__name__)
-        from core import provider_messaging  # call time: provider_messaging imports this module
-        provider_messaging._hold(asyncio.ensure_future(_decline_later(db, key, rejected)))
+        _decline_in_the_background(db, key, rejected, type(exc).__name__)
+    except asyncio.CancelledError:
+        _decline_in_the_background(db, key, rejected, 'request cancelled')
+        raise
+
+
+def _decline_in_the_background(db, key, rejected, why):
+    import asyncio
+    import logging
+    logging.getLogger(__name__).warning("send command %s not declined as not stored yet: %s; declining it in the "
+                                        "background", key[:12], why)
+    from core import provider_messaging  # call time: provider_messaging imports this module
+    provider_messaging._hold(asyncio.ensure_future(_decline_later(db, key, rejected)))
 
 
 async def _decline_later(db, key, rejected):

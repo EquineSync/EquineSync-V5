@@ -32,7 +32,7 @@ import motor.motor_asyncio
 import pymongo.client_session
 import pytest
 from bson.binary import Binary
-from pymongo.errors import ConnectionFailure, OperationFailure
+from pymongo.errors import ConnectionFailure, OperationFailure, PyMongoError
 
 from core.auth import create_token
 
@@ -1171,7 +1171,7 @@ def test_a_commit_asked_again_or_read_back_that_runs_out_of_time_stays_unknown(c
     from pymongo import _csot
     clock = {"now": 1000.0}
     monkeypatch.setattr(provider_messaging, "_now", lambda: clock["now"])
-    watch = {"lsid": None, "events": [], "asks": 0}
+    watch = {"lsid": None, "events": [], "asks": 0, "limits": []}
     original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     original_find = pymongo.collection.Collection.find
 
@@ -1186,13 +1186,21 @@ def test_a_commit_asked_again_or_read_back_that_runs_out_of_time_stays_unknown(c
             raise error
         return await original_commit(self, *args, **kwargs)
 
+    def run_out():
+        # In pymongo's own operation, on Motor's thread: record the limit it was given, then let that limit run out. A
+        # deadline already past (the thread started late) is left to pymongo, which then ends the operation itself.
+        watch["limits"].append(_csot.get_timeout())
+        left = _csot.remaining()
+        if left is not None and left > 0:
+            time.sleep(left + 0.2)
+
     def past_the_limit(session):
-        time.sleep(_csot.remaining() + 0.2)  # in pymongo's own commit, on Motor's thread: the limit runs out
+        run_out()  # in pymongo's own commit
 
     def find(self, *args, **kwargs):
-        if self.name == "messages" and self.read_concern.level == "majority" and _csot.get_timeout() is not None:
+        if self.name == "messages" and self.read_concern.level == "majority":
             watch["events"].append("read ran out")
-            time.sleep(_csot.remaining() + 0.2)  # in pymongo's own read, on Motor's thread
+            run_out()  # in pymongo's own read
         return original_find(self, *args, **kwargs)
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", fast_failure)
@@ -1208,6 +1216,9 @@ def test_a_commit_asked_again_or_read_back_that_runs_out_of_time_stays_unknown(c
         _end_dead_session(db, watch.get("lsid"))
 
     assert {"ask_again": "commit finished", "read_back": "read ran out"}[step] in watch["events"], watch
+    # pymongo was given only the 0.3 s left, never a fresh or rounded-up limit (nor none).
+    assert len(watch["limits"]) == 1 and watch["limits"][0] is not None, watch
+    assert 0 < watch["limits"][0] <= 0.3 + 1e-6, watch
     assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
     receipt = client.get(f"/api/messages/send-receipts/r2a-ran-out-{step.replace('_', '-')}", headers=admin).json()
     assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
@@ -1225,10 +1236,16 @@ def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, m
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
-    watch = {"lsid": None, "events": []}
+    watch = {"lsid": None, "events": [], "decline errors": []}
     original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
 
     async def reply_lost(self, filter, update, *args, **kwargs):
+        if self.name == "message_send_commands" and kwargs.get("session") is None and filter.get("state") == "pending":
+            try:  # the request's own decline of the send
+                return await original_update_one(self, filter, update, *args, **kwargs)
+            except BaseException as exc:
+                watch["decline errors"].append(exc)
+                raise
         result = await original_update_one(self, filter, update, *args, **kwargs)
         if self.name == "message_send_commands" and kwargs.get("session") is not None:
             # Written, but its reply lost: pymongo marks the server session dirty after a network error, so it is
@@ -1256,6 +1273,8 @@ def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, m
         assert noted, [r.getMessage() for r in caplog.records]
         # The driver's own limit ended that write on the server (freeing Motor's thread), not only the request's wait.
         assert ": TimeoutError;" not in noted[0], noted
+        errors = watch["decline errors"]
+        assert len(errors) == 1 and isinstance(errors[0], PyMongoError) and errors[0].timeout, errors
         receipt = client.get("/api/messages/send-receipts/r2a-row-held", headers=admin).json()
         assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}  # still held
     finally:
@@ -1305,6 +1324,49 @@ def test_a_not_sent_answer_is_not_held_up_by_a_decline_that_waits_for_the_driver
     assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-queued-decline", headers=admin).json()
                      == NOT_STORED_RECEIPT, 20)
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
+
+
+def test_a_request_cancelled_while_its_not_sent_decline_waits_for_the_driver_is_still_declined(client, replica_set,
+                                                                                              monkeypatch):
+    """The request is cancelled while the decline of its send, known to have stored nothing, still waits for Motor's
+    worker (all its threads busy, say). A call still queued for a worker thread never runs once it is cancelled, so
+    the same decline (only while pending) is made in the background, and the cancellation goes on."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    request = _watch_the_request(monkeypatch)
+    from pymongo.errors import ServerSelectionTimeoutError
+    original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
+    watch = {"queued": 0}
+
+    async def no_server(self, *args, **kwargs):
+        raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+
+    def queued(self, filter, update, *args, **kwargs):
+        if (self.name == "message_send_commands" and kwargs.get("session") is None and filter.get("state") == "pending"
+                and not watch["queued"]):
+            watch["queued"] += 1
+
+            async def behind_busy_workers():
+                request["task"].cancel()  # the request is cancelled while its decline waits for a worker thread
+                await asyncio.sleep(6)  # so this call, still queued, never reaches the driver
+                return await original_update_one(self, filter, update, *args, **kwargs)
+            return behind_busy_workers()
+        return original_update_one(self, filter, update, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClient, "start_session", no_server)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", queued)
+    with pytest.raises(BaseException) as raised:
+        _send(client, admin, [att], subject="Cancelled decline", request_id="r2a-cancelled-decline")
+    assert "CancelledError" in type(raised.value).__name__
+    assert watch["queued"] == 1
+    assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-cancelled-decline", headers=admin).json()
+                     == NOT_STORED_RECEIPT, 20)
+    monkeypatch.undo()
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+    assert db.messages.count_documents({"subject": "Cancelled decline"}) == 0
 
 
 def test_a_session_that_cannot_be_started_is_answered_not_sent(client, replica_set, monkeypatch):
