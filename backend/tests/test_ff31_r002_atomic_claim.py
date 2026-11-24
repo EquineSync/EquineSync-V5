@@ -287,6 +287,69 @@ def _cancel_inserts(monkeypatch, request=None):
     return original
 
 
+def _hold_in_the_driver(monkeypatch, watch, operation, hold):
+    """Run ``hold(session)`` inside pymongo's own operation, on Motor's worker thread, just before the operation goes to
+    the server: the transaction's claim (``operation="claim"``), commit or abort. Motor binds pymongo's public methods
+    when it builds its classes, but they call these internals through ``self`` at call time
+    (``Collection._update_retryable``, ``ClientSession._finish_transaction_with_retry``), so while ``hold`` runs,
+    Motor's operation is in flight and using the session. ``watch["events"]`` records "<operation> started" before
+    ``hold`` and "<operation> finished" once the operation returns or fails."""
+    def held(session, call):
+        watch["lsid"] = _session_id(session)
+        watch["events"].append(f"{operation} started")
+        try:
+            hold(session)
+            return call()
+        finally:
+            watch["events"].append(f"{operation} finished")
+
+    if operation == "claim":
+        original = pymongo.collection.Collection._update_retryable
+
+        def update_retryable(self, criteria, document, *args, **kwargs):
+            session = kwargs.get("session")
+            if self.name == "message_attachments" and session is not None and session.in_transaction:
+                return held(session, lambda: original(self, criteria, document, *args, **kwargs))
+            return original(self, criteria, document, *args, **kwargs)
+
+        monkeypatch.setattr(pymongo.collection.Collection, "_update_retryable", update_retryable)
+        return
+    command = {"commit": "commitTransaction", "abort": "abortTransaction"}[operation]
+    original_finish = pymongo.client_session.ClientSession._finish_transaction_with_retry
+
+    def finish(self, command_name):
+        if command_name == command:
+            return held(self, lambda: original_finish(self, command_name))
+        return original_finish(self, command_name)
+
+    monkeypatch.setattr(pymongo.client_session.ClientSession, "_finish_transaction_with_retry", finish)
+
+
+def _cancel_from_the_driver(task):
+    """From Motor's worker thread: cancel ``task`` on its own event loop (a task is cancelled only from its loop)."""
+    task.get_loop().call_soon_threadsafe(task.cancel)
+
+
+def _until_done(task, seconds=10):
+    """From Motor's worker thread: wait until ``task`` has ended, so the operation goes on only after it, as Motor's
+    thread would after a cancellation it never sees."""
+    deadline = time.monotonic() + seconds
+    while not task.done() and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def _watch_the_transaction_task(monkeypatch, watch):
+    """Record the transaction's own task (``watch["task"]``): the one ``_try_to_store`` starts for each try."""
+    from core import provider_messaging
+    original = provider_messaging._transaction
+
+    async def recorded(*args, **kwargs):
+        watch["task"] = asyncio.current_task()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(provider_messaging, "_transaction", recorded)
+
+
 # --- switch on ---------------------------------------------------------------------------------------------------
 
 
@@ -361,8 +424,7 @@ def test_a_request_cancelled_while_its_claim_is_in_flight_never_touches_the_sess
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     request = _watch_the_request(monkeypatch)
     watch = {"lsid": None, "events": []}
-    release = threading.Event()  # the claim stays in flight until the test has seen the request end
-    original = motor.motor_asyncio.AsyncIOMotorCollection.update_many
+    release = threading.Event()  # the claim stays in the driver until the test has seen the request end
     original_insert = motor.motor_asyncio.AsyncIOMotorCollection.insert_one
 
     def insert_one(self, document, *args, **kwargs):
@@ -370,48 +432,34 @@ def test_a_request_cancelled_while_its_claim_is_in_flight_never_touches_the_sess
             watch["events"].append("insert")
         return original_insert(self, document, *args, **kwargs)
 
-    def claim_in_flight(self, filter, update, *args, **kwargs):
-        session = kwargs.get("session")
-        if self.name == "message_attachments" and session is not None:
-            watch["lsid"] = _session_id(session)
-            watch["transaction"] = asyncio.current_task()
-            request["task"].cancel()  # the request is cancelled while its claim is in flight
+    def claim_in_flight(session):
+        _cancel_from_the_driver(request["task"])  # the request is cancelled while the driver runs its claim
+        release.wait(10)
 
-            async def worker_thread():
-                # The claim finishes after the cancellation, as Motor's thread would: only once released.
-                deadline = time.monotonic() + 10
-                while not release.is_set() and time.monotonic() < deadline:
-                    await asyncio.sleep(0.01)
-                try:
-                    return await original(self, filter, update, *args, **kwargs)
-                finally:
-                    watch["events"].append("claim finished")
-            return asyncio.shield(asyncio.ensure_future(worker_thread()))
-        return original(self, filter, update, *args, **kwargs)
-
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", claim_in_flight)
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", insert_one)
+    _watch_the_transaction_task(monkeypatch, watch)
+    _hold_in_the_driver(monkeypatch, watch, "claim", claim_in_flight)
     _watch_the_transaction_session(monkeypatch, watch)
     from core import provider_messaging
     try:
         with pytest.raises(BaseException) as raised:
             _send(client, admin, [att], subject="Cancelled in claim", request_id="r2a-cancelled-claim")
         assert "CancelledError" in type(raised.value).__name__
-        # The request has ended with its claim still in flight. The transaction outlives it, held until it ends (the
-        # event loop keeps only weak references to tasks), and nothing has touched the session yet.
-        assert watch["events"] == [], watch
-        assert watch["transaction"] in provider_messaging._TRANSACTIONS
+        # The request has ended while the driver still runs the claim on the session. The transaction outlives it,
+        # held until it ends (the event loop keeps only weak references to tasks), and nothing else has touched the
+        # session yet.
+        assert watch["events"] == ["claim started"], watch
+        assert watch["task"] in provider_messaging._TRANSACTIONS
     finally:
         release.set()
     assert _wait_for(lambda: "session ended" in watch["events"]), watch
-    assert _wait_for(lambda: watch["transaction"] not in provider_messaging._TRANSACTIONS)
+    assert _wait_for(lambda: watch["task"] not in provider_messaging._TRANSACTIONS)
     # Nothing was stored, so once the session has ended the command is declined as such, not left pending.
     assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-cancelled-claim",
                                         headers=admin).json() == NOT_STORED_RECEIPT)
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", original)
 
     events = watch["events"]
-    assert events[0] == "claim finished", events  # nothing touched the session while the claim ran
+    assert events[:2] == ["claim started", "claim finished"], events  # nothing touched the session while it ran
     assert "insert" not in events, events  # the transaction stopped at its next step
     assert events.index("claim finished") < events.index("session ended"), events
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
@@ -442,7 +490,20 @@ def test_the_claim_insert_and_barn_stamp_run_in_one_transaction(client, replica_
     assert stored["barn_id"] == BARN and [a["id"] for a in stored["attachments"]] == [att]
 
 
-def test_a_failed_message_write_inside_the_transaction_leaves_the_files_free(client, replica_set, monkeypatch):
+FAILED_WRITES = {
+    # anything that fails the write before the commit, the driver's own errors aside
+    "unexpected_error": lambda: RuntimeError("write lost at private-host-17"),
+    # bson refuses a document before it reaches the server (DocumentTooLarge derives from this, not PyMongoError)
+    "invalid_document": lambda: __import__("bson").errors.InvalidDocument("key 'private-host-17' must not contain '.'"),
+}
+
+
+@pytest.mark.parametrize("failure", sorted(FAILED_WRITES))
+def test_a_failed_message_write_inside_the_transaction_leaves_the_files_free(
+        client, replica_set, monkeypatch, caplog, failure):
+    """A write that fails before the commit, for any reason, stored nothing: the files stay free, the send answers
+    "not sent" and its command is declined as such (never left "not yet confirmed"), and the log names the error's
+    class only."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -453,13 +514,18 @@ def test_a_failed_message_write_inside_the_transaction_leaves_the_files_free(cli
 
     def failing(self, document, *args, **kwargs):
         if self.name == "messages":
-            raise RuntimeError("write lost")
+            raise FAILED_WRITES[failure]()
         return original(self, document, *args, **kwargs)
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", failing)
-    with pytest.raises(RuntimeError):
-        client.post("/api/messages", headers=admin, json={"subject": "Lost", "body": "x", "attachment_ids": [att]})
+    with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
+        answered = _send(client, admin, [att], subject="Lost", request_id=f"r2a-lost-{failure.replace('_', '-')}")
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", original)
+
+    assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+    assert client.get(f"/api/messages/send-receipts/r2a-lost-{failure.replace('_', '-')}",
+                      headers=admin).json() == NOT_STORED_RECEIPT
+    assert not any("private-host-17" in r.getMessage() for r in caplog.records)
 
     # Nothing was committed, so nothing had to be undone: the only write to the files is the claim itself, in the
     # transaction, and no compensating "release" write (which could itself be lost) was needed.
@@ -728,42 +794,25 @@ def test_a_request_cancelled_while_its_commit_runs_leaves_the_session_alone_unti
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     request = _watch_the_request(monkeypatch)
     watch = {"lsid": None, "events": []}
-    release = threading.Event()  # the commit stays on the wire until the test has seen the request end
-    original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+    release = threading.Event()  # the commit stays in the driver until the test has seen the request end
 
-    async def commit_while_the_request_is_cancelled(self, *args, **kwargs):
-        watch["lsid"] = _session_id(self)
-        watch["events"].append("commit started")
+    def commit_in_flight(session):
+        _cancel_from_the_driver(request["task"])  # the request is cancelled while the driver runs the commit
+        release.wait(10)
 
-        async def on_the_wire():
-            deadline = time.monotonic() + 10
-            while not release.is_set() and time.monotonic() < deadline:
-                await asyncio.sleep(0.01)
-            try:
-                return await original_commit(self, *args, **kwargs)
-            finally:
-                watch["events"].append("commit finished")
-
-        commit = asyncio.ensure_future(on_the_wire())
-        if not watch.get("cancelled"):
-            watch["cancelled"] = True
-            request["task"].cancel()  # the request is cancelled while its commit is pending
-        return await commit
-
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction",
-                        commit_while_the_request_is_cancelled)
+    _hold_in_the_driver(monkeypatch, watch, "commit", commit_in_flight)
     _watch_the_transaction_session(monkeypatch, watch)
     with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
         try:
             with pytest.raises(BaseException) as raised:
                 _send(client, admin, [att], subject="Cancelled in commit", request_id="r2a-cancelled-commit")
             assert "CancelledError" in type(raised.value).__name__
-            # The request has ended with its commit still pending, and nothing has aborted or ended the session.
+            # The request has ended while the driver still runs the commit on the session, and nothing has aborted
+            # or ended the session.
             assert watch["events"] == ["commit started"], watch
         finally:
             release.set()
         assert _wait_for(lambda: "session ended" in watch["events"]), watch
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original_commit)
 
     events = watch["events"]
     assert "commit finished" in events and "abort" not in events, events
@@ -1012,46 +1061,24 @@ def _code_only(source):
 
 
 def _cancel_the_transaction_task_in_flight(monkeypatch, watch, *, during):
-    """The event loop itself cancels the transaction's task (shutdown) while ``during`` is still running on Motor's
-    worker thread: the claim, or the abort that follows a failed insert."""
-    collection = motor.motor_asyncio.AsyncIOMotorCollection
-    original_update, original_insert = collection.update_many, collection.insert_one
-    original_abort = motor.motor_asyncio.AsyncIOMotorClientSession.abort_transaction
-
-    def in_flight(call):
-        task = asyncio.current_task()
-
-        async def worker_thread():
-            await asyncio.sleep(0.3)
-            try:
-                return await call()
-            finally:
-                watch["events"].append(f"{during} finished")
-        inner = asyncio.ensure_future(worker_thread())
-        task.cancel()
-        return asyncio.shield(inner)
-
-    def update_many(self, filter, update, *args, **kwargs):
-        session = kwargs.get("session")
-        if self.name == "message_attachments" and session is not None:
-            watch["lsid"] = _session_id(session)
-            if during == "claim":
-                return in_flight(lambda: original_update(self, filter, update, *args, **kwargs))
-        return original_update(self, filter, update, *args, **kwargs)
+    """The event loop itself cancels the transaction's task (shutdown) while the driver runs ``during`` on the session
+    on Motor's worker thread: the claim, or the abort that follows a failed insert. The driver's operation goes on once
+    the task has ended, as Motor's thread would."""
+    original_insert = motor.motor_asyncio.AsyncIOMotorCollection.insert_one
 
     def insert_one(self, document, *args, **kwargs):
         if self.name == "messages" and kwargs.get("session") is not None and during == "abort":
+            watch["lsid"] = _session_id(kwargs["session"])  # watched from here on, so the abort itself is seen
             raise RuntimeError("write lost")
         return original_insert(self, document, *args, **kwargs)
 
-    def abort_transaction(self, *args, **kwargs):
-        if during == "abort":
-            return in_flight(lambda: original_abort(self, *args, **kwargs))
-        return original_abort(self, *args, **kwargs)
+    def cancelled_in_flight(session):
+        _cancel_from_the_driver(watch["task"])
+        _until_done(watch["task"])
 
-    monkeypatch.setattr(collection, "update_many", update_many)
-    monkeypatch.setattr(collection, "insert_one", insert_one)
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "abort_transaction", abort_transaction)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", insert_one)
+    _watch_the_transaction_task(monkeypatch, watch)
+    _hold_in_the_driver(monkeypatch, watch, during, cancelled_in_flight)
 
 
 @pytest.mark.parametrize("during", ["claim", "abort"])
@@ -1074,10 +1101,14 @@ def test_a_transaction_cancelled_by_the_event_loop_leaves_its_session_to_the_ser
                 _send(client, admin, [att], subject="Shutdown")
             assert "CancelledError" in type(raised.value).__name__
             assert _wait_for(lambda: f"{during} finished" in watch["events"]), watch
-        assert "session ended" not in watch["events"], watch
-        assert watch["events"].count("abort") <= 1, watch  # never a second abort from the loop
+        # Nothing else touched the session while the driver ran on it, or after: no abort during the claim, and the
+        # one abort the failed insert asked for is never repeated, nor the session ended, from the loop.
+        assert watch["events"] == {"claim": ["claim started", "claim finished"],
+                                   "abort": ["abort", "abort started", "abort finished"]}[during], watch
         assert any("left to the server" in r.getMessage() for r in caplog.records)
     finally:
+        # The driver's operation has finished (or its 10 s hold ran out) before the server ends the transaction.
+        _wait_for(lambda: f"{during} finished" in watch["events"])
         _end_dead_session(db, watch.get("lsid"))
     assert db.messages.count_documents({"subject": "Shutdown"}) == 0
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
@@ -1094,27 +1125,19 @@ def test_a_transaction_that_fails_after_its_request_was_cancelled_logs_its_error
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     request = _watch_the_request(monkeypatch)
     watch = {"lsid": None, "events": []}
-    original = motor.motor_asyncio.AsyncIOMotorCollection.update_many
 
-    def taken_while_cancelled(self, filter, update, *args, **kwargs):
-        session = kwargs.get("session")
-        if self.name == "message_attachments" and session is not None:
-            watch["lsid"] = _session_id(session)
-            request["task"].cancel()
+    def taken_while_cancelled(session):
+        _cancel_from_the_driver(request["task"])  # the request is cancelled while the driver runs its claim
+        _until_done(request["task"])
+        db.message_attachments.update_one({"id": att}, {"$set": {"message_id": "msg-rival"}})  # meanwhile, taken
 
-            async def worker_thread():
-                await asyncio.sleep(0.3)
-                db.message_attachments.update_one({"id": att}, {"$set": {"message_id": "msg-rival"}})
-                return await original(self, filter, update, *args, **kwargs)
-            return asyncio.shield(asyncio.ensure_future(worker_thread()))
-        return original(self, filter, update, *args, **kwargs)
-
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", taken_while_cancelled)
+    _hold_in_the_driver(monkeypatch, watch, "claim", taken_while_cancelled)
     _watch_the_transaction_session(monkeypatch, watch)
     with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
         with pytest.raises(BaseException):
             _send(client, admin, [att], subject="Taken", request_id="r2a-taken")
         assert _wait_for(lambda: "session ended" in watch["events"]), watch
+        assert watch["events"][:2] == ["claim started", "claim finished"], watch
         assert _wait_for(lambda: any("ended after its request was cancelled" in r.getMessage() for r in caplog.records))
     logged = [r.getMessage() for r in caplog.records if "ended after its request was cancelled" in r.getMessage()]
     assert logged == ["a message transaction ended after its request was cancelled: HTTPException"]

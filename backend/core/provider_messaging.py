@@ -340,6 +340,12 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
                 return False
             _log_database_error(doc, "not stored", exc)
             raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
+        except HTTPException:
+            raise  # a refusal (a file that can't be claimed): nothing stored, answered as it is
+        except Exception as exc:
+            # Any other failure before the commit (bson refusing the document, or a fault) stored nothing either.
+            _log_database_error(doc, "not stored", exc)
+            raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
         nothing_stored = False
         try:
             await _commit(session)
