@@ -194,7 +194,7 @@ async def correct(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]
         return await _write(db, collection, row, fields, entry, expected_version, now)
     return await _write_in_transaction(db, collection, row, fields, entry, expected_version, now, target=None,
                                        label_copies=False, also=_answer(db, request, user, CORRECTED, now, {**row, **changes}),
-                                       not_saved=CORRECTION_NOT_SAVED)
+                                       not_saved=CORRECTION_NOT_SAVED, on_horse=request.get("horse_id"))
 
 
 def _asked(request: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -230,7 +230,8 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
     target = await _check_replacement(db, user, collection, row, state, link) if link else None
     return await _write_in_transaction(db, collection, row, fields, entry, expected_version, now, target=target,
                                        label_copies=state == WRONG_HORSE,
-                                       also=_answer(db, request, user, state, now, row) if request else None)
+                                       also=_answer(db, request, user, state, now, row) if request else None,
+                                       on_horse=request.get("horse_id") if request else None)
 
 
 async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], state: str,
@@ -258,9 +259,14 @@ async def _check_replacement(db, user: Dict[str, Any], collection: str, row: Dic
 async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields: Dict[str, Any], entry: Dict[str, Any],
                                 expected: int, now: str, *, target: Optional[Dict[str, Any]], label_copies: bool,
                                 also: Optional[Callable[[Any], Awaitable[None]]] = None,
-                                not_saved: str = MARKING_NOT_SAVED) -> Dict[str, Any]:
+                                not_saved: str = MARKING_NOT_SAVED, on_horse: Optional[str] = None) -> Dict[str, Any]:
     """A marking that also writes other rows, all in its own transaction, so either all of it commits or none does.
     ``also`` writes one more thing in it after this row (R008-B: the request a correction or marking answers).
+
+    ``on_horse`` (R008-B, CodeRabbit on #1702): the horse the answered request was asked on. The request was checked
+    against it before this transaction, and a merge's run can move the row to the kept profile in between, changing
+    neither its id, its barn nor its version. So the guarded write names the horse as well: a row moved since is
+    refused as changed, nothing is written, and the request is left unanswered, to close as merged when next read.
 
     A replacement (``target``) is claimed: it must still be in use, at this barn, when the marking commits. It records
     what it replaces (``replaces``), and its version moves on, so a correction or marking of it made from a read before
@@ -298,7 +304,7 @@ async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields
                 await db[collection].update_one({"id": row["carried_origin_id"], "horse_id": row.get("horse_id")},
                                                 [{"$set": {"correction_version": _NEXT_VERSION}}], session=session)
         written = await db[collection].update_one(
-            {**scope, **_at_version(expected)},
+            {**scope, **_at_version(expected), **({"horse_id": on_horse} if on_horse else {})},
             {"$set": {**fields, "correction_version": expected + 1, "updated_at": now}, "$push": {"corrections": entry}},
             session=session)
         if not written.matched_count:

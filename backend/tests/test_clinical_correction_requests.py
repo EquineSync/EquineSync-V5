@@ -1433,6 +1433,49 @@ def test_a_request_asked_on_a_merged_away_profile_is_closed_with_its_own_words_o
         ccr.MERGED_STALE_WORDS}
 
 
+@pytest.mark.parametrize("answer", ["correction", "marking"])
+def test_an_entry_a_merge_moves_after_its_request_was_checked_is_never_written_or_answered(
+        client, isolated_app_database, monkeypatch, answer):
+    """CodeRabbit on #1702. A reviewer's request is checked against the profile it was asked on, and then written. A
+    merge's run that moves the entry in between changes neither its id, its barn nor its version, so the write names
+    the request's horse too: the entry is left as it was, the request is not answered, and it closes as merged when
+    next read."""
+    from core import horse_merge_run
+    monkeypatch.setenv(hlc_features.ENV_VAR, MOVING)
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    advance, check, asked = horse_merge_run.advance, ccr.to_apply, []
+
+    async def asked_and_nothing_moved_yet(mdb, run_id):
+        asked.append(await _the_owner_asks(mdb, rid))   # the merge has committed; its run has not worked yet
+        return await mdb[horse_merge_run.COLLECTION].find_one({"id": run_id}, {"_id": 0})
+    monkeypatch.setattr(horse_merge_run, "advance", asked_and_nothing_moved_yet)
+    merged = _merge(client)
+    assert merged.status_code == 200, merged.text
+    assert db.injuries.find_one({"id": rid})["horse_id"] == "h1"
+    monkeypatch.setattr(horse_merge_run, "advance", advance)
+
+    async def the_run_moves_it_once_it_was_checked(mdb, *args, **kwargs):
+        row = await check(mdb, *args, **kwargs)   # still on the profile it was asked on: the check passes
+        for _ in range(20):
+            if (await mdb.injuries.find_one({"id": rid}, {"_id": 0, "horse_id": 1}))["horse_id"] == "h2":
+                break
+            await advance(mdb, merged.json()["id"])
+        return row
+    monkeypatch.setattr(ccr, "to_apply", the_run_moves_it_once_it_was_checked)
+    late = (_correct(client, "manager", "injuries", rid, changes={"title": "Heel bruise"}, reason="x",
+                     request_id=asked[0]) if answer == "correction" else
+            _mark(client, "manager", "injuries", rid, "entered_in_error", reason="x", request_id=asked[0]))
+    assert late.status_code == 409 and late.json()["detail"] == cc.CHANGED, late.text
+    entry = db.injuries.find_one({"id": rid})
+    assert (entry["horse_id"], entry["title"], cc.version(entry)) == ("h2", INJURY_TITLE, 0)   # moved, and not written
+    assert not entry.get("correction_state") and not entry.get("corrections")
+    assert db[ccr.COLLECTION].find_one({"id": asked[0]})["status"] == ccr.PENDING                # and not answered
+    monkeypatch.setattr(ccr, "to_apply", check)
+    assert _mine(client)[asked[0]]["words"] == ccr.MERGED_STALE_WORDS                              # closed when read
+
+
 def test_with_records_not_moving_a_request_on_a_merged_away_profile_is_still_read_decided_and_withdrawn(
         client, isolated_app_database, switched_on):
     """With HLC_FEATURES lacking merge_moves_records (the default) a merge moves no record and reads no hold. The entry
