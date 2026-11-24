@@ -64,7 +64,7 @@ import asyncio
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -76,6 +76,7 @@ from pymongo.errors import DuplicateKeyError
 
 from core import audit
 from core import finance_features
+from core import platform_authority
 from core import operations as ops
 from core.audit_route import AuditedRoute, remember_user
 from core import barn_platform_fee as barn_fee
@@ -121,16 +122,26 @@ def _now_iso() -> str:
 logger = logging.getLogger("equinesync.admin_billing")
 
 
-def _require_platform_billing_authority(user: Dict[str, Any]) -> None:
-    if not has_platform_role(user, *_BILLING_PLATFORM_ROLES):
+def _require_platform_billing_authority(user: Dict[str, Any],
+                                        roles: Sequence[str] = _BILLING_PLATFORM_ROLES) -> None:
+    """``roles`` is the platform billing set unless a route H1 enforces passes the
+    APG-01 matrix's (``platform_authority.roles``, FF-42-R001)."""
+    if not has_platform_role(user, *roles):
         raise HTTPException(
             403,
             "Platform billing authority required "
-            f"({', '.join(_BILLING_PLATFORM_ROLES)}).",
+            f"({', '.join(roles)}).",
         )
     # P01-D (D-03): the role alone is not a privileged session.
     privileged_session.enforce(user)
     privileged_session.touch_activity(user)
+
+
+def _require_billing_read(user: Dict[str, Any], key: str) -> None:
+    """A billing read H1 enforces (FF-42-R001): the platform billing set while
+    ``IDENTITY_FEATURES=platform_role_matrix`` is off, the APG-01 matrix's roles
+    (the billing section's, with the auditor) while it is on."""
+    _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
 
 
 def _require_comp_authority(user: Dict[str, Any]) -> None:
@@ -786,7 +797,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """The receipt of a money operation: its state, attempts, provider reference,
         audit identity and verification status (re-read when it was unknown), and the
         stored response; identifiers, amounts and states, no free text, no BSON."""
-        _require_platform_billing_authority(user)
+        _require_billing_read(user, "GET /api/admin/billing/operations/{operation_id}")  # FF-42-R001 H1
         row = await ops.load(db, operation_id)
         if not row:
             raise HTTPException(404, {"code": "operation_unknown", "operation_id": operation_id})
@@ -1321,7 +1332,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_provider_invoices_admin(payee_kind: Optional[str] = None, practice_id: Optional[str] = None,
                                            provider_user_id: Optional[str] = None, status: Optional[str] = None,
                                            user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_read(user, "GET /api/admin/billing/provider-invoices")  # FF-42-R001 H1
         query: Dict[str, Any] = {}
         if payee_kind:
             if payee_kind not in payee_rules.PAYEE_KINDS:
@@ -1412,12 +1423,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/admin/billing/fee-tiers")
     async def get_fee_schedule(user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_read(user, "GET /api/admin/billing/fee-tiers")  # FF-42-R001 H1
         return fee_schedule()
 
     @router.get("/admin/billing/providers/{user_id}/fee-tier")
     async def get_provider_fee_tier(user_id: str, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_read(user, "GET /api/admin/billing/providers/{user_id}/fee-tier")  # FF-42-R001 H1
         return _assignment_view(await _load_fee_tier_target(user_id))
 
     async def _assign_fee_tier(target: Dict[str, Any], body: FeeTierBody, *, collection: str, target_id: str,
@@ -1528,7 +1539,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/admin/billing/practices/{practice_id}/fee-tier")
     async def get_practice_fee_tier(practice_id: str, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_read(user, "GET /api/admin/billing/practices/{practice_id}/fee-tier")  # FF-42-R001 H1
         return _practice_assignment_view(await _load_practice_fee_tier_target(practice_id))
 
     @router.put("/admin/billing/practices/{practice_id}/fee-tier")
@@ -1613,7 +1624,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/admin/billing/kyc/accounts")
     async def list_kyc_accounts(status: Optional[str] = None, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_read(user, "GET /api/admin/billing/kyc/accounts")  # FF-42-R001 H1
         rows = await db.users.find(
             {"role": {"$in": _KYC_ROSTER_ROLES}}, _KYC_PROJECTION,
         ).to_list(5000)
@@ -1644,7 +1655,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/admin/billing/kyc/accounts/{kind}/{account_id}")
     async def get_kyc_account(kind: str, account_id: str, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_read(user, "GET /api/admin/billing/kyc/accounts/{kind}/{account_id}")  # FF-42-R001 H1
         target = await _load_kyc_target(kind, account_id)
         row = target["row"]
         elig = row.get("payout_eligibility") or {}
@@ -1925,7 +1936,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/admin/billing/barn-platform-fee")
     async def get_barn_platform_fee_defaults(user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_read(user, "GET /api/admin/billing/barn-platform-fee")  # FF-42-R001 H1
         policy = {**barn_fee.default_policy(), "source": "platform_default"}
         return {
             "default": policy,
@@ -1944,7 +1955,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         place revenue is summed, so the exclusion lives here: `revenue_cents`
         is live net fees only; test-mode fees are reported in their own
         bucket and never added to it."""
-        _require_platform_billing_authority(user)
+        _require_billing_read(user, "GET /api/admin/billing/barn-platform-fee/revenue")  # FF-42-R001 H1
         query: Dict[str, Any] = {"platform_fee_status": {"$in": [
             barn_fee.FEE_STATUS_COLLECTED, barn_fee.FEE_STATUS_PARTIALLY_REFUNDED, barn_fee.FEE_STATUS_REFUNDED,
         ]}}
@@ -1978,7 +1989,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/admin/billing/barns/{barn_id}/platform-fee")
     async def get_barn_platform_fee(barn_id: str, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_read(user, "GET /api/admin/billing/barns/{barn_id}/platform-fee")  # FF-42-R001 H1
         return _barn_fee_view(await _load_barn_for_fee(barn_id))
 
     @router.put("/admin/billing/barns/{barn_id}/platform-fee")

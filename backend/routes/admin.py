@@ -18,10 +18,10 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from core.config import is_production, allow_seed_route, evaluate_seed_access
-from core.permissions import require, require_capability, require_platform_role
+from core.permissions import has_platform_role, require, require_capability, require_platform_role
 from core.tenancy import resolve_barn_id
 from core import audit
-from core import privileged_session
+from core import platform_authority, privileged_session
 from core.audit_route import AuditedRoute, remember_user
 
 _security = HTTPBearer(auto_error=False)
@@ -70,12 +70,19 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
             except HTTPException:
                 role = None  # invalid/expired token → treat as non-admin
         confirm_ok = bool(body and body.confirm == "SEED")
+        # FF-42-R001 H1: with IDENTITY_FEATURES=platform_role_matrix on, the
+        # platform role the APG-01 matrix names decides (SA, non-production
+        # only), not the barn role.
+        platform_ok = None
+        if platform_authority.enabled():
+            platform_ok = user is not None and has_platform_role(user, *platform_authority.roles("POST /api/seed"))
         allowed, code, detail = evaluate_seed_access(
             is_prod=is_production(),
             allow_route=allow_seed_route(),
             authenticated=creds is not None,
             role=role,
             confirm_ok=confirm_ok,
+            platform_ok=platform_ok,
         )
         headers = None
         if allowed and user is not None and privileged_session.holds_platform_role(user):
