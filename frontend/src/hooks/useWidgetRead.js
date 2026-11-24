@@ -78,8 +78,8 @@ export default function useWidgetRead(path, pick, config) {
         });
     };
     run.token = token;
-    // The lead (24 Nov 2026): what a failed decision's own answer said about the read (the header has the rule).
-    const said = (error, id) => {
+    // The lead (24 Nov 2026): what a failed decision's own answer says about the read (the header has the rule).
+    const hear = (error, id) => {
       // A path or config no longer shown: a decision on the last horse says nothing about this one's rows.
       if (scope.current !== token) return false;
       const status = error?.response?.status;
@@ -90,7 +90,7 @@ export default function useWidgetRead(path, pick, config) {
       if (status === 404) { drop(id); run(); return true; }
       return false;
     };
-    return [run, said];
+    return [run, hear];
   }, [path, pick, config, drop]);
   useEffect(() => {
     scope.current = load.token;
