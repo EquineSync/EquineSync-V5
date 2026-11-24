@@ -190,12 +190,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             provider=user, kind=body.kind, credential_label=body.credential_label.strip(),
             issuer=body.issuer.strip(), jurisdiction=jurisdiction, license_number=number,
             claimed_expires_at=_instant(body.claimed_expires_at, "claimed_expires_at"), now=now)
-        expired = [r for r in same if pc.effective_status(r, now) == "expired"]
-        if expired:
-            # A renewal: the reviewer sees what it renews, and the earlier
-            # restrictions carry forward unless they explicitly clear them.
-            row["renewal_of"] = sorted(r["id"] for r in expired)
-            row["prior_restrictions"] = sorted({x for r in expired for x in (r.get("restrictions") or [])})
+        # A renewal: the reviewer sees what it renews, and the earlier restrictions carry forward unless they
+        # explicitly clear them.
+        row.update(pc.renewal_fields(row["id"], same, now))
         await db[pc.COLLECTION].insert_one(dict(row))
         await audit.record(action="provider_credential.claimed", user=user, request=request,
                            resource_type="provider_credential", resource_id=row["id"],
@@ -205,14 +202,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/service-provider/credentials")
     async def list_own(user=Depends(get_current_user)):
         _require_provider(user)
-        rows = await db[pc.COLLECTION].find({"provider_user_id": user["id"]}, {"_id": 0}) \
-            .sort("created_at", -1).to_list(100)
+        # One read of every row: the 100 newest are shown, and each decline is read against all of its licence
+        # number, so a row and what is said about it are never two different revisions (CodeRabbit on #1706).
+        everything = await db[pc.COLLECTION].find({"provider_user_id": user["id"]}, {"_id": 0}) \
+            .sort("created_at", -1).to_list(None)
+        rows = everything[:100]
         now = pc.now_utc()
-        # Every row's licence number in full (the list above is capped), so each decline is read against all of it.
-        everything = await db[pc.COLLECTION].find(
-            {"provider_user_id": user["id"]},
-            {"_id": 0, "id": 1, "provider_user_id": 1, "jurisdiction": 1, "license_key": 1, "status": 1,
-             "expires_at": 1, "restrictions": 1, "history": 1}).to_list(None)
         declines = pc.decline_states(everything, now)
         return {"items": [{**pc.owner_view(r, now), "decline_state": declines.get(r.get("id"))} for r in rows],
                 "summary": pc.summary(rows, now)}
@@ -311,26 +306,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
             ts = pc.iso(now)
             entry = pc.history_entry(pc.EVENT_ANSWERED, user["id"], now, before=pc.REJECTED,
                                      after=pc.PENDING_REVIEW, evidence=evidence, source=source)
+            # The answer renews an expired credential of this number, as a new claim would (pc.renewal_fields).
             changes = {"status": pc.PENDING_REVIEW, "updated_at": ts, "waiting_since": ts,
-                       "answer": {"at": ts, "evidence": evidence, "source": source}}
-            expired = [r for r in same if r.get("id") != credential_id and pc.effective_status(r, now) == "expired"]
-            if expired:
-                # The answer renews an expired credential of this number, as a new claim would: the reviewer sees
-                # what it renews, and the earlier restrictions carry forward unless they explicitly clear them.
-                changes["renewal_of"] = sorted(r["id"] for r in expired)
-                changes["prior_restrictions"] = sorted({x for r in expired for x in (r.get("restrictions") or [])})
+                       "answer": {"at": ts, "evidence": evidence, "source": source},
+                       **pc.renewal_fields(credential_id, same, now)}
             result = await db[pc.COLLECTION].update_one(
                 {"id": credential_id, "provider_user_id": user["id"], "status": pc.REJECTED,
                  "revision": row.get("revision", 0)},
                 {"$set": changes, "$inc": {"revision": 1}, "$push": {"history": entry}}, session=session)
             if result.matched_count != 1:
                 raise HTTPException(409, "The credential changed. Reload it and try again.")
-            return now
+            # The response is the row as this transaction wrote it, never a later decision's revision beside
+            # "answered" (CodeRabbit on #1706).
+            return now, await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}, session=session)
 
-        now = await _with_the_number(first, work)
+        now, saved = await _with_the_number(first, work)
         await audit.record(action="provider_credential.answered", user=user, request=request,
                            resource_type="provider_credential", resource_id=credential_id)
-        saved = await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0})
         return {**pc.owner_view(saved, now), "decline_state": pc.DECLINE_ANSWERED}
 
     # ------------------------------ reviewer ------------------------------
@@ -524,9 +516,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             ts = pc.iso(now)
             entry = pc.history_entry(pc.EVENT_REOPENED, user["id"], now, before=pc.REJECTED,
                                      after=pc.PENDING_REVIEW, reason=reason)
+            # A reopened decline renews an expired credential of its number as an answer does: a row that never
+            # took the number's answer has no carried restrictions of its own (CodeRabbit on #1706).
             result = await db[pc.COLLECTION].update_one(
                 {"id": credential_id, "status": pc.REJECTED, "revision": current.get("revision", 0)},
-                {"$set": {"status": pc.PENDING_REVIEW, "updated_at": ts, "waiting_since": ts},
+                {"$set": {"status": pc.PENDING_REVIEW, "updated_at": ts, "waiting_since": ts,
+                          **pc.renewal_fields(credential_id, same, now)},
                  "$inc": {"revision": 1}, "$push": {"history": entry}}, session=session)
             if result.matched_count != 1:
                 raise HTTPException(409, "This credential changed since you loaded it. Reload and review again.")

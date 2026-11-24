@@ -306,6 +306,18 @@ def sibling_on_record(row: Dict[str, Any], rows: Iterable[Dict[str, Any]], now: 
     return any(other.get("id") != row.get("id") and effective_status(other, now) in blocking for other in rows)
 
 
+def renewal_fields(row_id: Optional[str], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None
+                   ) -> Dict[str, Any]:
+    """What a claim going (back) to review carries when another row of its licence number has expired: the rows it
+    renews, and their restrictions, which carry forward unless the reviewer explicitly clears them. Nothing when none
+    has expired. One calculation for a new claim, an answer and a reopen."""
+    expired = [r for r in rows if r.get("id") != row_id and effective_status(r, now) == "expired"]
+    if not expired:
+        return {}
+    return {"renewal_of": sorted(r["id"] for r in expired),
+            "prior_restrictions": sorted({x for r in expired for x in (r.get("restrictions") or [])})}
+
+
 def decline_state(row: Dict[str, Any], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None
                   ) -> Optional[str]:
     """What a declined claim allows its provider, given every row of its licence number: one answer, nothing more

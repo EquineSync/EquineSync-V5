@@ -626,3 +626,89 @@ def test_an_epoch_starts_at_each_check_or_reopen_and_an_answer_is_used_only_with
         assert pc.epoch_start([{"history": [_entry(event, t[1])]}]) == ""
     assert pc.answer_used([{"history": [_entry("answered", t[0])]}]) is True
 
+
+# ---- a row and what is said about it come from one read (CodeRabbit on #1706, 23 Nov) ---------------------------
+
+def _reject_directly(db, cid, by=ADMIN2):
+    """Another admin's reject, written straight to the row: what a second request would commit in between."""
+    now = datetime.now(timezone.utc)
+    db.provider_credentials.update_one(
+        {"id": cid}, {"$set": {"status": pc.REJECTED, "updated_at": pc.iso(now)}, "$inc": {"revision": 1},
+                      "$push": {"history": pc.history_entry("reject", by, now, before=pc.PENDING_REVIEW,
+                                                            after=pc.REJECTED, reason="No match")}})
+
+
+def test_the_list_reads_each_row_and_its_decline_state_once(client, db, step_ups, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    cid = _declined(client, db)
+    assert _answer(client, cid).status_code == 200
+    real, reads = AsyncIOMotorCollection.find, []
+
+    def a_reject_lands_before_any_second_read(self, *a, **k):
+        if self.name == "provider_credentials":
+            reads.append(True)
+            if len(reads) == 2:
+                _reject_directly(db, cid)
+        return real(self, *a, **k)
+    monkeypatch.setattr(AsyncIOMotorCollection, "find", a_reject_lands_before_any_second_read)
+    mine = _own(client, cid)
+    # Never "waiting for review" beside "this decision is final": the row and its state are one read.
+    assert (mine["status"], mine["decline_state"]) == (pc.PENDING_REVIEW, "answered")
+    assert len(reads) == 1
+
+
+def test_the_list_shows_100_rows_and_reads_every_row_of_a_number(client, db, step_ups):
+    cid = _final(client, db)                                                # declined after its answer
+    twin = _twin(db, cid, "pcred_newer")                                    # the same number, declined, never answered
+    old = pc.iso(datetime.now(timezone.utc) - timedelta(days=400))
+    db.provider_credentials.update_one({"id": cid}, {"$set": {"created_at": old}})
+    db.provider_credentials.update_one({"id": twin}, {"$set": {
+        "created_at": _stamp(), "history": [h for h in _row(db, twin)["history"] if h["event"] != "answered"][:2]},
+        "$unset": {"answer": ""}})
+    filler = {**_row(db, cid), "status": pc.WITHDRAWN, "history": [], "created_at": _stamp()}
+    db.provider_credentials.insert_many([{**filler, "id": f"pcred_fill{n}", "license_key": f"FILL{n}"}
+                                         for n in range(99)])
+    items = client.get("/api/service-provider/credentials", headers=tpc.VET_H()).json()["items"]
+    assert len(items) == 100 and cid not in {i["id"] for i in items}       # the answered row is the 101st
+    assert next(i for i in items if i["id"] == twin)["decline_state"] == "final"
+
+
+def test_the_answers_response_is_the_row_it_wrote(client, db, step_ups, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    cid = _declined(client, db)
+    real, fired = AsyncIOMotorCollection.find_one, []
+
+    def a_reject_lands_before_a_read_after_the_commit(self, *a, **k):
+        if (self.name == "provider_credentials" and k.get("session") is None and not fired
+                and _row(db, cid)["status"] == pc.PENDING_REVIEW):
+            fired.append(True)
+            _reject_directly(db, cid)
+        return real(self, *a, **k)
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", a_reject_lands_before_a_read_after_the_commit)
+    out = _answer(client, cid)
+    assert out.status_code == 200, out.text
+    assert (out.json()["status"], out.json()["decline_state"]) == (pc.PENDING_REVIEW, "answered")
+    assert out.json()["revision"] == 2 and not fired                        # claimed 0, declined 1, answered 2
+
+
+def test_a_reopen_that_renews_an_expired_credential_carries_its_restrictions(client, db, step_ups):
+    declined, later = _beside(client, db)
+    _verify(client, db, later, by=ADMIN2, restrictions=["Equine only"])
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    db.provider_credentials.update_one({"id": later}, {"$set": {"expires_at": past}})      # time passes: it expires
+    other = _twin(db, declined, "pcred_other")                              # a second decline of the number
+    assert _answer(client, declined).status_code == 200
+    _reject(client, db, declined, by=ADMIN2)                                # the one answer is used
+    assert "prior_restrictions" not in _row(db, other)
+    out = _reopen(client, db, other)
+    assert out.status_code == 200, out.text
+    row = _row(db, other)
+    assert row.get("renewal_of") == [later] and row.get("prior_restrictions") == ["Equine only"]
+    _verify(client, db, other, by=ADMIN2)                                   # no restrictions named: they carry
+    assert _row(db, other)["restrictions"] == ["Equine only"]
+
+
+def test_a_reopen_with_no_expired_credential_names_no_renewal(client, db, step_ups):
+    cid = _final(client, db)
+    assert _reopen(client, db, cid).status_code == 200
+    assert "renewal_of" not in _row(db, cid) and "prior_restrictions" not in _row(db, cid)
