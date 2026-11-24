@@ -110,18 +110,28 @@ export default function Today() {
     feedReviews.current.get(task.id)?.ready === true &&
     feedReviews.current.get(task.id)?.binding === feedInstructionBinding(task,scope.user,scope.barnId)
   );
-  // FF-01-R006 (R006-1b): only the newest task read is applied, so an older refresh that fails after a newer one answered
-  // never marks fresh tasks as out of date.
+  // FF-01-R006 (R006-1b), the lead (24 Nov 2026): an answer that arrives is applied unless a newer answer has already
+  // been applied, so a server slower than the 60-second poll never leaves the page waiting for ever (main applies
+  // every answer). Reads are numbered as they start.
+  // - `shownSeq`: the newest read whose word on the tasks is shown: its answer, or their removal (refused, signed out).
+  // - `saidSeq`: the newest read whose result has been applied at all, an answer or a failure.
+  // So an older failure never marks a newer answer as out of date, and an older answer never returns tasks a newer
+  // read removed. An older answer that lands after a newer read merely failed is shown, marked as possibly out of date.
   const readSeq = useRef(0);
+  const shownSeq = useRef(0);
+  const saidSeq = useRef(0);
   const reload = useCallback(async () => {
     const scoped = capture(); if (!scoped()) return;
     const mine = ++readSeq.current;
-    const current = () => scoped() && mine === readSeq.current;
     setLoading(true);
     // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date. A refused one removes
     // them, and so does a 401, which means the sign-in has ended.
     const said = (error) => {
+      if (!scoped() || mine < saidSeq.current) return;   // a newer read's result is already applied
+      saidSeq.current = mine;
       const kind = readFailure(error);
+      // Removing the tasks is this read's word on them: an older answer never brings them back.
+      if (kind !== "failed") shownSeq.current = mine;
       // Removing the tasks also ends bulk mode, so nothing can be sent for tasks no longer shown.
       if (kind !== "failed") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
       // Once the sign-in has ended, the line stays until a read shows the server accepted the session: an answer, or
@@ -138,25 +148,29 @@ export default function Today() {
       reads.push(readAs(api.get("/tasks/today", requestConfig), readableDay, "Today's tasks answered in a shape this page cannot read"));
       reads.push(readAs(api.get("/horses", withMergedHorses(requestConfig)), readableHorses, "The horses answered in a shape this page cannot read"));
       const [day, horseRows] = await Promise.all(reads);
-      if (!current()) return;
+      if (!scoped() || mine <= shownSeq.current) return;   // a newer answer, or the tasks' removal, is already shown
+      shownSeq.current = mine;
+      const newest = mine > saidSeq.current;   // no newer read has failed while this one was out
+      if (newest) saidSeq.current = mine;
       // Both are read before either is kept, so tasks are never shown against another read's horses.
       const map = {};
       horseRows.forEach((h) => { map[h.id] = h; });
       setData(day);
       setHorses(map);
-      setReadFailed(null);
+      // A newer read that failed still stands: these tasks are shown, marked as possibly out of date.
+      setReadFailed(newest ? null : "failed");
       setLastSyncedAt(new Date());
     } catch (e) {
       console.error(e);
-      if (current()) said(e);
+      said(e);
       // The other read's failure still wins when it arrives later and ends more: a refusal over a failed read, and an
       // ended sign-in over either. So such a read always removes what it may not show, in the words true of it.
       const first = FINALITY[readFailure(e)];
       if (first < FINALITY.signedOut) {
-        reads.forEach((read) => read.catch((later) => { if (FINALITY[readFailure(later)] > first && current()) said(later); }));
+        reads.forEach((read) => read.catch((later) => { if (FINALITY[readFailure(later)] > first) said(later); }));
       }
     } finally {
-      if (current()) setLoading(false);
+      if (scoped() && mine === readSeq.current) setLoading(false);   // the newest read started is back
     }
   }, [capture, requestConfig]);
 

@@ -455,3 +455,80 @@ test('after a 401, a 404 keeps the sign-in line too, and the cards stay off the 
  expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
  expect(screen.queryByTestId('card-zone')).not.toBeInTheDocument();
 });
+
+// The lead (24 Nov 2026), on CodeRabbit's note at 61caaa4c: an answer that arrives is applied unless a newer answer has
+// already been applied, and a slow server never leaves the page waiting for ever. Main applies every answer.
+const dayOf=(title)=>({data:{groups:{due_now:[{id:'gate',category:'custom',title,status:'due',scheduled_at:'2026-10-19T12:00:00Z'}]},counts:{},timezone:'America/Denver'}});
+const synced=(count)=>Array.from({length:count},(_unused,index)=>({id:`q${index+1}`,state:'synced',task_id:`t${index+1}`,kind:'single'}));
+const nextRead=async(count)=>{await act(async()=>{mockSyncListener(synced(count));});};
+const shows=(title)=>screen.queryAllByText(title).length>0;
+
+test('three overlapping reads, each landing after the next has started, are shown as they land, in order',async()=>{
+ const land=[];today=()=>new Promise(resolve=>{land.push(resolve);});
+ await show();                                       // read 1 is out
+ await nextRead(1);                                  // read 2 starts before read 1 lands
+ await act(async()=>{land[0](dayOf('First answer'));});
+ expect(shows('First answer')).toBe(true);
+ await nextRead(2);                                  // read 3 starts before read 2 lands
+ await act(async()=>{land[1](dayOf('Second answer'));});
+ expect(shows('Second answer')).toBe(true);
+ await act(async()=>{land[2](dayOf('Third answer'));});
+ expect(shows('Third answer')).toBe(true);
+ expect(screen.queryByTestId('today-tasks-read-stale')).not.toBeInTheDocument();
+});
+
+test('an older answer that lands after a newer one is ignored',async()=>{
+ const land=[];today=()=>new Promise(resolve=>{land.push(resolve);});
+ await show();
+ await nextRead(1);
+ await act(async()=>{land[1](dayOf('Newer answer'));});
+ expect(shows('Newer answer')).toBe(true);
+ await act(async()=>{land[0](dayOf('Older answer'));});
+ expect(shows('Newer answer')).toBe(true);
+ expect(shows('Older answer')).toBe(false);
+});
+
+test('a first load under sustained slowness leaves "Composing today…" as soon as the first answer lands',async()=>{
+ const land=[];today=()=>new Promise(resolve=>{land.push(resolve);});
+ await show();
+ await nextRead(1);await nextRead(2);                // two more polls start before any answer
+ expect(screen.getByText('Composing today…')).toBeInTheDocument();
+ await act(async()=>{land[0](dayOf('First answer'));});
+ expect(screen.queryByText('Composing today…')).not.toBeInTheDocument();
+ expect(shows('First answer')).toBe(true);
+});
+
+test('an older answer that lands after a newer read failed is shown, marked as possibly out of date',async()=>{
+ let landOlder;let calls=0;
+ today=()=>{calls+=1;return calls===1?new Promise(resolve=>{landOlder=resolve;}):Promise.reject({response:{status:500}});};
+ await show();
+ await nextRead(1);                                  // the newer read fails while the older one is still out
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+ await act(async()=>{landOlder(dayOf('Older answer'));});
+ expect(shows('Older answer')).toBe(true);
+ expect(screen.getByTestId('today-tasks-read-stale')).toBeInTheDocument();
+});
+
+test('an older answer that lands after a newer read was refused stays off the page',async()=>{
+ let landOlder;let calls=0;
+ today=()=>{calls+=1;return calls===1?new Promise(resolve=>{landOlder=resolve;}):Promise.reject({response:{status:403}});};
+ await show();
+ await nextRead(1);
+ expect(screen.getByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ await act(async()=>{landOlder(dayOf('Older answer'));});
+ expect(shows('Older answer')).toBe(false);
+ expect(screen.getByTestId('today-tasks-read-refused')).toBeInTheDocument();
+});
+
+test('Try again keeps waiting while the newest read is out, though an older read comes back',async()=>{
+ let failOlder;let calls=0;
+ today=()=>{calls+=1;return calls===1?Promise.reject({response:{status:500}})
+   :calls===2?new Promise((_resolve,reject)=>{failOlder=reject;}):new Promise(()=>{});};
+ await show();                                       // the first read fails
+ await act(async()=>{fireEvent.click(screen.getByTestId('today-tasks-read-failed').querySelector('button'));});   // Try again
+ await nextRead(1);                                  // a poll starts while that read is out
+ await act(async()=>{failOlder({response:{status:500}});});   // the Try again read comes back; the poll is still out
+ const button=screen.getByTestId('today-tasks-read-failed').querySelector('button');
+ expect(button).toHaveTextContent('Trying again…');
+ expect(button).toBeDisabled();
+});
