@@ -60,15 +60,24 @@ def _no_transaction_outlives_the_test():
     assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20), provider_messaging._TRANSACTIONS
 
 
+# Driver operations a test held on Motor's worker thread (``_hold_in_the_driver``), each set once it has finished.
+_HELD_OPERATIONS: list = []
+
+
 @pytest.fixture
 def replica_set(isolated_app_database):
     """The application database, on a server that runs transactions. Torn down before the database is cleared, it
-    first waits for every transaction the test started (one may outlive its cancelled request) to end."""
+    first waits for every driver operation a test held to finish, and for every transaction the test started (one may
+    outlive its cancelled request) to end. A held operation is waited for without a time limit: it runs on the
+    driver's own thread, which the transaction registry doesn't see, and the database is never cleared under it. Each
+    one is bounded anyway, by its hold's 10 s and the driver's own timeouts."""
     if not isolated_app_database.client.admin.command("hello").get("setName"):
         if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
             pytest.fail("These tests need a MongoDB replica set; CI starts one.")
         pytest.skip("Needs a MongoDB replica set: a standalone server refuses transactions.")
     yield isolated_app_database
+    while _HELD_OPERATIONS:
+        _HELD_OPERATIONS.pop().wait()
     from core import provider_messaging
     assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20), provider_messaging._TRANSACTIONS
 
@@ -298,6 +307,8 @@ def _hold_in_the_driver(monkeypatch, watch, operation, hold):
         if watch.get("held"):
             return call()  # only the transaction's own operation is held, never a later one (a test's own probe)
         watch["held"] = True
+        finished = threading.Event()
+        _HELD_OPERATIONS.append(finished)  # the database is not cleared before this operation has finished
         watch["lsid"] = _session_id(session)
         watch["events"].append(f"{operation} started")
         try:
@@ -305,6 +316,7 @@ def _hold_in_the_driver(monkeypatch, watch, operation, hold):
             return call()
         finally:
             watch["events"].append(f"{operation} finished")
+            finished.set()
 
     if operation == "claim":
         original = pymongo.collection.Collection._update_retryable
@@ -1006,6 +1018,53 @@ def test_a_commit_that_ran_out_of_time_is_not_asked_again(client, replica_set, m
 
     assert asked == [True]
     assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
+
+
+def test_a_commit_whose_first_ask_used_up_its_time_is_not_asked_again_or_read_back(client, replica_set, monkeypatch):
+    """The first ask loses its connection, and pymongo's own retry then waits out server selection: pymongo raises the
+    first connection error, not a selection timeout, about 30 s later. Asking again or reading the store would wait as
+    long once more, so the commit's time is shared from its first ask: once it's spent, the answer is unknown and the
+    command stays pending. The clock is simulated; nothing waits 30 s."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from core import provider_messaging
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(provider_messaging, "_now", lambda: clock["now"], raising=False)
+    original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+    original_find_one = motor.motor_asyncio.AsyncIOMotorCollection.find_one
+    asked, read, lost = [], [], set()
+
+    async def lost_after_the_drivers_own_retry(self, *args, **kwargs):
+        asked.append(True)
+        clock["now"] += 30  # pymongo's retry waited out server selection, then raised the first error
+        error = ConnectionFailure("connection to private-host-17:27017 closed during commit")
+        error._add_error_label("UnknownTransactionCommitResult")
+        _fail_commit(self, error, lost=lost)
+
+    def find_one(self, *args, **kwargs):
+        if self.name == "messages" and self.read_concern.level == "majority":
+            read.append(True)
+        return original_find_one(self, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction",
+                        lost_after_the_drivers_own_retry)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "find_one", find_one)
+    try:
+        answered = _send(client, admin, [att], subject="Time spent", request_id="r2a-commit-time-spent")
+    finally:
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original_commit)
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "find_one", original_find_one)
+        for lsid in lost:
+            _end_dead_session(db, lsid)
+
+    assert asked == [True], "the commit was asked again after its time was spent"
+    assert read == [], "the store was read after the commit's time was spent"
+    assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
+    receipt = client.get("/api/messages/send-receipts/r2a-commit-time-spent", headers=admin).json()
+    assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
 
 
 def test_a_session_that_cannot_be_started_is_answered_not_sent(client, replica_set, monkeypatch):

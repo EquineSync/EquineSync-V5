@@ -219,6 +219,10 @@ _TRANSACTION_PAUSES = (0.05, 0.15, 0.4)
 _WRITE_CONFLICT = 112
 # Asks of a commit whose answer was lost (pymongo allows a commit to be asked again) before the store is read.
 COMMIT_ATTEMPTS = 3
+# Time, from a commit's first ask, for asking it again and for reading the store. Past it the outcome stays unknown:
+# an ask that waited out server selection (pymongo's own retry can, then raises the first connection error, about
+# 30 s later) is not followed by another such wait.
+COMMIT_SECONDS = 10.0
 _MAX_TIME_EXPIRED = 50
 _LOGGED_LABELS = ("TransientTransactionError", "UnknownTransactionCommitResult", "RetryableWriteError")
 _BIND_FIELDS = {"message_id", "barn_id"}
@@ -249,9 +253,15 @@ async def claim_attachments(db, user: Dict[str, Any], attachment_ids: List[str],
         raise HTTPException(422, ATTACHMENT_NOT_CLAIMABLE)
 
 
-async def _commit(session) -> None:
-    """Commit, asking again while the answer is lost (pymongo allows a commit to be retried; it is applied once). Not
-    when no server could be reached to ask: each ask would wait out server selection (30 s by default) again."""
+def _now() -> float:
+    import time
+    return time.monotonic()
+
+
+async def _commit(session, deadline: float) -> None:
+    """Commit, asking again while the answer is lost (pymongo allows a commit to be retried; it is applied once), but
+    not when no server could be reached to ask, nor once the commit's time (``deadline``) is spent: each such ask would
+    wait out server selection (30 s by default) again."""
     from pymongo.errors import PyMongoError, ServerSelectionTimeoutError
     for attempt in range(COMMIT_ATTEMPTS):
         try:
@@ -260,7 +270,7 @@ async def _commit(session) -> None:
         except PyMongoError as exc:
             if (attempt + 1 < COMMIT_ATTEMPTS and exc.has_error_label("UnknownTransactionCommitResult")
                     and getattr(exc, "code", None) != _MAX_TIME_EXPIRED
-                    and not isinstance(exc, ServerSelectionTimeoutError)):
+                    and not isinstance(exc, ServerSelectionTimeoutError) and _now() < deadline):
                 continue
             raise
 
@@ -366,8 +376,9 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
             logger.warning("message %s not stored: %s raised at %s", doc["id"], type(exc).__name__, _raised_at(exc))
             raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
         nothing_stored = False
+        deadline = _now() + COMMIT_SECONDS
         try:
-            await _commit(session)
+            await _commit(session, deadline)
         except PyMongoError as exc:
             if exc.has_error_label("TransientTransactionError") and not exc.has_error_label("UnknownTransactionCommitResult"):
                 # The server aborted it: nothing was stored.
@@ -377,8 +388,8 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
                 _log_database_error(doc, "not stored", exc)
                 raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
             # The commit's answer was lost: the message itself says whether it applied, unless no server could be
-            # reached (the read would wait out server selection again, and fail).
-            if not isinstance(exc, ServerSelectionTimeoutError) and await _stored(db, doc):
+            # reached or the commit's time is spent (the read would wait out server selection again).
+            if not isinstance(exc, ServerSelectionTimeoutError) and _now() < deadline and await _stored(db, doc):
                 return _note_stored(stop, doc)
             _log_database_error(doc, "not confirmed", exc)
             raise HTTPException(503, dict(MESSAGE_SEND_UNKNOWN)) from None
