@@ -124,7 +124,9 @@ export default function Today() {
       const kind = readFailure(error);
       // Removing the tasks also ends bulk mode, so nothing can be sent for tasks no longer shown.
       if (kind !== "failed") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
-      setReadFailed(kind);
+      // A read that only fails says nothing about the sign-in. Once it has ended, the line stays until a read is
+      // answered or refused: the server refuses only a session it accepted.
+      setReadFailed((previous) => (kind === "failed" && previous === "signedOut" ? previous : kind));
     };
     const reads = [];
     try {

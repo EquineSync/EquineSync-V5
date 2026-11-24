@@ -408,3 +408,34 @@ test('a 500 that arrives after a refusal does not replace it: the tasks stay rem
  expect(screen.getByTestId('today-tasks-read-refused')).toBeInTheDocument();
  expect(screen.queryByTestId('today-tasks-read-failed')).not.toBeInTheDocument();
 });
+
+// CodeRabbit (#1699, at bc780f9b): once the sign-in has ended, a read that only fails says nothing about it. The line
+// and the cards' absence stay until a read is answered or refused: the server refuses (403) only a session it accepted
+// (backend/core/auth.py answers 401 for every failed authentication), so "Sign in again" would then be untrue.
+test('after a 401, a read that fails keeps the sign-in line, and the cards stay off the page',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:401}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ today=()=>Promise.reject({response:{status:500}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'},
+                                       {id:'q2',state:'synced',task_id:'y',kind:'single'}]);});
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toHaveTextContent('Sign in again to see this.');
+ expect(screen.queryByTestId('today-tasks-read-failed')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('card-zone')).not.toBeInTheDocument();
+});
+
+test('after a 401, a refusal replaces the sign-in line: a session the server accepted was refused, and the cards return',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:401}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ today=()=>Promise.reject({response:{status:403}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'},
+                                       {id:'q2',state:'synced',task_id:'y',kind:'single'}]);});
+ expect(screen.getByTestId('today-tasks-read-refused')).toHaveTextContent("Today's tasks aren't available to you.");
+ expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
+ expect(screen.getByTestId('card-zone')).toBeInTheDocument();
+});
