@@ -308,18 +308,16 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
     except PyMongoError as exc:
         _log_database_error(doc, "not stored", exc)
         raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
-    left_to_the_server = stopped = False
+    left_to_the_server, nothing_stored = False, True  # nothing is stored until the commit is asked for
     try:
         try:
             if stop.is_set():
-                stopped = True
                 return None
             session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
                                       max_commit_time_ms=10000)
             await claim_attachments(db, user, attachment_ids, bind={"message_id": doc["id"], "barn_id": doc.get("barn_id")},
                                     session=session)
             if stop.is_set():
-                stopped = True
                 return None
             await db.messages.insert_one(doc, session=session)
             if doc.get("send_command_key"):
@@ -330,7 +328,6 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
                     {"_id": doc["send_command_key"]}, {"$set": {"state": "completed", "resource_id": doc["id"]}},
                     session=session)
             if stop.is_set():
-                stopped = True
                 return None
         except PyMongoError as exc:
             # The transaction never reached its commit, so nothing was stored.
@@ -338,11 +335,13 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
                 return False
             _log_database_error(doc, "not stored", exc)
             raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
+        nothing_stored = False
         try:
             await _commit(session)
         except PyMongoError as exc:
             if exc.has_error_label("TransientTransactionError") and not exc.has_error_label("UnknownTransactionCommitResult"):
                 # The server aborted it: nothing was stored.
+                nothing_stored = True
                 if getattr(exc, "code", None) == _WRITE_CONFLICT:
                     return False
                 _log_database_error(doc, "not stored", exc)
@@ -358,15 +357,18 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
             logger.warning("message %s was stored after its request was cancelled; its notices were not sent", doc["id"])
         return True
     except asyncio.CancelledError:
-        # Only the event loop cancels this task (at shutdown); an operation may still be running on the session, so it
-        # is left to the server, which ends its transaction after the transaction's lifetime (60 s by default).
+        # Only the event loop at shutdown, or the shutdown drain at its time limit, cancels this task; an operation may
+        # still be running on the session, so it is left to the server, which ends its transaction after the
+        # transaction's lifetime (60 s by default).
         left_to_the_server = True
         logger.warning("message %s: its transaction was cancelled and is left to the server to end", doc["id"])
         raise
     finally:
         if not left_to_the_server:
             await _end_session(session)
-            if stopped and doc.get("send_command_key"):
+            if nothing_stored and stop.is_set() and doc.get("send_command_key"):
+                # The request was cancelled and this try stored nothing (it stopped, was refused, failed before its
+                # commit, or the server aborted the commit), so its send command is declined as such.
                 await _decline_unsent(db, doc)
 
 
@@ -391,6 +393,17 @@ async def drain_transactions() -> None:
 # Transaction tasks that are still running, kept referenced until they end: one outlives its request when the request
 # is cancelled, and the event loop keeps only weak references to tasks.
 _TRANSACTIONS: set = set()
+
+
+def _hold(task) -> None:
+    """Keep a task referenced until it ends (shutdown drains these too), and read its outcome when it does."""
+    _TRANSACTIONS.add(task)
+
+    def _done(finished) -> None:
+        _TRANSACTIONS.discard(finished)
+        if not finished.cancelled():
+            finished.exception()
+    task.add_done_callback(_done)
 
 
 def _ended(stop, done) -> None:
@@ -431,7 +444,14 @@ async def _store_with_attachments(db, user: Dict[str, Any], doc: Dict[str, Any],
         if await _try_to_store(db, user, doc, attachment_ids):
             return
         if attempt + 1 < TRANSACTION_ATTEMPTS:
-            await asyncio.sleep(_TRANSACTION_PAUSES[attempt])
+            try:
+                await asyncio.sleep(_TRANSACTION_PAUSES[attempt])
+            except asyncio.CancelledError:
+                # Cancelled between tries: no try is running and nothing was stored, so the send is declined as such,
+                # from a task of its own (this one is being cancelled), held until it ends.
+                if doc.get("send_command_key"):
+                    _hold(asyncio.ensure_future(_decline_unsent(db, doc)))
+                raise
     raise HTTPException(409, dict(ATTACHMENT_BUSY))
 
 

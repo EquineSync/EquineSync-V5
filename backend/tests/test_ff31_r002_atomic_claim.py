@@ -50,6 +50,15 @@ NOT_STORED_RECEIPT = {"state": "rejected",
                       "message": "This send didn't go through and nothing was stored. Start a new send to try again."}
 
 
+@pytest.fixture(autouse=True)
+def _no_transaction_outlives_the_test():
+    """Every message transaction started by a test has ended before the next test starts (a transaction that outlived
+    its cancelled request still writes to the shared database until it ends)."""
+    yield
+    from core import provider_messaging
+    assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20), provider_messaging._TRANSACTIONS
+
+
 @pytest.fixture
 def replica_set(isolated_app_database):
     """The application database, on a server that runs transactions."""
@@ -139,8 +148,8 @@ def _fail_commit(session, error, *, aborted_on_server=False, lost=None):
     delegate._server_session.mark_dirty()
     if aborted_on_server:
         import pymongo as _pymongo
-        _pymongo.MongoClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=5000).admin.command(
-            "killSessions", [{"id": Binary(bytes.fromhex(lsid), 4)}])
+        with _pymongo.MongoClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=5000) as server:
+            server.admin.command("killSessions", [{"id": Binary(bytes.fromhex(lsid), 4)}])
     raise error
 
 
@@ -355,6 +364,7 @@ def test_a_request_cancelled_while_its_claim_is_in_flight_never_touches_the_sess
         session = kwargs.get("session")
         if self.name == "message_attachments" and session is not None:
             watch["lsid"] = _session_id(session)
+            watch["transaction"] = asyncio.current_task()
             request["task"].cancel()  # the request is cancelled while its claim is in flight
 
             async def worker_thread():
@@ -374,9 +384,9 @@ def test_a_request_cancelled_while_its_claim_is_in_flight_never_touches_the_sess
         _send(client, admin, [att], subject="Cancelled in claim", request_id="r2a-cancelled-claim")
     assert "CancelledError" in type(raised.value).__name__
     # The transaction outlives its request, held until it ends (the event loop keeps only weak references to tasks).
-    assert len(provider_messaging._TRANSACTIONS) == 1
+    assert watch["transaction"] in provider_messaging._TRANSACTIONS
     assert _wait_for(lambda: "session ended" in watch["events"]), watch
-    assert _wait_for(lambda: not provider_messaging._TRANSACTIONS)
+    assert _wait_for(lambda: watch["transaction"] not in provider_messaging._TRANSACTIONS)
     # Nothing was stored, so once the session has ended the command is declined as such, not left pending.
     assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-cancelled-claim",
                                         headers=admin).json() == NOT_STORED_RECEIPT)
@@ -875,10 +885,11 @@ def test_a_session_that_cannot_be_started_is_answered_not_sent(client, replica_s
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
 
 
-def test_shutdown_waits_for_transactions_that_outlived_their_requests():
+def test_shutdown_waits_for_transactions_that_outlived_their_requests(monkeypatch):
     """A transaction whose request was cancelled keeps running; shutdown waits for it (bounded) before the database
     client closes, as it does for the other work that runs after an answer."""
     from core import provider_messaging
+    monkeypatch.setattr(provider_messaging, "_TRANSACTIONS", set())
 
     async def scenario():
         finished = []
@@ -894,9 +905,15 @@ def test_shutdown_waits_for_transactions_that_outlived_their_requests():
         return finished, set(provider_messaging._TRANSACTIONS)
 
     assert asyncio.run(scenario()) == ([True], set())
-    source = (BACKEND / "core" / "lifespan.py").read_text()
+    source = _code_only((BACKEND / "core" / "lifespan.py").read_text())
     shutdown = source[source.index("async def shutdown_db_client"):]
-    assert shutdown.index("provider_messaging.drain_transactions()") < shutdown.index("client.close()")
+    drain = shutdown.index("await asyncio.wait_for(provider_messaging.drain_transactions(), timeout=10)")
+    assert drain < shutdown.index("client.close()")
+
+
+def _code_only(source):
+    """The source without comment lines, so a mention in a comment never satisfies an order check."""
+    return "\n".join(line for line in source.splitlines() if not line.strip().startswith("#"))
 
 
 def _cancel_the_transaction_task_in_flight(monkeypatch, watch, *, during):
@@ -1001,12 +1018,15 @@ def test_a_transaction_that_fails_after_its_request_was_cancelled_logs_its_error
     _watch_the_transaction_session(monkeypatch, watch)
     with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
         with pytest.raises(BaseException):
-            _send(client, admin, [att], subject="Taken")
+            _send(client, admin, [att], subject="Taken", request_id="r2a-taken")
         assert _wait_for(lambda: "session ended" in watch["events"]), watch
         assert _wait_for(lambda: any("ended after its request was cancelled" in r.getMessage() for r in caplog.records))
     logged = [r.getMessage() for r in caplog.records if "ended after its request was cancelled" in r.getMessage()]
     assert logged == ["a message transaction ended after its request was cancelled: HTTPException"]
     assert db.messages.count_documents({"subject": "Taken"}) == 0
+    # Nothing was stored, so the cancelled send is declined as such, not left "not yet confirmed".
+    assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-taken", headers=admin).json()
+                     == NOT_STORED_RECEIPT)
 
 
 @pytest.mark.parametrize("switch_on", [False, True])
@@ -1032,9 +1052,78 @@ def test_a_send_refused_before_any_file_is_touched_is_declined_with_the_usual_re
         "state": "rejected",
         "message": "The send was declined. Review the current recipient and guardian requirements before sending again."}
 
+def test_a_request_cancelled_between_tries_is_declined_as_nothing_stored(client, replica_set, monkeypatch):
+    """Another transaction holds the file, so the first try conflicts; the request is cancelled while the send waits
+    before its next try. Nothing is stored and no try is running, so the send is declined as such."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from core import provider_messaging
+    monkeypatch.setattr(provider_messaging, "_TRANSACTION_PAUSES", (1.0, 1.0, 1.0))
+    request = _watch_the_request(monkeypatch)
+    calls = _record_writes(monkeypatch)
+    original = motor.motor_asyncio.AsyncIOMotorCollection.update_many
+
+    def cancel_during_the_pause(self, filter, update, *args, **kwargs):
+        if self.name == "message_attachments" and kwargs.get("session") is not None and not request.get("timer"):
+            request["timer"] = asyncio.get_running_loop().call_later(0.3, request["task"].cancel)
+        return original(self, filter, update, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", cancel_during_the_pause)
+    with db.client.start_session() as holder:
+        holder.start_transaction()
+        db.message_attachments.update_one({"id": att}, {"$set": {"message_id": "msg-in-progress"}}, session=holder)
+        try:
+            with pytest.raises(BaseException) as raised:
+                _send(client, admin, [att], subject="Paused", request_id="r2a-paused")
+        finally:
+            holder.abort_transaction()
+    assert "CancelledError" in type(raised.value).__name__
+    assert len([c for c in calls if c[0] == "claim_or_stamp"]) == 1  # cancelled before its second try
+    assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-paused", headers=admin).json()
+                     == NOT_STORED_RECEIPT)
+    assert db.messages.count_documents({"subject": "Paused"}) == 0
+
+
+def test_a_refusal_whose_code_is_not_text_is_declined_as_any_refusal():
+    """Every refused send runs the reason check, whichever way the switch is set: a refusal detail whose ``code`` is not
+    a string (an unhashable one, say) is declined exactly as before, with no reason and no error."""
+    from fastapi import HTTPException as Refusal
+    from core import communication_commands as commands
+
+    class _Collection:
+        def __init__(self):
+            self.rows = {}
+
+        async def insert_one(self, row):
+            self.rows[row["_id"]] = dict(row)
+
+        async def update_one(self, query, update):
+            self.rows[query["_id"]].update(update["$set"])
+
+        async def find_one(self, query, *args):
+            return None
+
+    class _Db:
+        message_send_commands, messages = _Collection(), _Collection()
+
+    async def refuse(db, user, body, request, *, new_id):
+        raise Refusal(403, {"code": ["not", "text"], "message": "Refused."})
+
+    db = _Db()
+    user = {"id": "r2a_admin", "barn_id": BARN, "role": "admin"}
+    with pytest.raises(Refusal):
+        asyncio.run(commands.send_message_once(db, user, {"request_id": "r2a-odd-code", "subject": "x"}, None,
+                                               new_id=lambda: "m", compose=refuse))
+    (row,) = db.message_send_commands.rows.values()
+    assert (row["state"], row["status_code"], row.get("reason")) == ("rejected", 403, None)
+
+
 def test_every_safeguarding_gate_runs_before_the_transaction_stores_the_message():
     from core import provider_messaging
-    source = inspect.getsource(provider_messaging.compose_message)
+    source = _code_only(inspect.getsource(provider_messaging.compose_message))
     store = source.index("_store_with_attachments(")
     for gate in ("require_sender_for_minors", "message_minor_communication_gate", "message_guardian_minor_safeguarding_gate",
                  "apply_message_minor_recipient_rules", "delivery_policy_record"):

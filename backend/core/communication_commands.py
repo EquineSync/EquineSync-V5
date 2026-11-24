@@ -73,7 +73,7 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
         if code == OUTCOME_UNKNOWN:
             raise  # FF-31-R002 PR A: the message may have been stored, so the command stays pending, never "declined"
         rejected = {'state': 'rejected', 'status_code': error.status_code}
-        if code in NOT_STORED:
+        if isinstance(code, str) and code in NOT_STORED:
             rejected['reason'] = 'not_stored'
         await db.message_send_commands.update_one({'_id': key}, {'$set': rejected})
         raise
