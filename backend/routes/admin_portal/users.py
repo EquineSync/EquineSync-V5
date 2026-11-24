@@ -413,7 +413,7 @@ def register(router, ctx) -> None:
     @router.post("/admin/portal/users/{user_id}/approve")
     async def approve_user(user_id: str, body: _ApproveBody, request: Request,
                            user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/approve"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc: Dict[str, Any] = {
             "role_status": "active",
@@ -435,7 +435,7 @@ def register(router, ctx) -> None:
     @router.post("/admin/portal/users/{user_id}/reject")
     async def reject_user(user_id: str, body: _NoteBody, request: Request,
                           user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/reject"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         note = _normalise_note(body.review_note)
         set_doc = {
@@ -466,7 +466,7 @@ def register(router, ctx) -> None:
 
     @router.post("/admin/portal/users/{user_id}/suspend")
     async def suspend_user(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/suspend"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc = {
             "account_status": "suspended",
@@ -502,7 +502,7 @@ def register(router, ctx) -> None:
 
     @router.post("/admin/portal/users/{user_id}/reactivate")
     async def reactivate_user(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/reactivate"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc = {
             "account_status": "active",
