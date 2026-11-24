@@ -570,15 +570,18 @@ UNFINISHED = [("awaiting", False), ("started", False), ("stopped-half-way", True
               ("a-signed-copy-agreement-naming-this-request", False), ("another-request-stopped-half-way", False),
               ("another-barn", False), ("asked-by-a-guardian-copy", True),
               ("asked-by-a-guardian-copy-of-another-barn", False), ("asked-by-a-request-with-no-lease", False),
-              ("asked-by-an-unknown-request", False)]
+              ("asked-by-an-unknown-request", False), ("request-no-longer-completed", False),
+              ("request-of-another-document-type", False), ("signer-is-not-the-lessee", False), ("horse-gone", False)]
 
 
 @pytest.mark.parametrize("state, unfinished", UNFINISHED, ids=[name for name, _ in UNFINISHED])
 def test_a_lease_start_is_unfinished_only_while_this_agreements_lessee_is_missing_from_the_horse(
         _require_mongo, monkeypatch, leases, state, unfinished):
-    # The states a lease start leaves, each reached through the real start. Three are not states the product writes
-    # and pin the check to the retried start's own conditions: a signed-copy agreement that names this request, and
-    # the two other-barn cases.
+    # The states a lease start leaves, each reached through the real start. The check is true only where a retried
+    # start would finish the lease (HLC's module-owner read, 24 Nov 2026), so some states pin it to that start's own
+    # conditions and are not ones the product writes: a signed-copy agreement that names this request, the two
+    # other-barn cases, and a request changed after it started its lease (no longer completed, another document
+    # type, another signer).
     async def check(db):
         gid, row = await lease_request(db)
         grant = await db[lg.COLLECTION].find_one({"id": gid}, {"_id": 0})
@@ -614,7 +617,59 @@ def test_a_lease_start_is_unfinished_only_while_this_agreements_lessee_is_missin
             ask = "req-plain"
         elif state == "asked-by-an-unknown-request":
             ask = "req-none"
+        elif state == "request-no-longer-completed":
+            await db[REQUESTS].update_one({"id": "doc_req_lease"}, {"$set": {"status": "sent", "local_status": "sent"}})
+        elif state == "request-of-another-document-type":
+            await db[REQUESTS].update_one({"id": "doc_req_lease"}, {"$set": {"document_type": "general_liability_waiver"}})
+        elif state == "signer-is-not-the-lessee":
+            await db[REQUESTS].update_one({"id": "doc_req_lease"}, {"$set": {"subject_user_id": "someone-else"}})
+        elif state == "horse-gone":
+            await db.horses.delete_one({"id": "h-bella"})
         assert await lease_agreements.lease_start_unfinished(db, ask) is unfinished
+    run_db(check)
+
+
+def test_a_retried_start_finishes_a_lease_stopped_half_way(_require_mongo, monkeypatch, leases):
+    async def check(db):
+        _, row = await lease_request(db)
+        await stopped_half_way(monkeypatch, lambda: lease_agreements.start_from_signed_request(db, row))
+        assert await lease_agreements.lease_start_unfinished(db, "doc_req_lease") is True
+        await lease_agreements.start_linked_lease(db, "doc_req_lease")          # the retried start
+        assert await lease_agreements.lease_start_unfinished(db, "doc_req_lease") is False
+        assert "lessee-1" in await lessees_on_the_horse(db)
+    run_db(check)
+
+
+MISSING = [("active-and-not-on-the-horse", True), ("active-and-on-the-horse", False),
+           ("active-on-a-horse-with-another-lessee", True), ("revoked", False), ("pending", False),
+           ("active-with-no-lessee", False), ("horse-gone", False)]
+
+
+@pytest.mark.parametrize("state, missing", MISSING, ids=[name for name, _ in MISSING])
+def test_a_lessee_is_missing_from_the_horse_exactly_when_a_retried_start_would_add_them(
+        _require_mongo, leases, state, missing):
+    # leasee_grants.lessee_missing_from_horse sits beside ensure_lessee_on_horse and is true exactly when that would
+    # put someone on a horse that exists (HLC's module-owner read, 24 Nov 2026).
+    async def check(db):
+        grant = {"id": "g-1", "horse_id": "h-1", "status": lg.STATUS_ACTIVE, "grantee_user_id": "lessee-1"}
+        horse = {"id": "h-1", "barn_id": "barn-1"}
+        if state == "active-and-on-the-horse":
+            horse[lg.HORSE_FIELD] = ["lessee-1"]
+        elif state == "active-on-a-horse-with-another-lessee":
+            horse[lg.HORSE_FIELD] = ["someone-else"]
+        elif state in ("revoked", "pending"):
+            grant["status"] = state
+        elif state == "active-with-no-lessee":
+            grant["grantee_user_id"] = None
+        if state != "horse-gone":
+            await db.horses.insert_one(dict(horse))
+        assert await lg.lessee_missing_from_horse(db, grant) is missing
+        if state == "horse-gone":
+            return
+        await lg.ensure_lessee_on_horse(db, grant)                 # adds the lessee exactly when they were missing
+        on_it = "lessee-1" in ((await db.horses.find_one({"id": "h-1"})).get(lg.HORSE_FIELD) or [])
+        assert on_it is (missing or state == "active-and-on-the-horse")
+        assert await lg.lessee_missing_from_horse(db, grant) is False
     run_db(check)
 
 
