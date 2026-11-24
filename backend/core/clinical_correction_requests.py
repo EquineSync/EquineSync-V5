@@ -365,9 +365,9 @@ async def _after_saving(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: 
 
 async def _resumed(db, saved: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
     """A saved request sent again: if it still waits and its first send never told anyone (it stopped after the commit),
-    the reviewers are told now. Who they are is read now, not taken from when it was asked: someone the owner side
-    removed since, or a provider whose grant ended, is never told (FD-27), and a request that can no longer be applied
-    is closed first (``_repaired``). Each notice is written once per person, so a repeat tells nobody twice."""
+    the reviewers are told now, read as every send reads them (``_notify_deciders``): someone the owner side removed
+    before that read, or a provider whose grant has ended, is not told (FD-27). A request that can no longer be
+    applied is closed first (``_repaired``). Each notice is written once per person, so a repeat tells nobody twice."""
     saved = await _repaired(db, saved)
     if saved.get("status") != PENDING or saved.get("route") not in (BARN, PROVIDER) or saved.get("notification"):
         return saved
