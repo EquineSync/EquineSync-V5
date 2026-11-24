@@ -1318,9 +1318,10 @@ api_router.include_router(build_admin_billing_router(
 
 # Platform-admin refund/void/credit authority (FD-OPS-024, platform tier) —
 # routes/admin_billing_actions.py. Deliberately a separate router/file from
-# routes/admin_billing.py: that one is read-only observability gated by the
-# barn-scoped `admin:access` capability; this one moves real money and is
-# gated by the platform-role system instead (see that module's docstring).
+# routes/admin_billing.py: that one is read-only observability gated by a
+# platform role and, while IDENTITY_FEATURES=platform_role_matrix is off, the
+# barn-scoped `admin:access` capability too; this one moves real money and is
+# gated by the platform-role system alone (see that module's docstring).
 api_router.include_router(build_admin_billing_actions_router(
     db=db,
     get_current_user=get_current_user,
