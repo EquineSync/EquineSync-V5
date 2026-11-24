@@ -1242,28 +1242,34 @@ def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_f
     """The commit's answer is lost and the request isn't there yet when it is looked for, so the ask fails. The commit
     then lands. The claim and the request are one transaction, so the late request has its file, and sending the same
     operation again is that request."""
+    import threading
     import time
     db = isolated_app_database
     _seed(db)
     rid, att = _injury(client), _upload(client)
-    real, late = ccr._transact, []
+    real, late, release = ccr._transact, [], threading.Event()
 
     async def its_answer_is_lost_and_it_commits_late(db_, apply):
         async def lands_late():
-            await asyncio.sleep(0.5)
+            while not release.is_set():   # held until the test has seen that nothing is there yet
+                await asyncio.sleep(0.01)
             await real(db_, apply)
         late.append(asyncio.ensure_future(lands_late()))
         raise RuntimeError("the commit's answer was lost")
     monkeypatch.setattr(ccr, "_transact", its_answer_is_lost_and_it_commits_late)
-    with pytest.raises(RuntimeError):
-        _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
-    assert db[ccr.COLLECTION].count_documents({}) == 0   # not there when it was looked for
-    assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
-    monkeypatch.setattr(ccr, "_transact", real)
-    for _ in range(100):   # the commit lands
-        if db[ccr.COLLECTION].count_documents({}):
-            break
-        time.sleep(0.1)
+    try:
+        with pytest.raises(RuntimeError):
+            _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
+        assert db[ccr.COLLECTION].count_documents({}) == 0   # not there when it was looked for
+        assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
+    finally:
+        monkeypatch.setattr(ccr, "_transact", real)
+        release.set()   # the commit lands now
+        for _ in range(200):   # and is waited for, whatever happened above
+            if late and late[0].done():
+                break
+            time.sleep(0.05)
+    assert late and late[0].done(), "the late commit never finished"
     (stored,) = db[ccr.COLLECTION].find({})
     assert db.message_attachments.find_one({"id": att})["correction_request_id"] == stored["id"]
     again = _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
