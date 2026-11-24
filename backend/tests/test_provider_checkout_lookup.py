@@ -385,8 +385,9 @@ def test_a_session_outside_the_attempt_is_never_bound(monkeypatch, case, verdict
         assert (body["verdict"], body["bound"]) == (verdict, False)
         if differs:
             assert [s["differs"] for s in body["sessions"]] == [differs]
-            # The words name every difference the list can hold.
-            assert "payment method" in body["next_step"] and "fee" in body["next_step"]
+            # The words say what the lookup checks: what the checkout would make today, and where it pays.
+            assert "differs from what the checkout would make today" in body["next_step"]
+            assert "recipient" not in body["next_step"]
         if case == "two_sessions":  # neither was compared with the attempt, so neither reads as matching
             assert [s["differs"] for s in body["sessions"]] == [None, None]
         assert "stays held" in body["next_step"]
@@ -396,20 +397,27 @@ def test_a_session_outside_the_attempt_is_never_bound(monkeypatch, case, verdict
     run(check, monkeypatch)
 
 
-def test_a_payee_account_that_changed_since_issue_is_not_bound(monkeypatch):
+@pytest.mark.parametrize("case", ["payee_account_changed", "payee_account_unrecorded", "payee_account_missing"])
+def test_a_payee_account_that_cannot_be_shown_to_be_the_one_paid_is_not_bound(monkeypatch, case):
     """Stripe shows no destination for an unpaid session. The checkout pays the payee's current account, so a bind
-    needs that account to be the one stored on the invoice at issue (Q34 on #1670)."""
+    needs that account to be the one stored on the invoice at issue (Q34 on #1670), and says which check failed."""
     async def check(c, world):
         db = world.db
         row = await _issue(c, world)
         await _lose_reply(c, world, row)
-        await db.users.update_one({"id": "vet"}, {"$set": {"stripe_connect_account_id": "acct_vet_new"}})
+        if case == "payee_account_changed":
+            await db.users.update_one({"id": "vet"}, {"$set": {"stripe_connect_account_id": "acct_vet_new"}})
+        if case == "payee_account_unrecorded":  # an invoice from before KYC-3, or issued before the payee had one
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$unset": {"payee_connect_account_id": ""}})
+        if case == "payee_account_missing":
+            await db.users.update_one({"id": "vet"}, {"$unset": {"stripe_connect_account_id": ""}})
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
         assert (r.json()["verdict"], r.json()["bound"]) == ("mismatch", False)
-        assert [s["differs"] for s in r.json()["sessions"]] == [["destination"]]
+        assert [s["differs"] for s in r.json()["sessions"]] == [[case]]
+        assert "the payee's account cannot be shown to be the one the checkout paid" in r.json()["next_step"]
         await _unchanged(db, row, held)
     run(check, monkeypatch)
 
@@ -514,7 +522,24 @@ CHANGES = {  # what may land on the invoice while Stripe is read: each one is in
     "total_changed": {"total": 999.0},
     "currency_changed": {"currency": "CAD"},
     "settlement_changed": {"settlement_status": "processing"},
+    "intent_recorded": {"stripe_payment_intent_id": "pi_elsewhere"},
+    "charge_recorded": {"amount_charged_cents": 1},
+    "refund_recorded": {"refunded_amount_cents": 1},
+    "payee_kind_changed": {"payee_kind": "practice"},
+    "payee_id_changed": {"payee_id": "someone_else"},
+    "provider_changed": {"provider_user_id": "someone_else"},
+    "returned_fee_due": {"returned_payment_fee_due_cents": 1500},
+    "paid_amount_recorded": {"paid_amount": 1.0},
+    "amount_paid_recorded": {"amount_paid": 1.0},
+    "amount_remaining_recorded": {"amount_remaining": 1.0},
+    "allocations_recorded": {"allocations": []},
 }
+
+
+def test_every_field_the_writes_are_conditioned_on_has_a_change_case():
+    from core import provider_checkout_lookup as plookup
+    changed = {key.split(".")[0] for change in CHANGES.values() for key in change}
+    assert set(plookup.AS_READ_FIELDS) | {"financial_effect", "stripe_checkout_session_id"} <= changed
 
 
 @pytest.mark.parametrize("found", [True, False], ids=["found", "not_found"])
@@ -655,6 +680,10 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_held(monkeypatch
             assert "does not release a provider invoice yet" in body["next_step"]
             stored = await db.provider_invoices.find_one({"id": row["id"]})
             assert stored["stripe_checkout_session_id"] == session["id"] and stored["financial_effect"] is None
+            # A lookup again, as after a lost answer, names the same end from the lookup's row.
+            again = await _lookup(db, row)
+            assert again.status_code == 409, again.text
+            assert ends.strftime("%d %b %Y %H:%M UTC") in again.json()["detail"]["next_step"]
             return
         assert body["bound"] is False and "needs the release" in body["next_step"]
         await _unchanged(db, row, held)
@@ -672,10 +701,18 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
         first = await _lookup(db, row)
         assert first.status_code == 200 and first.json()["verdict"] == "bound", first.text
         stored = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        session = fake.sessions[-1]
+        await db.provider_billing_events.insert_one({"id": "evt_failed", "type": "checkout.session.completed",
+                                                     "object_id": session["id"], "processing_status": "failed",
+                                                     "received_at": "2026-01-01T00:00:00+00:00"})
         again = await _lookup(db, row)
         assert again.status_code == 409, again.text
         detail = again.json()["detail"]
         assert detail["code"] == "already_bound_by_lookup" and detail["action"] == first.json()["action"]
+        assert [e["id"] for e in detail["events_to_resend"]] == ["evt_failed"]  # read from the provider ledger
+        await db.provider_billing_events.delete_many({})
+        again = await _lookup(db, row)
+        detail = again.json()["detail"]
         assert detail["events_to_resend"] == []
         # Its payment webhooks finish it; an expiry does not release a provider invoice yet, so no resend of one is
         # promised to.
@@ -787,7 +824,7 @@ def test_a_failure_recording_an_answer_that_binds_nothing_writes_nothing(monkeyp
 
 
 @pytest.mark.parametrize("change, hold", [({"currency": "CAD"}, "currency"),
-                                          ({"status": "void"}, "The invoice is void, not open for payment.")],
+                                          ({"status": "void"}, "The invoice has no payable balance (status void).")],
                          ids=["currency", "void"])
 def test_an_invoice_not_payable_today_names_its_hold(monkeypatch, change, hold):
     async def check(c, world):

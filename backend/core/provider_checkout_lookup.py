@@ -22,7 +22,9 @@ moves. One session is bound, and only when:
   provider claim freezes nothing, so the quote is today's, as the checkout's
   was computed from the same invoice);
 * the account the checkout would pay today is the one stored on the invoice at
-  issue: Stripe shows no destination for an unpaid session (Q34 on #1670);
+  issue: Stripe shows no destination for an unpaid session (Q34 on #1670), so an
+  invoice with no account stored (from before KYC-3, or issued before the payee
+  had one) is not bound;
 * for a session that has a PaymentIntent, that PaymentIntent's destination and
   application fee are that account and that charge's fee.
 
@@ -33,11 +35,13 @@ complete` does, in one transaction with the lookup's billing-actions row. Every
 other answer is reported, its row written in a transaction whose first write
 holds the invoice as read (a private field set and removed), and the invoice
 stays held. Both are conditioned on the invoice as read before Stripe was asked:
-the held claim exactly, no session, and every field the lookup reads to decide
-and to record (AS_READ_FIELDS). So the checkout's own late reply, another
-lookup, or any other write to those fields that wrote it first makes the lookup
-refused as changed_during_read; one that comes after waits for the commit, and
-the checkout's late reply then matches nothing, as its claim is completed.
+the held claim exactly, no session, and every field of the invoice the lookup
+reads to decide and to record (AS_READ_FIELDS; the payee's own row is another
+document). So the checkout's own late reply, another lookup, or any other write
+to those fields that wrote it first makes the lookup refused as
+changed_during_read; one that comes after waits for the commit. After a bind,
+the checkout's late reply then matches nothing, as its claim is completed; after
+an answer that binds nothing, it lands as it would have.
 
 A provider invoice is not released by its session's expiry yet (FF-33-R001
 PR 4), and the next step says so. Behind FINANCE_FEATURES=checkout_lookup.
@@ -112,8 +116,14 @@ def differs(session: Dict[str, Any], *, charge: Optional[Dict[str, Any]], accoun
         out.append("payment_method")
     elif session.get("amount_total") != charge["amount_cents"]:
         out.append("amount")
-    if not account or account != stored_account:
-        out.append("destination")
+    # Stripe shows no destination for an unpaid session; the checkout paid the payee's account of that moment, so
+    # a bind needs today's account to be the one stored on the invoice at issue (Q34 on #1670).
+    if not account:
+        out.append("payee_account_missing")
+    elif not stored_account:
+        out.append("payee_account_unrecorded")
+    elif account != stored_account:
+        out.append("payee_account_changed")
     elif intent is not None and (intent.get("transfer_data") or {}).get("destination") != account:
         out.append("destination")
     if intent is not None and charge is not None and intent.get("application_fee_amount") != charge["application_fee_cents"]:
@@ -137,7 +147,7 @@ def read_intent(client, intent_id: str) -> Dict[str, Any]:
 
 def no_quote(projection: Dict[str, Any], invoice: Dict[str, Any]) -> Dict[str, Any]:
     """The projection with its hold named, for an invoice with no payment quote today."""
-    hold = projection.get("collection_hold") or f"The invoice is {invoice.get('status')}, not open for payment."
+    hold = projection.get("collection_hold") or f"The invoice has no payable balance (status {invoice.get('status')})."
     return {**projection, "collection_hold": hold}
 
 
@@ -151,9 +161,13 @@ def checkout_payer(session: Dict[str, Any], effect: Dict[str, Any]) -> Optional[
             "by": effect.get("actor_id")}
 
 
-# Every field the lookup reads to decide and to record: the projection's inputs and the payee.
+# Every field of the invoice the lookup reads to decide and to record: the projection's inputs
+# (`billing_projection.project_provider_invoice`) and the payee (`provider_payee.load_payee_row`). The payee's own
+# row, read for its account, is another document and is not in the condition.
 AS_READ_FIELDS = ("status", "total", "currency", "settlement_status", "stripe_payment_intent_id",
-                  "amount_charged_cents", "refunded_amount_cents", "payee_kind", "payee_id", "payee_connect_account_id")
+                  "amount_charged_cents", "refunded_amount_cents", "returned_payment_fee_due_cents", "paid_amount",
+                  "amount_paid", "amount_remaining", "allocations", "provider_user_id", "payee_kind", "payee_id",
+                  "payee_connect_account_id")
 
 
 def _as_read(invoice: Dict[str, Any]) -> Dict[str, Any]:
@@ -220,14 +234,15 @@ async def earlier_bind(db, invoice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         {"_id": 0})
 
 
-MISMATCH_STEP = ("Stripe has a Checkout Session for this invoice whose amount, currency, mode, payment method, recipient "
-                 "or fee differs from what the checkout would make today. Nothing was bound and the invoice stays held; "
-                 "review the session in Stripe.")
+MISMATCH_STEP = ("Stripe has a Checkout Session for this invoice that this lookup cannot bind: it differs from what the "
+                 "checkout would make today, or the payee's account cannot be shown to be the one the checkout paid "
+                 "(the differences listed say which). Nothing was bound and the invoice stays held; review the session "
+                 "in Stripe and the payee's account.")
 
 
 def next_step(verdict: str, projection: Optional[Dict[str, Any]] = None) -> str:
-    """The barn lookup's words for an answer that binds nothing, except a mismatch, which here can also be the
-    payment method or the fee."""
+    """The barn lookup's words for an answer that binds nothing, except a mismatch, which here also covers the
+    payee's account, the payment method and the fee."""
     return MISMATCH_STEP if verdict == shared.MISMATCH else shared.next_step(verdict, projection)
 
 
