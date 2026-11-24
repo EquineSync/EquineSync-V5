@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import audit
-from core import privileged_session
+from core import platform_authority, privileged_session
 from core.permissions import (
     PLATFORM_ROLES,
     platform_role,
@@ -235,11 +235,13 @@ def register(router, ctx) -> None:
         """Cross-facility roster.
 
         Per the Admin-1 founder rule, every platform role can list every
-        facility. Barn-scoped (non-platform) users are blocked by
-        `require_platform_role(user)` — verified by the Admin-4
+        facility, unless ``IDENTITY_FEATURES=platform_role_matrix`` is on: then
+        the Facilities section's roles (SA PA SUP, APG-01 D-02) do, as the
+        portal shows them. Barn-scoped (non-platform) users are blocked by
+        the platform gate either way — verified by the Admin-4
         cross-facility isolation matrix.
         """
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/facilities"))  # FF-42-R001 H1
         mongo_q: Dict[str, Any] = {}
         if tier:
             mongo_q["subscription_tier_code"] = tier
@@ -298,7 +300,7 @@ def register(router, ctx) -> None:
         usage vs limits, count tiles, recent admin activity for this
         barn. No drill-down — Admin-5 owns subscription/billing detail.
         """
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/facilities/{barn_id}"))  # FF-42-R001 H1
         barn = await db.barns.find_one({"id": barn_id}, _BARN_SAFE_FIELDS)
         if not barn:
             raise HTTPException(404, "Facility not found.")
