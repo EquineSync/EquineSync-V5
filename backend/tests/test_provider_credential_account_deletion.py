@@ -497,6 +497,31 @@ def test_a_row_that_changes_while_it_is_being_closed_is_read_again(monkeypatch):
     run_db(check)
 
 
+def test_the_hourly_pass_empties_a_copy_left_on_a_booking_request():
+    """A booking request written while the account was being deleted, or a close that stopped after its stamps, can
+    leave a copy with nothing else to select the account by: a deleted provider's request that still holds a copy
+    on record is enough (the fourth review of #1711)."""
+    async def check(db):
+        await db.users.insert_one({"id": "vet-gone", "role": "veterinarian", "account_status": "deleted",
+                                   "barn_id": None, "email": "deleted-vet-gone@example.test",
+                                   "full_name": "Deleted User", "deleted_at": "2026-11-20T10:00:00+00:00"})
+        await db.users.insert_one({"id": "vet-alive", "role": "veterinarian", "account_status": "active",
+                                   "barn_id": None, "email": "vet-alive@example.test", "full_name": "Vet"})
+        await db[pc.BOOKING_REQUESTS].insert_many([_booking("br-late", "vet-gone", "suspended"),
+                                                   _booking("br-alive", "vet-alive", "suspended")])
+        alive = await db[pc.BOOKING_REQUESTS].find_one({"id": "br-alive"})
+        assert await db[pc.COLLECTION].count_documents({}) == 0 and await db[pc.ANSWERS].count_documents({}) == 0
+        dry = await al.finish_removals_of_deleted_accounts(db, apply=False)
+        assert (await db[pc.BOOKING_REQUESTS].find_one({"id": "br-late"}))["credentials_at_request"]["on_record"]
+        assert dry["credentials_closed"] == 0
+        await al.finish_removals_of_deleted_accounts(db)
+        late = await db[pc.BOOKING_REQUESTS].find_one({"id": "br-late"})
+        assert late["credentials_at_request"] == {"credentials": [], "on_record": False, "adverse": False}
+        assert late["credential_warning"] == []
+        assert await db[pc.BOOKING_REQUESTS].find_one({"id": "br-alive"}) == alive   # a living provider's stays
+    run_db(check)
+
+
 def test_the_hourly_pass_leaves_a_living_accounts_rows_alone():
     async def check(db):
         cid = await _gone(db, uid="vet-alive", status="active")
@@ -520,14 +545,18 @@ def test_the_hourly_pass_keeps_a_held_accounts_rows_until_the_hold_is_lifted(hel
                  {"collection": pc.BOOKING_REQUESTS, "record_id": "br-held"})
         hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
                                                 scope=scope, placed_by=SUPPORT)
+        copy = await db[pc.BOOKING_REQUESTS].find_one({"id": "br-held"})
         counts = await al.finish_removals_of_deleted_accounts(db)
         assert counts["credentials_held"] == 1 and counts["credentials_closed"] == 0
         assert await db[pc.COLLECTION].find_one({"id": cid}) == before
         assert await db[pc.ANSWERS].count_documents({}) == 1
+        assert await db[pc.BOOKING_REQUESTS].find_one({"id": "br-held"}) == copy        # the copy waits too
         await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
         assert (await al.finish_removals_of_deleted_accounts(db))["credentials_closed"] == 1
         assert (await db[pc.COLLECTION].find_one({"id": cid}))["provider_deleted_at"]
         assert await db[pc.ANSWERS].count_documents({}) == 0
+        assert (await db[pc.BOOKING_REQUESTS].find_one({"id": "br-held"}))["credentials_at_request"] == {
+            "credentials": [], "on_record": False, "adverse": False}
     run_db(check)
 
 

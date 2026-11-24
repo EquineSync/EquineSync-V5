@@ -1012,7 +1012,8 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
 async def close_credentials_of_deleted_accounts(db, deleted: List[str], *, apply: bool = True) -> Dict[str, int]:
     """Finish the closing of a deleted provider's licence checks (board #1708) where the deletion could not: its step
     failed, or a row was written by a request racing the deletion. Selected: any deleted account that still has a
-    credential row without the deletion stamp, a number's own row, or the step recorded. An account a legal hold
+    credential row without the deletion stamp, a number's own row, a booking request still holding a copy of the
+    summary, or the step recorded. An account a legal hold
     covers for these rows waits until the hold is lifted. ``open`` counts the rows still to close, ``closed`` the
     rows this pass closed, ``held`` the accounts left alone; a dry run (``apply=False``) changes nothing."""
     from core import provider_credentials as pc
@@ -1024,6 +1025,10 @@ async def close_credentials_of_deleted_accounts(db, deleted: List[str], *, apply
         due.update(await db[pc.COLLECTION].distinct("provider_user_id", still_open))
         counts["open"] += await db[pc.COLLECTION].count_documents(still_open)
         due.update(await db[pc.ANSWERS].distinct("provider_user_id", {"provider_user_id": {"$in": chunk}}))
+        # A booking request that still holds a copy of the summary on record: written while the account was being
+        # deleted, or left by a close that stopped after its stamps.
+        due.update(await db[pc.BOOKING_REQUESTS].distinct(
+            "provider_user_id", {"provider_user_id": {"$in": chunk}, "credentials_at_request.on_record": True}))
     async for user in db.users.find({"account_status": "deleted",
                                      "deletion_cleanup_incomplete": PROVIDER_CREDENTIALS_STEP}, {"_id": 0, "id": 1}):
         due.add(user["id"])
