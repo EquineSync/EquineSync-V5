@@ -199,12 +199,21 @@ def _warning_text(warning: List[Dict[str, Any]]) -> str:
 SHARE_ASKED_EVENT = "provider_booking_request.share_asked"   # the owner side's notice (_ask_owner_side)
 
 
+def _notice_warning(warning: List[Dict[str, Any]]) -> str:
+    """The warning as an owner's stored notice carries it (the lead, 24 Nov 2026, #1711): each credential by its
+    kind's readable name, its jurisdiction and its status word, for every provider. A stored notice never holds the
+    label the provider typed, so nothing in it needs rewriting when the provider's account is deleted. The booking
+    form's own warning (``_warning_text``) is a live read and keeps the label."""
+    named = "; ".join(f"{pc.kind_name(w.get('kind'))} ({w.get('jurisdiction') or 'no jurisdiction'}) "
+                      f"reads {w.get('status')}" for w in warning)
+    return f"Warning: {named}." if named else ""
+
+
 def _label_rewrite(row: Dict[str, Any]) -> Optional[tuple]:
-    """(the warning as a notice of this request carries it, the same warning with each credential named by its kind),
-    or None when the two read the same: no label was typed, or nothing was warned."""
+    """For a notice stored before notices stopped carrying the label: (the warning as that notice carries it, the
+    warning as a notice carries it now), or None when the two read the same or nothing was warned."""
     warning = [w for w in row.get("credential_warning") or [] if isinstance(w, dict)]
-    written = _warning_text(warning)
-    without = _warning_text([{**w, "credential_label": None} for w in warning])
+    written, without = _warning_text(warning), _notice_warning(warning)
     return (written, without) if written and written != without else None
 
 
@@ -236,10 +245,11 @@ async def notices_a_deletion_rewrites(db, provider_user_id: str) -> Optional[Dic
 async def forget_credential_labels(db, provider_user_id: str) -> int:
     """At a provider's deletion (board #1708; the lead, 24 Nov 2026): an owner's delivered notice stays as written,
     warning included, as their own history (the Founder's F-4), except what goes beyond the credential's kind,
-    jurisdiction and status word. ``_warning_text`` names a credential by the label the provider typed, so in each
-    such notice of this provider's requests the label gives way to the kind and the rest stays. Run before the
-    request's own ``credential_warning`` is emptied; run again, it finds nothing to change. Returns the notices
-    changed."""
+    jurisdiction and status word. Notices no longer carry the label the provider typed (``_notice_warning``); this
+    exists for the ones stored before that, which name a credential by its label: in each such notice of this
+    provider's requests the label gives way to the kind's name and the rest stays. It can go once no stored notice
+    carries a label (staging only: bookings are held in production). Run before the request's own
+    ``credential_warning`` is emptied; run again, it finds nothing to change. Returns the notices changed."""
     changed = 0
     for row in await _warned_requests(db, provider_user_id):
         rewrite = _label_rewrite(row)
@@ -422,15 +432,10 @@ async def _ask_owner_side(db, row: Dict[str, Any], horses: List[Dict[str, Any]],
         for uid in await deciders(db, horse):
             if uid and uid != sender.get("id"):
                 people.setdefault(uid, []).append(horse)
-    warning = _warning_text(row.get("credential_warning") or [])
-    rewrite = _label_rewrite(row)   # (as written with the typed label, the same naming the kind), or None
+    warning = _notice_warning([w for w in row.get("credential_warning") or [] if isinstance(w, dict)])
     now = _now().isoformat()
     for uid, theirs in sorted(people.items()):
         names = ", ".join(h.get("name") or "a horse" for h in theirs)
-        if rewrite and warning != rewrite[1] and await pc.provider_account_deleted(db, row.get("provider_user_id")):
-            # The provider's account was deleted while this request was being sent: a deleted provider's credential
-            # is named by its kind (forget_credential_labels).
-            warning = rewrite[1]
         await in_app_notices.insert_one(db, {
             "id": str(uuid.uuid4()), "user_id": uid, "event_id": row["id"],
             "event_type": SHARE_ASKED_EVENT, "category": "providers",
@@ -439,12 +444,6 @@ async def _ask_owner_side(db, row: Dict[str, Any], horses: List[Dict[str, Any]],
                                              f"share the care records.", warning) if x),
             "link": f"/booking-requests/{row['id']}", "link_label": "Open", "task_id": None,
             "subject_horse_ids": [h["id"] for h in theirs], "occurred_at": now, "read_at": None, "created_at": now})
-        if rewrite and warning != rewrite[1] and await pc.provider_account_deleted(db, row.get("provider_user_id")):
-            # Read again AFTER the write. The deletion marks the account before its closing step rewrites notices,
-            # so whichever comes last sees the other: a notice written before that step is rewritten by it, and one
-            # that lands after it is rewritten here, from the warning this request was sent with.
-            await _rewrite_notices(db, row["id"], *rewrite)
-            warning = rewrite[1]
     return len(people)
 
 

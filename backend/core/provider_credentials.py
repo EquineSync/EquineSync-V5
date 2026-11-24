@@ -60,6 +60,20 @@ KIND_FARRIER_CERTIFICATION = "farrier_certification"
 KIND_PROFESSIONAL_LICENSE = "professional_license"
 KIND_CERTIFICATION = "certification"
 KINDS = (KIND_VETERINARY_LICENSE, KIND_FARRIER_CERTIFICATION, KIND_PROFESSIONAL_LICENSE, KIND_CERTIFICATION)
+# The one readable name of each kind, for text another person reads and keeps (the owner's booking notice): never
+# the raw token, and never the label the provider typed. A kind added to KINDS needs its name here (tested).
+KIND_NAMES = {
+    KIND_VETERINARY_LICENSE: "Veterinary licence",
+    KIND_FARRIER_CERTIFICATION: "Farrier certification",
+    KIND_PROFESSIONAL_LICENSE: "Professional licence",
+    KIND_CERTIFICATION: "Certification",
+}
+
+
+def kind_name(kind: Any) -> str:
+    """A kind's readable name; "Credential" for anything that is not a kind this code knows."""
+    return KIND_NAMES.get(kind, "Credential") if isinstance(kind, str) else "Credential"
+
 
 PENDING_REVIEW = "pending_review"
 VERIFIED = "verified"

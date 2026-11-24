@@ -598,7 +598,7 @@ def test_the_hourly_pass_leaves_a_held_notice_until_the_hold_is_lifted():
         await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
         await al.finish_removals_of_deleted_accounts(db)
         assert (await db.notifications.find_one({"id": "n-warned"}))["summary"].endswith(
-            "Warning: veterinary_license (US-KY) reads suspended.")
+            "Warning: Veterinary licence (US-KY) reads suspended.")
     run_db(check)
 
 
@@ -733,7 +733,7 @@ def test_a_delivered_notice_keeps_its_warning_without_the_label_the_provider_typ
         await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00")
         kept = await db.notifications.find_one({"id": "n-mine"})
         assert kept["summary"] == ("Nothing is shared with Dr Synthetic unless you choose to share the care records. "
-                                   "Warning: veterinary_license (US-KY) reads suspended.")
+                                   "Warning: Veterinary licence (US-KY) reads suspended.")
         assert kept["title"] == "Pat Manager asked Dr Synthetic about Comet"   # the name stays as it was written
         assert await db.notifications.find_one({"id": "n-other"}) == other     # a living provider's is untouched
         assert await db.notifications.find_one({"id": "n-plain"}) == plain     # and so is any other kind of notice
@@ -767,14 +767,15 @@ def test_a_copy_not_yet_emptied_is_withheld_from_the_owner_once_the_account_is_d
     run_db(check)
 
 
-def test_a_notice_written_while_the_provider_is_deleted_names_the_kind_not_the_label(monkeypatch):
-    """A request can be stored just before the deletion and its notices written just after: each notice reads the
-    provider's account as it is written, and a deleted provider's credential is named by its kind (CodeRabbit)."""
+def test_an_owners_notice_names_a_warned_credential_by_its_kind_for_every_provider(monkeypatch):
+    """The lead, 24 Nov 2026: the owner's notice names a warned credential by its kind, jurisdiction and status for
+    every provider, living ones included, so no stored notice ever holds text the provider typed and nothing needs
+    rewriting at a deletion. The booking form's own warning is a live read and keeps the label."""
     from core import provider_booking_requests as pbr
     from core import provider_dormancy
 
     async def owners(db, horse):
-        return ["owner-1"]
+        return ["owner-1", "owner-2"]
     monkeypatch.setattr(provider_dormancy, "deciders", owners)
 
     async def check(db):
@@ -786,52 +787,27 @@ def test_a_notice_written_while_the_provider_is_deleted_names_the_kind_not_the_l
             request = _booking(rid, provider, "suspended")
             request["credential_warning"][0]["credential_label"] = "Dr S, DVM"
             request["requester_name"] = "Pat Manager"
-            assert await pbr._ask_owner_side(db, request, horses, sender) == 1
-        gone = await db.notifications.find_one({"event_id": "br-gone"})
-        alive = await db.notifications.find_one({"event_id": "br-alive"})
-        assert gone["summary"].endswith("Warning: veterinary_license (US-KY) reads suspended.")
-        assert "Dr S, DVM" not in gone["summary"]
-        assert alive["summary"].endswith("Warning: Dr S, DVM (US-KY) reads suspended.")   # a living provider's: as before
-    run_db(check)
-
-
-def test_a_notice_that_lands_after_the_deletion_has_finished_still_loses_the_label(monkeypatch):
-    """The interleaving CodeRabbit named: the writer reads the account (alive), the deletion and its whole closing
-    step then finish (they find no notice yet and empty the stored warning), and only then does the notice land. The
-    writer reads the account again after its write, so the notice it just wrote is rewritten."""
-    from core import in_app_notices
-    from core import provider_booking_requests as pbr
-    from core import provider_dormancy
-
-    async def owners(db, horse):
-        return ["owner-1", "owner-2"]
-    monkeypatch.setattr(provider_dormancy, "deciders", owners)
-    real_insert, landed = in_app_notices.insert_one, []
-
-    async def check(db):
-        await db.users.insert_one({"id": "vet-racing", "role": "veterinarian", "account_status": "active",
-                                   "barn_id": None})
-        request = _booking("br-racing", "vet-racing", "suspended")
-        request["credential_warning"][0]["credential_label"] = "Dr S, DVM"
-        request["requester_name"] = "Pat Manager"
-        await db[pbr.COLLECTION].insert_one(dict(request))
-
-        async def the_deletion_finishes_first(handle, doc, **kwargs):
-            if not landed:
-                landed.append(True)
-                await db.users.update_one({"id": "vet-racing"}, {"$set": {
-                    "account_status": "deleted", "deleted_at": "2026-11-20T10:00:00+00:00"}})
-                await pc.close_for_deleted_account(db, "vet-racing", at="2026-11-20T10:00:00+00:00")
-                assert await db.notifications.count_documents({}) == 0       # the close found no notice to rewrite
-            return await real_insert(handle, doc, **kwargs)
-        monkeypatch.setattr(in_app_notices, "insert_one", the_deletion_finishes_first)
-        assert await pbr._ask_owner_side(db, request, [{"id": "h1", "name": "Comet"}], {"id": "manager-1"}) == 2
-        notices = await db.notifications.find({"event_id": "br-racing"}).to_list(None)
-        assert len(notices) == 2 and landed
+            assert pbr._warning_text(request["credential_warning"]) == "Warning: Dr S, DVM (US-KY) reads suspended."
+            assert await pbr._ask_owner_side(db, request, horses, sender) == 2
+        notices = await db.notifications.find({}).to_list(None)
+        assert len(notices) == 4
         for notice in notices:
-            assert notice["summary"].endswith("Warning: veterinary_license (US-KY) reads suspended."), notice
-            assert "Dr S, DVM" not in notice["summary"]
+            assert notice["summary"] == ("Nothing is shared with Dr Synthetic unless you choose to share the care "
+                                         "records. Warning: Veterinary licence (US-KY) reads suspended."), notice
+            assert "Dr S, DVM" not in str(notice)
     run_db(check)
+
+
+def test_every_credential_kind_has_a_readable_name_so_a_raw_token_never_reaches_an_owner():
+    from typing import get_args
+    from routes.provider_credentials import CredentialIn
+    assert set(pc.KIND_NAMES) == set(pc.KINDS)                       # a kind added later without a name fails here
+    assert set(get_args(CredentialIn.model_fields["kind"].annotation)) == set(pc.KINDS)
+    for kind in pc.KINDS:
+        name = pc.kind_name(kind)
+        assert name and "_" not in name and name != kind and name[0].isupper(), (kind, name)
+    assert pc.kind_name("veterinary_license") == "Veterinary licence"
+    assert pc.kind_name("a_kind_nobody_named") == "Credential" and pc.kind_name(None) == "Credential"
 
 
 def test_the_deletion_moves_every_revision_before_anything_else_so_a_stale_write_is_fenced_out(monkeypatch):
@@ -890,7 +866,7 @@ def test_a_label_with_a_null_character_or_pattern_characters_does_not_break_the_
         await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
         await al.finish_removals_of_deleted_accounts(db)
         assert (await db.notifications.find_one({"id": "n-odd"}))["summary"].endswith(
-            "Warning: veterinary_license (US-KY) reads suspended.")
+            "Warning: Veterinary licence (US-KY) reads suspended.")
     run_db(check)
 
 
@@ -907,7 +883,7 @@ def test_a_notice_already_rewritten_no_longer_holds_the_account():
         request["credential_warning"][0]["credential_label"] = "Dr S, DVM"
         await db[pbr.COLLECTION].insert_one(dict(request))
         rewritten = ("Nothing is shared with Dr Synthetic unless you choose to share the care records. "
-                     "Warning: veterinary_license (US-KY) reads suspended.")
+                     "Warning: Veterinary licence (US-KY) reads suspended.")
         await db.notifications.insert_one({"id": "n-done", "user_id": "owner-1", "event_id": "br-warned",
                                            "event_type": pbr.SHARE_ASKED_EVENT, "summary": rewritten})
         await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
@@ -999,6 +975,48 @@ def test_only_the_named_fields_are_kept_whatever_else_a_row_holds():
                               "something_added_later", "verification", "waiting_since"])
     assert set(row) - set(removed) - {"_id"} <= KEPT                # nothing else is on a new row to keep
     assert set(pc.KEPT_IN_HISTORY) == KEPT_IN_HISTORY
+
+
+@pytest.mark.parametrize("late", ["a decision", "an answer"])
+def test_a_write_that_lands_just_before_the_close_is_closed_as_it_then_stands(late):
+    """The named limit (the lead, 24 Nov 2026): a write can land in the instant between its last read of the account
+    and the deletion's revision move. The close reads the row again and closes it as it then stands: a decision
+    stays in the kept history, and a claim that an answer sent back to waiting is withdrawn."""
+    async def check(db):
+        cid = await _gone(db)
+        when = "2026-11-20T09:59:59.900000+00:00"                    # after the tombstone's read, before the close
+        if late == "a decision":
+            landed = {"$set": {"status": pc.VERIFIED, "restrictions": ["Equine only"],
+                               "expires_at": "2030-01-01T00:00:00+00:00",
+                               "verification": {"reviewer_user_id": "admin-1", "reviewed_at": when}},
+                      "$inc": {"revision": 1},
+                      "$push": {"history": {"at": when, "event": "verify", "actor_user_id": "admin-1",
+                                            "from": pc.PENDING_REVIEW, "to": pc.VERIFIED, "reason": None,
+                                            "source": "https://board.example.invalid"}}}
+        else:
+            await db[pc.COLLECTION].update_one({"id": cid}, {"$set": {"status": pc.REJECTED}, "$push": {"history": {
+                "at": "2026-11-10T12:00:00+00:00", "event": "reject", "actor_user_id": "admin-1",
+                "from": pc.PENDING_REVIEW, "to": pc.REJECTED, "reason": "No match"}}})
+            landed = {"$set": {"status": pc.PENDING_REVIEW, "waiting_since": when,
+                               "answer": {"at": when, "evidence": "The board's letter"}},
+                      "$inc": {"revision": 1},
+                      "$push": {"history": {"at": when, "event": "answered", "actor_user_id": "vet-gone",
+                                            "from": pc.REJECTED, "to": pc.PENDING_REVIEW,
+                                            "evidence": "The board's letter"}}}
+        await db[pc.COLLECTION].update_one({"id": cid}, landed)
+        assert await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00") == 1
+        row = await db[pc.COLLECTION].find_one({"id": cid}, {"_id": 0})
+        assert row["provider_deleted_at"] == "2026-11-20T10:00:00+00:00" and set(row) <= KEPT
+        events = [e["event"] for e in row["history"]]
+        if late == "a decision":
+            assert row["status"] == pc.VERIFIED and events == ["claimed", "verify"]          # the decision is kept
+            assert row["history"][-1] == {"at": when, "event": "verify", "actor_user_id": "admin-1",
+                                          "from": pc.PENDING_REVIEW, "to": pc.VERIFIED, "reason": None}
+        else:
+            assert row["status"] == pc.WITHDRAWN                                               # never decided
+            assert events == ["claimed", "reject", "answered", "account_deleted"]
+            assert "evidence" not in row["history"][2]
+    run_db(check)
 
 
 def test_the_stamp_and_the_removal_are_one_write(monkeypatch):
@@ -1159,6 +1177,8 @@ def test_the_register_keeps_its_9_september_row_and_records_the_founders_pv_1_be
     note = next(line for line in register.splitlines() if line.startswith("**Founder decision PV-1"))
     assert '"PV-1 keep it for 7 years after deletion, then remove it"' in note
     assert "a deleted provider's licence checks" in note and "Provisional" not in register
+    # PV-1 ends "and the privacy policy says so": until it does, the switch stays off in production.
+    assert "`PROVIDER_FEATURES=credentials` stays off in production until the privacy policy" in register
 
 
 # ---- the provider's own export -------------------------------------------------------------------------------------
