@@ -174,6 +174,60 @@ test("a resolve that answers 404, then a read that fails: the other row stays, w
   expect(screen.queryByTestId("rehab-review-items-read-failed")).not.toBeInTheDocument();
 });
 
+// The shared read's own rule: what is kept from the last horse neither reads nor writes. A resolve made on the last
+// horse says nothing about the next horse's rows, whatever it answers. The card has not taken its answer up, so no
+// sign-in line says a 401: the resolve's message is toasted, as every answer the card does not show is.
+// One row on the first horse, a resolve of it sent and not yet answered; `nextHorse` is the next horse's read.
+const resolveOnTheLastHorse = async () => {
+  const decision = held();
+  const nextHorse = held();
+  api.get.mockImplementation((_path, config) => (config?.params?.horse_id === "h2" ? nextHorse.promise
+    : Promise.resolve({ data: { items: [first] } })));
+  api.post.mockReturnValueOnce(decision.promise);
+  const view = render(<RehabReviewItems horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("rehab-review-open-crf_1"));
+  await userEvent.type(screen.getByTestId("rehab-review-note-crf_1"), "Spoke to Gus");
+  await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/care/rehab-flags/crf_1/resolve", { note: "Spoke to Gus" }));
+  return { decision, nextHorse, view };
+};
+
+test.each([
+  ["a 401, with the server's message", { response: { status: 401, data: { detail: "Not authenticated" } } }, "Not authenticated"],
+  ["a 401, with no message", { response: { status: 401 } }, "Could not resolve it"],
+  ["a 403", refusal, NOT_YOURS],
+  ["a 404", { response: { status: 404, data: { detail: "Review item not found." } } }, "Review item not found."],
+])("a resolve on the last horse that answers %s is toasted, and leaves the next horse's rows as they are", async (_what, failure, message) => {
+  const { decision, nextHorse, view } = await resolveOnTheLastHorse();
+  view.rerender(<RehabReviewItems horseId="h2" />);
+  await act(async () => { nextHorse.answer({ data: { items: [second, third] } }); });
+  expect(screen.getByTestId("rehab-review-item-crf_2")).toBeInTheDocument();
+  expect(screen.getByTestId("rehab-review-item-crf_3")).toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(toast.error).not.toHaveBeenCalled();
+
+  await act(async () => { decision.fail(failure); });
+
+  expect(toast.error).toHaveBeenCalledTimes(1);
+  expect(toast.error).toHaveBeenCalledWith(message);
+  expect(screen.getByTestId("rehab-review-item-crf_2")).toBeInTheDocument();
+  expect(screen.getByTestId("rehab-review-item-crf_3")).toBeInTheDocument();
+  expect(screen.queryByTestId("rehab-review-items-read-signed-out")).not.toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+test("a resolve that answers 401 after the card has gone is toasted: no sign-in line is there to say it", async () => {
+  const { decision, view } = await resolveOnTheLastHorse();
+  view.unmount();
+  expect(toast.error).not.toHaveBeenCalled();
+
+  await act(async () => { decision.fail({ response: { status: 401, data: { detail: "Not authenticated" } } }); });
+
+  expect(toast.error).toHaveBeenCalledTimes(1);
+  expect(toast.error).toHaveBeenCalledWith("Not authenticated");
+  expect(api.get).toHaveBeenCalledTimes(1);
+});
+
 // Anything else: unchanged.
 test.each([
   ["a 409", { response: { status: 409, data: { detail: "This item was already resolved." } } }, "This item was already resolved."],
