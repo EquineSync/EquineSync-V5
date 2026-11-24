@@ -255,9 +255,11 @@ async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
 
 async def lease_start_unfinished(db, request_id: str) -> bool:
     """FF-30-R006 (CodeRabbit on #1690; lead, 24 Nov 2026): true while the lease this request's agreement put in
-    effect is active but its lessee is not on the horse: a start of it is between its two writes, or stopped there.
-    A retried start finishes it (the "started by this agreement already" branch above, whose conditions these are).
-    Reads only. A guardian's copy is looked up through its request, as start_linked_lease does."""
+    effect still has its lessee missing from the horse: a start of it is between its two writes, or stopped there.
+    True only where a retried start would finish it (HLC's read, 24 Nov 2026): the request and the lease are checked
+    as start_from_signed_request checks them, up to its "started by this agreement already" branch, and the horse as
+    leasee_grants.ensure_lessee_on_horse, which that branch calls, would act. Reads only. A guardian's copy is looked
+    up through its request, as start_linked_lease does."""
     from core import guardian_envelopes
     from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
     stored = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
@@ -266,15 +268,17 @@ async def lease_start_unfinished(db, request_id: str) -> bool:
             {"id": stored[guardian_envelopes.PARENT_FIELD], "barn_id": stored.get("barn_id")}, {"_id": 0})
     if not stored or not stored.get("leasee_grant_id"):
         return False
+    status = stored.get("local_status") or stored.get("status")
+    if stored.get("document_type") != LEASE_DOCUMENT_TYPE or status != "completed":
+        return False
     row = await db[grants.COLLECTION].find_one({"id": stored["leasee_grant_id"], "grant_type": grants.GRANT_TYPE,
                                                 "barn_id": stored.get("barn_id")}, {"_id": 0})
-    agreement = (row or {}).get("agreement") or {}
-    if not row or agreement.get("kind") != "docusign" or agreement.get("request_id") != stored.get("id"):
+    if not row or row.get("grantee_user_id") != stored.get("subject_user_id"):
         return False
-    if row.get("status") != grants.STATUS_ACTIVE:
-        return False        # revoked or ended since, or its lessee has no account yet: nothing left for this start
-    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0, grants.HORSE_FIELD: 1})
-    return row.get("grantee_user_id") not in ((horse or {}).get(grants.HORSE_FIELD) or [])
+    agreement = row.get("agreement") or {}
+    if agreement.get("kind") != "docusign" or agreement.get("request_id") != stored.get("id"):
+        return False
+    return await grants.lessee_missing_from_horse(db, row)
 
 
 async def linked_copy(db, grant_row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
