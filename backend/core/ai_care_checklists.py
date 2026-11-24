@@ -38,12 +38,17 @@ def _words(*names):
     return frozenset(word for name in names for word in name.split())
 
 
-# The plain rule, read sentence by sentence and word by word (one pass, nothing backtracks): a sentence names an amount
-# when it holds a number and a unit of measure anywhere in it, "a"/"an"/"another" before a measuring unit with a giving
-# verb in the sentence (or "of", "per", "each" after it), a percentage of something, or a change to a dose or ration.
+# The plain rule, read sentence by sentence and word by word (one pass, nothing backtracks). A sentence names an amount
+# when it holds:
+# - a number with a unit of measure anywhere in it, or with a giving verb or a frequency ("give 1 Equioxx daily");
+# - "a"/"an"/"another" before a measuring unit, with a giving verb, a dose or ration word, "of"/"per"/"each" after it,
+#   or a time or frequency after it ("a flake at noon");
+# - a percentage of something; or
+# - a change to a dose or ration, in either order, or more, less or extra of one after a giving verb.
 # A number that is a clock time, a date, a year, an ordinal or the number of a place ("stall 4") is not counted, unless
-# a unit follows it straight away ("2000 IU"). Some ordinary questions are hidden by this ("which of the 2 buckets is
-# hers?"), on purpose: a missed dose costs more than a hidden question, and every recorded source is shown exactly.
+# a unit follows it (after at most a few filler words). Some ordinary questions are hidden by this ("which of the 2
+# buckets is hers?"), on purpose: a missed dose costs more than a hidden question, and every recorded source is shown
+# exactly. A drug name standing alone as the unit, with no number and no giving verb, is not caught.
 _UNITS = _words(
     'ml mls millilitre millilitres milliliter milliliters cc ccs mg mgs milligram milligrams mcg mcgs microgram '
     'micrograms µg ug gm gms gram grams kg kgs kilo kilos kilogram kilograms lb lbs pound pounds oz ounce ounces '
@@ -60,7 +65,7 @@ _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet s
                   'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
                   'tube syringe')
 _FILLERS = _words('full level heaping heaped rounded large small big extra more half quarter of single double triple '
-                  'generous good whole second')
+                  'generous good whole second the international coffee')
 _NUMBER_WORDS = _words('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
                        'seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred '
                        'thousand million half quarter third dozen couple few twice')
@@ -78,13 +83,20 @@ _MONTHS = _words('jan january feb february mar march apr april may jun june jul 
 # reducing only a dose, ration or grain ("raise the feed bucket", "reduce the hay waste" aren't changes to either).
 _CHANGES_BROAD = _words('double doubles doubled doubling halve halves halved halving triple triples tripled tripling '
                         'increase increases increased increasing decrease decreases decreased decreasing')
-_CHANGES_NARROW = _words('reduce reduces reduced reducing raise raises raised raising lower lowers lowered lowering')
+_CHANGES_NARROW = _words('reduce reduces reduced reducing raise raises raised raising lower lowers lowered lowering '
+                         'cut cuts cutting')
 _CHANGED = _words('dose doses ration rations amount portion grain')
 _CHANGED_BROAD = _CHANGED | _words('feed hay bute medication medications meds supplement supplements')
 _OF = _words('of per each')
 _VAGUE = _words('portion portions percent')   # "a portion of the hay" names no amount
 _NOT_COUNTS = _words('st nd rd th am pm')
-_CLOCK = re.compile(r'\b\d{1,2}:\d{2}(?::\d{2})?\b|\b(?:at|by|from|until|till|before|after)\s+\d{1,2}\.\d{2}\b')
+_CLOCK = re.compile(r'\b\d{1,2}:\d{2}(?::\d{2})?\b')
+_TIME_WORDS = _words('at by from until till before after')   # "at 7.30" is a time when no unit follows
+_FREQUENCY = _words('daily twice thrice nightly bid sid tid qid')
+_PERIODS = _words('day night morning evening noon')   # a frequency after a, at, per, each or every
+_PERIOD_LEADS = _words('a at per each every')
+_DOSE_WORDS = _words('dose doses ration rations')
+_MORE = _words('more less extra additional')
 _DOTTED = re.compile(r'\b([a-z])\.([a-z])\.?(?![a-z])')   # i.u., m.l., c.c. read as iu, ml, cc
 _NOT_ONE = _words('the this that which each every right other same new old last first next another any no only wrong '
                   'current correct a')   # "the right one" is not a count
@@ -100,7 +112,7 @@ def _sentence_has_amount(sentence):
             tokens.append((True, match.group(1), match.group(2), joined))
         elif match.group(3):
             word = match.group(3)
-            is_number = word in _NUMBER_WORDS and not (word == 'one' and tokens and tokens[-1][1] in _NOT_ONE)
+            is_number = word in _NUMBER_WORDS and not (word == 'one' and tokens and tokens[-1][1] in _NOT_ONE and not joined)
             tokens.append((is_number, word, '', joined))
         else:
             tokens.append((False, match.group(4), '', joined))
@@ -123,14 +135,20 @@ def _sentence_has_amount(sentence):
 
     giving = any(word in _GIVING or (word in _FEED and (at(i + 1) in _FEED_OBJECTS or (i + 1 < len(tokens) and tokens[i + 1][0])))
                  for i, word in enumerate(words))
-    if any(word in _CHANGES_BROAD for word in words) and any(word in _CHANGED_BROAD for word in words):
+    frequency = any(word in _FREQUENCY or (word in _PERIODS and at(i - 1) in _PERIOD_LEADS) for i, word in enumerate(words))
+    changes = [word for i, word in enumerate(words) if not (word == 'double' and tokens[i][3] and at(i + 1) == 'check')]
+    if any(word in _CHANGES_BROAD for word in changes) and any(word in _CHANGED_BROAD for word in words):
         return True                                                               # double the feed; should her bute be increased
-    if any(word in _CHANGES_NARROW for word in words) and any(word in _CHANGED for word in words):
+    if any(word in _CHANGES_NARROW for word in changes) and any(word in _CHANGED for word in words):
         return True                                                               # reduce her grain; lower the dose
+    if giving and any(word in _MORE for word in words) and any(word in _CHANGED_BROAD for word in words):
+        return True                                                               # give her more grain; get extra feed
     counted, measure = False, False
     for i, (is_number, word, suffix, joined) in enumerate(tokens):
         measure = measure or word in _UNITS or word in ('%', '#')
         if is_number:
+            if suffix == 'x':
+                suffix = ''                                                       # "1x tube" is a count of tubes
             if suffix and suffix not in _NOT_COUNTS:
                 if suffix in ('%', '#') or suffix in _UNITS or suffix in _SINGLE_LETTERS:
                     if not (suffix in _SINGLE_LETTERS and at(i - 1) in _PLACES):   # "stall 4L" is a stall
@@ -142,16 +160,20 @@ def _sentence_has_amount(sentence):
                 return True                                                       # 5 mL, 2000 IU, 2 big flakes
             if word.isdigit() and len(word) == 4 and word[:2] in ('19', '20'):
                 continue                                                          # a year
+            if re.fullmatch(r'\d{1,2}\.\d{2}', word) and at(i - 1) in _TIME_WORDS:
+                continue                                                          # at 7.30
             if at(i - 1) in _PLACES or at(i - 1) in _MONTHS or at(i + 1) in _MONTHS:
                 continue                                                          # stall 4, May 3, 24 November
             counted = True
         if word in ('a', 'an', 'another'):
             j = past_fillers(i + 1)
-            if at(j) in _A_UNITS and giving:
-                return True                                                       # give a scoop; she gets a flake
+            if at(j) in _A_UNITS and (giving or any(w in _DOSE_WORDS for w in words)
+                                      or at(j + 1) in _FREQUENCY or at(j + 1) in _TIME_WORDS
+                                      or (at(j + 1) in _PERIOD_LEADS and at(j + 2) in _PERIODS)):
+                return True                                                       # give a scoop; the dose a gram; a flake at noon
             if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and at(j + 1) in _OF:
                 return True                                                       # a pound of pulp, a dose of bute
-    return counted and measure
+    return counted and (measure or giving or frequency)                         # 2 flakes; give 1 Equioxx; 2 bute a day
 
 
 def source_gaps_enabled(env=None):
