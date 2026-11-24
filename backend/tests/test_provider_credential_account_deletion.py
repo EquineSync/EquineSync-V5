@@ -37,7 +37,7 @@ from test_retention_job import NOW, SUPER as RETENTION_SUPER, storage  # noqa: F
 KEPT = {"id", "provider_user_id", "kind", "credential_label", "issuer", "jurisdiction", "license_number",
         "license_key", "status", "restrictions", "expires_at", "verification", "verification_history", "history",
         "revision", "created_at", "updated_at", "provider_deleted_at", "retention_from"}
-GONE = "This provider's account was deleted, so this record is kept as it stood. It can't be decided or reopened."
+GONE = "This provider's account was deleted, so this record is kept and can't be decided or reopened."
 
 
 @pytest.fixture
@@ -58,6 +58,13 @@ def db(isolated_app_database, monkeypatch):
                                  "full_name": uid.title(), "email": uid + "@example.invalid", "email_verified": True,
                                  "account_status": "active", "role_status": "active"})
     return seeded
+
+
+def _without_the_providers_own_words(history):
+    """The history as deletion leaves it: every event stays, without what the provider wrote in an answer or when
+    withdrawing. What reviewers wrote (a decision's reason, source and evidence note) stays."""
+    own = {"answered": ("evidence", "source"), "withdrawn": ("reason",)}
+    return [{k: v for k, v in entry.items() if k not in own.get(entry["event"], ())} for entry in history]
 
 
 def _claim(client, number, **more):
@@ -101,7 +108,7 @@ def test_deleting_a_provider_keeps_each_credential_as_a_minimised_record(client,
         for field in ("id", "provider_user_id", "kind", "credential_label", "issuer", "jurisdiction",
                       "license_number", "license_key", "restrictions", "expires_at", "verification", "created_at"):
             assert row.get(field) == before[cid].get(field), (cid, field)
-        assert row["history"][:len(before[cid]["history"])] == before[cid]["history"]
+        assert row["history"][:len(before[cid]["history"])] == _without_the_providers_own_words(before[cid]["history"])
     # The verified credential keeps its status, its restriction and who checked it against what.
     kept = _row(db, verified)
     assert kept["status"] == pc.VERIFIED and kept["restrictions"] == ["Equine only"]
@@ -120,8 +127,12 @@ def test_a_waiting_claim_is_withdrawn_at_deletion_and_never_decided(client, db, 
             "account_deleted", pc.PENDING_REVIEW, pc.WITHDRAWN, deleted_at)
         assert last["actor_user_id"] is None and last["reason"] == "The provider's account was deleted."
     assert db.provider_credentials.count_documents({"status": pc.PENDING_REVIEW}) == 0   # nothing left in the queue
-    # The provider's answer stays in the history, as what the next decision would have weighed.
-    assert [h["event"] for h in _row(db, answered)["history"]] == ["claimed", "reject", "answered", "account_deleted"]
+    # That the provider answered stays in the history; what they wrote in the answer does not.
+    history = _row(db, answered)["history"]
+    assert [h["event"] for h in history] == ["claimed", "reject", "answered", "account_deleted"]
+    assert "evidence" not in history[2] and "source" not in history[2] and history[2]["at"]
+    assert history[1]["reason"] == "No match on the board's register"       # the reviewer's reason stays
+    assert "answer" not in _row(db, answered)
 
 
 def test_the_numbers_own_rows_are_removed_at_deletion(client, db, step_ups):
@@ -221,6 +232,50 @@ def test_reviewers_see_a_kept_record_marked_and_can_neither_decide_nor_reopen_it
     assert _row(db, verified) == before and _row(db, final)["status"] == pc.REJECTED
 
 
+def test_a_kept_decline_offers_the_provider_nothing_on_the_reviewers_screen(client, db, step_ups):
+    declined = _claim(client, "SYN-1006")
+    _reject(client, db, declined)
+    assert client.get(f"/api/admin/provider-credentials/{declined}", headers=_h(SUPER)).json()[
+        "decline_state"] == "answerable"
+    _delete_the_vet(client, db)
+    view = client.get(f"/api/admin/provider-credentials/{declined}", headers=_h(SUPER)).json()
+    assert view["account_deleted"] is True and view["decline_state"] is None and view["can_reopen"] is False
+
+
+def test_a_row_not_yet_closed_cannot_be_decided_or_reopened_once_the_account_is_deleted(client, db, step_ups):
+    """A failed step, a held account or a row written while the account was being deleted leaves a row without the
+    stamp until the hourly pass: the account being deleted is enough to refuse."""
+    waiting = _claim(client, "SYN-1007")
+    final = _claim(client, "SYN-1008")
+    _reject(client, db, final)
+    assert _answer(client, final).status_code == 200
+    _reject(client, db, final, by=ADMIN2)
+    db.users.update_one({"id": tpc.VET}, {"$set": {"account_status": "deleted"}})   # deleted; nothing stamped yet
+    before = _row(db, waiting)
+    assert "provider_deleted_at" not in before
+    view = client.get(f"/api/admin/provider-credentials/{waiting}", headers=_h(ADMIN2)).json()
+    assert (view["account_deleted"], view["can_decide"], view["decide_blocked"]) == (True, False, "account_deleted")
+    out = client.post(f"/api/admin/provider-credentials/{waiting}/decision", headers=_h(ADMIN2),
+                      json={"action": "verify", "expected_revision": before["revision"], **tpc.VERIFY,
+                            "expires_at": tpc.future()})
+    assert out.status_code == 409 and out.json()["detail"] == GONE, out.text
+    out = _reopen(client, db, final)
+    assert out.status_code == 409 and out.json()["detail"] == GONE, out.text
+    assert _row(db, waiting) == before and _row(db, final)["status"] == pc.REJECTED
+
+
+def test_an_answer_already_under_way_is_refused_once_its_record_is_closed(client, db, step_ups):
+    declined = _claim(client, "SYN-1009")
+    _reject(client, db, declined)
+    stamp = "2026-11-20T10:00:00+00:00"                                     # closed while the request was in flight
+    db.provider_credentials.update_one({"id": declined}, {"$set": {"provider_deleted_at": stamp,
+                                                                   "retention_from": stamp}})
+    before = _row(db, declined)
+    out = _answer(client, declined)
+    assert out.status_code == 409 and out.json()["detail"] == GONE, out.text
+    assert _row(db, declined) == before
+
+
 def test_a_living_accounts_record_is_not_marked(client, db, step_ups):
     cid = _claim(client, "SYN-1005")
     view = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(ADMIN2)).json()
@@ -317,6 +372,40 @@ def test_the_hourly_pass_closes_a_row_written_while_the_account_was_being_delete
     run_db(check)
 
 
+def test_a_row_that_changes_while_it_is_being_closed_is_read_again(monkeypatch):
+    """A reopen (or any write) that lands between the close's read and its write: the close's write is fenced on the
+    revision it read, so it reads the row again and closes it as it now stands. A reopened claim is withdrawn."""
+    import os
+    from pymongo import MongoClient
+
+    async def check(db):
+        cid = await _gone(db)
+        await db[pc.COLLECTION].update_one({"id": cid}, {"$set": {"status": pc.REJECTED, "revision": 3}})
+        other = MongoClient(os.environ["MONGO_URL"], directConnection=True)
+        real, landed = pc.removed_at_deletion, []
+
+        def a_reopen_lands_first(row):
+            if not landed:
+                landed.append(True)
+                other[db.name][pc.COLLECTION].update_one({"id": cid}, {
+                    "$set": {"status": pc.PENDING_REVIEW, "waiting_since": "2026-11-20T09:59:59+00:00"},
+                    "$inc": {"revision": 1},
+                    "$push": {"history": {"at": "2026-11-20T09:59:59+00:00", "event": "reopened",
+                                          "actor_user_id": "super-1", "from": pc.REJECTED,
+                                          "to": pc.PENDING_REVIEW, "reason": "The board corrected its register."}}})
+            return real(row)
+        monkeypatch.setattr(pc, "removed_at_deletion", a_reopen_lands_first)
+        try:
+            assert await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00") == 1
+        finally:
+            other.close()
+        row = await db[pc.COLLECTION].find_one({"id": cid}, {"_id": 0})
+        assert landed and row["status"] == pc.WITHDRAWN and row["provider_deleted_at"]
+        assert [h["event"] for h in row["history"]][-2:] == ["reopened", "account_deleted"]
+        assert "waiting_since" not in row and set(row) <= KEPT
+    run_db(check)
+
+
 def test_the_hourly_pass_leaves_a_living_accounts_rows_alone():
     async def check(db):
         cid = await _gone(db, uid="vet-alive", status="active")
@@ -361,6 +450,27 @@ def test_only_the_named_fields_are_kept_whatever_else_a_row_holds():
     removed = pc.removed_at_deletion(row)
     assert removed == sorted(["answer", "claimed_expires_at", "prior_restrictions", "provider_role_at_claim",
                               "renewal_of", "self_reported", "something_added_later", "waiting_since"])
+
+
+def test_the_history_keeps_every_event_and_drops_only_what_the_provider_wrote():
+    history = [
+        {"at": "t1", "event": "claimed", "actor_user_id": "p1", "from": None, "to": "pending_review"},
+        {"at": "t2", "event": "reject", "actor_user_id": "a1", "from": "pending_review", "to": "rejected",
+         "reason": "No match"},
+        {"at": "t3", "event": "answered", "actor_user_id": "p1", "from": "rejected", "to": "pending_review",
+         "evidence": "My married name", "source": "https://board.example.invalid"},
+        {"at": "t4", "event": "verify", "actor_user_id": "a2", "from": "pending_review", "to": "verified",
+         "reason": None, "source": "https://board.example.invalid/lookup", "authority_status_seen": "Active"},
+        {"at": "t5", "event": "withdrawn", "actor_user_id": "p1", "from": "pending_review", "to": "withdrawn",
+         "reason": "I moved abroad"},
+        {"at": "t6", "event": "reopened", "actor_user_id": "s1", "from": "rejected", "to": "pending_review",
+         "reason": "The board corrected its register."},
+    ]
+    kept = pc.history_after_deletion(history)
+    assert kept == _without_the_providers_own_words(history)
+    assert kept[3] == history[3] and kept[1] == history[1] and kept[5] == history[5]   # reviewers' words stay
+    assert kept[2] == {k: history[2][k] for k in ("at", "event", "actor_user_id", "from", "to")}
+    assert "reason" not in kept[4]
 
 
 # ---- retention -----------------------------------------------------------------------------------------------------
@@ -428,6 +538,23 @@ def test_a_providers_export_holds_what_they_sent_and_each_decision_and_names_no_
     assert tpc.ADMIN not in str(body["provider_credentials"]) and "reviewer_user_id" not in str(rows)
     assert body["cut_off"]["provider_credentials"] is False
     assert "if you are a provider, your licence checks" in body["note"]
+
+
+def test_the_export_holds_every_answer_the_provider_sent_not_only_the_latest(client, db, step_ups):
+    cid = _claim(client, "SYN-1010")
+    _reject(client, db, cid)
+    first = {"evidence": "First: the board reissued it under my married name.", "source": "https://a.example.invalid"}
+    assert _answer(client, cid, body=first).status_code == 200
+    _reject(client, db, cid, by=ADMIN2)
+    assert _reopen(client, db, cid).status_code == 200
+    _reject(client, db, cid, by=ADMIN2)
+    second = {"evidence": "Second: here is the board's letter.", "source": "https://b.example.invalid"}
+    assert _answer(client, cid, body=second).status_code == 200
+    row = next(r for r in client.get("/api/account/export", headers=tpc.VET_H()).json()["provider_credentials"]
+               if r["id"] == cid)
+    sent = [(h["evidence"], h["source"]) for h in row["history"] if h["event"] == "answered"]
+    assert sent == [(first["evidence"], first["source"]), (second["evidence"], second["source"])]
+    assert "actor_user_id" not in str(row["history"]) and ADMIN2 not in str(row)
 
 
 def test_someone_with_no_credentials_has_no_such_section(client, db, step_ups):

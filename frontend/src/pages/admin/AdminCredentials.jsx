@@ -221,7 +221,7 @@ function Review({ id, onChanged }) {
       )}
       {row.account_deleted && (
         <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-account-deleted">
-          This provider's account was deleted{row.provider_deleted_at ? ` on ${fmtDate(row.provider_deleted_at)}` : ""}. The record of the check is kept as it stood, for seven years from then. It can't be decided or reopened.
+          This provider's account was deleted{row.provider_deleted_at ? ` on ${fmtDate(row.provider_deleted_at)}` : ""}. The record of the check is kept for at least seven years from then. It can't be decided or reopened.
         </p>
       )}
       {decidable.length > 0 && !row.can_decide && !row.account_deleted && row.decide_blocked !== "own_decline" && (

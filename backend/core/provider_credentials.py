@@ -405,8 +405,7 @@ DELETED_AT = "provider_deleted_at"
 RETENTION_FROM = "retention_from"
 EVENT_ACCOUNT_DELETED = "account_deleted"
 ACCOUNT_DELETED_REASON = "The provider's account was deleted."
-ACCOUNT_DELETED_REFUSAL = ("This provider's account was deleted, so this record is kept as it stood. It can't be "
-                           "decided or reopened.")
+ACCOUNT_DELETED_REFUSAL = "This provider's account was deleted, so this record is kept and can't be decided or reopened."
 # What the check rests on (the lead's list): the identity as matched, the issuing authority and jurisdiction, the
 # identifier, status and restrictions, validity dates, the evidence each decision cites, the reviewer, the
 # timestamps and the status history with each decision and its reason. Every other field is removed.
@@ -425,29 +424,63 @@ def removed_at_deletion(row: Dict[str, Any]) -> List[str]:
     return sorted(k for k in row if k != "_id" and k not in KEPT_AFTER_DELETION)
 
 
+# What the provider themself wrote is not part of what a check rests on: an answer's evidence and where to check it,
+# and the reason given when withdrawing. The events stay; a reviewer's reason, source and evidence note stay.
+_PROVIDERS_OWN_WORDS = {EVENT_ANSWERED: ("evidence", "source"), "withdrawn": ("reason",)}
+
+
+def history_after_deletion(history: Optional[Iterable[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """The status history as deletion keeps it: every event, without the provider's own words."""
+    return [{k: v for k, v in entry.items() if k not in _PROVIDERS_OWN_WORDS.get(entry.get("event"), ())}
+            for entry in history or []]
+
+
 async def close_for_deleted_account(db, provider_user_id: str, *, at: str) -> int:
     """Close a deleted provider's credential records and return how many rows it closed. ``at`` is when the account
     was deleted (a pc.iso string): the seven years run from it, whenever this is run.
 
     Each row not yet closed is stamped and minimised; a claim still waiting is withdrawn, with a history entry that
-    says why, so it is never decided. The number's own rows in ANSWERS hold nothing a check rests on and are removed.
-    Safe to run again: a closed row is not touched twice."""
+    says why, so it is never decided. Each write is fenced on the revision it read: a row that changed in between (a
+    decision, a reopen or an answer already under way) is read again and closed as it then stands. The number's own
+    rows in ANSWERS hold nothing a check rests on and are removed. Safe to run again: a closed row is not touched
+    twice."""
     closed = 0
-    async for row in db[COLLECTION].find({"provider_user_id": provider_user_id, DELETED_AT: None}):
-        update: Dict[str, Any] = {"$set": {DELETED_AT: at, RETENTION_FROM: at, "updated_at": at},
-                                  "$inc": {"revision": 1}}
-        if row.get("status") == PENDING_REVIEW:
-            update["$set"]["status"] = WITHDRAWN
-            update["$push"] = {"history": {"at": at, "event": EVENT_ACCOUNT_DELETED, "actor_user_id": None,
-                                           "from": PENDING_REVIEW, "to": WITHDRAWN,
-                                           "reason": ACCOUNT_DELETED_REASON}}
-        gone = removed_at_deletion(row)
-        if gone:
-            update["$unset"] = {name: "" for name in gone}
-        result = await db[COLLECTION].update_one({"_id": row["_id"], DELETED_AT: None}, update)
-        closed += int(getattr(result, "modified_count", 0) or 0)
+    still_open = {"provider_user_id": provider_user_id, DELETED_AT: None}
+    for _ in range(5):
+        rows = await db[COLLECTION].find(still_open).to_list(None)
+        if not rows:
+            break
+        for row in rows:
+            history = history_after_deletion(row.get("history"))
+            changes: Dict[str, Any] = {DELETED_AT: at, RETENTION_FROM: at, "updated_at": at}
+            if row.get("status") == PENDING_REVIEW:
+                changes["status"] = WITHDRAWN
+                history.append({"at": at, "event": EVENT_ACCOUNT_DELETED, "actor_user_id": None,
+                                "from": PENDING_REVIEW, "to": WITHDRAWN, "reason": ACCOUNT_DELETED_REASON})
+            changes["history"] = history
+            update: Dict[str, Any] = {"$set": changes, "$inc": {"revision": 1}}
+            gone = removed_at_deletion(row)
+            if gone:
+                update["$unset"] = {name: "" for name in gone}
+            result = await db[COLLECTION].update_one(
+                {"_id": row["_id"], DELETED_AT: None, "revision": row.get("revision")}, update)
+            closed += int(getattr(result, "modified_count", 0) or 0)
+    else:
+        if await db[COLLECTION].count_documents(still_open):
+            # Rows kept changing under it: the caller records the step as unfinished and the hourly pass tries again.
+            raise RuntimeError("provider credential records kept changing while the account was being closed")
     await db[ANSWERS].delete_many({"provider_user_id": provider_user_id})
     return closed
+
+
+def export_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """A provider's own export of one credential: what their card shows (owner_view, no reviewer named), plus what
+    they wrote in each answer, which the card's history leaves out and the row itself holds only for the latest."""
+    out = owner_view(row, now)
+    out["history"] = [
+        {**shown, **({k: raw.get(k) for k in ("evidence", "source")} if raw.get("event") == EVENT_ANSWERED else {})}
+        for shown, raw in zip(out["history"], row.get("history") or [])]
+    return out
 
 
 def summary(rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> Dict[str, Any]:

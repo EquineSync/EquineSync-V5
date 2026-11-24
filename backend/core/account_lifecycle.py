@@ -563,15 +563,16 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
             saved = sorted(saved[:EXPORT_CAP],
                            key=lambda r: (str(r.get("barn_id") or ""), str(r.get("name_key") or "")))
             out["report_settings"] = [_only(r, _REPORT_SETTING_FIELDS) for r in saved]
-        # Board #1708: a provider's own licence checks, as their own card shows them: what they sent and each decision,
-        # with no reviewer named (provider_credentials.owner_view). Present only when they have any; read whether or
-        # not the switch is on today.
+        # Board #1708: a provider's own licence checks, as their own card shows them, with what they wrote in each
+        # answer: what they sent and each decision, with no reviewer named (provider_credentials.export_view). Present
+        # only when they have any; read whether or not the switch is on today.
         from core import provider_credentials
         checks = await db[provider_credentials.COLLECTION].find({"provider_user_id": uid}, {"_id": 0}) \
-            .sort("created_at", 1).to_list(EXPORT_CAP + 1)
+            .to_list(EXPORT_CAP + 1)
         cut_off["provider_credentials"] = len(checks) > EXPORT_CAP
         if checks:
-            out["provider_credentials"] = [provider_credentials.owner_view(r) for r in checks[:EXPORT_CAP]]
+            checks = sorted(checks[:EXPORT_CAP], key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
+            out["provider_credentials"] = [provider_credentials.export_view(r) for r in checks]
     out["note"] = (
         "This export holds your account details; the records about you in your current barn: your own rider profile and "
         "records, your guardian links, the incidents you reported, and your own activity log (what you did and when); "

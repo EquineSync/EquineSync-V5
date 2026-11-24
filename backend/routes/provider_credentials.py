@@ -240,6 +240,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="provider_credential", resource_id=credential_id)
         return pc.owner_view(await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}), now)
 
+    async def _account_gone(row) -> bool:
+        """Whether this record's account was deleted: the row carries the stamp, or its account is deleted and the row
+        isn't closed yet (a step that failed, an account under a legal hold, a row written while it was deleted)."""
+        if pc.account_deleted(row):
+            return True
+        owner = await db.users.find_one({"id": row.get("provider_user_id")}, {"_id": 0, "account_status": 1})
+        return str((owner or {}).get("account_status") or "").strip().lower() == "deleted"
+
     async def _with_the_number(row, work):
         """Run ``work(session, rows)`` in one snapshot transaction that every answer and reopen of this row's licence
         number shares. ``rows`` is every row of the number as the transaction sees them. Each such transaction writes
@@ -295,6 +303,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not row:
                 raise HTTPException(404, "Credential not found")
             now = pc.now_utc()
+            if pc.account_deleted(row):
+                # The account was deleted while this request was under way: the record is closed.
+                raise HTTPException(409, pc.ACCOUNT_DELETED_REFUSAL)
             if row.get("status") != pc.REJECTED:
                 raise not_declined(row, now)
             if pc.sibling_on_record(row, same, now):
@@ -396,14 +407,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # ``decline_state`` is what the decline allows its provider: one answer still, an answer waiting, or nothing
         # more (final). The lead, 15 Nov 2026: a super admin may reopen a final decline, never their own credential.
         own = row.get("provider_user_id") == user.get("id")
-        gone = pc.account_deleted(row)   # a deleted account's kept record: read here, never decided or reopened
+        gone = await _account_gone(row)   # a deleted account's kept record: read here, never decided or reopened
         blocked = ("account_deleted" if gone else "own_credential" if own
                    else "own_decline" if pc.declined_by(row) == user.get("id") else None)
-        declined = pc.decline_state(row, [row, *related], now)
+        # A deleted account's decline allows its provider nothing more.
+        declined = None if gone else pc.decline_state(row, [row, *related], now)
         # The two role reads stay last, directly above the decision route: test_privileged_session_p01d scans for a
         # privileged-session check within 700 characters of every role check (this route's own gate is at its top).
         view = {**pc.reviewer_view(row, now), "related": [pc.reviewer_view(r, now) for r in related],
                 "decide_blocked": blocked, "decline_state": declined}
+        view["account_deleted"] = gone
         view["can_decide"] = blocked is None and has_platform_role(user, *pc.DECIDER_ROLES)
         view["can_reopen"] = (declined == pc.DECLINE_FINAL and not own and not gone
                               and has_platform_role(user, "super_admin"))
@@ -416,7 +429,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Credential not found")
-        if pc.account_deleted(row):
+        if await _account_gone(row):
             raise HTTPException(409, pc.ACCOUNT_DELETED_REFUSAL)
         if row.get("provider_user_id") == user.get("id"):
             raise HTTPException(403, "A reviewer cannot decide their own credential.")
@@ -494,7 +507,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Credential not found")
-        if pc.account_deleted(row):
+        if await _account_gone(row):
             raise HTTPException(409, pc.ACCOUNT_DELETED_REFUSAL)
         if row.get("provider_user_id") == user.get("id"):
             raise HTTPException(403, "A reviewer cannot reopen their own credential.")
