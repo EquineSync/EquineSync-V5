@@ -340,9 +340,16 @@ async def _after_saving(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: 
         return row
     if not stored:
         return row
-    if stored["status"] == PENDING:
-        stored["notification"] = await _notify_deciders(db, stored, horse, now=now)
-    return stored
+    if stored["status"] != PENDING:
+        return stored
+    # Each reviewer is told only while it still waits (``_write_while_waiting``), and it is answered as stored after
+    # that: a decision landing while they were being told is what it says.
+    state = await _notify_deciders(db, stored, horse, now=now)
+    try:
+        return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or {**stored, "notification": state}
+    except Exception:  # noqa: BLE001
+        log.exception("clinical correction request: the saved request could not be read back after its notices")
+        return {**stored, "notification": state}
 
 
 async def _resumed(db, saved: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
@@ -447,22 +454,29 @@ def _what(row: Dict[str, Any]) -> str:
 
 
 async def _tell(db, row: Dict[str, Any], *, user_ids: List[str], event: str, title: str, summary: str,
-                link: Callable[[str], str], now: str) -> List[str]:
+                link: Callable[[str], str], now: str, while_waiting: bool = False) -> List[str]:
     """A bell notice to each person, through the minor rules (hlc_notices.routed). Once per person per event. Returns
-    who was told: one notice that fails never undoes another already written (it raises only if none was)."""
+    who was told: one notice that fails never undoes another already written (it raises only if none was).
+    ``while_waiting``: each notice is written only while the request still waits (``_write_while_waiting``), and once
+    it doesn't, nobody else is told."""
     from core import hlc_notices, in_app_notices
     routed = await hlc_notices.routed(db, barn_id=row.get("barn_id"), user_ids=user_ids)
     key = f"clinical_request:{row['id']}"
     told, failed = [], None
     for uid, as_guardian in routed:
+        notice = {"id": f"{key}:{event}:{uid}", "user_id": uid, "barn_id": row.get("barn_id"), "event_id": key,
+                  "event_type": event, "category": CATEGORY,
+                  "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title[:200],
+                  "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary[:300],
+                  "link": link(uid), "link_label": "Open", "subject_horse_ids": [row["horse_id"]], "occurred_at": now,
+                  "read_at": None, "created_at": now}
         try:
-            await in_app_notices.update_one(db, {"id": f"{key}:{event}:{uid}"}, {"$setOnInsert": {
-                "id": f"{key}:{event}:{uid}", "user_id": uid, "barn_id": row.get("barn_id"), "event_id": key,
-                "event_type": event, "category": CATEGORY,
-                "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title[:200],
-                "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary[:300],
-                "link": link(uid), "link_label": "Open", "subject_horse_ids": [row["horse_id"]], "occurred_at": now,
-                "read_at": None, "created_at": now}}, upsert=True, already_routed=True)
+            if while_waiting:
+                if not await _write_while_waiting(db, row["id"], notice):
+                    break   # answered or withdrawn meanwhile
+            else:
+                await in_app_notices.update_one(db, {"id": notice["id"]}, {"$setOnInsert": notice}, upsert=True,
+                                                already_routed=True)
             told.append(uid)
         except Exception as exc:  # noqa: BLE001 - the others are still told
             log.exception("clinical correction request: a notice was not written")
@@ -470,6 +484,26 @@ async def _tell(db, row: Dict[str, Any], *, user_ids: List[str], event: str, tit
     if failed is not None and not told:
         raise failed
     return told
+
+
+async def _write_while_waiting(db, request_id: str, notice: Dict[str, Any]) -> bool:
+    """One reviewer's "a correction was asked for" notice, written only while the request still waits: in one
+    transaction with a write to the request itself. So a decision or withdrawal landing at the same moment either comes
+    first, and this person is never told of a request already closed, or comes after the notice. False when it no
+    longer waits."""
+    from core import in_app_notices
+    waiting = {"still": True}
+
+    async def apply(session) -> None:
+        held = await db[COLLECTION].update_one({"id": request_id, "status": PENDING}, {"$inc": {"notify_serial": 1}},
+                                               session=session)
+        waiting["still"] = bool(held.matched_count)
+        if waiting["still"]:
+            await in_app_notices.update_one(db, {"id": notice["id"]}, {"$setOnInsert": notice}, upsert=True,
+                                            already_routed=True, session=session)
+
+    await _transact(db, apply)
+    return waiting["still"]
 
 
 async def _keep(db, row: Dict[str, Any], field: str, state: Dict[str, Any]) -> None:
@@ -487,7 +521,7 @@ async def _notify_deciders(db, row: Dict[str, Any], horse: Dict[str, Any], *, no
     provider = row.get("route") == PROVIDER
     try:
         told = await _tell(
-            db, row, user_ids=row.get("decider_user_ids") or [], event=ASKED,
+            db, row, user_ids=row.get("decider_user_ids") or [], event=ASKED, while_waiting=True,
             title=f"{horse.get('name') or 'A horse'}: a correction was asked for",
             summary=f"{who} ({row.get('requested_by_name') or 'owner'}) asked about {_what(row)}: {row['reason']}",
             link=(lambda _u: "/dashboard/service-provider") if provider else (

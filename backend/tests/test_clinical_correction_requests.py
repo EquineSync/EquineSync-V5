@@ -1090,6 +1090,7 @@ def test_an_ask_answered_meanwhile_reads_as_answered_not_stale(client, isolated_
     assert made.status_code == 201, made.text
     assert made.json()["request"]["status"] == ccr.DECLINED
     assert _told(db, ASKED, made.json()["request"]["id"]) == set()   # nobody is asked to review a closed request
+    assert "notification" not in db[ccr.COLLECTION].find_one({"id": made.json()["request"]["id"]})   # nor recorded as tried
     monkeypatch.setattr(ccr, "_transact", declined_meanwhile(True))
     made = _ask(client, **_typed(rid, reason="Asking again"))   # declined, and the entry moved on too
     assert made.status_code == 201, made.text
@@ -1124,14 +1125,18 @@ def test_two_sends_of_one_operation_at_once_with_the_same_file_are_one_request(c
     body = _typed(rid, attachment_ids=[att], operation_id="ask-0000-0042")
 
     async def both(mdb):
-        real, gate, held = ccr._store, asyncio.Event(), []
+        real, real_claim, gate, held, claims = ccr._store, ccr._claim, asyncio.Event(), [], []
 
         async def held_once(db_, row, session=None):
             if not held:
                 held.append(row["id"])
                 await gate.wait()   # the first send: its file claimed, its request not stored yet
             await real(db_, row, session=session)
-        ccr._store = held_once
+
+        async def counted(db_, user, request_id, ids, session=None):
+            claims.append(request_id)   # each send has its own request id
+            return await real_claim(db_, user, request_id, ids, session=session)
+        ccr._store, ccr._claim = held_once, counted
         one = two = None
         try:
             one = asyncio.ensure_future(ccr.ask(mdb, owner, "h1", dict(body), now="2026-11-23T00:00:00+00:00"))
@@ -1143,12 +1148,17 @@ def test_two_sends_of_one_operation_at_once_with_the_same_file_are_one_request(c
                 one.result()   # the first send ended early: its own error is the failure to report
             assert held, "the first send never reached its store"
             two = asyncio.ensure_future(ccr.ask(mdb, owner, "h1", dict(body), now="2026-11-23T00:00:00+00:00"))
-            await asyncio.sleep(0.3)   # the second meets the first's claim
+            for _ in range(1000):   # until the second send has tried its claim against the first's uncommitted one
+                if len(set(claims)) >= 2 or two.done():
+                    break
+                await asyncio.sleep(0.01)
+            assert len(set(claims)) >= 2, "the second send never attempted its claim"
+            assert not one.done(), "the first send finished before the second met its claim"
             gate.set()
             return await asyncio.wait_for(asyncio.gather(one, two), timeout=60)
         finally:
             gate.set()
-            ccr._store = real
+            ccr._store, ccr._claim = real, real_claim
             for task in (one, two):
                 if task is not None and not task.done():
                     task.cancel()
@@ -1197,3 +1207,60 @@ def test_a_replacements_request_is_never_closed_at_a_time_before_it_was_asked(cl
     _run(lambda mdb: ccr.follow_up(mdb, "injuries", marked, answered=None, now="2020-01-01T00:00:00+00:00"), db)
     closed = db[ccr.COLLECTION].find_one({"id": on_kept})
     assert closed["status"] == ccr.STALE and closed["updated_at"] >= closed["created_at"]
+
+
+
+def test_a_request_declined_just_before_its_reviewers_are_told_tells_nobody_and_reads_as_declined(
+        client, isolated_app_database, switched_on, monkeypatch):
+    """The decision lands after the saved request was read back as waiting and before any notice is written. Each
+    notice is written only while the request still waits, so nobody is told it was asked, and the answer is the
+    request as stored."""
+    from core import hlc_notices
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    real = hlc_notices.routed
+
+    async def declined_just_before_they_are_told(db_, **kwargs):
+        await db_[ccr.COLLECTION].update_one({"record_id": rid, "status": ccr.PENDING}, {"$set": {
+            "status": ccr.DECLINED, "decision": {"explanation": "It was a cut", "at": "2026-11-23T00:00:00+00:00"}}})
+        return await real(db_, **kwargs)
+    monkeypatch.setattr(hlc_notices, "routed", declined_just_before_they_are_told)
+    made = _ask(client, **_typed(rid))
+    assert made.status_code == 201, made.text
+    assert made.json()["request"]["status"] == ccr.DECLINED
+    assert _told(db, ASKED, made.json()["request"]["id"]) == set()
+
+
+def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_found_keeps_its_files(
+        client, isolated_app_database, switched_on, monkeypatch):
+    """The commit's answer is lost and the request isn't there yet when it is looked for, so the ask fails. The commit
+    then lands. The claim and the request are one transaction, so the late request has its file, and sending the same
+    operation again is that request."""
+    import time
+    db = isolated_app_database
+    _seed(db)
+    rid, att = _injury(client), _upload(client)
+    real, late = ccr._transact, []
+
+    async def its_answer_is_lost_and_it_commits_late(db_, apply):
+        async def lands_late():
+            await asyncio.sleep(0.5)
+            await real(db_, apply)
+        late.append(asyncio.ensure_future(lands_late()))
+        raise RuntimeError("the commit's answer was lost")
+    monkeypatch.setattr(ccr, "_transact", its_answer_is_lost_and_it_commits_late)
+    with pytest.raises(RuntimeError):
+        _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
+    assert db[ccr.COLLECTION].count_documents({}) == 0   # not there when it was looked for
+    assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
+    monkeypatch.setattr(ccr, "_transact", real)
+    for _ in range(100):   # the commit lands
+        if db[ccr.COLLECTION].count_documents({}):
+            break
+        time.sleep(0.1)
+    (stored,) = db[ccr.COLLECTION].find({})
+    assert db.message_attachments.find_one({"id": att})["correction_request_id"] == stored["id"]
+    again = _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
+    assert again.status_code == 200 and again.json()["request"]["id"] == stored["id"], again.text
+    assert _told(db, ASKED, stored["id"]) == {"groom_g", "manager", "barn_owner", "trainer_t"}   # told on the resend
