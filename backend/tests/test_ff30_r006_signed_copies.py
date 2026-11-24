@@ -413,7 +413,8 @@ def test_the_retry_takes_due_copies_oldest_first_and_at_most_its_limit(on_db, mo
         for rid, at in rows:
             pending = {"state": "pending", "attempts": 1, "next_at": at.isoformat()}
             await db[REQUESTS].insert_one(request_row(rid, signed_copy=pending))
-        await db[REQUESTS].insert_one(request_row("done", signed_copy={"state": "verified"}))
+        await db[REQUESTS].insert_one(request_row("done", signed_copy={"state": "verified",       # and followed up (F1b)
+                                                                  "followed_up_at": NOW.isoformat()}))
         first = await copies.retry_due(db, now=NOW, limit=2)
         assert (first["selected"], first["ran"]) == (2, 2) and order == ["early", "later"]
         again = await copies.retry_due(db, now=NOW)
@@ -1498,6 +1499,7 @@ def test_reads_never_go_through_a_proxy(monkeypatch):
     proxy, reached = sockets.socket(), threading.Event()
     proxy.bind(("127.0.0.1", 0))
     proxy.listen(1)
+    proxy.settimeout(8)       # closing the socket does not wake accept() on Linux; this ends the thread (review at 460b6703)
 
     def note():
         try:
@@ -1550,8 +1552,10 @@ def test_a_read_that_never_got_a_worker_is_busy_not_a_docusign_timeout(monkeypat
 
 
 def test_a_check_waits_on_no_shared_worker(on_db, monkeypatch):
-    # CodeRabbit on #1668: each PDF is read, checked and hashed on the read's own worker, so a check whose shared
-    # workers (asyncio.to_thread's) are all taken still finishes well within its claim, asking DocuSign once.
+    # CodeRabbit on #1668: each PDF is read, checked and hashed on the read's own worker, so a check's DocuSign steps
+    # wait on no shared worker (asyncio.to_thread's): with those all taken, a check still finishes well within its
+    # claim, asking DocuSign once. This store uses no worker; the real store's writes are bounded by STORE_DEADLINE
+    # and have their own test (review at 460b6703).
     import threading
     import time as clock
     from concurrent.futures import ThreadPoolExecutor
@@ -1589,7 +1593,7 @@ def test_a_retry_pass_ends_at_a_store_that_does_not_answer(on_db, monkeypatch):
         second = {**first, "next_at": (NOW - timedelta(minutes=4)).isoformat()}
         await db[REQUESTS].insert_many([request_row("req-1", signed_copy=first), request_row("req-2", signed_copy=second)])
         counts = await copies.retry_due(db, now=NOW)
-        assert (counts["selected"], counts["ran"]) == (2, 1)
+        assert (counts["selected"], counts["ran"], counts["deferred"]) == (2, 1, 1)
         assert (await stored(db, "req-1"))["signed_copy"]["last_error"] == "storage_write_timeout"
         assert (await stored(db, "req-2"))["signed_copy"] == second                  # untouched, still due
     on_db(scenario)
