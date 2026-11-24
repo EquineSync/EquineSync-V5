@@ -395,7 +395,8 @@ def test_a_receipt_read_shows_its_audit_repair_and_only_a_billing_role_s_read_wr
 # ---------------------------------------------------------------- the route lock
 
 # Admin routes the app serves that the matrix has no row for yet (24 Nov 2026, main 25d98de): features added after
-# the 22 Oct matrix. Each leaves this list when its row is added. A route that isn't here must have a row.
+# the 22 Oct matrix. Each leaves this list when its row is added. A route that isn't here must have a row. The
+# credential reopen (super admin only) came with #1706 after the list was made; it is the 35th.
 UNMATRIXED = frozenset({
     "GET /api/admin/break-glass/grants", "POST /api/admin/break-glass/grants",
     "POST /api/admin/break-glass/grants/{grant_id}/close", "POST /api/admin/break-glass/grants/{grant_id}/review",
@@ -406,6 +407,7 @@ UNMATRIXED = frozenset({
     "POST /api/admin/identity/duplicate-cases/{case_id}/withdraw",
     "POST /api/admin/identity/birthdate-corrections/{user_id}",
     "GET /api/admin/provider-credentials", "GET /api/admin/provider-credentials/{credential_id}",
+    "POST /api/admin/provider-credentials/{credential_id}/reopen",
     "GET /api/admin/provider-directory/listings/{listing_id}/reviews", "GET /api/admin/provider-directory/queue",
     "POST /api/admin/provider-directory/listings/{listing_id}/lift",
     "POST /api/admin/provider-directory/listings/{listing_id}/restrict",
@@ -433,7 +435,7 @@ def test_every_platform_route_the_app_serves_has_one_matrix_row_or_is_in_the_kno
     assert len(keys) == len(set(keys)), sorted({k for k in keys if keys.count(k) > 1})  # one row each
     served = {f"{m} {route.path}" for route in app.routes for m in (getattr(route, "methods", None) or ())
               if m not in ("HEAD", "OPTIONS") and _platform_route(route.path)}
-    assert len(UNMATRIXED) == 34
+    assert len(UNMATRIXED) == 35
     assert not (UNMATRIXED & set(rows)), sorted(UNMATRIXED & set(rows))  # a route with a row leaves the backlog
     assert UNMATRIXED <= served, sorted(UNMATRIXED - served)  # a route that's gone leaves it too
     without = served - set(rows) - UNMATRIXED

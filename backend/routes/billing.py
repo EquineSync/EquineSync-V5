@@ -353,6 +353,34 @@ def _barn_fee_preview(existing: Dict[str, Any], barn: Dict[str, Any], *, proceed
     }
 
 
+def checkout_session_record(existing: Dict[str, Any], *, session_id: str, connect_account_id: str,
+                            fee_view: Dict[str, Any], pricing: Dict[str, Any], charge: Dict[str, Any],
+                            rail: str, is_live: bool) -> Dict[str, Any]:
+    """What a barn invoice records once Stripe answers its checkout with a session.
+    The checkout route writes it; an operator's lookup of a checkout whose reply
+    was lost (FF-33-R001) writes the same, so the session's webhooks finish either."""
+    return {
+        "stripe_checkout_session_id": session_id,
+        "stripe_destination_account_id": connect_account_id,
+        "platform_fee_cents": charge["application_fee_cents"],
+        "platform_fee_bps": fee_view["bps"],
+        "platform_fee_cap_cents": None,
+        "platform_fee_policy_mode": fee_view["mode"],
+        "platform_fee_policy_source": fee_view["source"],
+        "platform_fee_status": barn_fee.FEE_STATUS_PENDING,
+        "platform_fee_is_live": is_live,
+        "platform_service_fee_cents": charge["application_fee_cents"],
+        "buyer_price_cents": pricing["buyer_price_cents"],
+        "discount_cents": charge["discount_cents"],
+        "amount_charged_cents": charge["amount_cents"],
+        "payment_rail": rail,
+        "settlement_status": "awaiting_authorization" if rail == psf.RAIL_BANK_TRANSFER else None,
+        "pricing_version": psf.PRICING_VERSION,
+        "guardian_guard_scope_reference": existing.get("guardian_guard_scope_reference"),
+        "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
+    }
+
+
 def _barn_bank_transfer_available() -> bool:
     return stripe_live_session_enabled("barn_invoice_ach")
 
@@ -1920,26 +1948,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
         await db.invoices.update_one(
             {**scope, "financial_command.id": command["id"]},
-            {"$set": {
-                "stripe_checkout_session_id": session_obj.get("id"),
-                "stripe_destination_account_id": connect_account_id,
-                "platform_fee_cents": fee_cents,
-                "platform_fee_bps": fee_view["bps"],
-                "platform_fee_cap_cents": None,
-                "platform_fee_policy_mode": fee_view["mode"],
-                "platform_fee_policy_source": fee_view["source"],
-                "platform_fee_status": barn_fee.FEE_STATUS_PENDING,
-                "platform_fee_is_live": is_live,
-                "platform_service_fee_cents": fee_cents,
-                "buyer_price_cents": pricing["buyer_price_cents"],
-                "discount_cents": charge["discount_cents"],
-                "amount_charged_cents": amount_cents,
-                "payment_rail": rail,
-                "settlement_status": "awaiting_authorization" if rail == psf.RAIL_BANK_TRANSFER else None,
-                "pricing_version": psf.PRICING_VERSION,
-                "guardian_guard_scope_reference": existing.get("guardian_guard_scope_reference"),
-                "guardian_guard_state_token": existing.get("guardian_guard_state_token"),
-            }},
+            {"$set": checkout_session_record(existing, session_id=session_obj.get("id"), connect_account_id=connect_account_id,
+                                             fee_view=fee_view, pricing=pricing, charge=charge, rail=rail, is_live=is_live)},
         )
         await financial_commands.finish(db, existing, command, state="provider_pending", session_id=session_obj["id"], release=False)
         await audit.record(

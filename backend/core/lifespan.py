@@ -902,7 +902,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     counts = await docusign_signed_copies.retry_due(db)
                     if counts.get("selected"):
                         logger.info("DocuSign signed copy retry: %s", counts)
-                    if counts.get("unrecorded"):  # a copy's check or its result could not be recorded
+                    if docusign_signed_copies.pass_failed(counts):  # a result or a follow-up that did not land
                         runtime_state.mark_job_failure("docusign_signed_copy_retry")
                 except Exception:
                     logger.exception("DocuSign signed copy retry failed")
