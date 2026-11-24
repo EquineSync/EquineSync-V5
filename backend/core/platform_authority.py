@@ -5,7 +5,7 @@ Each entry is keyed ``METHOD path`` exactly as in
 matrix's target, before any D-04 delegation:
 
 - ``execute``: the platform roles that may run the route once P01-H enforces it.
-  For the 61 rows the matrix lists as changes, that is not today's gate;
+  For the 62 rows the matrix lists as changes, that is not today's gate;
 - ``apply``: where the matrix gives a route's apply step roles of its own (the
   retention run), the roles that may apply;
 - ``eligible``: the roles a later recorded D-04 delegation may add (ADM-031), as
@@ -153,6 +153,7 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review": _a("SA BA"),
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override": _a("SA"),
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync": _a("SA", eligible="PA BA"),
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/kyc/reminders/run": _a("SA BA"),
     "GET /api/admin/billing/barn-platform-fee": _a("SA PA BA AUD", section="billing"),
