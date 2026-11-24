@@ -612,8 +612,10 @@ def test_a_lease_start_is_unfinished_only_while_this_agreements_lessee_is_missin
             barn = "barn-2" if state.endswith("another-barn") else "barn-1"
             await db[REQUESTS].insert_one({"id": "copy-1", "barn_id": barn, fanout.PARENT_FIELD: "doc_req_lease"})
             ask = "copy-1"
-        elif state == "asked-by-a-request-with-no-lease":                 # any other document: nothing to finish
-            await db[REQUESTS].insert_one({"id": "req-plain", "barn_id": "barn-1"})
+        elif state == "asked-by-a-request-with-no-lease":                 # a lease agreement linked to no lease
+            await db[REQUESTS].insert_one({"id": "req-plain", "barn_id": "barn-1", "document_type": "lease_agreement",
+                                           "status": "completed", "local_status": "completed",
+                                           "subject_user_id": "lessee-1"})
             ask = "req-plain"
         elif state == "asked-by-an-unknown-request":
             ask = "req-none"
