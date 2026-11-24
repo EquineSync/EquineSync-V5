@@ -459,7 +459,21 @@ AMOUNTS = [
     'Give her one of them daily', 'Vitamin E: 2000 daily?', 'Is the vitamin E dose 2000?', 'Give 2000 of vitamin E',
     'Bute 1bid?', 'Give 2tid', 'Give 2mgkg', 'Give 2bute', 'Dilute 1:10 in water', 'Mix 1:20 with water',
     'No amount is recorded; typically a scoop.', 'Is it the one scoop?', 'Vitamin E 2000 international units',
-    'Vitamin E 2000 i.u.', 'Is it only one Equioxx?', 'Equioxx at 1, daily', 'Dexamethasone at 0.05?']
+    'Vitamin E 2000 i.u.', 'Is it only one Equioxx?', 'Equioxx at 1, daily', 'Dexamethasone at 0.05?',
+    # the twelfth review: am/pm, a year away from its dose word, a frequency later in the sentence, half in a change
+    'Bute 0.5 am', 'Give 2.5 pm', 'Give 500 am and pm', 'Vitamin E 4000 AM', 'Omeprazole 1000 am', 'Give 25 am',
+    'The dose is 2000', 'Dose of 2000', 'The vitamin E dose should be 2000', 'Give her 2000',
+    'Put her on 2000 vitamin E', 'Increase vitamin E to 2000', 'Keep vitamin E at 2000', 'Vitamin E 2000 with breakfast',
+    'Vitamin E 2000 morning and night', 'A tablet with each meal', 'A sachet with every feed',
+    'A scoop with her evening feed', 'A tablet with breakfast and dinner', 'Equioxx - a tablet with breakfast',
+    'Typically a sachet with feed', 'Typically a scoop.', 'Usually a flake.', 'Cut her bute in half?',
+    'Should her Equioxx be cut in half?', 'Split the Equioxx in half', 'Should she be on half a bute?',
+    'Is she on half bute now?', 'Bring her bute down by half', 'Halve the Equioxx?', 'Double the Equioxx?',
+    'Should the Equioxx be doubled?', 'Keep her on the one bute', 'Is she still on the one Equioxx?',
+    'Continue the one Equioxx', 'Give a pair of tablets', 'Bute at 1.25', 'Give at 2.50', 'Give her the 2000',
+    'Vitamin E: the 2000 daily?', 'Bute: half after breakfast', 'Is she on one of the sachets?', 'Cut her bute by a third?',
+    'Is it only one?', 'Is it the 2000 international units?', 'Is it the 2000 i.u.?', 'Bute: half each feed',
+    'Is the amount a scoop?', 'Dexamethasone at 0.15?']
 # Ordinary questions withheld on purpose: any number the model writes that isn't a time, a date, a year, an ordinal or
 # a place number is the plain rule, because a missed dose costs more than a hidden question (the reviewer still sees
 # every recorded source exactly).
@@ -474,7 +488,7 @@ WITHHELD_ON_PURPOSE = [
     'Keep 2 horses apart?', 'Turn out with 2 horses', 'Which of the two sources is current?',
     'Which of the two sections is current?', 'Turn out with 2 horses after lunch', 'Keep her in for 2 days?',
     'Is the rug on hook 2?', 'Does she need 2 handlers for clipping?', 'Has she been in for 3 days?',
-    'Up to 2 horses per paddock?', 'Is hay given at 5 each evening?', 'Is the 7:30 feed done?']
+    'Up to 2 horses per paddock?', 'Is hay given at 5 each evening?', 'Is the 7:30 feed done?', 'Is she in at 5.20?']
 ORDINARY = [
     'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Stall 4 L-wing',
     'Is she in stall 4L?', 'No dose is recorded here.', 'Which feed room is meant?',
@@ -499,7 +513,9 @@ ORDINARY = [
     'Stalls 4 and 5?', 'Hay: is the net hung at 5?', 'Is she one of the mares?',
     'Is the paddock half flooded?', 'Is she the third horse out?', 'Is the hay net hung at 5 sharp?',
     'Is the vet due at 3 on Tuesday?', 'Is the hay net refilled at 7:30?', 'Is she in stall 4, by the door?',
-    'Is stall 4b hers?', 'May she go out in paddock 3?', 'Is the 2nd feed at 12.30?']
+    'Is stall 4b hers?', 'May she go out in paddock 3?', 'Is the 2nd feed at 12.30?', 'Is she in at 8 am?',
+    'Is she in at 7.30 pm?', 'Since 2020, is she shod?', 'Is she in a double stall?', 'Is hay usually fed as a flake?',
+    'Is the one in stall 4 hers?', 'Is she in a pair with the grey?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])

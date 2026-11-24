@@ -40,23 +40,28 @@ def _words(*names):
 
 # The plain rule, read sentence by sentence and word by word (one pass, nothing backtracks). A sentence names a number
 # or an amount when it holds:
-# - a number the model wrote, digits or a word ("2", "1,250", "two"), that isn't a clock time, a date, a year, an
-#   ordinal, the number of a place ("stall 4", "paddock 2 or 3") or an hour that ends its phrase ("at 5", "at 3 on
-#   Tuesday"). None of those skips applies across punctuation ("in her stall, 1 bute"), before a frequency ("at 1 a
-#   day", "2000 daily") or, for a year, after a giving verb or a dose word; and a unit right after the number counts
-#   even then ("2000 IU"). So any count counts, with or without a drug name, and a suffix doesn't hide it ("2bute");
-# - "half", "a few", "a couple" and the like, with a unit, a giving verb or a frequency in the sentence;
-# - "one" after "the", "which" and the like, or before "of" ("the right one", "one of the mares"), only with a unit
-#   in the next few words, a giving verb or a frequency ("the one scoop", "give one of her tablets");
+# - a number the model wrote, digits or a word ("2", "1,250", "two"), unless it is one of these, each narrow:
+#   - a clock time (a two-digit hour, a time word before it or am/pm after it; "dilute 1:10" is two numbers);
+#   - an hour: 1 to 12 before am/pm ("8 am", not "25 am" or "0.5 am"), or after "at" when the phrase ends there ("at 5",
+#     "at 3 on Tuesday", "at 7.30"; not "at 1 a day", "at 1.25" or "at 0.05");
+#   - a date, an ordinal, or a year after a year word ("the 2024 plan"; not "the dose is 2000" or "2000 daily");
+#   - a place number ("stall 4", "paddock 2 or 3").
+#   No skip applies across punctuation ("in her stall, 1 bute") or before a frequency, and a unit right after the
+#   number always counts ("2000 IU"). So any count counts, with or without a drug name or a suffix ("2bute");
+# - "half", "a few", "a couple", "a pair" and the like: after "in", "by", "to" or "on" ("cut in half", "on half a
+#   bute"), or with a unit, a giving verb, a frequency or a change in the sentence;
+# - "one" after "the", "which" and the like, or before "of", unless it stands for a thing ("the right one", "the one
+#   in stall 4", "one of the mares") with no unit in the next few words, giving verb or frequency;
 # - "a"/"an"/"another" before a measuring unit, with a giving verb, a dose word, "of"/"per"/"each", a time or a
-#   frequency after it, or a colon before it ("grain: a scoop");
+#   frequency anywhere in the sentence ("a tablet with each meal"), a colon before it ("grain: a scoop") or a hedge
+#   ("typically a scoop");
 # - a percentage of something; or
-# - a change to a dose or ration, in either order, or more, less or extra of one after a giving verb.
+# - a change to a dose or ration, in either order; halving, doubling or tripling anything ("halve the Equioxx"); or
+#   more, less or extra of one after a giving verb.
 # Many ordinary questions are hidden by this ("turn out with 2 horses?"), on purpose: a missed dose costs more than a
 # hidden question, and every recorded source is shown exactly. Short frequencies are read as "daily" first ("1/day",
 # "q12h", "every 12 hours", "t.i.d."), and a period after a known abbreviation ("a tsp. daily", "approx. 2") doesn't
-# end the sentence. A clock time needs a two-digit hour, a time word before it or am/pm after it, so a ratio ("1:10")
-# is read as numbers. A dose with no number and no measuring unit ("a little more Equioxx"), or a count written as an
+# end the sentence. A dose with no number and no measuring unit ("a little more Equioxx"), or a count written as an
 # hour ("bute at 5 tonight", "1 AM, 1 PM"), is not caught.
 _UNITS = _words(
     'ml mls millilitre millilitres milliliter milliliters cc ccs mg mgs milligram milligrams mcg mcgs microgram '
@@ -78,7 +83,7 @@ _FILLERS = _words('full level heaping heaped rounded large small big extra more 
                   'generous good whole second the international coffee')
 _NUMBER_WORDS = _words('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
                        'seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred '
-                       'thousand million half quarter third dozen couple few twice')
+                       'thousand million half quarter third dozen couple few twice pair pairs')
 _GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills put puts use '
                  'uses hang hangs administer administers administered mix mixes top get gets getting receive receives '
                  'receiving need needs have has take takes provide provides provided providing serve serves served serving supply '
@@ -102,7 +107,7 @@ _CHANGED = _words('dose doses dosage dosages ration rations amount portion grain
 _CHANGED_BROAD = _CHANGED | _words('feed hay bute medication medications meds supplement supplements')
 _OF = _words('of per each')
 _VAGUE = _words('portion portions percent')   # "a portion of the hay" names no amount
-_NOT_COUNTS = _words('st nd rd th am pm')
+_ORDINALS = _words('st nd rd th')
 _CLOCK = re.compile(r'\b(\d{1,2}):(\d{2})(?::\d{2})?\b')
 _CLOCK_LEAD = re.compile(r'\b(?:at|by|from|until|till|before|after)\s*$')
 _TIME_WORDS = _words('at by from until till before after')   # "at 7.30" is a time when no unit follows
@@ -111,8 +116,20 @@ _PERIODS = _words('day night morning evening noon')   # a frequency after a, at,
 _PERIOD_LEADS = _words('a at per each every')
 _MEALS = _words('feed feeds feeding feedings meal meals')   # a frequency after each, every or per ("with each feed")
 _MEAL_LEADS = _words('each every per')
+_NAMED_MEALS = _words('breakfast breakfasts lunch lunches dinner dinners supper suppers')   # "with breakfast", "at dinner"
+_NAMED_MEAL_LEADS = _words('with at after before')
 _DOSE_WORDS = _words('dose doses dosage dosages ration rations amount amounts')
-_WEAK_NUMBERS = _words('half quarter third few couple dozen twice')   # count only with a unit, a giving verb or a frequency
+_WEAK_NUMBERS = _words('half quarter third few couple dozen twice pair pairs')   # with a unit, giving, frequency or change
+_WEAK_LEADS = _words('in by to on into')   # "cut in half", "on half a bute": a weak number here is a dose
+_CUTS = _words('split splits splitting drop drops dropped dropping bring brings bringing cut cuts cutting')
+_MULTIPLIED = _words('halve halves halved halving doubled doubling tripled tripling')   # a change to anything
+_DETERMINERS = _words('the her his their this that its')   # "double the Equioxx": "double" as a verb
+_MODALS = _words('should to we please can could would will i')
+_HEDGES = _words('typically usually probably likely normally generally roughly approximately approx about around '
+                 'maybe perhaps')   # "typically a scoop"
+_YEAR_LEADS = _words('in since from until till by before after the this last next') | _MONTHS   # "the 2024 plan"
+_ONE_PRONOUN = _words('of that which who is was are were in on at for or and with to from by she he it they we you has '
+                      'had have should will would can could does do did')   # "the one in stall 4", not "the one bute"
 # "a"/"an" before any unit with a giving verb or a frequency ("give a bolus", "a packet daily"), except a container or a
 # word that names no amount ("does she have a dose recorded?", "use a bucket").
 _A_GIVEN = _A_UNITS | (_UNITS - _VAGUE - _words('dose doses unit units measure measures cent percent bag bags bucket '
@@ -172,7 +189,16 @@ def _sentence_has_amount(sentence):
         """A frequency starts at k: daily, a day, each morning, every feed."""
         return (at(k) in _FREQUENCY or (at(k) in _PERIOD_LEADS and at(k + 1) in _PERIODS)
                 or (at(k) in _MEAL_LEADS and at(k + 1) in _MEALS)
-                or (at(k) == 'in' and at(k + 1) == 'the' and at(k + 2) in _PERIODS))
+                or (at(k) == 'in' and at(k + 1) == 'the' and at(k + 2) in _PERIODS)
+                or (at(k) in _NAMED_MEAL_LEADS and at(k + 1) in _NAMED_MEALS)
+                or (at(k) == 'with' and any(at(k + d) in _MEALS or at(k + d) in _NAMED_MEALS for d in (1, 2, 3))))
+
+    def hour_shaped(word):
+        if word.isdigit():
+            return len(word) <= 2 and 1 <= int(word) <= 12
+        hour, _, minute = word.partition('.')
+        return (len(hour) <= 2 and hour.isdigit() and len(minute) == 2 and minute.isdigit()
+                and 1 <= int(hour) <= 23 and minute in ('00', '15', '30', '45'))
 
     giving = any(word in _GIVING or (word in _FEED and (at(i + 1) in _FEED_OBJECTS or (i + 1 < len(tokens) and tokens[i + 1][0])))
                  for i, word in enumerate(words))
@@ -185,16 +211,27 @@ def _sentence_has_amount(sentence):
         return True                                                               # reduce her grain; lower the dose
     if giving and any(word in _MORE for word in words) and any(word in _CHANGED_BROAD for word in words):
         return True                                                               # give her more grain; get extra feed
+    if any(word in _MULTIPLIED for word in changes) or any(
+            word in ('double', 'triple') and (i == 0 or at(i - 1) in _MODALS) and at(i + 1) in _DETERMINERS
+            and not tokens[i][3] for i, word in enumerate(words)):
+        return True                                                               # halve the Equioxx; double the Equioxx
+    changing = any(word in _CHANGES_BROAD or word in _CHANGES_NARROW or word in _CUTS for word in changes)
     counted, measure = False, False
     for i, (is_number, word, suffix, joined) in enumerate(tokens):
         measure = measure or word in _UNITS or word in ('%', '#')
         if is_number:
             if word == 'one' and not joined and (at(i - 1) in _NOT_ONE or at(i + 1) == 'of'):
-                if giving or frequency or any(unit_after(k) for k in range(i + 1, min(i + 5, len(tokens)))):
-                    return True                                                   # the one scoop; one of her tablets
+                pronoun = i + 1 >= len(tokens) or i + 1 in apart or at(i + 1) in _ONE_PRONOUN
+                if (not pronoun or giving or frequency
+                        or any(unit_after(k) for k in range(i + 1, min(i + 5, len(tokens))))):
+                    return True                                                   # the one bute; one of her tablets
                 continue                                                          # the right one; one of the mares
-            if suffix in _NOT_COUNTS or at(i + 1) in ('am', 'pm'):
-                continue                                                          # 2nd, 8am, 5 pm
+            if suffix in _ORDINALS:
+                continue                                                          # 2nd
+            if suffix in ('am', 'pm') or at(i + 1) in ('am', 'pm'):
+                if hour_shaped(word):
+                    continue                                                      # 8am, 5 pm, 7.30 am
+                suffix = ''                                                       # "25 am", "0.5 am" is a count
             if suffix in ('%', '#') or suffix in _UNITS or suffix in _SINGLE_LETTERS:
                 if not (suffix in _SINGLE_LETTERS and at(i - 1) in _PLACES):       # "stall 4L" is a stall
                     return True                                                   # 5mL, 2g, 10U, 2%, 3#
@@ -203,13 +240,12 @@ def _sentence_has_amount(sentence):
             if unit_after(i + 1) or unit_after(past_fillers(i + 1)):
                 return True                                                       # 5 mL, 2000 IU, 2 big flakes
             rate = period_at(i + 1)                                               # 1 daily, 2 a day, 2000 per day
-            if (word.isdigit() and len(word) == 4 and word[:2] in ('19', '20') and not rate and at(i + 1) not in _OF
-                    and at(i - 1) not in _GIVING and at(i - 1) not in _DOSE_WORDS):
-                continue                                                          # a year, not "the dose 2000"
+            if (word.isdigit() and len(word) == 4 and word[:2] in ('19', '20') and at(i - 1) in _YEAR_LEADS
+                    and at(i + 1) not in _OF and not giving and not frequency):
+                continue                                                          # the 2024 plan, not "the dose is 2000"
             hour_ends = i + 1 >= len(tokens) or i + 1 in apart or at(i + 1) in _HOUR_FOLLOWERS
-            if (re.fullmatch(r'\d{1,2}\.\d{2}', word) and at(i - 1) in _TIME_WORDS and hour_ends and not rate
-                    and 1 <= int(word.split('.')[0]) <= 23 and int(word.split('.')[1]) <= 59):
-                continue                                                          # at 7.30, not "at 0.05 daily"
+            if '.' in word and hour_shaped(word) and at(i - 1) in _TIME_WORDS and hour_ends and not rate:
+                continue                                                          # at 7.30, not "at 1.25" or "at 0.05"
             if (len(word) <= 2 and word.isdigit() and 1 <= int(word) <= 12 and at(i - 1) in _HOUR_LEADS and not dose_word
                     and hour_ends and not rate):
                 continue                                                          # at 5, at 3 on Tuesday; not "at 1 a day"
@@ -224,19 +260,21 @@ def _sentence_has_amount(sentence):
                     and i - 2 not in apart and not rate):
                 continue                                                          # paddock 2 or 3, stalls 4 and 5
             if word in _WEAK_NUMBERS:
-                counted = True                                                    # half; a couple
+                if at(i - 1) in _WEAK_LEADS:
+                    return True                                                   # cut in half; on half a bute
+                counted = True                                                    # half a flake; a couple
                 continue
             return True                                                           # 2 Equioxx; on 1 bute; two of them
         if word in ('a', 'an', 'another'):
             j = past_fillers(i + 1)
-            if at(j) in _A_UNITS and (dose_word or i in after_colon or at(j + 1) in _TIME_WORDS or at(j + 1) in _PERIODS
-                                      or period_at(j + 1)):
-                return True                                                       # the dose a gram; grain: a scoop; a flake at noon
-            if at(j) in _A_GIVEN and (giving or period_at(j + 1)):
+            if at(j) in _A_UNITS and (dose_word or i in after_colon or at(i - 1) in _HEDGES or at(j + 1) in _TIME_WORDS
+                                      or at(j + 1) in _PERIODS):
+                return True                                                       # grain: a scoop; typically a flake; a tablet with each meal
+            if at(j) in _A_GIVEN and (giving or frequency):
                 return True                                                       # give a scoop; give a bolus; a packet daily
             if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and at(j + 1) in _OF:
                 return True                                                       # a pound of pulp, a dose of bute
-    return counted and (measure or giving or frequency)                         # half a flake; give a couple
+    return counted and (measure or giving or frequency or changing)             # half a flake; give a couple; cut it by a third
 
 
 def source_gaps_enabled(env=None):
