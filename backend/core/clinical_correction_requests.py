@@ -371,13 +371,7 @@ async def _resumed(db, saved: Dict[str, Any], horse: Dict[str, Any], *, now: str
     saved = await _repaired(db, saved)
     if saved.get("status") != PENDING or saved.get("route") not in (BARN, PROVIDER) or saved.get("notification"):
         return saved
-    if saved["route"] == PROVIDER:
-        provider = (saved.get("decider_user_ids") or [None])[0]
-        reviewers = [provider] if await _provider_with_grant(db, provider, saved["horse_id"]) else []
-    else:
-        entry, current = await _entry_and_horse(db, saved)
-        reviewers = await barn_deciders(db, entry, current) if entry and current else []
-    state = await _notify_deciders(db, {**saved, "decider_user_ids": reviewers}, horse, now=now)
+    state = await _notify_deciders(db, saved, horse, now=now)
     return {**saved, "notification": state}
 
 
@@ -536,13 +530,26 @@ async def _keep(db, row: Dict[str, Any], field: str, state: Dict[str, Any]) -> N
         log.exception("clinical correction request: the %s state was not kept", field)
 
 
+async def _reviewers_now(db, row: Dict[str, Any]) -> List[str]:
+    """Who may review a waiting request, read now: the provider it went to, while their grant on the horse stands, or
+    whoever may correct the barn's entry as the entry and its horse stand."""
+    if row.get("route") == PROVIDER:
+        provider = (row.get("decider_user_ids") or [None])[0]
+        return [provider] if await _provider_with_grant(db, provider, row["horse_id"]) else []
+    entry, horse = await _entry_and_horse(db, row)
+    return await barn_deciders(db, entry, horse) if entry and horse else []
+
+
 async def _notify_deciders(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
-    """Saving and notifying are separate (14b): the request stands whatever happens here."""
+    """Saving and notifying are separate (14b): the request stands whatever happens here. Who is told is read here, as
+    they are told, on the first send and on a resend alike, never taken from when the request was asked
+    (``decider_user_ids``): someone the owner side removed since, or a provider whose grant ended, is not told (FD-27;
+    CodeRabbit on #1702). A notice already written is not taken back when its reader loses the horse later."""
     who = "A guardian of the owner" if row.get("requested_as") == "guardian" else "The owner"
     provider = row.get("route") == PROVIDER
     try:
         told = await _tell(
-            db, row, user_ids=row.get("decider_user_ids") or [], event=ASKED, while_waiting=True,
+            db, row, user_ids=await _reviewers_now(db, row), event=ASKED, while_waiting=True,
             title=f"{horse.get('name') or 'A horse'}: a correction was asked for",
             summary=f"{who} ({row.get('requested_by_name') or 'owner'}) asked about {_what(row)}: {row['reason']}",
             link=(lambda _u: "/dashboard/service-provider") if provider else (

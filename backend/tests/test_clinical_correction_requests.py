@@ -1201,6 +1201,46 @@ def test_a_saved_request_that_cant_be_read_back_is_answered_as_saved_and_sending
     assert db[ccr.COLLECTION].find_one({"id": request_id})["notification"]["state"] == ccr.NOTIFIED
 
 
+def test_a_reviewer_who_lost_the_horse_while_the_request_was_being_saved_is_not_told(client, isolated_app_database,
+                                                                                    switched_on, monkeypatch):
+    """CodeRabbit on #1702. Who reviews a request is read when they are told, on the first send as on a resend, not
+    taken from before it was saved: someone the owner side removed in between is never told (FD-27), and the request is
+    still theirs to nobody but the reviewers left."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    save = ccr._save
+
+    async def removed_once_it_was_saved(mdb, user, row, attachment_ids):
+        await save(mdb, user, row, attachment_ids)
+        await mdb.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["manager"]}})
+    monkeypatch.setattr(ccr, "_save", removed_once_it_was_saved)
+    request_id = _asked(client, rid)
+    stored = db[ccr.COLLECTION].find_one({"id": request_id})
+    assert "manager" in stored["decider_user_ids"]                     # chosen before the save
+    assert _told(db, ASKED, request_id) == {"groom_g", "barn_owner", "trainer_t"}   # and not told after it
+    assert stored["notification"]["state"] == ccr.NOTIFIED
+    assert _for_horse(client, "manager").status_code == 404           # as the request's own reads refuse them
+
+
+def test_a_provider_whose_grant_ended_while_the_request_was_being_saved_is_not_told(client, provider_world,
+                                                                                   monkeypatch):
+    from test_provider_visits import VET
+    db, visit_id = provider_world
+    save = ccr._save
+
+    async def ended_once_it_was_saved(mdb, user, row, attachment_ids):
+        await save(mdb, user, row, attachment_ids)
+        await mdb.horse_provider_assignments.update_many({"horse_id": "pv-h1"}, {"$set": {"status": "ended"}})
+    monkeypatch.setattr(ccr, "_save", ended_once_it_was_saved)
+    made = _ask_provider(client, visit_id)
+    assert made.status_code == 201, made.text
+    request = made.json()["request"]
+    assert db[ccr.COLLECTION].find_one({"id": request["id"]})["decider_user_ids"] == [VET]   # chosen before the save
+    assert _told(db, ASKED, request["id"]) == set()
+    assert request["words"] == ccr.PROVIDER_GONE_WORDS   # and the owner reads why, at once
+
+
 def test_a_replacements_request_is_never_closed_at_a_time_before_it_was_asked(client, isolated_app_database,
                                                                               switched_on):
     """The replacement is read when the follow-up runs, so its stale scan is timed then, not at the marking's time."""
