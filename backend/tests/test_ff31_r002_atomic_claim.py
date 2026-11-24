@@ -1236,14 +1236,19 @@ def test_a_commit_asked_again_or_read_back_that_runs_out_of_time_stays_unknown(c
     assert 0 < watch["limits"][0] <= 0.3 + 1e-6, watch
     assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
     receipt = client.get(f"/api/messages/send-receipts/r2a-ran-out-{step.replace('_', '-')}", headers=admin).json()
+    claimed = db.message_attachments.find_one({"id": att})
     if step == "read_back":
-        # The commit applied, so only a read the limit cut off can have left the answer unknown.
+        # The commit applied, so only a read the limit cut off can have left the answer unknown: every write is there.
         stored = db.messages.find_one({"subject": "Ran out"})
         assert stored is not None
+        assert claimed["message_id"] == stored["id"] and claimed["barn_id"] == BARN
+        command = db.message_send_commands.find_one({"_id": stored["send_command_key"]})
+        assert command["state"] == "completed" and command["resource_id"] == stored["id"]
         assert receipt == {"state": "completed", "result": {"id": stored["id"]}}
         return
     assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
     assert db.messages.count_documents({"subject": "Ran out"}) == 0
+    assert claimed["message_id"] is None  # none of the transaction's writes is there
 
 
 def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, monkeypatch, caplog):
@@ -1443,27 +1448,41 @@ def test_a_background_decline_is_tried_again_each_time_under_a_short_limit_until
 
 def test_a_background_decline_that_never_lands_gives_up_and_leaves_the_send_pending(client, replica_set, monkeypatch,
                                                                                     caplog):
-    """A database that stays out: the background decline is tried a few times, with pauses (never a tight loop), and
-    gives up once its time is spent, so it ends. The command stays pending, never shown as sent, and that is logged by
-    class only. The pauses and the time are shortened here."""
+    """A database that stays out: the background decline is tried again after growing pauses (the last one repeated),
+    each try within what is left of its time, and gives up once one more pause would pass that time, so it ends. The
+    command stays pending, never shown as sent, and that is logged by class only. The clock is simulated: each try
+    takes 0.1 s of it, and each pause its own length; the pauses and the time are shortened."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import communication_commands, provider_messaging
+    from pymongo import _csot
     from pymongo.errors import ServerSelectionTimeoutError
+    clock = {"now": 1000.0}
     monkeypatch.setattr(communication_commands, "DECLINE_PAUSES", (0.1, 0.3), raising=False)
-    monkeypatch.setattr(communication_commands, "DECLINE_LATER_SECONDS", 1.0, raising=False)
+    monkeypatch.setattr(communication_commands, "DECLINE_LATER_SECONDS", 1.5, raising=False)
+    monkeypatch.setattr(communication_commands, "_now", lambda: clock["now"], raising=False)
     original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
-    tries = []
+    limits, pauses = [], []
+
+    async def paused(seconds):
+        pauses.append(seconds)
+        clock["now"] += seconds
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(communication_commands, "_pause", paused, raising=False)
 
     async def no_server(self, *args, **kwargs):
         raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
 
     async def out(self, filter, update, *args, **kwargs):
         if _decline_calls(self, filter, kwargs):
-            tries.append(True)
+            limits.append(_csot.get_timeout())
+            if len(limits) > 1:
+                clock["now"] += 0.1  # a try in the background takes 0.1 s of the simulated clock
+            await asyncio.sleep(0)
             raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
         return await original_update_one(self, filter, update, *args, **kwargs)
 
@@ -1474,14 +1493,24 @@ def test_a_background_decline_that_never_lands_gives_up_and_leaves_the_send_pend
         assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
         assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 10), "the background decline never ended"
     monkeypatch.undo()
-    # The request's own try, then tries in the background after pauses of 0.1, 0.3 and 0.3 s, until one more pause
-    # would pass the 1 s: 5 in all. Without growing pauses (0.1 s each time) it would be about 11.
-    assert 4 <= len(tries) <= 7, len(tries)
+    # Tries in the background at 0, 0.2, 0.6, 1.0 and 1.4 s of the 1.5 s, after pauses of 0.1, 0.3, 0.3 and 0.3 s; one
+    # more pause would pass the 1.5 s. Each try is bounded by what is left of that time, never a whole 5 s.
+    assert limits[0] == 2.0, limits  # the request's own decline
+    assert [round(limit, 6) for limit in limits[1:]] == [1.5, 1.3, 0.9, 0.5, 0.1], limits
+    assert pauses == [0.1, 0.3, 0.3, 0.3], pauses
     gave_up = [r.getMessage() for r in caplog.records if "stays pending" in r.getMessage()]
     assert gave_up and "ServerSelectionTimeoutError" in gave_up[0], [r.getMessage() for r in caplog.records]
     assert "private-host-17" not in " ".join(r.getMessage() for r in caplog.records)
     receipt = client.get("/api/messages/send-receipts/r2a-out-for-good", headers=admin).json()
     assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
+
+
+def test_a_background_decline_pause_really_waits():
+    """The pause between background tries waits for real (the tests above shorten it, or simulate it)."""
+    from core import communication_commands
+    started = time.monotonic()
+    asyncio.run(communication_commands._pause(0.2))
+    assert time.monotonic() - started >= 0.2
 
 
 def test_a_decline_after_a_cancelled_request_is_tried_again_until_it_lands(client, replica_set, monkeypatch):
