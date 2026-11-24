@@ -279,3 +279,19 @@ test("while an answer is sending, Cancel and the other rows' answer buttons do n
   await waitFor(() => expect(toast.success).toHaveBeenCalled());
 });
 
+test("a refusal that leaves the claim answerable keeps what was typed, so it can be sent again", async () => {
+  api.get.mockResolvedValue({ data: { items: [declined()] } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "Another answer to this decline may still be saving. If it doesn't show here in a few minutes, send yours again." } } });
+  api.post.mockResolvedValue({ data: {} });
+  render(<ProviderCredentialsCard />);
+  fireEvent.click(await screen.findByTestId("provider-credential-answer-open-cred-1"));
+  fill("What is the new evidence?", "New evidence");
+  fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));
+  expect(await screen.findByTestId("provider-credential-answer-notice")).toHaveTextContent("send yours again");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.getByLabelText("What is the new evidence?")).toHaveValue("New evidence");
+  fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(toast.success).toHaveBeenCalled());
+});
+

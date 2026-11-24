@@ -22,7 +22,8 @@ OWN_DECLINE = "Another platform admin decides an answer to your own decision."
 DECLINED = "This credential was declined. You can answer that decision once from your credentials."
 FINAL = "This credential was declined after your answer, so it can't be claimed again."
 ON_FILE = "Another record of this credential is on file, so this decline can't be answered."
-BEING_SAVED = "An answer to this decline is being saved. Reload in a few minutes to see it."
+BEING_SAVED = ("Another answer to this decline may still be saving. If it doesn't show here in a few minutes, "
+               "send yours again.")
 
 
 @pytest.fixture

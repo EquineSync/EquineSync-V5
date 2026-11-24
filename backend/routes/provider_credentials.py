@@ -301,7 +301,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         marker = pc.answer_marker_id(user["id"], row.get("jurisdiction"), row.get("license_key"),
                                      pc.answer_epoch(same))
         ts = pc.iso(now)
-        # Everything the write needs is worked out before the marker is taken, so nothing can raise between the two.
+        # Everything the write needs is worked out before the marker is taken, so only the row write follows it.
         entry = pc.history_entry(pc.EVENT_ANSWERED, user["id"], now, before=pc.REJECTED, after=pc.PENDING_REVIEW,
                                  evidence=evidence, source=source)
         changes = {"status": pc.PENDING_REVIEW, "updated_at": ts, "waiting_since": ts,
@@ -310,17 +310,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if expired:
             # The answer renews an expired credential of this number, as a new claim would: the reviewer sees what
             # it renews, and the earlier restrictions carry forward unless they explicitly clear them.
-            changes["renewal_of"] = sorted(str(r.get("id")) for r in expired)
-            changes["prior_restrictions"] = sorted({str(x) for r in expired for x in (r.get("restrictions") or [])})
+            changes["renewal_of"] = sorted(r["id"] for r in expired)
+            changes["prior_restrictions"] = sorted({x for r in expired for x in (r.get("restrictions") or [])})
         mine = {"_id": marker, "credential_id": credential_id, "created_at": ts}
-        # The marker first: of two answers on one number, sent together on one row or two, only one gets it. The
-        # other is told so in its own words: no answer is recorded yet (checked above), so "already answered" would
-        # be untrue if the first one fails.
+        # The marker first: of two answers on one number, sent together on one row or two, only one gets it. No
+        # answer is recorded yet (checked above), and the other request may land, fail or have died, so the one
+        # refused here is told only what is true in each case: wait, and send again if nothing shows.
         if not await _take_answer_marker(marker, {
                 "_id": marker, "provider_user_id": user["id"], "jurisdiction": row.get("jurisdiction"),
                 "license_key": row.get("license_key"), "epoch": pc.answer_epoch(same),
                 "credential_id": credential_id, "created_at": ts}, now):
-            raise HTTPException(409, "An answer to this decline is being saved. Reload in a few minutes to see it.")
+            raise HTTPException(409, "Another answer to this decline may still be saving. If it doesn't show here "
+                                     "in a few minutes, send yours again.")
 
         async def landed() -> bool:
             current = await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0, "answer": 1})
