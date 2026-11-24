@@ -5,8 +5,9 @@ Phase 15.B `routes/subscriptions_webhook_handlers.py` untouched.
 
     POST /api/admin/subscriptions/email-pass
 
-Gated by the narrowest existing admin capability (`admin:access` →
-``{"admin"}``). Returns the same stats dict as the scheduler loop.
+Gated by a platform role, and also by the narrowest existing admin capability
+(`admin:access` → ``{"admin"}``) while ``IDENTITY_FEATURES=platform_role_matrix``
+is off (FF-42-R001 H1). Returns the same stats dict as the scheduler loop.
 """
 from __future__ import annotations
 

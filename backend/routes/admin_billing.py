@@ -1,6 +1,9 @@
 """Phase 15.E — Platform-admin Billing Dashboard backend.
 
-Gated by the narrowest existing admin capability (`admin:access` = ``{"admin"}``).
+Gated by a platform role, and also by the narrowest existing admin capability
+(`admin:access` = ``{"admin"}``) while ``IDENTITY_FEATURES=platform_role_matrix``
+is off. With it on, the platform role the APG-01 matrix names decides alone
+(FF-42-R001 H1, ``core/platform_authority.py``).
 All endpoints are read-only operational/observability surfaces over the existing
 Phase 15.A–D collections (`subscriptions`, `subscription_invoices`,
 `billing_events`, `subscription_email_log`). The role-elevation write that

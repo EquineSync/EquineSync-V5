@@ -28,7 +28,7 @@ for p in (BACKEND, BACKEND / "tests"):
         sys.path.insert(0, str(p))
 
 from privileged_session_support import proven_verdict  # noqa: E402
-from test_owner_sees_everything import _RichDB  # noqa: E402
+from test_owner_sees_everything import _RichCursor, _RichDB  # noqa: E402
 
 MATRIX = BACKEND.parent / "docs" / "admin_portal" / "APG-01_PERMISSION_MATRIX_D02_D05.csv"
 SWITCH = "platform_role_matrix"
@@ -85,6 +85,15 @@ def test_h1_enforces_exactly_its_25_rows():
     assert len(H1) == 25 and len(set(H1)) == 25
     assert set(pa.ENFORCED) == set(H1)
     assert set(H1) <= set(pa.AUTHORITY)
+    # ... and they are the companion document's first three change groups, route for route.
+    table = (MATRIX.with_suffix(".md")).read_text(encoding="utf-8")
+    groups = {}
+    for line in table.splitlines():
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) > 3 and cells[1].startswith(("Section reads", "Reads the auditor gains", "The barn-role double gate")):
+            groups[cells[1]] = set(re.findall(r"`((?:GET|POST|PUT|PATCH|DELETE) /api/[^`]+)`", cells[-2]))
+    assert len(groups) == 3
+    assert set().union(*groups.values()) == set(H1)
 
 
 def test_the_switch_is_off_unless_identity_features_names_it():
@@ -108,6 +117,55 @@ def test_roles_are_the_route_s_own_when_off_and_the_matrix_s_when_on(monkeypatch
 
 
 # ---------------------------------------------------------------- over HTTP
+
+# The roles each route's own gate passes today (25d98de), by the gate it calls. Held to the matrix's
+# `current_allowed` by test_today_s_gates_are_the_roles_the_matrix_records.
+PORTAL_GATE = ()  # require_platform_role(user): any platform role
+BILLING_GATE = ("super_admin", "platform_admin", "billing_admin")  # _require_platform_billing_authority
+LEGACY_GATE = ("super_admin", "platform_admin", "billing_admin", "support_admin", "read_only_auditor")
+EMAIL_PASS_GATE = ("super_admin", "platform_admin", "billing_admin")
+
+
+def _gate(key: str):
+    """(kind, the role set today's gate passes) for a route."""
+    if key in AUDITOR_READS:
+        return "billing", BILLING_GATE
+    if key == "POST /api/seed":
+        return "seed", None
+    if key == "POST /api/admin/subscriptions/email-pass":
+        return "platform", EMAIL_PASS_GATE
+    if key in DOUBLE_GATE:
+        return "platform", LEGACY_GATE
+    return "platform", PORTAL_GATE
+
+
+def test_today_s_gates_are_the_roles_the_matrix_records(rows):
+    for key in H1:
+        kind, today = _gate(key)
+        recorded = _today(rows[key])
+        if kind == "seed":
+            assert recorded["roles"] is None and recorded["barn_admin"], key
+            continue
+        assert (frozenset(today) or frozenset(PLATFORM)) == recorded["roles"], key
+        assert recorded["barn_admin"] == (key in DOUBLE_GATE), key
+
+
+def _refusal(key: str, on: bool, user: Optional[Dict[str, Any]]):
+    """The status and detail the route's gate answers a refused caller with, as its own code words them."""
+    kind, today = _gate(key)
+    if user is None and kind != "seed":
+        return 401, "Not authenticated"
+    if kind == "seed":
+        return 403, "Super admin access required" if on else "Admin access required"
+    if not on and key in DOUBLE_GATE and user["role"] != "admin":
+        return 403, "Admin only"  # the barn-role gate, before the route's own
+    roles = tuple(sorted(_pa().AUTHORITY[key].execute)) if on else today
+    if kind == "billing":
+        return 403, f"Platform billing authority required ({', '.join(roles)})."
+    if not roles:
+        return 403, "Platform admin access required"
+    return 403, "Platform role required: " + ", ".join(sorted(set(roles)))
+
 
 class _Who:
     user: Optional[Dict[str, Any]] = None
@@ -137,15 +195,25 @@ def _client(monkeypatch, who: _Who, seen: Dict[str, list]) -> TestClient:
     async def record(**kwargs):
         seen["records"].append(kwargs)
 
+    async def record_required(**kwargs):
+        seen["records"].append(kwargs)
+        return {"id": "audit-1", **kwargs}
+
     def record_denial(*args, **kwargs):
         seen["denials"].append((args, kwargs))
 
     async def record_denial_awaited(*args, **kwargs):
         seen["denials"].append((args, kwargs))
 
+    def skip(cursor, n):  # the fake database's cursor has no skip; the list reads page with it
+        cursor.rows = cursor.rows[n:]
+        return cursor
+
     monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.audit.record_required", record_required)
     monkeypatch.setattr("core.audit.record_denial", record_denial)
     monkeypatch.setattr("core.audit.record_denial_awaited", record_denial_awaited)
+    monkeypatch.setattr(_RichCursor, "skip", skip, raising=False)
     monkeypatch.setattr(subscription_emails, "run_subscription_email_pass", no_pass)
     monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
     db = _RichDB()
@@ -171,20 +239,21 @@ def _user(platform_role: Optional[str], *, barn_admin: bool) -> Dict[str, Any]:
     return u
 
 
-def _call(client: TestClient, key: str):
+def _call(client: TestClient, key: str, *, body: Any = "default", auth: bool = True):
     method, path = key.split(" ", 1)
     path = re.sub(r"\{(\w+)\}", lambda m: f"{m.group(1)}-1", path)
-    body = {"confirm": "SEED"} if path == "/api/seed" else None
-    return client.request(method, path, json=body, headers={"Authorization": "Bearer test"})
+    if body == "default":
+        body = {"confirm": "SEED"} if path == "/api/seed" else None
+    return client.request(method, path, json=body, headers={"Authorization": "Bearer test"} if auth else {})
 
 
-def _passes(response) -> bool:
-    """Past the gate: anything but a refusal (a missing record, a 500 from the fake database, a success)."""
-    return response.status_code not in (401, 403)
+def _ran(response) -> bool:
+    """The route ran: it answered, or found nothing at the made-up id. A refusal or a server error is not a run."""
+    return response.status_code in (200, 404)
 
 
 def _cases(rows, key, on: bool):
-    """(user, should pass) for every platform role, a barn admin with no platform role, and no one."""
+    """(user, should run) for every platform role, a barn admin with no platform role, and no one."""
     if on:
         run = _pa().AUTHORITY[key].execute
         out = [(_user(r, barn_admin=False), r in run) for r in PLATFORM]
@@ -206,6 +275,8 @@ def _cases(rows, key, on: bool):
 @pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
 @pytest.mark.parametrize("key", H1)
 def test_each_h1_route_runs_for_exactly_its_roles(rows, monkeypatch, key, on):
+    """Each caller the route should serve gets an answer; each other is refused by its gate, with the gate's own
+    status and words, and every 403 leaves an audited denial."""
     if on:
         monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
     else:
@@ -213,18 +284,55 @@ def test_each_h1_route_runs_for_exactly_its_roles(rows, monkeypatch, key, on):
     who, seen = _Who(), {"records": [], "denials": []}
     client = _client(monkeypatch, who, seen)
     wrong = []
-    for user, should_pass in _cases(rows, key, on):
+    for user, should_run in _cases(rows, key, on):
         who.user = user
         before = len(seen["denials"])
         r = _call(client, key)
         label = (user or {}).get("platform_role") or ("barn admin" if user else "no one")
         if user and user["role"] == "admin" and user.get("platform_role"):
             label += " + barn admin"
-        if _passes(r) != should_pass:
-            wrong.append((label, should_pass, r.status_code, r.text[:160]))
-        elif not should_pass and user is not None and r.status_code == 403 and len(seen["denials"]) == before:
-            wrong.append((label, "refused without an audited denial", r.status_code, r.text[:160]))
+        if should_run:
+            if not _ran(r):
+                wrong.append((label, "should run", r.status_code, r.text[:160]))
+            continue
+        want = _refusal(key, on, user)
+        got = (r.status_code, (r.json() if r.headers.get("content-type", "").startswith("application/json")
+                               else {}).get("detail"))
+        if got != want:
+            wrong.append((label, "refused as", want, "got", got))
+        elif r.status_code == 403 and len(seen["denials"]) == before:
+            wrong.append((label, "refused without an audited denial", got))
     assert not wrong, wrong
+
+
+def test_with_the_switch_on_the_seed_still_refuses_in_production_without_its_flag_or_confirm(monkeypatch):
+    from routes import admin as admin_routes
+
+    monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
+    who, seen = _Who(), {"records": [], "denials": []}
+    client = _client(monkeypatch, who, seen)
+    who.user = _user("super_admin", barn_admin=False)
+    assert _call(client, "POST /api/seed").status_code == 200  # the founder, with everything in order
+
+    assert _call(client, "POST /api/seed", body={}).status_code == 400  # no confirmation token
+    assert _call(client, "POST /api/seed", auth=False).status_code == 401  # not signed in
+    monkeypatch.setenv("ALLOW_SEED_ROUTE", "false")
+    assert _call(client, "POST /api/seed").status_code == 404  # the route's flag is off
+    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+    monkeypatch.setattr(admin_routes, "is_production", lambda: True)
+    assert _call(client, "POST /api/seed").status_code == 404  # production, whoever asks
+
+
+def test_with_the_switch_on_the_seed_s_audit_row_names_the_platform_role_that_decided(monkeypatch):
+    monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
+    who, seen = _Who(), {"records": [], "denials": []}
+    client = _client(monkeypatch, who, seen)
+    for platform_role in ("super_admin", "platform_admin"):
+        who.user = _user(platform_role, barn_admin=False)
+        _call(client, "POST /api/seed")
+    attempts = [r for r in seen["records"] if r.get("action") == "admin.seed.attempt"]
+    assert [(a["outcome"], a["metadata"].get("platform_role")) for a in attempts] == [
+        ("success", "super_admin"), ("denied", "platform_admin")]
 
 
 # ---------------------------------------------------------------- the route lock
@@ -263,6 +371,9 @@ def _platform_route(path: str) -> bool:
 def test_every_platform_route_the_app_serves_has_one_matrix_row_or_is_in_the_known_backlog(rows):
     from server import app
 
+    with MATRIX.open(encoding="utf-8", newline="") as fh:
+        keys = [f"{r['method']} {r['path']}" for r in csv.DictReader(fh)]
+    assert len(keys) == len(set(keys)), sorted({k for k in keys if keys.count(k) > 1})  # one row each
     served = {f"{m} {route.path}" for route in app.routes for m in (getattr(route, "methods", None) or ())
               if m not in ("HEAD", "OPTIONS") and _platform_route(route.path)}
     assert len(UNMATRIXED) == 34

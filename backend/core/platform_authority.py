@@ -241,6 +241,15 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     return FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 
+def target(key: str) -> Tuple[str, ...]:
+    """The matrix's ``execute`` roles for a route H1 enforces, whatever the
+    switch says: for a caller that has already read it. Any other key raises
+    ``KeyError``."""
+    if key not in ENFORCED:
+        raise KeyError(key)
+    return tuple(sorted(AUTHORITY[key].execute))
+
+
 def roles(key: str, today: Sequence[str] = ()) -> Tuple[str, ...]:
     """The platform roles the route ``key``'s own gate checks.
 
@@ -249,11 +258,8 @@ def roles(key: str, today: Sequence[str] = ()) -> Tuple[str, ...]:
     ``require_platform_role`` reads it). Only a route H1 enforces may ask: any
     other key raises ``KeyError``, so a route can't be wired to the table by
     mistake."""
-    if key not in ENFORCED:
-        raise KeyError(key)
-    if enabled():
-        return tuple(sorted(AUTHORITY[key].execute))
-    return tuple(today)
+    matrix = target(key)
+    return matrix if enabled() else tuple(today)
 
 
 def barn_role_gate_applies() -> bool:
@@ -273,5 +279,4 @@ def barn_role_double_gate(get_current_user):
             require(user, "admin:access")
         return user
 
-    _barn_role_double_gate.equinesync_capability = "admin:access"
     return _barn_role_double_gate
