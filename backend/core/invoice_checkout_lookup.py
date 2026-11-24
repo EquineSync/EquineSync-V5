@@ -33,7 +33,11 @@ sets its fields in memory before they are recorded, and that result is lost
 with the request, so a bind keeps the invoice's stored guard fields; the guard
 runs again on the next payment action. Every other
 answer is reported and the invoice stays held. A complete negative answer does
-not release the hold: that waits for a ruling (plan #1670, Q4).
+not release the hold: that is a later PR (plan #1670, Q4).
+A session Stripe expired more than RESEND_WINDOW ago is not bound either (Q32):
+a bind's only exit is the session's expiry event, and Stripe resends an event for
+30 days at most, so it is recorded as EXPIRED_PAST_RESEND and the claim stays
+processing, where the release acts.
 Its record. The bind, the claim receipt's move and the lookup's billing-actions
 row are written in one MongoDB transaction (as `core/trainer_credit_ledger.py`
 does), so either all of them stand or none does: there is no half-written
@@ -66,6 +70,7 @@ WINDOW_BEFORE = timedelta(minutes=10)
 WINDOW_AFTER = timedelta(hours=1)
 PAGE_SIZE = 100
 MAX_PAGES = 10
+RESEND_WINDOW = timedelta(days=30)  # how long `stripe events resend` can resend an event
 
 BOUND = "bound"
 NOT_FOUND = "not_found"
@@ -73,6 +78,7 @@ MISMATCH = "mismatch"
 AMBIGUOUS = "ambiguous"
 INCOMPLETE = "incomplete"
 QUOTE_CHANGED = "quote_changed"
+EXPIRED_PAST_RESEND = "expired_past_resend"
 
 EVENTS = "barn_invoice_billing_events"
 LEDGER_ACTION = "invoice.checkout_lookup"
@@ -91,6 +97,10 @@ NEXT_STEP = {
                  "stays held."),
     QUOTE_CHANGED: ("Today's payment quote for this invoice differs from the one the attempt claimed. Nothing was "
                     "bound and the invoice stays held."),
+    EXPIRED_PAST_RESEND: ("Stripe expired this attempt's Checkout Session unpaid more than 30 days ago. Stripe resends "
+                          "an event for 30 days at most (with `stripe events resend`), so binding the session would "
+                          "leave the invoice held with no way out. Nothing was bound and the invoice stays held: an "
+                          "attempt this old needs the release, which is not available yet."),
 }
 
 
@@ -212,6 +222,15 @@ def classify(sessions: Iterable[Dict[str, Any]], *, invoice_id: str, details: Di
     if listed[0]["differs"]:
         return MISMATCH, None, listed
     return BOUND, ours[0], listed
+
+
+def expired_past_resend(session: Dict[str, Any], *, now: datetime) -> bool:
+    """Whether Stripe expired this session more than RESEND_WINDOW ago, measured from its `expires_at` (an int
+    Stripe always sends: stripe 15.1.0's Session). Stripe expires only an open session, which has taken no
+    payment. Its expiry event can no longer be resent, and that event is a bind's only exit, so the session
+    is not bound (Q32 on #1670). A session that took a payment is bound however old it is."""
+    return (session.get("status") == "expired"
+            and now.timestamp() - session["expires_at"] > RESEND_WINDOW.total_seconds())
 
 
 def claimed_quote(projection: Dict[str, Any], details: Dict[str, Any]) -> Optional[Dict[str, Any]]:

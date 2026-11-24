@@ -903,6 +903,91 @@ def test_an_open_session_past_its_expiry_time_says_so(monkeypatch):
     asyncio.run(scenario(check, monkeypatch))
 
 
+async def _session_from_days_ago(db, row, session, *, expired_days_ago, **fields):
+    """Make the held attempt and its session as old as a session Stripe expired `expired_days_ago` days ago,
+    a day after it made it (Stripe expires a session at most 24 hours after creating it)."""
+    started = await _age(db, row, minutes=(expired_days_ago + 1) * 24 * 60)
+    created = int(started.timestamp()) + 2
+    session.update(created=created, expires_at=created + 86400, **fields)
+
+
+@pytest.mark.parametrize("days, verdict", [(29, "bound"), (31, "expired_past_resend")], ids=["29_days", "31_days"])
+def test_a_session_stripe_expired_more_than_30_days_ago_is_left_for_the_release(monkeypatch, days, verdict):
+    """Q32 on #1670: Stripe resends an event for 30 days at most (`stripe events resend`). A bind moves the claim
+    to provider_pending, whose only exit is the session's expiry event, so an older expiry is not bound: it is
+    recorded with its own verdict and the claim stays processing, where the release acts."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        session = fake.sessions[0]
+        await _session_from_days_ago(db, row, session, expired_days_ago=days, status="expired", payment_status="unpaid")
+        held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["verdict"] == verdict and [s["id"] for s in body["sessions"]] == [session["id"]]
+        if verdict == "bound":  # within Stripe's resend window: bound, and its resent expiry releases the invoice
+            assert body["bound_session"]["status"] == "expired"
+            assert "`stripe events resend` for 30" in body["next_step"]
+            stored = await db.invoices.find_one({"id": row["id"]})
+            assert stored["financial_command"]["state"] == "provider_pending"
+            assert stored["stripe_checkout_session_id"] == session["id"]
+            gone = _event("evt_expired", "checkout.session.expired", session, row, status="expired", payment_status="unpaid")
+            async with _hooks(db) as hook:
+                assert (await hook.post("/api/webhook/stripe-barn-invoices", json=gone)).status_code == 200
+            assert (await db.invoices.find_one({"id": row["id"]}))["financial_command"] is None
+            return
+        assert (body["bound"], body["bound_session"], body["events_to_resend"]) == (False, None, [])
+        assert body["sessions"][0]["status"] == "expired"
+        assert "more than 30 days ago" in body["next_step"] and "needs the release" in body["next_step"]
+        assert "Nothing was bound and the invoice stays held" in body["next_step"]
+        assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held  # still processing, no session
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert (entry["verdict"], entry["session_id"], entry["sessions_seen"]) == (verdict, None, [session["id"]])
+        receipt = await db.invoice_financial_commands.find_one({"_id": held["financial_command"]["id"]})
+        assert receipt["state"] == "processing" and "session_id" not in receipt
+        assert receipt["last_lookup_id"] == entry["lookup_id"]
+        assert [(a["metadata"]["verdict"], a["outcome"]) for a in sink
+                if a["action"] == "admin.billing.invoice.checkout_lookup"] == [(verdict, "success")]
+        # Nothing was bound, so a lookup again reads Stripe and answers the same, never already_bound_by_lookup.
+        again = await _lookup(db, row)
+        assert again.status_code == 200 and again.json()["verdict"] == verdict, again.text
+        assert len(fake.list_calls) == 2
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_paid_session_is_bound_however_long_ago_it_was_made(monkeypatch):
+    """Only an unpaid session Stripe expired is left for the release; a session that took a payment is bound as
+    before, so the release never acts on an attempt that was paid."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        session = fake.sessions[0]
+        await _session_from_days_ago(db, row, session, expired_days_ago=31, status="complete", payment_status="paid",
+                                     payment_intent="pi_long_ago")
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        assert r.json()["verdict"] == "bound" and r.json()["bound_session"]["status"] == "complete"
+        assert (await db.invoices.find_one({"id": row["id"]}))["stripe_checkout_session_id"] == session["id"]
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_the_30_days_run_from_the_sessions_expiry_time():
+    from core import invoice_checkout_lookup as lookup
+    now = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)
+    thirty_days_before = int((now - timedelta(days=30)).timestamp())
+    expired = {"status": "expired", "payment_status": "unpaid", "created": thirty_days_before - 86400}
+    assert lookup.expired_past_resend({**expired, "expires_at": thirty_days_before}, now=now) is False
+    assert lookup.expired_past_resend({**expired, "expires_at": thirty_days_before - 1}, now=now) is True
+    assert lookup.expired_past_resend({**expired, "status": "complete", "expires_at": thirty_days_before - 1},
+                                      now=now) is False
+
+
 def test_two_lookups_at_once_bind_once(monkeypatch):
     async def check(c, db, actors, actor):
         fake = _Stripe()

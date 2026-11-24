@@ -1902,6 +1902,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                    recorded_elsewhere=elsewhere)
         if not complete:
             verdict, session = lookup.INCOMPLETE, None
+        if verdict == lookup.BOUND and lookup.expired_past_resend(session, now=datetime.now(timezone.utc)):
+            verdict, session = lookup.EXPIRED_PAST_RESEND, None  # Q32: left processing, for the release
         record, projection = None, None
         if verdict == lookup.BOUND:
             projection = (await enrich_invoices(db, [{**invoice, "financial_command": None}]))[0]["financial_projection"]
