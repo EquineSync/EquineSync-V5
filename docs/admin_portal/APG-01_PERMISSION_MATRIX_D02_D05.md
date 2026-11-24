@@ -38,7 +38,8 @@ Records step, 22 October 2026 (Codex REWORK R-483-01 … 04 and notes N-483-01 /
 **Amendment, 24 November 2026 (FF-42-R001 H2).** The 15 rows in the change table's critical-access, editor-alias and retention-apply groups are decided the same way, behind the same switch.
 - With the switch on, the eight critical actions and their six editor aliases run for the founder alone.
 - With the switch on, the retention run's dry run runs for SA PA, and its apply for SA alone.
-- An editor alias's command takes its roles from its own row, which follows its canonical handler. Its source and its receipts keep the adapter's roles, as their rows record.
+- An editor alias's command takes its roles from its own row, which follows its canonical handler. Its source and its receipts keep the adapter's roles, as their rows record. A command sent again with a request id its actor already used is answered from its stored receipt, as the receipt read is: it runs nothing again.
+- The admin portal's `/me` tells each role whether it may take the users actions (`users_write`) and disable or re-enable a facility (`facilities_status_write`), following the same gates, so the drawers offer no action the server refuses.
 - With the switch off, each route keeps today's gate, which is what `current_allowed` records.
 - The other 22 changes are H3's.
 

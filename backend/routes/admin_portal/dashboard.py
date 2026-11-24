@@ -25,9 +25,10 @@ from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from core import audit
+from core import audit, platform_authority
 
 from ._observations import MetricSet
+from .users import _USER_FULL_MUTATION_ROLES
 from core.recurring_revenue import compute_recurring_revenue, headline_cents  # P01-F
 from core.permissions import (
     PLATFORM_ROLES,
@@ -37,6 +38,7 @@ from core.permissions import (
 
 from ._helpers import (
     SECTION_CAPABILITIES,
+    _FACILITY_WRITER_ROLES,
     _sections_for,
     _ACTIVITY_PREFIXES,
     _ACTIVITY_EXCLUDE_PREFIXES,
@@ -185,6 +187,13 @@ def register(router, ctx) -> None:
             # support_admin sees the facility list but no Save / Disable.
             "capabilities": {
                 "facilities_write": role in ("super_admin", "platform_admin"),
+                # FF-42-R001 H2: the actions IDENTITY_FEATURES=platform_role_matrix narrows, as their own gates
+                # decide them, so a drawer offers none the server refuses. Disable and re-enable share their roles,
+                # as do the four users actions (test_platform_authority_h2 holds each pair of rows equal).
+                "facilities_status_write": role in platform_authority.roles(
+                    "POST /api/admin/portal/facilities/{barn_id}/disable", sorted(_FACILITY_WRITER_ROLES)),
+                "users_write": role in platform_authority.roles(
+                    "POST /api/admin/portal/users/{user_id}/approve", sorted(_USER_FULL_MUTATION_ROLES)),
             },
         }
 

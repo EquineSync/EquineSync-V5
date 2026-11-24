@@ -3,7 +3,9 @@
 Trainers / barn owners / service providers self-register via /auth/signup with
 role_status="pending_review". This module surfaces the queue and the
 approve/reject actions to platform staff (super_admin, platform_admin,
-support_admin; see _REVIEW_ROLES below).
+support_admin; see _REVIEW_ROLES below). With
+IDENTITY_FEATURES=platform_role_matrix on (FF-42-R001 H2), approving and
+rejecting are super_admin's alone.
 
 Reject = soft (role_status="rejected"); the account stays for audit/support
 history per the user's explicit choice (no hard delete).

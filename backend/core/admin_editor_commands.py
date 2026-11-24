@@ -49,7 +49,11 @@ SPECS=_specs()
 
 def command_roles(adapter,action):
     """The roles a command's own gate checks (FF-42-R001 H2, rule 8): for a command row the switch decides, its row's,
-    which follows the canonical handler (F-PM-2); with the switch off, or for any other command, the adapter's."""
+    which records the canonical handler's roles (F-PM-2); with the switch off, or for any other command, the adapter's.
+
+    It is asked in the command's preflight, the first check only a new command runs, before its claim is written. A
+    request id the actor already used is answered from its stored receipt before preflight, as the receipt read is,
+    with the adapter's roles: a replay runs nothing again."""
     key='POST /api/editor-commands/'+adapter+'/'+action
     if key not in platform_authority.ENFORCED:return None
     return platform_authority.roles(key,sorted(recovery.ADAPTER_ROLES[adapter]))

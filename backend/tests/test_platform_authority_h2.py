@@ -236,6 +236,13 @@ def _refusal(key: str, step: Optional[str], on: bool, user: Optional[Dict[str, A
     return 403, "Insufficient platform role."
 
 
+def _gate_words(detail) -> Optional[str]:
+    """The platform gate's own denial text in a refusal, wrapped or not; None for any other refusal."""
+    text = detail.get("message") if isinstance(detail, dict) else detail
+    return text if isinstance(text, str) and text.startswith(("Platform role required: ",
+                                                            "Platform admin access required")) else None
+
+
 async def _seed_target(db, key: str, n: int) -> Optional[Dict[str, Any]]:
     """A fresh target the action can act on, as (collection, id)."""
     action = _action(key)
@@ -313,11 +320,11 @@ def _patch_audit(monkeypatch, seen):
         seen["records"].append(kwargs)
         return {"id": f"audit-{len(seen['records'])}", **kwargs}
 
-    def record_denial(*args, **kwargs):
-        seen["denials"].append((args, kwargs))
+    def record_denial(user, capability, message):  # the gate's own row (core.permissions)
+        seen["denials"].append(("gate", message))
 
-    async def record_denial_awaited(*args, **kwargs):
-        seen["denials"].append((args, kwargs))
+    async def record_denial_awaited(*args, **kwargs):  # AuditedRoute's row for the 403 it answers
+        seen["denials"].append(("route", kwargs.get("message")))
 
     monkeypatch.setattr("core.audit.record", record)
     monkeypatch.setattr("core.audit.record_required", record_required)
@@ -383,6 +390,182 @@ def test_each_h2_route_runs_for_exactly_its_roles(_require_mongo, monkeypatch, k
                     wrong.append((label, "refused, but an editor claim was written"))
                 elif r.status_code == 403 and len(seen["denials"]) == denials:
                     wrong.append((label, "refused without an audited denial", got))
+                elif _gate_words(got[1]) and ("gate", _gate_words(got[1])) not in seen["denials"][denials:]:
+                    wrong.append((label, "refused by a platform gate that left no denial row of its own", got))
 
     run_db(check)
     assert not wrong, wrong
+
+
+@pytest.mark.requires_mongo
+def test_with_the_switch_on_an_alias_s_source_receipt_and_other_commands_keep_the_adapter_s_roles(_require_mongo,
+                                                                                                   monkeypatch):
+    """Only the six alias commands H2 decides narrow. The user-action editor's source and receipts, and its
+    request-info command (a row H2 doesn't change), still run for the adapter's roles with the switch on."""
+    from core.editor_commands import version
+
+    seen = {"records": [], "denials": []}
+    _patch_audit(monkeypatch, seen)
+    got = {}
+
+    async def check(db):
+        who = _Who()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            platform_admin = _user("platform_admin", barn_admin=False, n=1)
+            support = _user("support_admin", barn_admin=False, n=2)
+            for caller in (platform_admin, support):
+                await db.users.insert_one(dict(caller))
+            for n in (10, 11):
+                await db.users.insert_one({"id": f"target-{n}", "role": "trainer", "role_status": "pending",
+                                           "account_status": "active", "barn_id": "home-barn"})
+
+            async def command(action, subject, request_id):
+                row = await db.users.find_one({"id": subject})
+                return await c.post(f"/api/editor-commands/admin_user_action_editor/{action}", json={
+                    "request_id": request_id, "base_version": version(row), "data": {},
+                    "context": {"subject_id": subject, "record_id": action, "source_version": "everyday-editor:v1"}})
+
+            # A platform admin's approval with the switch off leaves a receipt that is theirs to read.
+            monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+            who.user = platform_admin
+            got["approve_off"] = (await command("approve", "target-10", "h2-receipt-approve")).status_code
+            monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
+            got["receipt_on"] = (await c.get(
+                "/api/editor-commands/admin_user_action_editor/approve/h2-receipt-approve")).status_code
+            got["approve_on"] = (await command("approve", "target-11", "h2-approve-on")).status_code
+            who.user = support
+            got["source_on"] = (await c.get("/api/editor-sources/admin_user_action_editor",
+                                            params={"subject_id": "target-11"})).status_code
+            got["request_info_on"] = (await command("request-info", "target-11", "h2-request-info")).status_code
+            got["info_requested"] = bool((await db.users.find_one({"id": "target-11"})).get("info_requested_at"))
+
+    run_db(check)
+    assert got == {"approve_off": 200, "receipt_on": 200, "approve_on": 403, "source_on": 200,
+                   "request_info_on": 200, "info_requested": True}, got
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
+def test_the_portal_tells_each_role_which_of_these_actions_it_may_take(_require_mongo, monkeypatch, on):
+    """``/me``'s capabilities follow the gates, so the drawers offer no action the server refuses: the users actions
+    and the facility disable / re-enable are SA PA today and the founder's with the switch on; the facility edit (a row
+    H2 doesn't change) stays SA PA."""
+    if on:
+        monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
+    else:
+        monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+    _patch_audit(monkeypatch, {"records": [], "denials": []})
+    got = {}
+
+    async def check(db):
+        who = _Who()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            for n, role in enumerate(PLATFORM):
+                who.user = _user(role, barn_admin=False, n=n)
+                got[role] = (await c.get("/api/admin/portal/me")).json()["capabilities"]
+
+    run_db(check)
+    pa = _pa()  # each capability stands for rows that share their roles
+    assert len({pa.AUTHORITY[k].execute for k in CRITICAL[:4]}) == len({pa.AUTHORITY[k].execute for k in CRITICAL[4:6]}) == 1
+    writers = {"super_admin"} if on else {"super_admin", "platform_admin"}
+    assert got == {role: {"facilities_write": role in ("super_admin", "platform_admin"),
+                          "facilities_status_write": role in writers, "users_write": role in writers}
+                   for role in PLATFORM}, got
+
+
+@pytest.mark.requires_mongo
+def test_with_the_switch_on_an_alias_replay_is_a_receipt_read_and_runs_nothing(_require_mongo, monkeypatch):
+    """A platform admin's alias command made with the switch off, sent again with the same request id once the switch
+    is on, answers with that command's stored receipt, as the receipt read does: nothing runs again."""
+    from core.editor_commands import COLLECTION, version
+
+    _patch_audit(monkeypatch, {"records": [], "denials": []})
+    got = {}
+
+    async def check(db):
+        who = _Who()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            who.user = _user("platform_admin", barn_admin=False, n=1)
+            await db.users.insert_one(dict(who.user))
+            await db.users.insert_one({"id": "target-1", "role": "trainer", "role_status": "active",
+                                       "account_status": "active", "barn_id": "home-barn"})
+            body = {"request_id": "h2-replay", "base_version": version(await db.users.find_one({"id": "target-1"})),
+                    "data": {}, "context": {"subject_id": "target-1", "record_id": "suspend",
+                                            "source_version": "everyday-editor:v1"}}
+            monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+            first = await c.post("/api/editor-commands/admin_user_action_editor/suspend", json=body)
+            after = await db.users.find_one({"id": "target-1"}, {"_id": 0})
+            claims = await db[COLLECTION].count_documents({})
+            monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
+            again = await c.post("/api/editor-commands/admin_user_action_editor/suspend", json=body)
+            got.update(first=first.status_code, again=again.status_code, same=again.json() == first.json(),
+                       unchanged=await db.users.find_one({"id": "target-1"}, {"_id": 0}) == after,
+                       claims=await db[COLLECTION].count_documents({}) == claims)
+
+    run_db(check)
+    assert got == {"first": 200, "again": 200, "same": True, "unchanged": True, "claims": True}, got
+
+
+@pytest.mark.requires_mongo
+def test_with_the_switch_on_an_alias_rechecks_the_live_role_and_keeps_its_handler_s_own_rules(_require_mongo,
+                                                                                               monkeypatch):
+    """With the switch on, an alias command reads the caller's role from the database as well as the session, against
+    the narrowed set; and its canonical handler's own rules still apply to the founder: never on their own account."""
+    from core.editor_commands import COLLECTION, version
+
+    monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
+    _patch_audit(monkeypatch, {"records": [], "denials": []})
+    got = {}
+
+    async def check(db):
+        who = _Who()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            async def command(subject, request_id):
+                row = await db.users.find_one({"id": subject})
+                r = await c.post("/api/editor-commands/admin_user_action_editor/suspend", json={
+                    "request_id": request_id, "base_version": version(row), "data": {},
+                    "context": {"subject_id": subject, "record_id": "suspend", "source_version": "everyday-editor:v1"}})
+                return r.status_code, r.json().get("detail")
+
+            founder = _user("super_admin", barn_admin=False, n=1)
+            await db.users.insert_one({**founder, "platform_role": "platform_admin"})  # demoted since the session began
+            await db.users.insert_one({"id": "target-1", "role": "trainer", "account_status": "active",
+                                       "role_status": "active", "barn_id": "home-barn"})
+            who.user = founder
+            got["demoted"] = await command("target-1", "h2-demoted")
+            await db.users.update_one({"id": founder["id"]}, {"$set": {"platform_role": "super_admin"}})
+            got["own_account"] = await command(founder["id"], "h2-self")
+            got["claims"] = await db[COLLECTION].count_documents({})
+            got["target"] = (await db.users.find_one({"id": "target-1"}))["account_status"]
+
+    run_db(check)
+    assert got == {
+        "demoted": (403, {"code": "editor_command_rejected", "message": "Current platform authority is required."}),
+        "own_account": (403, {"code": "editor_command_rejected",
+                              "message": "Cannot perform admin actions on your own account."}),
+        "claims": 0, "target": "active"}, got
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("key, step", [("POST /api/admin/portal/users/{user_id}/approve", None),
+                                       ("POST /api/admin/portal/facilities/{barn_id}/disable", None),
+                                       ("POST /api/admin/review-queue/{user_id}/approve", None),
+                                       (RETENTION[0], "apply")])
+def test_with_the_switch_on_a_refused_role_is_refused_before_the_step_up_and_the_target_are_read(
+        _require_mongo, monkeypatch, key, step):
+    """With the switch on, a platform admin is refused by the gate first: without a fresh step-up it isn't asked for
+    one, and at an id that doesn't exist it isn't told so."""
+    monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
+    _patch_audit(monkeypatch, {"records": [], "denials": []})
+    got = []
+
+    async def check(db):
+        who = _Who()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            who.user = {**_user("platform_admin", barn_admin=False, n=1), "_privileged_session": proven_verdict(step_up=False)}
+            await db.users.insert_one(dict(who.user))
+            r = await _call(c, db, key, step, {"collection": "users", "id": "no-such-id"}, 1)
+            got.append((r.status_code, r.json().get("detail")))
+
+    run_db(check)
+    assert got == [(403, "Platform role required: super_admin")], got

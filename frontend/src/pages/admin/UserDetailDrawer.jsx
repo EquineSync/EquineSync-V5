@@ -51,6 +51,18 @@ function UserDetailBody({
     return () => { cancelled = true; };
   }, [open, userId,capture,requestConfig,locked]);
 
+  // FF-42-R001 H2: approve / reject / suspend / reactivate follow /me's `capabilities.users_write`, which follows the
+  // server's own gate (IDENTITY_FEATURES=platform_role_matrix); an older /me without it keeps the role rule below.
+  const [usersWrite, setUsersWrite] = useState(null);
+  useEffect(() => {
+    if (!open || locked) return;
+    let cancelled = false;
+    api.get("/admin/portal/me", requestConfig)
+      .then((r) => { const v = r?.data?.capabilities?.users_write; if (!cancelled) setUsersWrite(typeof v === "boolean" ? v : null); })
+      .catch(() => { if (!cancelled) setUsersWrite(null); });
+    return () => { cancelled = true; };
+  }, [open, requestConfig, locked]);
+
   const u = detail?.user;
   const actorPlatformRole = String((actor?.platform_role || "")).toLowerCase();
   const targetIsSelf = u && actor && u.id === actor.id;
@@ -58,7 +70,7 @@ function UserDetailBody({
 
   // Mutation visibility: matches the backend role matrix exactly.
   const canFullMutate =
-    ["super_admin", "platform_admin"].includes(actorPlatformRole) &&
+    (usersWrite ?? ["super_admin", "platform_admin"].includes(actorPlatformRole)) &&
     !targetIsSelf &&
     !(actorPlatformRole !== "super_admin" && targetIsSuperAdmin);
   const canRequestInfo =

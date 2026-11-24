@@ -37,9 +37,9 @@ Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
 - H2 (``H2``): the 15 critical-access, editor-alias and retention-run rows, the
   same way. The retention run's apply asks ``roles(key, today, step="apply")``
   for the entry's ``apply`` set. An editor alias's command gate asks with its
-  own row (``core.admin_editor_commands.command_roles``), which follows its
-  canonical handler, so the two can't disagree (F-PM-2); its source and receipt
-  reads keep the adapter's roles, as their rows record.
+  own row (``core.admin_editor_commands.command_roles``), which records the same
+  roles as its canonical handler's (F-PM-2; a test holds the two rows equal);
+  its source and receipt reads keep the adapter's roles, as their rows record.
 - ``ENFORCED`` is H1 and H2 together. Every other route keeps the gate it has
   until H3.
 """
@@ -242,8 +242,9 @@ H1 = frozenset({
     "POST /api/seed",
 })
 
-# H2: the critical access actions, their editor aliases (each follows its canonical handler's row, so the two can't
-# disagree: F-PM-2) and the retention run, the companion document's next three change groups.
+# H2: the critical access actions, their editor aliases (each alias's row records the same roles as its canonical
+# handler's, F-PM-2, and test_platform_authority_h2 holds them equal) and the retention run: the companion document's
+# critical-access, editor-alias and retention-apply groups.
 H2 = frozenset({
     # Critical access (rule 5)
     "POST /api/admin/portal/users/{user_id}/approve", "POST /api/admin/portal/users/{user_id}/reject",

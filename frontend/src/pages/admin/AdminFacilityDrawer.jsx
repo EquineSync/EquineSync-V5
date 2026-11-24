@@ -4,16 +4,19 @@ import CareEditorStatus from "../../components/CareEditorStatus";
 /**
  * AdminFacilityDrawer — facility detail + Admin-4b mutations.
  *
- * Read surface unchanged. Admin-4b adds three mutations gated by
- * `me.capabilities.facilities_write` (super_admin / platform_admin only):
+ * Read surface unchanged. Admin-4b adds three mutations:
  *
  *   1. PATCH /admin/portal/facilities/{barn_id}
  *      — whitelisted profile edit (name, address, phone, contact_email,
- *        timezone, notes).
+ *        timezone, notes). Gated by `me.capabilities.facilities_write`
+ *        (super_admin / platform_admin).
  *   2. POST  /admin/portal/facilities/{barn_id}/disable
  *      — confirmation modal w/ enum reason category + optional details.
  *   3. POST  /admin/portal/facilities/{barn_id}/reenable
  *      — confirmation modal.
+ *   2 and 3 are gated by `me.capabilities.facilities_status_write`
+ *   (super_admin / platform_admin; super_admin alone with the server's
+ *   IDENTITY_FEATURES=platform_role_matrix on, FF-42-R001 H2).
  *
  * Color discipline: disabled state uses the approved EquineSync lilac
  * (`equinesync-lilac`); no red / orange / yellow drift.
@@ -326,12 +329,14 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
   const [canWrite, setCanWrite] = useState(false);
+  // FF-42-R001 H2: Disable / Re-enable follow /me's `facilities_status_write`, the edit `facilities_write`.
+  const [canStatus, setCanStatus] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [showDisable, setShowDisable] = useState(false);
   const [showReenable, setShowReenable] = useState(false);
   // bumping `reloadTick` re-fetches the facility detail after a mutation.
   const [reloadTick, setReloadTick] = useState(0);
-  const scope=useOperationalContext(()=>{setData(null);setCanWrite(false);setEditMode(false);setShowDisable(false);setShowReenable(false);});
+  const scope=useOperationalContext(()=>{setData(null);setCanWrite(false);setCanStatus(false);setEditMode(false);setShowDisable(false);setShowReenable(false);});
   const {capture,requestConfig}=scope;
 
   useEffect(() => {
@@ -348,7 +353,9 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
       if (cancelled || !current()) return;
       setData(detail.data);
       setErr(null);
-      setCanWrite(Boolean(me?.data?.capabilities?.facilities_write));
+      const caps = me?.data?.capabilities;
+      setCanWrite(Boolean(caps?.facilities_write));
+      setCanStatus(Boolean(caps?.facilities_status_write ?? caps?.facilities_write));
     }).catch((e) => {
       if (!cancelled && current()) setErr(e?.response?.data?.detail || "Could not load facility.");
     }).finally(() => {
@@ -448,7 +455,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
               </section>
 
               {/* Status / actions */}
-              {canWrite && !editMode && (
+              {canStatus && !editMode && (
                 <section
                   data-testid="facility-status-banner"
                   className="rounded-lg border border-equinesync-graphite/10 bg-white p-3 flex items-center justify-between gap-3"
