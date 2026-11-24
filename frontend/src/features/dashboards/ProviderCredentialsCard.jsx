@@ -146,6 +146,11 @@ export default function ProviderCredentialsCard() {
               <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
                 {[KIND_LABEL[row.kind] || row.kind, row.issuer, row.jurisdiction].filter(Boolean).join(" · ")}
               </div>
+              {row.effective_status === "pending" && (row.waiting_since || row.created_at) && (
+                <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`provider-credential-waiting-${row.id}`}>
+                  Waiting for review since {fmtDate(row.waiting_since || row.created_at)}
+                </div>
+              )}
               {row.expires_at && <div className="text-[12.5px] text-equine-inkMuted mt-1">Expires {fmtDate(row.expires_at)}</div>}
               {(row.restrictions || []).length > 0 && (
                 <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Restrictions: {row.restrictions.join(", ")}</div>

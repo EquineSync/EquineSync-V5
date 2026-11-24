@@ -1,0 +1,200 @@
+"""Who may run each platform route: APG-01's P01-H in one table (FF-42-R001, design note #1673).
+
+Each entry is keyed ``METHOD path`` exactly as in
+``docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv`` and records that
+matrix's target, before any D-04 delegation:
+
+- ``execute``: the platform roles that may run the route once P01-H enforces it.
+  For the 61 rows the matrix lists as changes, that is not today's gate;
+- ``apply``: where the matrix gives a route's apply step roles of its own (the
+  retention run), the roles that may apply;
+- ``eligible``: the roles a later recorded D-04 delegation may add (ADM-031), as
+  each row records them. This grants nothing: no delegation exists, so these
+  roles do not run the route. Three repair rows record none;
+- ``scoped``: roles that pass but see a narrower scope, which the route applies;
+- ``section``: for a read, the ``SECTION_CAPABILITIES`` key it follows, so the map
+  the portal shows will be the map the server enforces;
+- ``non_production_only``: the matrix keeps the route out of production (the
+  seed and tenant reset).
+
+Conditions the matrix adds beyond roles stay with each route: a step-up, a
+hold's own release authority, a case reason, a dry run with no apply authority.
+
+It covers every route P01-H gates. P01-H's product routes, which it doesn't
+gate, the retired route and rows other packets own are not in it.
+
+H0 records only: no route decides a request from this table yet. H1 to H3 replace
+each route's own role set with it, group by group. Until then each route keeps
+the gate it has, and ``backend/tests/test_platform_authority_records.py`` holds this
+table, the matrix and its companion document to one another.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Mapping, Optional
+
+from core.permissions import PLATFORM_ROLES as _PLATFORM_ROLES
+
+PLATFORM_ROLES = frozenset(_PLATFORM_ROLES)
+
+# The matrix's role codes.
+_CODES = {"SA": "super_admin", "PA": "platform_admin", "SUP": "support_admin",
+          "BA": "billing_admin", "AUD": "read_only_auditor"}
+
+
+@dataclass(frozen=True)
+class Authority:
+    execute: frozenset
+    apply: Optional[frozenset] = None
+    eligible: frozenset = frozenset()
+    scoped: frozenset = frozenset()
+    section: Optional[str] = None
+    non_production_only: bool = False
+
+
+def _roles(codes: str) -> frozenset:
+    return frozenset(_CODES[c] for c in codes.split())
+
+
+def _a(execute: str, *, apply: Optional[str] = None, eligible: str = "", scoped: str = "",
+       section: Optional[str] = None, non_production_only: bool = False) -> Authority:
+    return Authority(execute=_roles(execute), apply=None if apply is None else _roles(apply),
+                     eligible=_roles(eligible), scoped=_roles(scoped), section=section,
+                     non_production_only=non_production_only)
+
+
+# In the matrix's row order.
+AUTHORITY: Mapping[str, Authority] = MappingProxyType({
+    "GET /api/admin/portal/me": _a("SA PA SUP BA AUD", section="dashboard"),
+    "GET /api/admin/portal/health": _a("SA PA SUP BA AUD", section="dashboard"),
+    "GET /api/admin/portal/kpis": _a("SA PA SUP BA AUD", section="dashboard"),
+    "GET /api/admin/portal/subscription-health": _a("SA PA SUP BA AUD", section="dashboard"),
+    "GET /api/admin/portal/activity": _a("SA PA SUP BA AUD", section="dashboard"),
+    "GET /api/admin/portal/platform-roles": _a("SA AUD", section="platform_roles"),
+    "GET /api/admin/portal/users": _a("SA PA SUP AUD", section="users"),
+    "GET /api/admin/portal/users/{user_id}": _a("SA PA SUP AUD", section="users"),
+    "GET /api/admin/portal/approvals": _a("SA PA", section="approvals"),
+    "POST /api/admin/portal/users/{user_id}/approve": _a("SA"),
+    "POST /api/admin/portal/users/{user_id}/reject": _a("SA"),
+    "POST /api/admin/portal/users/{user_id}/request-info": _a("SA PA SUP"),
+    "POST /api/admin/portal/users/{user_id}/suspend": _a("SA"),
+    "POST /api/admin/portal/users/{user_id}/reactivate": _a("SA"),
+    "GET /api/admin/portal/facilities": _a("SA PA SUP", section="facilities"),
+    "GET /api/admin/portal/facilities/{barn_id}": _a("SA PA SUP", section="facilities"),
+    "PATCH /api/admin/portal/facilities/{barn_id}": _a("SA PA"),
+    "POST /api/admin/portal/facilities/{barn_id}/disable": _a("SA"),
+    "POST /api/admin/portal/facilities/{barn_id}/reenable": _a("SA"),
+    "GET /api/admin/portal/horses": _a("SA PA SUP", section="horses"),
+    "GET /api/admin/portal/horses/{horse_id}/ledger-summary": _a("SA PA SUP", section="horses"),
+    "GET /api/admin/portal/subscriptions": _a("SA PA SUP BA AUD", section="subscriptions"),
+    "GET /api/admin/portal/subscriptions/{admin_ref}": _a("SA PA SUP BA AUD", section="subscriptions"),
+    "GET /api/admin/portal/billing-events": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/portal/payments": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/portal/dunning": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/portal/audit-logs": _a("SA PA SUP BA AUD", scoped="BA", section="audit_logs"),
+    "GET /api/admin/portal/audit-logs/{audit_ref}": _a("SA PA SUP BA AUD", scoped="BA", section="audit_logs"),
+    "GET /api/admin/portal/support": _a("SA PA SUP", section="support"),
+    "GET /api/admin/portal/support/{ticket_ref}": _a("SA PA SUP", section="support"),
+    "POST /api/admin/portal/support/{ticket_ref}/status": _a("SA PA SUP"),
+    "POST /api/admin/portal/support/{ticket_ref}/assign": _a("SA PA SUP"),
+    "POST /api/admin/portal/support/{ticket_ref}/notes": _a("SA PA SUP"),
+    "GET /api/admin/portal/alerts": _a("SA PA SUP BA", scoped="BA", section="alerts"),
+    "GET /api/admin/portal/reports/usage": _a("SA PA SUP BA AUD", section="reports"),
+    "GET /api/admin/portal/reports/subscriptions": _a("SA PA SUP BA AUD", section="reports"),
+    "GET /api/admin/portal/reports/facilities": _a("SA PA SUP BA AUD", section="reports"),
+    "GET /api/admin/portal/reports/export.csv": _a("SA PA BA AUD"),
+    "GET /api/admin/portal/integrations": _a("SA PA BA AUD", section="integrations"),
+    "GET /api/admin/portal/integrations/{slug}": _a("SA PA BA AUD", section="integrations"),
+    "GET /api/admin/portal/settings": _a("SA PA", section="settings"),
+    "GET /api/admin/portal/assist/search": _a("SA PA SUP", section="assist"),
+    "GET /api/admin/portal/assist/accounts/{user_id}": _a("SA PA SUP", section="assist"),
+    "GET /api/admin/portal/assist/horses/{horse_id}": _a("SA PA SUP", section="assist"),
+    "GET /api/admin/portal/assist/facilities/{barn_id}": _a("SA PA SUP", section="assist"),
+    "GET /api/admin/portal/assist/features": _a("SA PA SUP BA AUD", section="features"),
+    "GET /api/admin/portal/assist/naming": _a("SA PA SUP BA AUD", section="features"),
+    "GET /api/admin/billing/overview": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/billing/subscriptions": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/billing/subscriptions/{subscription_id}": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/billing/stuck-events": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/billing/stuck-emails": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/barns": _a("SA PA SUP"),
+    "POST /api/admin/subscriptions/email-pass": _a("SA PA BA"),
+    "GET /api/admin/review-queue": _a("SA PA SUP"),
+    "GET /api/admin/review-queue/history": _a("SA PA SUP"),
+    "POST /api/admin/review-queue/{user_id}/approve": _a("SA"),
+    "POST /api/admin/review-queue/{user_id}/reject": _a("SA"),
+    "POST /api/admin/tenant-reset": _a("SA", non_production_only=True),
+    "POST /api/seed": _a("SA", non_production_only=True),
+    "GET /api/admin/retention/policy": _a("SA PA SUP BA AUD"),
+    "GET /api/admin/retention/runs": _a("SA PA AUD"),
+    "POST /api/admin/retention/run": _a("SA PA", apply="SA"),
+    "GET /api/admin/retention/legal-holds": _a("SA PA SUP AUD"),
+    "POST /api/admin/retention/legal-holds": _a("SA"),
+    "POST /api/admin/retention/legal-holds/{hold_id}/lift": _a("SA"),
+    "POST /api/admin/billing/payouts/backfill": _a("SA"),
+    "POST /api/admin/billing/resync": _a("SA", eligible="PA BA"),
+    "POST /api/admin/billing/webhook-events/{admin_ref}/note": _a("SA PA BA"),
+    "POST /api/admin/billing/subscriptions/{subscription_id}/resync": _a("SA", eligible="PA BA"),
+    "POST /api/admin/billing/subscriptions/{subscription_id}/refund": _a("SA", eligible="BA"),
+    "POST /api/admin/billing/subscriptions/{subscription_id}/void": _a("SA", eligible="BA"),
+    "POST /api/admin/billing/subscriptions/{subscription_id}/credit": _a("SA", eligible="BA"),
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/void": _a("SA", eligible="BA"),
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/refund": _a("SA", eligible="BA"),
+    "GET /api/admin/billing/provider-invoices": _a("SA PA BA AUD", section="billing"),
+    "POST /api/admin/billing/dunning/tick": _a("SA"),
+    "GET /api/admin/billing/fee-tiers": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/billing/providers/{user_id}/fee-tier": _a("SA PA BA AUD", section="billing"),
+    "PUT /api/admin/billing/providers/{user_id}/fee-tier": _a("SA"),
+    "GET /api/admin/billing/practices/{practice_id}/fee-tier": _a("SA PA BA AUD", section="billing"),
+    "PUT /api/admin/billing/practices/{practice_id}/fee-tier": _a("SA"),
+    "GET /api/admin/billing/kyc/accounts": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/billing/kyc/accounts/{kind}/{account_id}": _a("SA PA BA AUD", section="billing"),
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review": _a("SA BA"),
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override": _a("SA"),
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync": _a("SA", eligible="PA BA"),
+    "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back": _a("SA", eligible="PA BA"),
+    "POST /api/admin/billing/kyc/reminders/run": _a("SA BA"),
+    "GET /api/admin/billing/barn-platform-fee": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/billing/barn-platform-fee/revenue": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/billing/barns/{barn_id}/platform-fee": _a("SA PA BA AUD", section="billing"),
+    "PUT /api/admin/billing/barns/{barn_id}/platform-fee": _a("SA"),
+    "POST /api/admin/billing/comps": _a("SA"),
+    "POST /api/admin/billing/comps/{subscription_id}/end": _a("SA"),
+    "POST /api/admin/care-reminders/run": _a("SA PA"),
+    "POST /api/admin/provider-invoices/run": _a("SA"),
+    "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync": _a("SA"),
+    "GET /api/admin/billing/operations/{operation_id}": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/retention/recovery/inventory": _a("SA"),
+    "POST /api/admin/retention/recovery/rewrap": _a("SA"),
+    "POST /api/editor-commands/admin_facility_editor/edit": _a("SA PA"),
+    "GET /api/editor-commands/admin_facility_editor/edit/{request_id}": _a("SA PA"),
+    "GET /api/editor-commands/admin_facility_status_editor/disable/{request_id}": _a("SA PA"),
+    "POST /api/editor-commands/admin_facility_status_editor/reenable": _a("SA"),
+    "GET /api/editor-commands/admin_facility_status_editor/reenable/{request_id}": _a("SA PA"),
+    "POST /api/editor-commands/admin_support_editor/assign": _a("SA PA SUP"),
+    "GET /api/editor-commands/admin_support_editor/assign/{request_id}": _a("SA PA SUP"),
+    "POST /api/editor-commands/admin_support_editor/notes": _a("SA PA SUP"),
+    "GET /api/editor-commands/admin_support_editor/notes/{request_id}": _a("SA PA SUP"),
+    "POST /api/editor-commands/admin_support_editor/status": _a("SA PA SUP"),
+    "GET /api/editor-commands/admin_support_editor/status/{request_id}": _a("SA PA SUP"),
+    "POST /api/editor-commands/admin_user_action_editor/approve": _a("SA"),
+    "GET /api/editor-commands/admin_user_action_editor/approve/{request_id}": _a("SA PA SUP"),
+    "POST /api/editor-commands/admin_user_action_editor/reactivate": _a("SA"),
+    "GET /api/editor-commands/admin_user_action_editor/reactivate/{request_id}": _a("SA PA SUP"),
+    "POST /api/editor-commands/admin_user_action_editor/reject": _a("SA"),
+    "GET /api/editor-commands/admin_user_action_editor/reject/{request_id}": _a("SA PA SUP"),
+    "POST /api/editor-commands/admin_user_action_editor/request-info": _a("SA PA SUP"),
+    "GET /api/editor-commands/admin_user_action_editor/request-info/{request_id}": _a("SA PA SUP"),
+    "GET /api/editor-commands/admin_user_action_editor/suspend/{request_id}": _a("SA PA SUP"),
+    "GET /api/editor-sources/admin_facility_editor": _a("SA PA"),
+    "GET /api/editor-sources/admin_facility_status_editor": _a("SA PA"),
+    "GET /api/editor-sources/admin_support_editor": _a("SA PA SUP"),
+    "GET /api/editor-sources/admin_user_action_editor": _a("SA PA SUP"),
+    "POST /api/admin/billing/operations/{operation_id}/reconcile": _a("SA", eligible="BA"),
+    "POST /api/editor-commands/admin_facility_status_editor/disable": _a("SA"),
+    "POST /api/editor-commands/admin_user_action_editor/suspend": _a("SA"),
+    "POST /api/editor-commands/notification_sms_proof/send": _a("SA PA"),
+    "POST /api/notifications/drain": _a("SA PA"),
+    "POST /api/notifications/sms/proof-send": _a("SA PA"),
+})

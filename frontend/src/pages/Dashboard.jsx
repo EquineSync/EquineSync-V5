@@ -16,6 +16,7 @@ import FacilityReadinessPanel from "../components/FacilityReadinessPanel";
 import ActionTile from "../components/dashboard/ActionTile";
 import AlertsCard from "../components/dashboard/AlertsCard";
 import { OperationsCard, UpcomingCareCard } from "../components/dashboard/SmallCards";
+import TodayForYou from "../components/dashboard/TodayForYou";
 import OperationalProofPanel from "../components/OperationalProofPanel";
 import FounderWalkthrough, { walkthroughSeen } from "../components/FounderWalkthrough";
 import LastSyncedBadge from "../components/today/LastSyncedBadge";
@@ -94,7 +95,7 @@ function DashboardWorkspace({ actorId, barnId }) {
     )) && (activeBarn?.get?.() || sessionIdentity?.get()?.barnId || barnId) === barnId;
     setCare((previous) => ({
       ...previous,
-      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], checkedAt: null } : {}),
+      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], matching: null, checkedAt: null } : {}),
       loading: true,
     }));
     try {
@@ -104,7 +105,8 @@ function DashboardWorkspace({ actorId, barnId }) {
       const in7 = new Date(Date.now() + 7 * 24 * 3600 * 1000);
       const response = await api.get("/tasks", {
         ...requestConfig,
-        params: { categories: "vet,farrier,rehab", open_only: true, end: in7.toISOString(), limit: 200 },
+        // R003-2a: the server ranks open work by urgency before its limit, and counts every open visit of this read.
+        params: { categories: "vet,farrier,rehab", open_only: true, order: "urgency", end: in7.toISOString(), limit: 200 },
       });
       if (!current()) return;
       if (!authorityCurrent()) throw new Error("Care request authority changed");
@@ -119,7 +121,9 @@ function DashboardWorkspace({ actorId, barnId }) {
         (task) => ["vet", "farrier", "rehab"].includes(task.category)
           && !["completed", "skipped", "cancelled"].includes(task.status),
       ).sort((a, b) => rank(a) - rank(b) || String(a.scheduled_at || "").localeCompare(String(b.scheduled_at || "")));
-      setCare({ items: items.slice(0, 8), checkedAt: new Date(), sessionVersion, loading: false, failed: false });
+      // The server's count of every open visit of this read; none given means none is claimed.
+      const matching = Number.isInteger(response.data?.matching) && response.data.matching >= 0 ? response.data.matching : null;
+      setCare({ items: items.slice(0, 8), matching, checkedAt: new Date(), sessionVersion, loading: false, failed: false });
     } catch (error) {
       if (!current()) return;
       // api.js also rejects context barriers as plain Errors, and a failed
@@ -129,7 +133,7 @@ function DashboardWorkspace({ actorId, barnId }) {
       setCare((previous) => ({
         ...previous,
         ...(denied || !authorityCurrent() || previous.sessionVersion !== sessionVersion
-          ? { items: [], checkedAt: null, sessionVersion: null } : {}),
+          ? { items: [], matching: null, checkedAt: null, sessionVersion: null } : {}),
         loading: false,
         failed: true,
       }));
@@ -224,7 +228,7 @@ function DashboardWorkspace({ actorId, barnId }) {
             </button>
           </div>
         ) : <BrandLoader label="Loading your barn…" />}
-        {showCare && <UpcomingCareCard upcoming={care.items} loading={care.loading} failed={care.failed}
+        {showCare && <UpcomingCareCard upcoming={care.items} matching={care.matching} loading={care.loading} failed={care.failed}
           checkedAt={care.checkedAt} onRetry={loadCare} />}
       </div>
     );
@@ -327,11 +331,14 @@ function DashboardWorkspace({ actorId, barnId }) {
         />
       </div>
 
+      {/* FF-01-R003 (R003-3): the viewer's own day, each read from its own source with its due state. */}
+      <TodayForYou />
+
       {/* SECTION 2 · Daily care workflows */}
       <SectionEyebrow>Daily Care · Workflows</SectionEyebrow>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-12 animate-fade-in-delay-1">
         <OperationsCard summary={summary} />
-        <UpcomingCareCard upcoming={care.items} loading={care.loading} failed={care.failed}
+        <UpcomingCareCard upcoming={care.items} matching={care.matching} loading={care.loading} failed={care.failed}
           checkedAt={care.checkedAt} onRetry={loadCare} />
       </div>
 

@@ -10,7 +10,7 @@ capability.
     POST /admin/retention/run  {apply: false}  any platform role (dry run)
     POST /admin/retention/run  {apply: true}   super_admin, platform_admin
     GET  /admin/retention/legal-holds          any platform role
-    POST /admin/retention/legal-holds          super_admin, platform_admin, support_admin
+    POST /admin/retention/legal-holds          super_admin only
     POST /admin/retention/legal-holds/{id}/lift  super_admin only
 
 The register's SLA table says a legal hold is "lifted only by the founder";

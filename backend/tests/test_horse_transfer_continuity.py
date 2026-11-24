@@ -542,3 +542,33 @@ async def _caps_off(as_user):
     caps = (await as_user("mgr-a").get("/api/horse-transfers/capabilities")).json()
     assert caps["management_recorded_ownership"]["available"] is True
     assert "replaces the recorded owner only" in caps["management_recorded_ownership"]["reason"]
+
+
+def test_an_open_injury_corrected_after_the_review_needs_a_fresh_review(monkeypatch):
+    """FF-06-R008-A lets the barn correct an open injury's title. The new owner reviewed the old one, so accepting
+    against that review is refused: the critical items' words are part of what was reviewed, not only their ids."""
+    async def body(as_user, db):
+        tid = await _proposed(as_user)
+        preview = await as_user("nina").get(f"/api/horse-transfers/{tid}/continuity-preview")
+        assert preview.status_code == 200, preview.text
+        await db.injuries.update_one({"id": "inj-1"}, {"$set": {"title": "LF heel"}})   # as a correction writes it
+        stale = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={
+            "request_id": "accept-0001", "review_version": preview.json()["review_version"]})
+        assert stale.status_code == 409 and "Review it again" in stale.text, stale.text
+        assert (await db.horses.find_one({"id": "h-1"}))["owner_id"] == "olive"
+    _run(body, monkeypatch)
+
+
+def test_an_injurys_words_changing_while_the_acceptance_commits_refuses_it(monkeypatch):
+    async def body(as_user, db):
+        tid = await _proposed(as_user)
+        real = continuity.critical_items
+
+        async def relabelled_inside(db_, horse, session=None):
+            items = await real(db_, horse, session)
+            return [{**i, "label": "LF heel"} if session is not None and i["kind"] == "injury" else i for i in items]
+        monkeypatch.setattr(continuity, "critical_items", relabelled_inside)
+        refused = await _accept(as_user, tid)
+        assert refused.status_code == 409 and "care changed" in refused.text, refused.text
+        assert (await db.horses.find_one({"id": "h-1"}))["owner_id"] == "olive"
+    _run(body, monkeypatch)

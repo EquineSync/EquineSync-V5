@@ -37,9 +37,11 @@ const Row = ({ label, value, accent = "ivory", last = false }) => (
  * unified engine. Real data, no analytics theatre.
  */
 export const UpcomingCareCard = ({
-  upcoming = [], loading = false, failed = false, checkedAt = null, onRetry,
+  upcoming = [], matching = null, loading = false, failed = false, checkedAt = null, onRetry,
 }) => {
   const items = upcoming.slice(0, 4);
+  // R003-2a: how many open visits the server counted beyond those shown. No count given means none is claimed.
+  const more = Number.isInteger(matching) ? Math.max(0, matching - items.length) : 0;
   return (
     <Card data-testid="upcoming-care-card">
       <div className="flex items-start justify-between mb-4">
@@ -99,13 +101,18 @@ export const UpcomingCareCard = ({
           ))}
         </ul>
       )}
+      {items.length > 0 && more > 0 && (
+        <p className="text-[12.5px] text-equine-inkMuted mt-3" data-testid="care-visits-more">
+          and {more} more open {more === 1 ? "visit" : "visits"}
+        </p>
+      )}
     </Card>
   );
 };
 
 // The task engine's own states (task_engine._derive_status). "Upcoming" is only ever a scheduled visit; a visit
 // started and not finished is work in hand, never upcoming.
-const DUE_STATE = {
+export const DUE_STATE = {
   overdue: { label: "Overdue · needs action", tone: "warning" },
   due: { label: "Due now", tone: "info" },
   in_progress: { label: "In progress", tone: "info" },

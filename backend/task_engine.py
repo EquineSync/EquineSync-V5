@@ -1297,6 +1297,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                          priority: Optional[str] = None,
                          categories: Optional[str] = None,
                          open_only: bool = False,
+                         order: Optional[str] = None,
                          limit: int = 200):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
@@ -1329,9 +1330,47 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
         if fence:
             q = {"$and": [q, fence]}
-        items = await db.tasks.find(q, {"_id": 0}).sort("scheduled_at", 1).to_list(min(limit, 1000))
-        # lazy status derivation
         now = now_utc()
+        urgent = order == "urgency" and open_only
+        if urgent:
+            # The database keeps milliseconds, so the rank and the derived status share a `now` floored to them.
+            now = now.replace(microsecond=now.microsecond // 1000 * 1000)
+            size = max(1, min(limit, 1000))
+            # FF-01-R003 (R003-2a): open work in urgency order *before* the limit, ranked as _derive_status decides,
+            # with the same `now`: a stored in_progress row is in hand (1); past window_end it is overdue (0); at or
+            # after window_start it is due (1); otherwise upcoming (2). Window times are compared as dates, so their
+            # string formats can't skew the order; an unreadable one counts as missing. Ties: scheduled_at, then id.
+            def window(field):
+                return {"$dateFromString": {"dateString": f"${field}", "onError": None, "onNull": None}}
+            page = [
+                {"$addFields": {"_urgency_we": window("window_end"), "_urgency_ws": window("window_start")}},
+                {"$addFields": {"_urgency": {"$switch": {"branches": [
+                    {"case": {"$eq": ["$status", "in_progress"]}, "then": 1},
+                    {"case": {"$and": [{"$ne": ["$_urgency_we", None]}, {"$gt": [now, "$_urgency_we"]}]}, "then": 0},
+                    {"case": {"$and": [{"$ne": ["$_urgency_ws", None]}, {"$gte": [now, "$_urgency_ws"]}]}, "then": 1},
+                ], "default": 2}}}},
+                {"$sort": {"_urgency": 1, "scheduled_at": 1, "id": 1}},
+                {"$limit": size},
+                {"$project": {"_id": 0, "_urgency": 0, "_urgency_we": 0, "_urgency_ws": 0}},
+            ]
+            # The lead: the count comes from the same query as the list, fence included. One read: the page and the
+            # count are branches over the very same matched rows, so a visit closing mid-read can't make them disagree.
+            # A result document is capped at 16 MiB (notes have no length cap), so the page leaves the pipeline as one
+            # document per task, each carrying the count; an empty page leaves one document with no task. The $facet
+            # itself is still held in memory under mongod's own ceiling (about 100 MiB by default), so a page of up to
+            # 1000 rows averaging over 100 KiB each would still fail.
+            rows = await db.tasks.aggregate([
+                {"$match": q},
+                {"$facet": {"page": page, "count": [{"$count": "n"}]}},
+                {"$project": {"page": 1, "n": {"$ifNull": [{"$arrayElemAt": ["$count.n", 0]}, 0]}}},
+                {"$unwind": {"path": "$page", "preserveNullAndEmptyArrays": True}},
+            ]).to_list(size)
+            items = [row["page"] for row in rows if "page" in row]
+            # `status` filters after the limit, so with it a count of the query would not be a count of the list.
+            matching = None if status_ else (rows[0]["n"] if rows else 0)
+        else:
+            items = await db.tasks.find(q, {"_id": 0}).sort("scheduled_at", 1).to_list(min(limit, 1000))
+        # lazy status derivation
         for t in items:
             t["status"] = engine._derive_status(t, now)
         if status_:
@@ -1342,6 +1381,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         items = await care_rehab_limits.decorate(db, user, barn_id, items)
         from core import care_dose_outcomes  # C58: the word a recorded dose was given (switch on only)
         items = await care_dose_outcomes.decorate_tasks(db, items)
+        if urgent and matching is not None:
+            # `matching` counts every row of the query before the limit and before decoration (which can drop a turnout
+            # row whose horse has gone; never a vet, farrier or rehab visit); `total` stays the rows returned.
+            return {"items": items, "total": len(items), "matching": matching, "more": matching > len(items)}
         return {"items": items, "total": len(items)}
 
     @router.get("/tasks/{task_id}/completion-receipts/{completion_id}")

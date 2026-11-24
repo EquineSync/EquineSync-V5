@@ -8,6 +8,7 @@ import { api, fmtDate } from "../lib/api";
 import BackLink from "../components/BackLink";
 import UnavailableState from "../components/UnavailableState";
 import { visitBy } from "../lib/visitAttribution";
+import { CorrectionHistory, CorrectionLabel, INJURY_FIELDS, VET_FIELDS } from "../components/ClinicalCorrection";
 
 // FF-07-R009: a preview's home is the horse's page its grantor opens, so its title returns there and a preview opened by
 // a deep link has a way Back. Only the owner side previews (a grantor, from the horse's Ledger access); the roles are
@@ -90,8 +91,10 @@ function Row({ row }) {
     ...(row?.attribution ? [visitBy(row)] : [])];   // 14a: who made it and their practice, or "not recorded"
   return (
     <li className="py-2 border-b border-equine-hairline last:border-0">
-      <div className="text-equine-ink">{title}{when ? <span className="text-equine-inkMuted"> · {fmtDate(when)}</span> : null}</div>
+      <div className="text-equine-ink">{title}{when ? <span className="text-equine-inkMuted"> · {fmtDate(when)}</span> : null}<CorrectionLabel row={row} /></div>
       {details.length > 0 && <div className="text-[13px] text-equine-inkMuted">{details.join(" · ")}</div>}
+      {/* FF-06-R008-A: a share carries each earlier version's values and date, never the reason or who. */}
+      <CorrectionHistory row={row} fields={[...VET_FIELDS, ...INJURY_FIELDS]} />
     </li>
   );
 }

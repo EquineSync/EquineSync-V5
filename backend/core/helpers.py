@@ -33,7 +33,11 @@ def clean(doc):
     return doc
 
 
-async def list_collection(coll, query=None, sort_field=None, limit=500):
+# How many rows a list read returns (GET /messages among them). core.message_summary reads within the same bound.
+LIST_LIMIT = 500
+
+
+async def list_collection(coll, query=None, sort_field=None, limit=LIST_LIMIT):
     q = query or {}
     cursor = db[coll].find(q, {"_id": 0})
     if sort_field:

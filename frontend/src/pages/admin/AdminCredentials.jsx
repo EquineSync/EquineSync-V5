@@ -302,6 +302,14 @@ export default function AdminCredentials() {
                   <span className="min-w-0 text-[13px] text-equinesync-graphite/75">
                     {row.credential_label} · {KIND_LABEL[row.kind] || row.kind}
                     <span className="block text-[11.5px] text-equinesync-graphite/55">{STATUS_LABEL[row.effective_status] || row.effective_status} · sent {fmtDate(row.created_at)}</span>
+                    {/* Q24-2: a waiting check is overdue after 3 working days; the server counts them. */}
+                    {row.working_days_waiting != null && (
+                      <span className="block text-[11.5px] text-equinesync-graphite/75" data-testid={`admin-credential-age-${row.id}`}>
+                        {row.overdue && <span className="font-semibold text-equinesync-graphite">Overdue · </span>}
+                        {row.working_days_waiting === 0 ? "Waiting less than a working day"
+                          : `Waiting ${row.working_days_waiting} working day${row.working_days_waiting === 1 ? "" : "s"}`}
+                      </span>
+                    )}
                   </span>
                 </button>
                 {open === row.id && <Review id={row.id} onChanged={() => newest.current()} />}
