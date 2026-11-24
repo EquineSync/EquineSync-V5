@@ -1271,15 +1271,18 @@ def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_f
         monkeypatch.setattr(ccr, "_transact", real)
         release.set()   # the commit lands now (or, abandoned, ends without starting)
         # The task is never cancelled: that would end it while the driver's commit still ran in its own thread. Left
-        # alone it ends only once the transaction has returned or failed, so a finished task is a settled commit. The
-        # wait is longer than a transaction can run (the driver retries one for up to 120 s).
+        # alone it ends only once the driver's call has returned or raised. The wait is longer than a transaction runs
+        # against a reachable server (a retry may start for up to 120 s; the commit is capped at 10 s).
         task = late[0] if late else None
         deadline = time.monotonic() + 150
         while task is not None and not task.done() and time.monotonic() < deadline:
             time.sleep(0.05)
-        if task is not None and not task.done():   # said whatever failed above: a later test could see it land
-            raise AssertionError("the late commit had not settled when the test ended, so it may land in a later test")
-    assert task is not None and task.exception() is None, "the late commit never ran, or failed"
+        if task is not None and not task.done():   # said whatever failed above
+            raise AssertionError("the late commit's task had not ended when the test did; if it was let go, its commit "
+                                 "may land in a later test")
+    assert task is not None, "the late commit never ran"
+    assert task.exception() is None, (f"the late commit raised {task.exception()!r}; if its result is unknown, it may "
+                                      "still land in a later test")
     (stored,) = db[ccr.COLLECTION].find({})
     assert db.message_attachments.find_one({"id": att})["correction_request_id"] == stored["id"]
     again = _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
