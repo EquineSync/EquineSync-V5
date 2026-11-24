@@ -495,7 +495,7 @@ async def stopped_half_way(monkeypatch, start):
 
 
 async def lessees_on_the_horse(db):
-    return (await db.horses.find_one({"id": "h-bella"})).get(lg.HORSE_FIELD) or []
+    return ((await db.horses.find_one({"id": "h-bella"})) or {}).get(lg.HORSE_FIELD) or []
 
 
 def test_a_follow_up_that_lost_the_lease_start_leaves_the_copy_for_the_retry(_require_mongo, monkeypatch, leases):
@@ -628,6 +628,13 @@ def test_a_lease_start_is_unfinished_only_while_this_agreements_lessee_is_missin
         elif state == "horse-gone":
             await db.horses.delete_one({"id": "h-bella"})
         assert await lease_agreements.lease_start_unfinished(db, ask) is unfinished
+        if state != "awaiting":                                           # there, a start would be the first one
+            # The check is true only where a retried start would finish the lease (HLC, 24 Nov 2026): that start
+            # changes the horse's lessees exactly when the check said unfinished. This pins the request-side
+            # conditions, which the check repeats, to the start's own.
+            before = await lessees_on_the_horse(db)
+            await lease_agreements.start_linked_lease(db, ask)
+            assert (await lessees_on_the_horse(db) != before) is unfinished
     run_db(check)
 
 
