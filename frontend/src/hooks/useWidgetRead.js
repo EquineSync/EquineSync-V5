@@ -12,13 +12,14 @@ import { readFailure } from "../lib/readFailure";
 // A new path or config (another horse) starts again from loading, so one horse's rows are never shown as another's; a
 // `load` kept from before (a refresh after a decision on the last horse) neither reads nor writes.
 // FF-01-R006 (R006-1c), the lead (24 Nov 2026): a decision's own answer feeds the read. A card with a decision of its
-// own passes a failed decision to `hear(error, id)`, with the id of the row it was made on:
+// own passes a failed decision to `hear(error, id)`, with the id of the row it was made on. `hear` returns true when
+// the answer was one of these three, and the read has taken it up:
 // - 401: the signed-out state at once. The rows are cleared and no read is started.
 // - 403: the rows are removed at once and the card reads again. What shows is what that read says.
 // - 404: that one row is dropped at once and the card reads again. The other rows stay until the read answers.
-// - Anything else says nothing about the read: `hear` returns false and changes nothing, and the card does as before.
+// Anything else says nothing about the read: `hear` returns false and changes nothing, and the card does as before.
 // A 401 or 403 is numbered as the newest word on the rows, so a read already out never brings them back. Like `load`,
-// a `hear` kept from before (a decision on the last horse) neither reads nor writes.
+// a `hear` kept from before (a decision on the last horse) neither reads nor writes, and returns false.
 
 // FF-01-R006 (R006-1c), the lead (24 Nov 2026, 02:31Z): a failed read (a 5xx, no response, an answer `pick` cannot
 // read) never replaces an ended sign-in or a refusal. The sign-in line, or the hiding, stays exactly as it was, the
