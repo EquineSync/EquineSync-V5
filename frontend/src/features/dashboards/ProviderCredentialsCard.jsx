@@ -205,10 +205,10 @@ export default function ProviderCredentialsCard() {
               {answering === row.id && row.decline_state === "answerable" && (
                 <form onSubmit={(event) => sendAnswer(event, row.id)} className="grid gap-2 mt-2" data-testid={`provider-credential-answer-form-${row.id}`}>
                   <label className="text-[12.5px] text-equine-inkMuted">What is the new evidence?
-                    <textarea className={FIELD} rows={3} maxLength={2000} value={answer.evidence} onChange={(event) => setAnswer((before) => ({ ...before, evidence: event.target.value }))} />
+                    <textarea className={FIELD} rows={3} maxLength={2000} disabled={answerBusy} value={answer.evidence} onChange={(event) => setAnswer((before) => ({ ...before, evidence: event.target.value }))} />
                   </label>
                   <label className="text-[12.5px] text-equine-inkMuted">Where a reviewer can check it (optional)
-                    <input className={FIELD} maxLength={500} value={answer.source} onChange={(event) => setAnswer((before) => ({ ...before, source: event.target.value }))} />
+                    <input className={FIELD} maxLength={500} disabled={answerBusy} value={answer.source} onChange={(event) => setAnswer((before) => ({ ...before, source: event.target.value }))} />
                   </label>
                   <p className="text-[12.5px] text-equine-inkMuted">You can answer once. A different reviewer decides it, and you can't withdraw the claim afterwards.</p>
                   <div className="flex gap-3 items-center">

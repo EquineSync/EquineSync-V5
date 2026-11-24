@@ -101,16 +101,13 @@ HIDDEN_FROM_SUMMARY = (WITHDRAWN, REJECTED)
 
 # Founder Q24-3, 15 Nov 2026 ("accept"): a declined provider may answer once with new evidence, and a different
 # reviewer decides. "Once" is per licence number since its latest check, across rows. Whether it is used is read from
-# the rows' histories (answer_used). A marker in ANSWERS, one per provider, jurisdiction, licence key and epoch and
-# keyed on _id, is the guard that lets only one of two answers sent together land.
+# the rows' histories (answer_used). ANSWERS holds one small row per provider, jurisdiction and licence key: every
+# answer and reopen of that number writes it inside its own transaction, so two of them never commit side by side.
 ANSWERS = "provider_credential_answers"
 EVENT_ANSWERED = "answered"
 EVENT_REOPENED = "reopened"
 # What starts a new answer epoch: a recorded check against the authority, or a super admin's reopen.
 EPOCH_EVENTS = ("verify", "reinstate", EVENT_REOPENED)
-# A marker older than this with no answer recorded was left by a request that died between its two writes; the next
-# answer takes it over.
-STALE_MARKER_SECONDS = 300
 EVIDENCE_MAX = 2000
 REOPEN_REASON_MIN = 10
 # What a declined claim allows its provider (``decline_state``): one answer, nothing more once it is used, and
@@ -300,10 +297,10 @@ def answer_used(rows: Iterable[Dict[str, Any]]) -> bool:
                for row in rows for entry in row.get("history") or [])
 
 
-def answer_marker_id(provider_user_id: Optional[str], jurisdiction: Optional[str], key: Optional[str],
-                     epoch: str) -> str:
-    """The marker that lets only one of two answers sent together land (the route inserts it before the row write)."""
-    return f"{provider_user_id}:{jurisdiction}:{key}:{epoch}"
+def number_lock_id(provider_user_id: Optional[str], jurisdiction: Optional[str], key: Optional[str]) -> str:
+    """The id of a licence number's row in ANSWERS: what every answer and reopen of that number writes inside its
+    transaction, so that of two sent together one commits and the other is run again against what it left."""
+    return f"{provider_user_id}:{jurisdiction}:{key}"
 
 
 def sibling_on_record(row: Dict[str, Any], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> bool:

@@ -271,6 +271,9 @@ test("while an answer is sending, Cancel and the other rows' answer buttons do n
   fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));
   await waitFor(() => expect(screen.getByTestId("provider-credential-answer-send-cred-1")).toHaveTextContent("Sending..."));
   expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  // What was sent is what counts: neither field can be changed while it is on its way.
+  expect(screen.getByLabelText("What is the new evidence?")).toBeDisabled();
+  expect(screen.getByLabelText("Where a reviewer can check it (optional)")).toBeDisabled();
   expect(screen.getByTestId("provider-credential-answer-open-cred-2")).toBeDisabled();
   fireEvent.click(screen.getByTestId("provider-credential-answer-open-cred-2"));
   expect(screen.queryByTestId("provider-credential-answer-form-cred-2")).toBeNull();
@@ -281,13 +284,13 @@ test("while an answer is sending, Cancel and the other rows' answer buttons do n
 
 test("a refusal that leaves the claim answerable keeps what was typed, so it can be sent again", async () => {
   api.get.mockResolvedValue({ data: { items: [declined()] } });
-  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "Another answer to this decline may still be saving. If it doesn't show here in a few minutes, send yours again." } } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "The credential changed. Reload it and try again." } } });
   api.post.mockResolvedValue({ data: {} });
   render(<ProviderCredentialsCard />);
   fireEvent.click(await screen.findByTestId("provider-credential-answer-open-cred-1"));
   fill("What is the new evidence?", "New evidence");
   fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));
-  expect(await screen.findByTestId("provider-credential-answer-notice")).toHaveTextContent("send yours again");
+  expect(await screen.findByTestId("provider-credential-answer-notice")).toHaveTextContent("The credential changed. Reload it and try again.");
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   expect(screen.getByLabelText("What is the new evidence?")).toHaveValue("New evidence");
   fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));

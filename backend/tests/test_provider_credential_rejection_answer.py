@@ -22,8 +22,7 @@ OWN_DECLINE = "Another platform admin decides an answer to your own decision."
 DECLINED = "This credential was declined. You can answer that decision once from your credentials."
 FINAL = "This credential was declined after your answer, so it can't be claimed again."
 ON_FILE = "Another record of this credential is on file, so this decline can't be answered."
-BEING_SAVED = ("Another answer to this decline may still be saving. If it doesn't show here in a few minutes, "
-               "send yours again.")
+CHANGED = "The credential changed. Reload it and try again."
 
 
 @pytest.fixture
@@ -221,7 +220,8 @@ def test_a_renewal_declined_after_a_verify_gets_its_own_answer(client, db, step_
     renewal = tpc.claim(client).json()["id"]
     _reject(client, db, renewal, by=tpc.ADMIN)
     assert _answer(client, renewal).status_code == 200
-    assert db[pc.ANSWERS].count_documents({"provider_user_id": tpc.VET}) == 2
+    assert [h["event"] for h in _row(db, cid)["history"]].count("answered") == 1     # one before the verify,
+    assert [h["event"] for h in _row(db, renewal)["history"]].count("answered") == 1  # and the renewal's own
     _reject(client, db, renewal, by=ADMIN2)
     out = _answer(client, renewal)
     assert out.status_code == 409 and out.json()["detail"] == ALREADY
@@ -243,11 +243,12 @@ def test_two_declined_rows_on_one_number_take_one_answer_between_them(client, db
     assert _own(client, "pcred_twin")["decline_state"] == "final" and _own(client, first)["decline_state"] == "final"
 
 
-def test_a_row_write_that_fails_frees_the_answer(client, db, step_ups, monkeypatch):
-    """The marker is taken before the row is written; when the row write matches nothing (the row changed in between),
-    the marker is freed, so the one answer isn't lost."""
+def test_a_row_write_that_matches_nothing_writes_nothing_and_keeps_the_answer(client, db, step_ups, monkeypatch):
+    """The row is written inside the number's transaction, fenced on its status and revision; when it matches nothing
+    (the row changed in between), nothing is committed and the one answer isn't lost."""
     from motor.motor_asyncio import AsyncIOMotorCollection
     cid = _declined(client, db)
+    before = _row(db, cid)
     real = AsyncIOMotorCollection.update_one
 
     async def changed_in_between(self, filt, update, *a, **k):
@@ -256,8 +257,8 @@ def test_a_row_write_that_fails_frees_the_answer(client, db, step_ups, monkeypat
         return await real(self, filt, update, *a, **k)
     monkeypatch.setattr(AsyncIOMotorCollection, "update_one", changed_in_between)
     out = _answer(client, cid)
-    assert out.status_code == 409 and out.json()["detail"] == "The credential changed. Reload it and try again."
-    assert db[pc.ANSWERS].count_documents({}) == 0 and _row(db, cid)["status"] == pc.REJECTED
+    assert out.status_code == 409 and out.json()["detail"] == CHANGED
+    assert _row(db, cid) == before
     monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
     assert _answer(client, cid).status_code == 200
 
@@ -407,7 +408,7 @@ def test_a_declined_row_beside_another_record_is_neither_answered_nor_reopened(c
     assert seen["decline_state"] is None and seen["can_reopen"] is False
     out = _reopen(client, db, declined)
     assert out.status_code == 409 and "on file" in out.json()["detail"]
-    assert _row(db, declined)["status"] == pc.REJECTED and db[pc.ANSWERS].count_documents({}) == 0
+    assert _row(db, declined)["status"] == pc.REJECTED and "answer" not in _row(db, declined)
 
 
 def test_an_answer_that_renews_an_expired_credential_carries_its_restrictions(client, db, step_ups):
@@ -421,71 +422,116 @@ def test_an_answer_that_renews_an_expired_credential_carries_its_restrictions(cl
     assert row["renewal_of"] == [later] and row["prior_restrictions"] == ["Equine only"]
 
 
-# ---- the marker is a guard, not the record ------------------------------------------------------------------------
+# ---- one transaction per licence number ---------------------------------------------------------------------------
 
-def _marker(db, cid, age_seconds):
+def _twin(db, cid, twin_id="pcred_twin"):
+    """A second row of the same number in the same state, as main could store before this change."""
+    db.provider_credentials.insert_one({**_row(db, cid), "id": twin_id})
+    return twin_id
+
+
+def _meanwhile(monkeypatch, db, cid, write):
+    """Runs ``write()`` once, from outside, just after the next answer or reopen has read its number's rows inside its
+    transaction: the interleaving of two requests sent together. With it goes the write every such request makes to
+    the number's own row. Returns a list that says whether it ran."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
     row = _row(db, cid)
-    made = pc.iso(datetime.now(timezone.utc) - timedelta(seconds=age_seconds))
-    db[pc.ANSWERS].insert_one({"_id": pc.answer_marker_id(tpc.VET, row["jurisdiction"], row["license_key"], "none"),
-                               "provider_user_id": tpc.VET, "credential_id": cid, "created_at": made})
+    lock = pc.number_lock_id(row["provider_user_id"], row["jurisdiction"], row["license_key"])
+    real = AsyncIOMotorCollection.find
+    ran = []
+
+    def racing(self, *a, **k):
+        cursor = real(self, *a, **k)
+        if self.name == "provider_credentials" and k.get("session") is not None and not ran:
+            to_list = cursor.to_list
+
+            async def read_then_the_other_commits(*la, **lk):
+                rows = await to_list(*la, **lk)
+                if not ran:
+                    ran.append(True)
+                    db[pc.ANSWERS].update_one({"_id": lock}, {"$inc": {"writes": 1}}, upsert=True)
+                    write()
+                return rows
+            cursor.to_list = read_then_the_other_commits
+        return cursor
+    monkeypatch.setattr(AsyncIOMotorCollection, "find", racing)
+    return ran
 
 
-def test_a_marker_left_with_no_answer_recorded_is_taken_over_once_it_is_stale(client, db, step_ups):
-    """A request that died between its two writes leaves a marker and no answer: the claim still reads as answerable,
-    and the next answer takes the stale marker over."""
-    cid = _declined(client, db)
-    _marker(db, cid, age_seconds=pc.STALE_MARKER_SECONDS + 60)
-    assert _own(client, cid)["decline_state"] == "answerable"
-    assert _answer(client, cid).status_code == 200
-    assert db[pc.ANSWERS].count_documents({}) == 1 and _row(db, cid)["status"] == pc.PENDING_REVIEW
+def _stamp():
+    return pc.iso(datetime.now(timezone.utc))
 
 
-def test_a_fresh_marker_refuses_a_second_answer_sent_with_the_first(client, db, step_ups):
-    """Two answers sent together: the second finds the first one's marker, still fresh, and is refused."""
-    cid = _declined(client, db)
-    _marker(db, cid, age_seconds=5)
-    out = _answer(client, cid)
-    assert out.status_code == 409 and out.json()["detail"] == BEING_SAVED    # no answer is recorded yet
-    assert _row(db, cid)["status"] == pc.REJECTED and db[pc.ANSWERS].count_documents({}) == 1
-    db[pc.ANSWERS].update_many({}, {"$set": {"created_at": pc.iso(
-        datetime.now(timezone.utc) - timedelta(seconds=pc.STALE_MARKER_SECONDS - 30))}})
-    assert _answer(client, cid).json()["detail"] == BEING_SAVED               # still inside the stale window
+def test_two_answers_sent_together_on_two_rows_of_one_number_land_once(client, db, step_ups, monkeypatch):
+    """Two declined rows of one number, each answered at the same moment: the second request's transaction meets the
+    first one's write, is run again, finds the other row answered and waiting, and commits nothing."""
+    first = _declined(client, db)
+    twin = _twin(db, first)
+
+    def the_other_answer_commits():
+        at = _stamp()
+        db.provider_credentials.update_one({"id": twin}, {
+            "$set": {"status": pc.PENDING_REVIEW, "waiting_since": at, "answer": {"at": at, "evidence": "Theirs"}},
+            "$inc": {"revision": 1},
+            "$push": {"history": {"event": "answered", "at": at, "from": pc.REJECTED, "to": pc.PENDING_REVIEW,
+                                  "actor_user_id": tpc.VET}}})
+    before = _row(db, first)
+    ran = _meanwhile(monkeypatch, db, first, the_other_answer_commits)
+    out = _answer(client, first)
+    assert ran == [True]
+    assert out.status_code == 409 and out.json()["detail"] == ON_FILE
+    assert _row(db, first) == before and _row(db, twin)["status"] == pc.PENDING_REVIEW
 
 
-def test_a_used_answer_is_refused_from_the_history_whatever_became_of_the_marker(client, db, step_ups):
-    """The record of "once" is the rows' own history: with the marker gone, or old enough to be taken over, a second
-    answer in the same epoch is still refused, and nothing is written."""
-    cid = _final(client, db)
-    before = _row(db, cid)
-    db[pc.ANSWERS].update_many({}, {"$set": {"created_at": pc.iso(
-        datetime.now(timezone.utc) - timedelta(seconds=pc.STALE_MARKER_SECONDS + 60))}})
-    out = _answer(client, cid)
-    assert out.status_code == 409 and out.json()["detail"] == ALREADY
-    db[pc.ANSWERS].delete_many({})
-    out = _answer(client, cid)
-    assert out.status_code == 409 and out.json()["detail"] == ALREADY
-    assert _row(db, cid) == before and db[pc.ANSWERS].count_documents({}) == 0
+def test_two_reopens_sent_together_on_two_rows_of_one_number_land_once(client, db, step_ups, monkeypatch):
+    """Two final declines of one number, each reopened at the same moment: the second finds the first on file."""
+    first = _final(client, db)
+    twin = _twin(db, first)
+
+    def the_other_reopen_commits():
+        at = _stamp()
+        db.provider_credentials.update_one({"id": twin}, {
+            "$set": {"status": pc.PENDING_REVIEW, "waiting_since": at}, "$inc": {"revision": 1},
+            "$push": {"history": {"event": "reopened", "at": at, "from": pc.REJECTED, "to": pc.PENDING_REVIEW,
+                                  "actor_user_id": SUPER, "reason": "The other reopen"}}})
+    before = _row(db, first)
+    ran = _meanwhile(monkeypatch, db, first, the_other_reopen_commits)
+    out = _reopen(client, db, first)
+    assert ran == [True]
+    assert out.status_code == 409 and "on file" in out.json()["detail"]
+    assert _row(db, first) == before and _row(db, twin)["status"] == pc.PENDING_REVIEW
 
 
-@pytest.mark.parametrize("lands", [True, False])
-def test_a_row_write_that_raises_keeps_the_marker_only_if_it_landed(client, db, step_ups, monkeypatch, lands):
+def test_an_answer_whose_write_raises_commits_nothing(client, db, step_ups, monkeypatch):
+    """The row write and the number's own row commit together or not at all: a write that raises, even after the
+    database took it, leaves the claim declined and still answerable."""
     from motor.motor_asyncio import AsyncIOMotorCollection
     cid = _declined(client, db)
+    before = _row(db, cid)
     real = AsyncIOMotorCollection.update_one
 
-    async def raises(self, filt, update, *a, **k):
+    async def raises_after_writing(self, filt, update, *a, **k):
         if self.name == "provider_credentials" and filt.get("status") == pc.REJECTED:
-            if lands:
-                await real(self, filt, update, *a, **k)
-            raise RuntimeError("synthetic: the reply was lost")
+            await real(self, filt, update, *a, **k)
+            raise RuntimeError("synthetic: the request died here")
         return await real(self, filt, update, *a, **k)
-    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", raises)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", raises_after_writing)
     with pytest.raises(RuntimeError):
         _answer(client, cid)
     monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
-    assert db[pc.ANSWERS].count_documents({}) == (1 if lands else 0)
-    assert _row(db, cid)["status"] == (pc.PENDING_REVIEW if lands else pc.REJECTED)
-    assert _own(client, cid)["decline_state"] == ("answered" if lands else "answerable")
+    assert _row(db, cid) == before and _own(client, cid)["decline_state"] == "answerable"
+    assert _answer(client, cid).status_code == 200
+
+
+def test_a_used_answer_is_refused_from_the_history_alone(client, db, step_ups):
+    """The record of "once" is the rows' own history: with the number's row in pc.ANSWERS gone, a second answer in
+    the same epoch is still refused, and the claim is unchanged."""
+    cid = _final(client, db)
+    before = _row(db, cid)
+    db[pc.ANSWERS].delete_many({})
+    out = _answer(client, cid)
+    assert out.status_code == 409 and out.json()["detail"] == ALREADY
+    assert _row(db, cid) == before
 
 
 # ---- gaps the review named ----------------------------------------------------------------------------------------
