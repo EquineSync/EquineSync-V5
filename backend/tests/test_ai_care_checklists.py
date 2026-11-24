@@ -343,6 +343,9 @@ def test_with_the_switch_off_the_checklist_read_is_unchanged(monkeypatch):
     assert job['draft_result']['care_checklist']['items'][0]['questions'][0] == 'Give 5 mL of the medication with the morning feed?'
     assert 'withheld_text' not in view
     assert {x['id'] for x in view['required_clarifications']} == {'instruction_conflict', 'source_currentness', 'missing_evidence'}
+    # the read carries exactly the keys it did before this change, and nothing new
+    assert set(view) == {'job', 'request_id', 'original', 'source_current', 'proposal', 'required_clarifications',
+                         'review_receipt', 'reviewed_clarifications', 'effect', 'care_applied', 'care_performed'}
 
 
 @pytest.mark.parametrize('value,on', [('true', True), (' On ', True), ('1', True), ('YES', True), ('0', False),
@@ -519,7 +522,16 @@ AMOUNTS = [
     'Is it a tablet with each meal?', 'Double the Metacam?', 'Bute half/day', 'Bute half every other day', 'Bute half t.i.d.',
     'Bute half each feed', 'Bute half after breakfast', 'Is it a scoop in the morning?',
     'Is it a scoop with her evening feed?', 'Is it a sachet weekly?', 'Is it a tube every month?',
-    'Is it a tablet AM and PM?']
+    'Is it a tablet AM and PM?',
+    # the seventeenth review: a/an + a modified unit or after a recommending verb or a bound; a bare unit with a
+    # frequency; number words glued to a unit or to each other; a/an + unit questions about enough
+    'A medium scoop of grain daily', 'Give her a medium scoop of grain', 'Give a decent handful', 'Give a heaped-up scoop',
+    'No dose is recorded. We recommend a tablet.', 'The feed plan has no grain amount. Try a scoop.',
+    'Consider starting with a sachet.', 'No more than a scoop', 'At most a sachet', 'Only a scoop', 'Drop a flake',
+    'Cut a scoop', 'Give all of the tube', 'Bute: tab daily', 'Equioxx: tablet daily', 'Grain: scoop AM and PM',
+    'Give fivehundred IU of vitamin E', 'Give onehundred mL', 'Give twomL of bute', 'Give fivemL', 'Give two\u200bmL',
+    'Should it be a mL?', 'Is a gram enough?', 'Would a scoop be enough?', 'Give 10:00 mL', 'Betadine 10:20 with water',
+    'Give zero mL of bute']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -564,7 +576,8 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Is she in for half an hour?', 'Are both gates shut?', 'Should she get a rug?',
     'Once she is in, check her water', 'Use the last bucket?',
     'Is she the fifth horse out?', 'Should it be a tablet or a paste?', 'Is she on a diet?', 'Is she in for a fortnight?',
-    'Is it a tablet or a paste?']
+    'Is it a tablet or a paste?',
+    'Is her hoof tender?', 'Is the tendon cold?', 'Is it someone else\'s job?', 'Is the bucket used for soaking?', 'Use a type of scoop?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
@@ -574,9 +587,10 @@ def test_what_counts_as_an_amount(text, withheld):
 
 @pytest.mark.parametrize('text', ['Give \u215c tube', 'GastroGard \u215d tube daily', 'Add \u2155 scoop', 'Give \uff12 scoops',
                                   'Give \u0662 tablets', 'Give \u00bd tube', 'Give 1\u20442 tube', 'Give \u00b2 tablets',
-                                  'Give \u136a tablets', 'Give \u4e8c tablets', 'Give \u2161 tablets', 'Give \uff54\uff57\uff4f tablets'],
+                                  'Give \u136a tablets', 'Give \u4e8c tablets', 'Give \u2161 tablets', 'Give \uff54\uff57\uff4f tablets',
+                                  'Give \u2f06 tablets'],
                          ids=['vulgar-3-8', 'vulgar-5-8', 'vulgar-1-5', 'fullwidth-2', 'arabic-indic-2', 'half', 'fraction-slash',
-                              'superscript-2', 'ethiopic-2', 'cjk-2', 'roman-numeral-2', 'fullwidth-two'])
+                              'superscript-2', 'ethiopic-2', 'cjk-2', 'roman-numeral-2', 'fullwidth-two', 'kangxi-two'])
 def test_a_digit_in_any_script_counts(text):
     assert care.names_an_amount(text) is True
 
@@ -584,9 +598,28 @@ def test_a_digit_in_any_script_counts(text):
 def test_a_line_that_expands_past_any_model_line_is_withheld_quickly():
     """NFKC can expand a character many times over ("\ufdfa" is 18 letters); a line that long is withheld unread."""
     import time
-    started = time.perf_counter()
     assert care.names_an_amount('\ufdfa' * 2000) is True
-    assert time.perf_counter() - started < 0.01
+    best = 1.0
+    for _ in range(5):
+        started = time.perf_counter()
+        care.names_an_amount('\ufdfa' * 2000)
+        best = min(best, time.perf_counter() - started)
+    assert best < 0.01
+
+
+def test_an_items_source_ids_stay_exact_even_with_a_digit():
+    """The ids are the barn's own records, checked against the sources sent; only the model's words are read."""
+    shown = care.withhold_amounts({'items': [{'source_ids': ['instruction:42'], 'sources': [{'id': 'instruction:42'}],
+                                              'questions': ['Give 2 scoops?']}], 'conflicts': []})
+    assert shown['items'][0]['source_ids'] == ['instruction:42'] and shown['items'][0]['sources'] == [{'id': 'instruction:42'}]
+    assert shown['items'][0]['questions'] == [WITHHELD]
+
+
+def test_a_number_the_model_put_outside_a_string_is_withheld_too():
+    shown = care.withhold_amounts({'items': [{'sources': ['profile:feeding'], 'questions': ['Is hay soaked?'], 'n': 5}],
+                                   'conflicts': [], 'odd': {'count': 2, 'flag': True}})
+    assert shown['items'][0]['n'] == WITHHELD and shown['odd'] == {'count': WITHHELD, 'flag': True}
+    assert shown['items'][0]['sources'] == ['profile:feeding'] and shown['items'][0]['questions'] == ['Is hay soaked?']
 
 
 def test_a_photo_observations_horse_text_is_withheld_too():
@@ -700,8 +733,10 @@ def test_reading_a_long_line_is_quick(text):
     """A model line is up to 1000 characters, and a photo observation up to 2000: reading one stays well under a
     hundredth of a second, whatever its words, so the read and the review never wait on it."""
     import time
-    started = time.perf_counter()
-    for _ in range(20):
-        care.names_an_amount(text)
-        care.names_an_amount(text * 2)
-    assert (time.perf_counter() - started) / 40 < 0.01
+    for line in (text, text * 2):
+        best = 1.0
+        for _ in range(5):   # the best of five, so a busy machine doesn't fail it
+            started = time.perf_counter()
+            care.names_an_amount(line)
+            best = min(best, time.perf_counter() - started)
+        assert best < 0.01, (len(line), best)
