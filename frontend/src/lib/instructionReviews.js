@@ -136,9 +136,13 @@ export const HOLD_OUTCOMES = ["done", "partial"];
 // The worker's reviews to do plus the client side of the C65 hold, shared by Today and the engine task pages, so the
 // rule is the same on each. Their toast names the horse whose instructions changed (true in every case); Turnout's
 // held line prints HOLD_SENTENCE, the server's own refusal. The server enforces the hold whatever this says.
-export function useInstructionReviewHold(enabled = true) {
+// FF-01-R006 (R006-1b): a hold kept across an answer that could not be read stands only where the page says the
+// check could not run and offers Try again (`saysUnchecked`: Today). A page that cannot say it shows no hold then,
+// as on main, so an old hold is never left blocking there with nothing said.
+const NO_HOLDS = {};
+export function useInstructionReviewHold(enabled = true, { saysUnchecked = false } = {}) {
   const reviews = useMyInstructionReviews(enabled);
-  const { byHorse } = reviews;
+  const byHorse = reviews.unchecked && !saysUnchecked ? NO_HOLDS : reviews.byHorse;
   const isHeld = useCallback((task, outcome = "done") =>
     HOLD_OUTCOMES.includes(outcome) && urgentHeldHorses(task, byHorse).length > 0, [byHorse]);
   const message = useCallback((tasks, horses = {}) => {
@@ -146,7 +150,7 @@ export function useInstructionReviewHold(enabled = true) {
       .map((id) => horses[id]?.name || byHorse[id]?.horseName || "a horse"))].join(", ");
     return `Care instructions for ${names} changed urgently. Review the change before marking ${tasks.length > 1 ? "those tasks" : "this task"} done.`;
   }, [byHorse]);
-  return { ...reviews, isHeld, message };
+  return { ...reviews, byHorse, isHeld, message };
 }
 
 // The task ids of queue items that failed since the last snapshot (``seen`` is the previous snapshot's failed ids,

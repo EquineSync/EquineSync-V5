@@ -547,3 +547,20 @@ test.each([[403,'today-tasks-read-refused'],[401,'today-tasks-read-signed-out']]
  expect(screen.getByTestId(line)).toBeInTheDocument();
  expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
 });
+
+// CodeRabbit (#1699, at ae4679dc): the same removal across three reads. The newest fails, the middle one finds the
+// sign-in ended, and the oldest then answers: no tasks, and the sign-in line.
+test('read 3 fails, read 2 answers 401, then read 1 answers: no tasks, and the sign-in line',async()=>{
+ const settle=[];today=()=>new Promise((resolve,reject)=>{settle.push({resolve,reject});});
+ await show();                                       // read 1 is out
+ await nextRead(1);                                  // read 2 is out
+ await nextRead(2);                                  // read 3 is out
+ await act(async()=>{settle[2].reject({response:{status:500}});});
+ expect(screen.getByTestId('today-tasks-read-failed')).toBeInTheDocument();
+ await act(async()=>{settle[1].reject({response:{status:401}});});
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ await act(async()=>{settle[0].resolve(dayOf('Oldest answer'));});
+ expect(shows('Oldest answer')).toBe(false);
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toHaveTextContent('Sign in again to see this.');
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+});
