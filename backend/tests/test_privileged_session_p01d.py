@@ -797,6 +797,7 @@ _INVENTORY_REQUESTS = {
     "/api/admin/review-queue/{user_id}/approve": ("TARGET", {}),
     "/api/admin/review-queue/{user_id}/reject": ("TARGET", {"reason": "p01d"}),
     "/api/admin/provider-credentials/{credential_id}/decision": ("cred_p01d", {"action": "reject", "expected_revision": 0, "reason": "p01d"}),
+    "/api/admin/provider-credentials/{credential_id}/reopen": ("cred_p01d", {"reason": "p01d reopen reason", "expected_revision": 0}),
     "/api/admin/billing/providers/{user_id}/fee-tier": ("TARGET", {"tier": "standard", "reason": "p01d"}),
     "/api/admin/billing/practices/{practice_id}/fee-tier": ("prac_p01d", {"tier": "standard", "reason": "p01d"}),
     "/api/admin/billing/barns/{barn_id}/platform-fee": ("barn_p01d", {"mode": "default", "reason": "p01d"}),
@@ -900,7 +901,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 47 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 48 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------
