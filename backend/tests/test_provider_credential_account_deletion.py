@@ -404,6 +404,27 @@ def test_a_support_admins_list_is_not_crowded_out_by_kept_records(client, db, st
     assert count == 500 and living not in theirs and set(theirs.values()) == {True}
 
 
+@pytest.mark.parametrize("status", ["verified", "pending_review"])
+def test_a_support_admins_list_is_not_crowded_out_by_rows_not_yet_closed(client, db, step_ups, status):
+    """Rows of deleted accounts that the closing step hasn't reached (a step that failed, a legal hold keeping the
+    hourly pass away) are left out in the query too, before the 500 are taken (CodeRabbit on #1711)."""
+    living = _claim(client, "SYN-1016")
+    if status == "verified":
+        _verify(client, db, living)
+    shape = _row(db, living)
+    db.users.insert_many([{"id": f"gone-{n}", "role": "veterinarian", "account_status": "deleted", "barn_id": None}
+                          for n in range(501)])
+    db.provider_credentials.insert_many([
+        {**shape, "id": f"pcred_open_{n:04d}", "provider_user_id": f"gone-{n}", "license_key": f"OPEN{n}",
+         "created_at": f"2025-06-01T00:{n // 60:02d}:{n % 60:02d}+00:00",
+         "waiting_since": f"2025-06-01T00:{n // 60:02d}:{n % 60:02d}+00:00"} for n in range(501)])
+    assert db.provider_credentials.count_documents({"provider_deleted_at": {"$exists": True}}) == 0   # none closed
+    mine, count = _listed(client, SUPPORT_ADMIN, status)
+    assert mine == {living: False} and count == 1
+    theirs, count = _listed(client, ADMIN2, status)                 # a decider's list still starts with the oldest
+    assert count == 500 and living not in theirs
+
+
 @pytest.mark.parametrize("action", ["decide", "reopen", "answer"])
 def test_a_write_under_way_is_refused_when_the_account_is_deleted_before_it_lands(client, db, step_ups,
                                                                                     monkeypatch, action):

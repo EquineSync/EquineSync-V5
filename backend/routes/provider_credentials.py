@@ -349,7 +349,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # A support admin's list leaves a deleted account's closed records out in the query itself, before the 500
         # shown are taken: kept records stay seven years and would crowd the living ones out (CodeRabbit on #1711).
         reads_kept = _reads_kept_records(user)
-        shown = {"status": status} if reads_kept else {"status": status, pc.DELETED_AT: None}
+        shown: Dict[str, Any] = {"status": status}
+        if not reads_kept:
+            # Closed records carry the stamp. Rows the closing step hasn't reached (a step that failed, a legal hold
+            # keeping the hourly pass away) are left out by their account: the providers with an unclosed row of this
+            # status whose account is deleted.
+            shown[pc.DELETED_AT] = None
+            deleted = await pc.deleted_provider_ids(db, await db[pc.COLLECTION].distinct("provider_user_id", shown))
+            if deleted:
+                shown["provider_user_id"] = {"$nin": sorted(deleted)}
         if status == pc.PENDING_REVIEW:
             # Q24-2: oldest waiting first, by when each went (back) to waiting, as pc.waiting_instant reads it, and the
             # 500 shown are the 500 longest waits however many wait. The database can order only the times it reads
@@ -393,7 +401,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         else:
             rows = await db[pc.COLLECTION].find(shown, {"_id": 0}).sort("created_at", 1).to_list(500)
         if not reads_kept:
-            # And a deleted account's records that aren't closed yet (a closing step that failed).
+            # An account deleted since the query above was built: its rows are dropped here.
             deleted = await pc.deleted_provider_ids(db, (r.get("provider_user_id") for r in rows))
             rows = [r for r in rows if not pc.account_deleted(r) and r.get("provider_user_id") not in deleted]
         ids = sorted({r.get("provider_user_id") for r in rows if r.get("provider_user_id")})
