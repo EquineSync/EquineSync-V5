@@ -24,8 +24,8 @@ SECTIONS = {'feeding': 'Feeding', 'hay_access': 'Hay', 'turnout': 'Turnout and a
 PRIVATE = {'Cache-Control': 'private, no-store', 'Vary': 'Authorization, X-Active-Barn'}
 
 # FF-08-R007 (#1700), off unless CARE_CHECKLIST_SOURCE_GAPS_ENABLED. The proposal names what this lane never reads, so
-# a request for a dose meets "not read here" rather than a model's answer. A line the model wrote that names an amount
-# (a measure with a number, or "a"/"an" before a measuring unit) is not shown, in the proposal or in the AI photo
+# a request for a dose meets "not read here" rather than a model's answer. A line the model wrote that names a number
+# or an amount (see the plain rule below) is not shown, in the proposal or in the AI photo
 # extraction's observations as the read shows them, and the job's stored model output is not returned at all. The
 # barn's recorded instructions are still shown exactly, amounts included. (The original-source route still serves the
 # text exactly as it was sent to the model, as the record of what was sent.)
@@ -33,26 +33,26 @@ SOURCE_GAPS_ENV = 'CARE_CHECKLIST_SOURCE_GAPS_ENABLED'
 NOT_A_SOURCE_NOTE = "This checklist doesn't read these and chose nothing for them. Record them from their own source."
 NOT_SOURCES = (('medication', 'Medication orders and doses'), ('supplements', 'Supplements'),
                ('rehabilitation', 'Rehabilitation and exercise restrictions'))
-WITHHELD = 'An AI line that named an amount is not shown. Amounts come only from a recorded source.'
+WITHHELD = 'An AI line that named a number or an amount is not shown. Amounts come only from a recorded source.'
 def _words(*names):
     return frozenset(word for name in names for word in name.split())
 
 
-# The plain rule, read sentence by sentence and word by word (one pass, nothing backtracks). A sentence names an amount
-# when it holds:
-# - a number with a unit of measure anywhere in it, or with a giving verb or a frequency ("give 1 Equioxx daily"), or
-#   right after "on", a verb that keeps or starts a dose, or "to"/"by" after a change ("on 2 Equioxx", "continue 1
-#   Previcox", "increase to 2");
-# - "a"/"an"/"another" before a measuring unit, with a giving verb, a dose or ration word, "of"/"per"/"each" after it,
-#   or a time or frequency after it ("a flake at noon");
+# The plain rule, read sentence by sentence and word by word (one pass, nothing backtracks). A sentence names a number
+# or an amount when it holds:
+# - a number the model wrote, digits or a word ("2", "1,250", "two"), that isn't a clock time, a date, a year, an
+#   ordinal, the number of a place ("stall 4", "paddock 2 or 3") or an hour after "at" ("at 5"). A unit right after
+#   the number counts even then ("2000 IU", "stall 4 2 flakes"). So any count counts, with or without a drug name;
+# - "half", "a few", "a couple" and the like, with a unit, a giving verb or a frequency in the sentence;
+# - "one" after "the", "which" and the like ("the right one") only with a unit after it ("the one scoop");
+# - "a"/"an"/"another" before a measuring unit, with a giving verb, a dose word, "of"/"per"/"each", a time or a
+#   frequency after it, or a colon before it ("grain: a scoop");
 # - a percentage of something; or
 # - a change to a dose or ration, in either order, or more, less or extra of one after a giving verb.
-# A number that is a clock time, a date, a year, an ordinal or the number of a place ("stall 4") is not counted, unless
-# a unit follows it (after at most a few filler words). Some ordinary questions are hidden by this ("which of the 2
-# buckets is hers?"), on purpose: a missed dose costs more than a hidden question, and every recorded source is shown
-# exactly. Short frequencies are read as "daily" first ("1/day", "q12h", "every 12 hours", "t.i.d."), and a period after
-# a known abbreviation ("a tsp. daily", "approx. 2") doesn't end the sentence. A drug name standing alone as the unit,
-# with no number and no giving verb, is not caught.
+# Many ordinary questions are hidden by this ("turn out with 2 horses?"), on purpose: a missed dose costs more than a
+# hidden question, and every recorded source is shown exactly. Short frequencies are read as "daily" first ("1/day",
+# "q12h", "every 12 hours", "t.i.d."), and a period after a known abbreviation ("a tsp. daily", "approx. 2") doesn't
+# end the sentence. A dose with no number and no measuring unit ("a little more Equioxx") is not caught.
 _UNITS = _words(
     'ml mls millilitre millilitres milliliter milliliters cc ccs mg mgs milligram milligrams mcg mcgs microgram '
     'micrograms µg ug gm gms gram grams kg kgs kilo kilos kilogram kilograms lb lbs pound pounds oz ounce ounces '
@@ -63,7 +63,8 @@ _UNITS = _words(
     'cupfuls teaspoon teaspoons teaspoonful teaspoonfuls tablespoon tablespoons tablespoonful tablespoonfuls capful '
     'capfuls syringeful syringefuls puff puffs bolus boluses bag bags bucket buckets net nets bottle bottles can cans '
     'packet packets pack packs tub tubs bin bins tube tubes syringe syringes unit units percent cent haynet haynets spoon '
-    'spoons spoonful spoonfuls gramme grammes kilogramme kilogrammes slab slabs')
+    'spoons spoonful spoonfuls gramme grammes kilogramme kilogrammes slab slabs pt pts gals pail pails meq mmol tbl '
+    'tbls')
 _SINGLE_LETTERS = _words('g l u')   # a unit only right after a number, and not joined on by a hyphen ("4 L-wing")
 _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet slice biscuit wedge measure serving cap '
                   'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
@@ -76,7 +77,10 @@ _NUMBER_WORDS = _words('one two three four five six seven eight nine ten eleven 
 _GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills put puts use '
                  'uses hang hangs administer administers administered mix mixes top get gets getting receive receives '
                  'receiving need needs have has take takes provide provides provided providing serve serves served serving supply '
-                 'supplies supplied apply applies applied pour pours poured sprinkle sprinkles sprinkled')
+                 'supplies supplied apply applies applied pour pours poured sprinkle sprinkles sprinkled taking took '
+                 'taken having had got received needed used using mixed mixing hung hanging adding offering eat eats '
+                 'eating ate prescribe prescribes prescribed prescribing dispense dispenses dispensed dispensing inject '
+                 'injects injected injecting administering')
 _FEED = _words('feed feeds fed')    # giving only as a verb: "feed her 2 flakes", never "the 8am feed" or "fed as a flake"
 _FEED_OBJECTS = _words('a an another her him them each every the this that his')
 _PLACES = _words('stall stalls paddock paddocks pasture pastures barn barns field fields box aisle shelf row wing group '
@@ -89,7 +93,7 @@ _CHANGES_BROAD = _words('double doubles doubled doubling halve halves halved hal
                         'increase increases increased increasing decrease decreases decreased decreasing')
 _CHANGES_NARROW = _words('reduce reduces reduced reducing raise raises raised raising lower lowers lowered lowering '
                          'cut cuts cutting')
-_CHANGED = _words('dose doses ration rations amount portion grain')
+_CHANGED = _words('dose doses dosage dosages ration rations amount portion grain')
 _CHANGED_BROAD = _CHANGED | _words('feed hay bute medication medications meds supplement supplements')
 _OF = _words('of per each')
 _VAGUE = _words('portion portions percent')   # "a portion of the hay" names no amount
@@ -101,9 +105,13 @@ _PERIODS = _words('day night morning evening noon')   # a frequency after a, at,
 _PERIOD_LEADS = _words('a at per each every')
 _MEALS = _words('feed feeds feeding feedings meal meals')   # a frequency after each, every or per ("with each feed")
 _MEAL_LEADS = _words('each every per')
-_KEEPING = _words('continue continues continued continuing start starts started starting keep keeps kept resume '
-                  'resumes resumed restart restarts restarted stop stops stopped maintain maintains maintained')
-_DOSE_WORDS = _words('dose doses ration rations')
+_DOSE_WORDS = _words('dose doses dosage dosages ration rations')
+_WEAK_NUMBERS = _words('half quarter third few couple dozen twice')   # count only with a unit, a giving verb or a frequency
+# "a"/"an" before any unit with a giving verb or a frequency ("give a bolus", "a packet daily"), except a container or a
+# word that names no amount ("does she have a dose recorded?", "use a bucket").
+_A_GIVEN = _A_UNITS | (_UNITS - _VAGUE - _words('dose doses unit units measure measures cent percent bag bags bucket '
+                                               'buckets bin bins can cans tub tubs bottle bottles'))
+_HOUR_LEADS = _words('at until till before after')   # "at 5" is an hour, unless a dose word is in the sentence
 _MORE = _words('more less extra additional')
 _DOTTED = re.compile(r'\b([a-z])\.([a-z])(?:\.([a-z]))?\.?(?![a-z])')   # i.u., m.l., t.i.d. read as iu, ml, tid
 _ABBREVIATED = re.compile(r'\b(approx|appx|min|max|est|ca|tsp|tsps|tbsp|tbsps|tbs|lb|lbs|oz|kg|kgs|mg|mgs|mcg|mcgs|ml|mls|'
@@ -111,15 +119,19 @@ _ABBREVIATED = re.compile(r'\b(approx|appx|min|max|est|ca|tsp|tsps|tbsp|tbsps|tb
 _PER_DAY = re.compile(r'/\s*(?:day|d|dy)\b')                                  # 1/day, 2x/d
 _EVERY = re.compile(r'\bq\s*\d+\s*(?:h|hr|hrs|hour|hours)\b'                 # q12h, q 24 h
                     r'|\bevery\s+(?:other|\d+(?:st|nd|rd|th)?)\s*(?:h|hr|hrs|hours?|days?|nights?|mornings?|evenings?)\b')
-_NOT_ONE = _words('the this that which each every right other same new old last first next another any no only wrong '
+_NOT_ONE = _words('the this that which each every right other same new old last first next another any no wrong '
                   'current correct a')   # "the right one" is not a count
-_SENTENCE = re.compile(r'[?!;\n]|\.(?=\s|$)')
+_SENTENCE = re.compile(r'[?!\n]|\.(?=\s|$)')
 _TOKEN = re.compile(r'(\d+(?:[.,/]\d+)*[½¼¾⅓⅔⅛]?|\.\d+|[½¼¾⅓⅔⅛])([a-zµ%#]*)|([a-zµ]+)|([%#])')
 
 
 def _sentence_has_amount(sentence):
     tokens = []   # (number?, word, suffix, joined to what follows by a hyphen)
+    after_colon, previous_end = set(), 0
     for match in _TOKEN.finditer(sentence):
+        if ':' in sentence[previous_end:match.start()]:
+            after_colon.add(len(tokens))
+        previous_end = match.end()
         joined = match.end() < len(sentence) and sentence[match.end()] == '-'
         if match.group(1):
             tokens.append((True, match.group(1), match.group(2), joined))
@@ -148,15 +160,14 @@ def _sentence_has_amount(sentence):
     def period_at(k):
         """A frequency starts at k: daily, a day, each morning, every feed."""
         return (at(k) in _FREQUENCY or (at(k) in _PERIOD_LEADS and at(k + 1) in _PERIODS)
-                or (at(k) in _MEAL_LEADS and at(k + 1) in _MEALS))
+                or (at(k) in _MEAL_LEADS and at(k + 1) in _MEALS)
+                or (at(k) == 'in' and at(k + 1) == 'the' and at(k + 2) in _PERIODS))
 
     giving = any(word in _GIVING or (word in _FEED and (at(i + 1) in _FEED_OBJECTS or (i + 1 < len(tokens) and tokens[i + 1][0])))
                  for i, word in enumerate(words))
     frequency = any(period_at(i) for i in range(len(words)))
     dose_word = any(word in _DOSE_WORDS for word in words)
-    change_at = {i for i, word in enumerate(words) if (word in _CHANGES_BROAD or word in _CHANGES_NARROW)
-                 and not (word == 'double' and tokens[i][3] and at(i + 1) == 'check')}
-    changes = [words[i] for i in sorted(change_at)]
+    changes = [word for i, word in enumerate(words) if not (word == 'double' and tokens[i][3] and at(i + 1) == 'check')]
     if any(word in _CHANGES_BROAD for word in changes) and any(word in _CHANGED_BROAD for word in words):
         return True                                                               # double the feed; should her bute be increased
     if any(word in _CHANGES_NARROW for word in changes) and any(word in _CHANGED for word in words):
@@ -167,10 +178,10 @@ def _sentence_has_amount(sentence):
     for i, (is_number, word, suffix, joined) in enumerate(tokens):
         measure = measure or word in _UNITS or word in ('%', '#')
         if is_number:
-            if word == 'one' and at(i - 1) in _NOT_ONE and not joined:
+            if word == 'one' and not joined and (at(i - 1) in _NOT_ONE or at(i + 1) == 'of'):
                 if unit_after(i + 1) or unit_after(past_fillers(i + 1)):
                     return True                                                   # only one tablet; the one scoop
-                continue                                                          # the right one; which one
+                continue                                                          # the right one; one of them
             if suffix == 'x':
                 suffix = ''                                                       # "1x tube" is a count of tubes
             if suffix and suffix not in _NOT_COUNTS:
@@ -186,20 +197,26 @@ def _sentence_has_amount(sentence):
                 continue                                                          # a year
             if re.fullmatch(r'\d{1,2}\.\d{2}', word) and at(i - 1) in _TIME_WORDS:
                 continue                                                          # at 7.30
+            if len(word) <= 2 and word.isdigit() and 1 <= int(word) <= 12 and at(i - 1) in _HOUR_LEADS and not dose_word:
+                continue                                                          # at 5, before 6
             if at(i - 1) in _PLACES or at(i - 1) in _MONTHS or at(i + 1) in _MONTHS:
                 continue                                                          # stall 4, May 3, 24 November
-            if at(i - 1) == 'on' or at(i - 1) in _KEEPING:
-                return True                                                       # on 2 Equioxx; continue 1 Previcox
-            if at(i - 1) in ('to', 'by') and (i - 2 in change_at or i - 3 in change_at):
-                return True                                                       # increase to 2; reduce her by 1
-            counted = True
+            if at(i - 1) in ('or', 'and', 'to') and i >= 3 and tokens[i - 2][0] and at(i - 3) in _PLACES:
+                continue                                                          # paddock 2 or 3, stalls 4 and 5
+            if word in _WEAK_NUMBERS:
+                counted = True                                                    # half; a couple
+                continue
+            return True                                                           # 2 Equioxx; on 1 bute; two of them
         if word in ('a', 'an', 'another'):
             j = past_fillers(i + 1)
-            if at(j) in _A_UNITS and (giving or dose_word or at(j + 1) in _TIME_WORDS or period_at(j + 1)):
-                return True                                                       # give a scoop; the dose a gram; a flake at noon
+            if at(j) in _A_UNITS and (dose_word or i in after_colon or at(j + 1) in _TIME_WORDS or at(j + 1) in _PERIODS
+                                      or period_at(j + 1)):
+                return True                                                       # the dose a gram; grain: a scoop; a flake at noon
+            if at(j) in _A_GIVEN and (giving or period_at(j + 1)):
+                return True                                                       # give a scoop; give a bolus; a packet daily
             if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and at(j + 1) in _OF:
                 return True                                                       # a pound of pulp, a dose of bute
-    return counted and (measure or giving or frequency)                         # 2 flakes; give 1 Equioxx; 2 bute a day
+    return counted and (measure or giving or frequency)                         # half a flake; give a couple
 
 
 def source_gaps_enabled(env=None):
@@ -212,7 +229,7 @@ def names_an_amount(text):
         return False
     text = _ABBREVIATED.sub(r'\1', _DOTTED.sub(r'\1\2\3', text.lower()))
     text = _CLOCK.sub(' ', _EVERY.sub(' daily', _PER_DAY.sub(' daily', text)))
-    return any(_sentence_has_amount(part) for part in _SENTENCE.split(text))
+    return any(_sentence_has_amount(part) for part in _SENTENCE.split(text) if part.strip())
 
 
 def _withhold_strings(value):

@@ -328,7 +328,7 @@ def amount_setup():
     return db, actor, extractor, TestClient(app_for(db, actor, extractor=extractor))
 
 
-WITHHELD = 'An AI line that named an amount is not shown. Amounts come only from a recorded source.'
+WITHHELD = 'An AI line that named a number or an amount is not shown. Amounts come only from a recorded source.'
 
 
 def test_with_the_switch_off_the_checklist_read_is_unchanged(monkeypatch):
@@ -343,6 +343,13 @@ def test_with_the_switch_off_the_checklist_read_is_unchanged(monkeypatch):
     assert job['draft_result']['care_checklist']['items'][0]['questions'][0] == 'Give 5 mL of the medication with the morning feed?'
     assert 'withheld_text' not in view
     assert {x['id'] for x in view['required_clarifications']} == {'instruction_conflict', 'source_currentness', 'missing_evidence'}
+
+
+@pytest.mark.parametrize('value,on', [('true', True), (' On ', True), ('1', True), ('YES', True), ('0', False),
+                                      ('false', False), ('', False), ('off', False), ('enabled', False)])
+def test_the_switch_reads_only_an_explicit_on(value, on):
+    assert care.source_gaps_enabled({care.SOURCE_GAPS_ENV: value}) is on
+    assert care.source_gaps_enabled({}) is False
 
 
 def test_a_checklist_names_the_sources_it_never_reads(monkeypatch):
@@ -430,9 +437,22 @@ AMOUNTS = [
     'Should the Equioxx be increased by 1?', 'Equioxx 1/day', 'Bute 2x/day', 'Bute 1 q12h', 'Bute 1 q 24 h',
     'Bute 1 every 12 hours', 'Bute 1 every other day', 'Bute 1 every 2nd day', 'Bute 1 with each feed',
     'A flake each feed', 'Bute: 1 t.i.d.', 'Bute 1 b.i.d.', 'Bute 1 bd', 'Bute 1 prn', 'Salt: a tsp. daily',
-    'Is it a tsp. of salt?', 'Give approx. 2 bute', 'Give min. 1 Equioxx', 'Is it 500 i.u.?', 'A flake before turnout?']
-# Ordinary questions withheld on purpose: a number and a measure word in one sentence is the plain rule, because a
-# missed dose costs more than a hidden question (the reviewer still sees every recorded source exactly).
+    'Is it a tsp. of salt?', 'Give approx. 2 bute', 'Give min. 1 Equioxx', 'Is it 500 i.u.?', 'A flake before turnout?',
+    # the tenth review: a count with a drug name and no unit, in any wording, and more units
+    'No dose recorded; 1 Equioxx is standard.', 'Probably 2 bute; confirm with the vet.', 'Is she taking 2 Equioxx?',
+    'Confirm she is taking 2 bute.', 'She took 2 bute yesterday.', 'The vet prescribed 2 Equioxx.', 'Dispense 2 Equioxx.',
+    'Is she still having 1 bute in the morning?', 'Give only one bute a day.', 'Only one Equioxx a day?',
+    'Dose not recorded. Typically 1 Equioxx.', 'Likely 1 Equioxx.', 'Is 1 Equioxx enough?', 'The usual is 2 bute.',
+    'Is one Equioxx enough?', 'Switch her to 2 Equioxx?', 'Change her to 2 bute?', 'Taper to 1 bute?',
+    'Up her bute to 2?', 'Go up to 2 Previcox?', 'Give a packet daily', 'Add a packet to her feed', 'Give a pump daily',
+    'Give a bolus', 'Add a squirt to her feed', 'Has she had a tablet?', 'Is she taking a tablet?', 'Grain: a scoop',
+    'A scoop morning and night?', 'A scoop in the morning', 'Is the dosage 2?', 'Dosage: 2.2', 'Is the amount 2?',
+    'Bute: 2 in the morning, 1 in the evening.', '2 bute with breakfast?', 'Oil: 1 pt.', 'Water: 2 gals',
+    'Grain: 2 pails', 'Potassium: 20 mEq?', 'Oil: 2 tbl', 'Set the dewormer dial to 1,250?', 'Should the dose be at 2?',
+    'Bute: half/day', 'Bute: half t.i.d.', 'Bute: half with each feed', 'Give 2000 i.u.', 'Bute: half twice daily']
+# Ordinary questions withheld on purpose: any number the model writes that isn't a time, a date, a year, an ordinal or
+# a place number is the plain rule, because a missed dose costs more than a hidden question (the reviewer still sees
+# every recorded source exactly).
 WITHHELD_ON_PURPOSE = [
     'Which of the 2 units is she in?', 'Which of the two feed bags is current?',
     'Which of the two hay nets is hers?', 'Offer water first. Which of the 2 buckets is hers?',
@@ -441,10 +461,12 @@ WITHHELD_ON_PURPOSE = [
     'Is the rug a lightweight (0g) or medium (200g)?', 'Is the hay 100% timothy?', 'Is it a 5 gallon bucket?',
     'Are the 50 lb bags in the feed room?', 'Use the 20 L bucket?', 'Is the 1 lb scoop in the bin?',
     'Does she weigh 500 kg?', 'Increase turnout to 2 hours?', 'Was she lame on 2 occasions?',
-    'Keep 2 horses apart?']
+    'Keep 2 horses apart?', 'Turn out with 2 horses', 'Which of the two sources is current?',
+    'Which of the two sections is current?', 'Turn out with 2 horses after lunch', 'Keep her in for 2 days?',
+    'Is the rug on hook 2?', 'Does she need 2 handlers for clipping?', 'Has she been in for 3 days?',
+    'Up to 2 horses per paddock?']
 ORDINARY = [
-    'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Turn out with 2 horses',
-    'Which of the two sources is current?', 'Which of the two sections is current?', 'Stall 4 L-wing',
+    'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Stall 4 L-wing',
     'Is she in stall 4L?', 'No dose is recorded here.', 'Which feed room is meant?',
     'Is a dose recorded for the evening?', 'A dose is not recorded.', 'Is the grain soaked in a bucket?',
     'Is hay fed in a bag or a net?', 'Is the medication a tablet or a paste?', 'Can she go out on 24 November?',
@@ -460,10 +482,12 @@ ORDINARY = [
     'Feed room: is a measure posted?', 'Is the feed chart showing a dose?', 'Is a single dose recorded?',
     'Is she on first cut hay?', 'Does she need a dose recorded by her vet?', 'Is the hay net refilled at 7.30?',
     'Is the scoop the right one?', 'Double-check the dose', 'Double-check which feed is current',
-    'Turn out with 2 horses after lunch', 'Does she have a dose recorded?', 'Check her every 2 hours',
+    'Does she have a dose recorded?', 'Check her every 2 hours',
     'Turn her out every 2 days?', 'Is she brought in every morning?', 'Which one is hers?', 'Is she the one in stall 4?',
-    'Keep her in for 2 days?', 'Start turnout at 7.30?', 'Is the rug on hook 2?', 'Keep stall 4 clean',
-    'Start in paddock 2?', 'Is the water checked with each feed in stall 4?', 'Can she go out on 3 May?']
+    'Start turnout at 7.30?', 'Keep stall 4 clean', 'Start in paddock 2?',
+    'Is the water checked with each feed in stall 4?', 'Can she go out on 3 May?', 'Use paddock 2 or 3?',
+    'Stalls 4 and 5?', 'Hay: is the net hung at 5?', 'Is hay given at 5 each evening?', 'Is she one of the mares?',
+    'Is the paddock half flooded?', 'Is she the third horse out?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
@@ -520,6 +544,23 @@ def test_the_jobs_stored_model_output_is_not_returned_on_any_path(monkeypatch):
         assert text not in json.dumps([replay.json(), receipt, read]), text
 
 
+def test_with_the_switch_off_the_photo_observations_read_as_before(monkeypatch):
+    from routes.ai_assistant import _output_version
+    monkeypatch.delenv(care.SOURCE_GAPS_ENV, raising=False)
+    db, user, _, c = setup()
+    photo = {'id': 'photojob', 'user_id': user['id'], 'barn_id': 'barn', 'source_id': 'photo', 'source_sha256': 'a' * 64,
+             'source_type': 'care_evidence', 'status': 'draft_ready',
+             'draft_result': {'care_evidence': {'observations': [{'text': 'Bucket holds 2 scoops'}, {'text': 'Hay net is hung'}]}}}
+    db.ai_draft_jobs.rows = [photo]
+    db.ai_draft_sources.rows = [{'id': 'photo', 'user_id': user['id'], 'barn_id': 'barn', 'source_type': 'care_evidence',
+                                 'sha256': 'a' * 64, 'status': 'uploaded', 'mime_type': 'image/jpeg'}]
+    job, view, _ = prepare(c, photo_job_id='photojob', photo_output_version=_output_version(photo))
+    read = c.get(ROOT + '/jobs/' + job['id']).json()
+    for shown in (view, read):
+        assert [row['text'] for row in shown['original']['photo']['observations']] == ['Bucket holds 2 scoops', 'Hay net is hung']
+        assert 'withheld_text' not in shown and 'not_sources' not in shown
+
+
 def test_the_read_shows_an_ai_photo_extractions_amounts_as_not_shown(monkeypatch):
     from routes.ai_assistant import _output_version
     monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
@@ -550,9 +591,10 @@ def test_photo_observations_written_by_ai_are_read_the_same_way(monkeypatch):
 @pytest.mark.parametrize('text', [
     'add ' * 83 + 'half ' * 133, 'give ' * 100 + 'double ' * 100, ('give 1 ' * 140)[:1000], 'a ' * 499,
     ('stall 4 ' * 125), '1' * 1000, ('half a ' * 140)[:1000], ' ' * 999 + '/', 'q' + '1' * 999,
-    ('every ' * 170)[:1000], ('approx. ' * 125), ('a.b.' * 250)],
+    ('every ' * 170)[:1000], ('approx. ' * 125), ('a.b.' * 250), '?' * 1000, '. ' * 500, '\n' * 1000, ': a ' * 250,
+    ('stall 1 or ' * 100)[:1000], 'at 5 ' * 200],
     ids=['add-half', 'give-double', 'give-1', 'a-a', 'stall-4', 'digits', 'half-a', 'spaces-slash', 'q-digits',
-         'every', 'approx', 'dotted'])
+         'every', 'approx', 'dotted', 'questions', 'stops', 'lines', 'colon-a', 'stall-or', 'at-5'])
 def test_reading_a_long_line_is_quick(text):
     """A model line is up to 1000 characters, and a photo observation up to 2000: reading one stays well under a
     hundredth of a second, whatever its words, so the read and the review never wait on it."""

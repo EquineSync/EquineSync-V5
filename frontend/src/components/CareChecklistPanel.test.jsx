@@ -142,7 +142,7 @@ test("retained reviewed clarifications reopen as history without fresh authority
 
 // FF-08-R007 (#1700): what this checklist never reads is named, and the model's withheld lines read as withheld.
 const NOTE = "This checklist doesn't read these and chose nothing for them. Record them from their own source.";
-const WITHHELD = "An AI line that named an amount is not shown. Amounts come only from a recorded source.";
+const WITHHELD = "An AI line that named a number or an amount is not shown. Amounts come only from a recorded source.";
 async function openWith(extra) {
   api.get.mockImplementation(async path => {
     if (path.endsWith("/context")) return { data: copy(context) };
