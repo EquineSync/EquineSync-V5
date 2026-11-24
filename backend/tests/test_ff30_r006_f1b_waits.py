@@ -562,7 +562,9 @@ def test_a_guardian_copys_follow_up_that_lost_the_lease_start_is_left_for_the_re
         copy = fanout.child_row(parent, "guardian-1", ["guardian-1"])
         copy.update(provider_envelope_id="env-guardian", status="completed", local_status="completed",
                     provider_status="completed", provider_status_changed_at="2026-10-28T10:00:00Z",
-                    signed_copy={"state": "verified"})                       # signed, and its copy verified
+                    docusign_send={"state": "sent", "sent": {"mode": "sandbox", "signers": [
+                        {"role": "guardian", "user_id": "guardian-1", "routing_order": 1}]}},
+                    signed_copy={"state": "verified"})        # sent by EquineSync, signed, and its copy verified
         await db[REQUESTS].insert_one(dict(copy))
         counts = await copies.retry_due(db, now=NOW)
         assert (counts["selected"], counts["followed_up"], counts["follow_up_failed"]) == (1, 0, 1)
