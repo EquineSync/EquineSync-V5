@@ -1453,7 +1453,7 @@ def test_a_background_decline_that_never_lands_gives_up_and_leaves_the_send_pend
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import communication_commands, provider_messaging
     from pymongo.errors import ServerSelectionTimeoutError
-    monkeypatch.setattr(communication_commands, "DECLINE_PAUSES", (0.1, 0.2), raising=False)
+    monkeypatch.setattr(communication_commands, "DECLINE_PAUSES", (0.1, 0.3), raising=False)
     monkeypatch.setattr(communication_commands, "DECLINE_LATER_SECONDS", 1.0, raising=False)
     original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
     tries = []
@@ -1474,7 +1474,9 @@ def test_a_background_decline_that_never_lands_gives_up_and_leaves_the_send_pend
         assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
         assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 10), "the background decline never ended"
     monkeypatch.undo()
-    assert 3 <= len(tries) <= 12, len(tries)  # the request's own, then a few paced tries
+    # The request's own try, then tries in the background after pauses of 0.1, 0.3 and 0.3 s, until one more pause
+    # would pass the 1 s: 5 in all. Without growing pauses (0.1 s each time) it would be about 11.
+    assert 4 <= len(tries) <= 7, len(tries)
     gave_up = [r.getMessage() for r in caplog.records if "stays pending" in r.getMessage()]
     assert gave_up and "ServerSelectionTimeoutError" in gave_up[0], [r.getMessage() for r in caplog.records]
     assert "private-host-17" not in " ".join(r.getMessage() for r in caplog.records)
