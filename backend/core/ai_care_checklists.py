@@ -23,27 +23,34 @@ REVIEWS = 'ai_care_checklist_reviews'
 SECTIONS = {'feeding': 'Feeding', 'hay_access': 'Hay', 'turnout': 'Turnout and apparel', 'handling_behavior': 'Handling and grooming'}
 PRIVATE = {'Cache-Control': 'private, no-store', 'Vary': 'Authorization, X-Active-Barn'}
 
-# FF-08-R007 (#1700), off unless CARE_CHECKLIST_SOURCE_GAPS_ENABLED: the proposal names what this lane never reads, so a
-# request for a dose meets "not read here" rather than a model's answer, and any line the model wrote that names an amount
-# is withheld: in the proposal, in the job's stored output and in an AI photo extraction. The barn's recorded
-# instructions are still shown exactly, amounts included.
+# FF-08-R007 (#1700), off unless CARE_CHECKLIST_SOURCE_GAPS_ENABLED. The proposal names what this lane never reads, so
+# a request for a dose meets "not read here" rather than a model's answer. A line the model wrote that names an amount
+# (a measure with a number, or "a"/"an" before a measuring unit) is not shown, in the proposal or in the AI photo
+# extraction's observations as the read shows them, and the job's stored model output is not returned at all. The
+# barn's recorded instructions are still shown exactly, amounts included. (The original-source route still serves the
+# text exactly as it was sent to the model, as the record of what was sent.)
 SOURCE_GAPS_ENV = 'CARE_CHECKLIST_SOURCE_GAPS_ENABLED'
-NOT_A_SOURCE_NOTE = "This checklist doesn't read it and chose nothing for it. Record it from its own source."
+NOT_A_SOURCE_NOTE = "This checklist doesn't read these and chose nothing for them. Record them from their own source."
 NOT_SOURCES = (('medication', 'Medication orders and doses'), ('supplements', 'Supplements'),
                ('rehabilitation', 'Rehabilitation and exercise restrictions'))
-WITHHELD = 'An AI line that named an amount was withheld. Amounts come only from a recorded source.'
-_NUMBER_WORDS = ('one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|'
-                 'seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|'
-                 'a|an|half|quarter|third|dozen|few|couple(?:\s+of)?')
-_COUNT = rf'(?:\d+(?:[.,/]\d+)?[½¼¾⅓⅔⅛]?|[½¼¾⅓⅔⅛]|(?:{_NUMBER_WORDS})\b)'
-_FILLER = r'(?:\s+(?:full|level|heaping|heaped|rounded|large|small|big|extra|more|half|quarter|of))*'
-_UNIT = (r'(?:ml|mls|millilit(?:re|er)s?|cc|ccs|mg|mgs|milligrams?|mcg|mcgs|micrograms?|µg|ug|g|grams?|kg|kgs|'
-         r'kilos?|kilograms?|lbs?|pounds?|oz|ounces?|iu|ius|units?|tabs?|tablets?|caps?|capsules?|pills?|scoops?|'
-         r'cups?|flakes?|quarts?|qts?|pints?|gallons?|gal|lit(?:re|er)s?|l|tubes?|syringes?|doses?|drops?|tsps?|'
-         r'tbsps?|teaspoons?|tablespoons?|pumps?|handfuls?|buckets?|bales?|sachets?|packets?|packs?|bags?|squirts?)')
-# A count, then (with no gap, or a space and at most a few filler words) a unit that ends the word: "5 mL", "5mL",
-# "a scoop", "two full scoops", "½ scoop". Not after a letter or digit, nor right after a clock's "07:".
-_AMOUNT = re.compile(rf'(?<![\w½¼¾⅓⅔⅛])(?<!\d:){_COUNT}(?:\s*|{_FILLER}\s+){_UNIT}(?![\w-])', re.IGNORECASE)
+WITHHELD = 'An AI line that named an amount is not shown. Amounts come only from a recorded source.'
+_TIMES = re.compile(r'\b\d{1,2}:\d{2}(?::\d{2})?\b|\b\d{4}-\d{2}-\d{2}\b')
+_NUMBER = re.compile(r'[\d½¼¾⅓⅔⅛]|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|'
+                     r'fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|'
+                     r'eighty|ninety|hundred|thousand|million|half|quarter|third|dozen|couple|few)\b', re.IGNORECASE)
+_FUL = r'(?:fuls?)?'
+_MEASURE = re.compile(
+    r'(?<![a-z])(?:ml|mls|millilit(?:re|er)s?|cc|ccs|mg|mgs|milligrams?|mcg|mcgs|micrograms?|µg|ug|gm|gms|grams?|'
+    r'kg|kgs|kilos?|kilograms?|lbs?|pounds?|oz|ounces?|ius?|international\s+units?|tabs?|tablets?|caps?|capsules?|'
+    r'pills?|doses?|drops?|quarts?|qts?|pints?|gallons?|gal|ltrs?|lit(?:re|er)s?|tubes?|syringes?|tsps?|tbsps?|'
+    r'pumps?|buckets?|bales?|sachets?|packets?|packs?|bags?|squirts?|slices?|biscuits?|wedges?|nets?|measures?|'
+    r'servings?|vials?|bottles?|coffee\s+cans?|flakes?|handfuls?|'
+    rf'scoop{_FUL}s?|cup{_FUL}s?|teaspoon{_FUL}s?|tablespoon{_FUL}s?|cap{_FUL}s?|syringe{_FUL}s?)(?![a-z])',
+    re.IGNORECASE)
+_A_MEASURE = re.compile(
+    r'\b(?:a|an)\s+(?:(?:full|level|heaping|heaped|rounded|large|small|big|extra|half)\s+)*'
+    rf'(?:scoop|flake|cup|handful|teaspoon|tablespoon|tsp|tbsp|tube|syringe|sachet|slice|biscuit|wedge|measure|'
+    rf'serving|cap){_FUL}s?\b', re.IGNORECASE)
 
 
 def source_gaps_enabled(env=None):
@@ -51,7 +58,11 @@ def source_gaps_enabled(env=None):
 
 
 def names_an_amount(text):
-    return isinstance(text, str) and bool(_AMOUNT.search(text))
+    if not isinstance(text, str):
+        return False
+    if _A_MEASURE.search(text):
+        return True
+    return bool(_MEASURE.search(text)) and bool(_NUMBER.search(_TIMES.sub(' ', text)))
 
 
 def _withhold_strings(value):
@@ -74,10 +85,10 @@ def withhold_amounts(draft):
 
 
 def withhold_job(job_view):
-    """The job's stored output is all model-written, so every string in it is read the same way."""
-    if not isinstance(job_view, dict) or not isinstance(job_view.get('draft_result'), dict):
+    """The job's stored output is the model's own answer, in whatever shape it chose; the screen reads the proposal."""
+    if not isinstance(job_view, dict) or 'draft_result' not in job_view:
         return job_view
-    return {**job_view, 'draft_result': _withhold_strings(job_view['draft_result'])}
+    return {**job_view, 'draft_result': None}
 
 
 def withhold_photo(original):

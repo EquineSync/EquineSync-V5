@@ -17,7 +17,7 @@ function Source({ source }) {
 }
 
 // FF-08-R007 (#1700): a line the server withheld is its notice, not something the AI asked or said.
-const aiLine = (prefix, text, withheld) => (withheld && text === withheld ? `Withheld: ${text}` : `${prefix}: ${text}`);
+const aiLine = (prefix, text, withheld) => (withheld && text === withheld ? text : `${prefix}: ${text}`);
 
 export default function CareChecklistPanel({ horseId }) {
   const { user } = useAuth() || {};

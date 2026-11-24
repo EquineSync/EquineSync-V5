@@ -141,8 +141,8 @@ test("retained reviewed clarifications reopen as history without fresh authority
 });
 
 // FF-08-R007 (#1700): what this checklist never reads is named, and the model's withheld lines read as withheld.
-const NOTE = "This checklist doesn't read it and chose nothing for it. Record it from its own source.";
-const WITHHELD = "An AI line that named an amount was withheld. Amounts come only from a recorded source.";
+const NOTE = "This checklist doesn't read these and chose nothing for them. Record them from their own source.";
+const WITHHELD = "An AI line that named an amount is not shown. Amounts come only from a recorded source.";
 async function openWith(extra) {
   api.get.mockImplementation(async path => {
     if (path.endsWith("/context")) return { data: copy(context) };
@@ -169,7 +169,7 @@ test("a withheld AI line reads as withheld, never as an AI question or concern",
   await openWith({ withheld_text: WITHHELD,
                    proposal: { ...copy(view.proposal), items: [{ sources: [source, legacy], questions: [WITHHELD, "Which instruction is current?"] }],
                                conflicts: [WITHHELD] } });
-  expect(screen.getAllByText(`Withheld: ${WITHHELD}`)).toHaveLength(2);
+  expect(screen.getAllByText(WITHHELD)).toHaveLength(2);
   expect(screen.queryByText(`Unverified AI question: ${WITHHELD}`)).toBeNull();
   expect(screen.queryByText(`Unverified AI concern: ${WITHHELD}`)).toBeNull();
   expect(screen.getByText("Unverified AI question: Which instruction is current?")).toBeInTheDocument();
@@ -180,5 +180,5 @@ test("with the switch off the read names no gaps and its lines read as before", 
   expect(screen.queryByRole("list", { name: "This checklist doesn't read these" })).toBeNull();
   expect(screen.getByText("Unverified AI question: Which instruction is current?")).toBeInTheDocument();
   expect(screen.getByText("Unverified AI concern: Amounts disagree")).toBeInTheDocument();
-  expect(screen.queryByText(/^Withheld:/)).toBeNull();
+  expect(screen.queryByText(/is not shown/)).toBeNull();
 });
