@@ -494,58 +494,73 @@ AMOUNTS = [
     'Is she on the 2000 now?', 'Keep her on the 2000 for now', 'Taper the dose', 'Drop the dose', 'Up the dose',
     'Bring the dose up', 'Adjust the dose', 'Change the dose', 'Dilute the iodine at 1:10',
     'Mix the Betadine at 1:10 in water', 'Give 1.25 pm', 'Give 0.30 am', 'Is it in 2000 international units?',
-    'Is it in 2000 i.u.?']
-# Ordinary questions withheld on purpose: any number the model writes that isn't a time, a date, a year, an ordinal or
-# a place number is the plain rule, because a missed dose costs more than a hidden question (the reviewer still sees
-# every recorded source exactly).
-WITHHELD_ON_PURPOSE = [
-    'Which of the 2 units is she in?', 'Which of the two feed bags is current?',
+    'Is it in 2000 i.u.?',
+    # the fifteenth review: any digit counts, wherever it stands; no clock, date, year, ordinal or place excuses it
+    'Bute 1g AM and PM', 'Give 10mg am', 'Banamine 10cc pm', 'Give 5mL AM', 'Bute 1tab am, 1tab pm', 'Omeprazole 2g a.m.',
+    'Give 12ml pm', 'Give 1/4th tube', 'GastroGard 1/4th tube daily?', 'Give 1/3rd scoop', 'Add 1/8th tsp salt',
+    'Give 3/4th of the tube', 'May 2 bute be given tonight?', 'May 1 Equioxx be added?', 'Bute from June 2 daily?',
+    'Equioxx: from May 1 daily?', 'From March 2 bute daily', 'Dec 1 bute', 'Is vitamin E down from 2000?',
+    'Go down from 2000?', 'Boost vitamin E by 2000?', 'Lift vitamin E by 2000?', 'Is the 2000 intake right?',
+    'Stall 4 and 2 bute nightly', 'Stall 4 and 2 Equioxx daily', 'Paddock 2 or 1 Equioxx', 'Apply Betadine at 1:10',
+    'Soak the hoof in Betadine at 1:10', 'Use chlorhexidine at 1:40 in water', 'Bute 1 AM, 1 PM', 'Bute at 5 tonight',
+    'Mix feed at 07:00', 'Dilute 10:20 in water', 'Is it a couple scoops?', 'Is it a pound of pulp?',
+    'Bute: half every other day', 'Feed her a flake']
+# Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
+# year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
+# than a hidden question (the reviewer still sees every recorded source exactly).
+WITHHELD_ON_PURPOSE = ['Which of the 2 units is she in?', 'Which of the two feed bags is current?',
     'Which of the two hay nets is hers?', 'Offer water first. Which of the 2 buckets is hers?',
     'For the evening feed, which of the 2 buckets is hers?', 'Is the evening feed stored in 2 bins?',
     'Which rug applies below 5°C: the 100g or the 200g?', 'Should she wear her 150 g rug in rain?',
     'Is the rug a lightweight (0g) or medium (200g)?', 'Is the hay 100% timothy?', 'Is it a 5 gallon bucket?',
     'Are the 50 lb bags in the feed room?', 'Use the 20 L bucket?', 'Is the 1 lb scoop in the bin?',
-    'Does she weigh 500 kg?', 'Increase turnout to 2 hours?', 'Was she lame on 2 occasions?',
-    'Keep 2 horses apart?', 'Turn out with 2 horses', 'Which of the two sources is current?',
-    'Which of the two sections is current?', 'Turn out with 2 horses after lunch', 'Keep her in for 2 days?',
-    'Is the rug on hook 2?', 'Does she need 2 handlers for clipping?', 'Has she been in for 3 days?',
-    'Up to 2 horses per paddock?', 'Is hay given at 5 each evening?', 'Is the 7:30 feed done?', 'Is she in at 5.20?',
+    'Does she weigh 500 kg?', 'Increase turnout to 2 hours?', 'Was she lame on 2 occasions?', 'Keep 2 horses apart?',
+    'Turn out with 2 horses', 'Which of the two sources is current?', 'Which of the two sections is current?',
+    'Turn out with 2 horses after lunch', 'Keep her in for 2 days?', 'Is the rug on hook 2?',
+    'Does she need 2 handlers for clipping?', 'Has she been in for 3 days?', 'Up to 2 horses per paddock?',
+    'Is hay given at 5 each evening?', 'Is the 7:30 feed done?', 'Is she in at 5.20?',
     'Should she get a rug tonight?', 'Is half of the hay soaked?', 'Is she in the paddock 2?',
     'Hay: is the net hung at 5?', 'Is the hay net hung at 5 sharp?', 'Is the vet due at 3 on Tuesday?',
-    'Is the hay net refilled at 7.30?', 'Start turnout at 7.30?', 'Is the 2nd feed at 12.30?', 'Give her the 2024 hay',
-    'Was she on it daily in 2024?']
-ORDINARY = [
-    'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Stall 4 L-wing',
-    'Is she in stall 4L?', 'No dose is recorded here.', 'Which feed room is meant?',
+    'Is the hay net refilled at 7.30?', 'Start turnout at 7.30?', 'Is the 2nd feed at 12.30?',
+    'Give her the 2024 hay', 'Was she on it daily in 2024?', 'Stall 4 or stall 5?', 'Stall 4 L-wing',
+    'Is she in stall 4L?', 'Can she go out on 24 November?', 'Is the hay net in stall 4 or stall 5?',
+    'Is the hay net refilled at 5pm?', 'Which water bucket in stall 4 is hers?',
+    'Should the hay bag be hung in paddock 2?', 'Is a dose recorded for the 8am feed?',
+    'Is the next dose due on 24 November?', 'Is the dose recorded in the 2024 plan?',
+    'What safety measures apply in paddock 3?', 'Is the 2nd feed at noon?', 'Is the vet due on May 3?',
+    'Is the next one on 3 March?', 'Is the gate at stall 4 closed?', 'Is the 3rd scoop from the bin current?',
+    'For the 8am feed, is a dose recorded?', 'Is the scoop the right one?', 'Check her every 2 hours',
+    'Turn her out every 2 days?', 'Which one is hers?', 'Is she the one in stall 4?', 'Keep stall 4 clean',
+    'Start in paddock 2?', 'Is the water checked with each feed in stall 4?', 'Can she go out on 3 May?',
+    'Use paddock 2 or 3?', 'Stalls 4 and 5?', 'Is she one of the mares?', 'Is the hay net refilled at 7:30?',
+    'Is she in stall 4, by the door?', 'Is stall 4b hers?', 'May she go out in paddock 3?', 'Is she in at 8 am?',
+    'Is she in at 7.30 pm?', 'Since 2020, is she shod?', 'Is the one in stall 4 hers?', 'Was she lame in 2024?',
+    'Is the 2024 hay plan current?']
+ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed room is meant?',
     'Is a dose recorded for the evening?', 'A dose is not recorded.', 'Is the grain soaked in a bucket?',
-    'Is hay fed in a bag or a net?', 'Is the medication a tablet or a paste?', 'Can she go out on 24 November?',
-    'Is the hay net in stall 4 or stall 5?', 'Is the hay net refilled at 5pm?',
-    'Which water bucket in stall 4 is hers?', 'Should the hay bag be hung in paddock 2?',
-    'Is a dose recorded for the 8am feed?', 'Is the next dose due on 24 November?',
-    'Is the dose recorded in the 2024 plan?', 'What safety measures apply in paddock 3?',
-    'Is the dewormer a tube or a paste?', 'Is the 2nd feed at noon?', 'Is the vet due on May 3?',
-    'Is the next one on 3 March?', 'How much does a scoop hold?', 'Is hay fed as a flake or loose?',
-    'Is only a portion of the hay soaked?', 'Is a pound the right unit here?', 'Lower the hay net?',
-    'Raise the feed bucket?', 'Reduce the hay waste?', 'Is the gate at stall 4 closed?',
-    'Is the 3rd scoop from the bin current?', 'For the 8am feed, is a dose recorded?',
+    'Is hay fed in a bag or a net?', 'Is the medication a tablet or a paste?', 'Is the dewormer a tube or a paste?',
+    'How much does a scoop hold?', 'Is hay fed as a flake or loose?', 'Is only a portion of the hay soaked?',
+    'Is a pound the right unit here?', 'Lower the hay net?', 'Raise the feed bucket?', 'Reduce the hay waste?',
     'Feed room: is a measure posted?', 'Is the feed chart showing a dose?', 'Is a single dose recorded?',
-    'Is she on first cut hay?', 'Does she need a dose recorded by her vet?', 'Is the scoop the right one?', 'Double-check the dose', 'Double-check which feed is current',
-    'Does she have a dose recorded?', 'Check her every 2 hours',
-    'Turn her out every 2 days?', 'Is she brought in every morning?', 'Which one is hers?', 'Is she the one in stall 4?',
-    'Keep stall 4 clean', 'Start in paddock 2?',
-    'Is the water checked with each feed in stall 4?', 'Can she go out on 3 May?', 'Use paddock 2 or 3?',
-    'Stalls 4 and 5?', 'Is she one of the mares?',
-    'Is the paddock half flooded?', 'Is she the third horse out?', 'Is the hay net refilled at 7:30?', 'Is she in stall 4, by the door?',
-    'Is stall 4b hers?', 'May she go out in paddock 3?', 'Is she in at 8 am?',
-    'Is she in at 7.30 pm?', 'Since 2020, is she shod?', 'Is she in a double stall?', 'Is hay usually fed as a flake?',
-    'Is the one in stall 4 hers?', 'Is she in a pair with the grey?', 'Is she out for half a day?',
-    'Is she in for half an hour?', 'Are both gates shut?', 'Was she lame in 2024?', 'Should she get a rug?',
-    'Once she is in, check her water', 'Use the last bucket?', 'Is the 2024 hay plan current?']
+    'Is she on first cut hay?', 'Does she need a dose recorded by her vet?', 'Double-check the dose',
+    'Double-check which feed is current', 'Does she have a dose recorded?', 'Is she brought in every morning?',
+    'Is the paddock half flooded?', 'Is she the third horse out?', 'Is she in a double stall?',
+    'Is hay usually fed as a flake?', 'Is she in a pair with the grey?', 'Is she out for half a day?',
+    'Is she in for half an hour?', 'Are both gates shut?', 'Should she get a rug?',
+    'Once she is in, check her water', 'Use the last bucket?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
 def test_what_counts_as_an_amount(text, withheld):
     assert care.names_an_amount(text) is withheld
+
+
+@pytest.mark.parametrize('text', ['Give \u215c tube', 'GastroGard \u215d tube daily', 'Add \u2155 scoop', 'Give \uff12 scoops',
+                                  'Give \u0662 tablets', 'Give \u00bd tube', 'Give 1\u20442 tube', 'Give \u00b2 tablets'],
+                         ids=['vulgar-3-8', 'vulgar-5-8', 'vulgar-1-5', 'fullwidth-2', 'arabic-indic-2', 'half', 'fraction-slash',
+                              'superscript-2'])
+def test_a_digit_in_any_script_counts(text):
+    assert care.names_an_amount(text) is True
 
 
 def test_ac007_asking_ai_for_an_absent_dose_shows_the_missing_source_and_saves_nothing(monkeypatch):
