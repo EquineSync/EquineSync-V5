@@ -301,7 +301,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         marker = pc.answer_marker_id(user["id"], row.get("jurisdiction"), row.get("license_key"),
                                      pc.answer_epoch(same))
         ts = pc.iso(now)
-        # Everything the write needs is worked out before the marker is taken, so only the row write follows it.
+        # Everything the write needs is worked out before the marker is taken, so the row write comes straight after
+        # it (the audit row and the re-read follow the write).
         entry = pc.history_entry(pc.EVENT_ANSWERED, user["id"], now, before=pc.REJECTED, after=pc.PENDING_REVIEW,
                                  evidence=evidence, source=source)
         changes = {"status": pc.PENDING_REVIEW, "updated_at": ts, "waiting_since": ts,
