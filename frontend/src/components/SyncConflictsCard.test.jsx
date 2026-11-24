@@ -297,3 +297,27 @@ test.each([[401, "sync-conflicts-read-signed-out"], [403, null]])(
   api.get.mockReset();
   api.post.mockReset();
 });
+
+// The other half of the same rule: a newer answer shows the reader may see the rows, so an older read's refusal
+// that lands after it changes nothing.
+test("an older read that is refused after a newer read answered changes nothing", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  const second = { ...held, id: "sc_2", item_label: "Banamine" };
+  const third = { ...held, id: "sc_3", item_label: "Wormer" };
+  let endOlder;
+  api.get.mockResolvedValueOnce({ data: { items: [held, second, third], count: 3 } })
+    .mockReturnValueOnce(new Promise((_resolve, reject) => { endOlder = reject; }))   // the read after the first decision
+    .mockResolvedValueOnce({ data: { items: [third], count: 1 } });                    // the read after the second answers
+  api.post.mockResolvedValue({ data: { status: "resolved" } });
+  render(<SyncConflictsCard />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  await waitFor(() => expect(screen.queryByTestId("sync-conflict-sc_1")).not.toBeInTheDocument());
+  fireEvent.click(screen.getByTestId("sync-conflict-keep-sc_2"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  await act(async () => { await Promise.resolve(); });   // the newer answer is applied
+  await act(async () => { endOlder({ response: { status: 403 } }); });
+  expect(screen.getByTestId("sync-conflict-sc_3")).toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflicts-stale")).not.toBeInTheDocument();
+  api.get.mockReset();
+  api.post.mockReset();
+});
