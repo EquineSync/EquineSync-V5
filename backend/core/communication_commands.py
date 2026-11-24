@@ -14,6 +14,9 @@ OUTCOME_NOT_SENT = 'message_not_sent'
 OUTCOME_BUSY = 'attachment_busy'
 NOT_STORED = frozenset({OUTCOME_NOT_SENT, OUTCOME_BUSY})
 NOT_STORED_RECEIPT = "This send didn't go through and nothing was stored. Start a new send to try again."
+# Time for recording such a decline: the send's own transaction may still be open on the server, holding the
+# command's row (the commit was never reached and the abort couldn't reach the server), or the database be gone.
+NOT_STORED_WRITE_SECONDS = 2.0
 
 
 def require_active(user):
@@ -75,8 +78,24 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
         rejected = {'state': 'rejected', 'status_code': error.status_code}
         if isinstance(code, str) and code in NOT_STORED:
             rejected['reason'] = 'not_stored'
+            await _decline_not_stored(db, key, rejected)
+            raise
         await db.message_send_commands.update_one({'_id': key}, {'$set': rejected})
         raise
+
+
+async def _decline_not_stored(db, key, rejected):
+    """FF-31-R002 PR A: decline a send known to have stored nothing, within NOT_STORED_WRITE_SECONDS and only while it
+    is still pending. The refusal is answered either way; a decline that can't land leaves the command pending (never
+    shown as sent), and the failure is logged by class only."""
+    import logging
+    import pymongo
+    from pymongo.errors import PyMongoError
+    try:
+        with pymongo.timeout(NOT_STORED_WRITE_SECONDS):
+            await db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected})
+    except PyMongoError as exc:
+        logging.getLogger(__name__).warning("send command %s not declined as not stored: %s", key[:12], type(exc).__name__)
 
 
 async def message_receipt(db, user, request_id):

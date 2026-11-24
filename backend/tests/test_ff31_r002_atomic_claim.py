@@ -559,7 +559,8 @@ def test_a_failed_message_write_inside_the_transaction_leaves_the_files_free(
     # Where it was raised is logged, so a fault doesn't pass for the database's: here, the test's own failing write.
     # A fault is an error (Sentry sees it, by class and place); a document bson refuses is a warning.
     raised = type(FAILED_WRITES[failure]()).__name__
-    noted = [r for r in caplog.records if f"{raised} raised at tests/test_ff31_r002_atomic_claim.py:" in r.getMessage()]
+    noted = [r for r in caplog.records if f"{raised} raised at tests/test_ff31_r002_atomic_claim.py:" in r.getMessage()
+             and "via core/provider_messaging.py:" in r.getMessage()]
     assert noted, [r.getMessage() for r in caplog.records]
     assert noted[0].levelno == {"unexpected_error": logging.ERROR, "invalid_document": logging.WARNING}[failure]
 
@@ -1018,8 +1019,13 @@ def test_a_commit_that_ran_out_of_time_is_not_asked_again(client, replica_set, m
 
     lost = set()
 
+    from core import provider_messaging
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(provider_messaging, "_now", lambda: clock["now"])
+
     async def out_of_time(self, *args, **kwargs):
         asked.append(True)
+        clock["now"] += 10  # the server answers code 50 once the commit's own limit (10 s) has run out
         error = OperationFailure("operation exceeded time limit", code=50)
         error._add_error_label("UnknownTransactionCommitResult")
         _fail_commit(self, error, lost=lost)
@@ -1143,6 +1149,53 @@ def test_a_commit_asked_again_or_read_back_runs_within_the_commits_remaining_tim
         assert watch.get("in_the_driver") is not None and 0 < watch["in_the_driver"] <= limit, watch
     else:
         assert watch.get("read") is not None and 0 < watch["read"] <= limit, watch
+
+
+def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, monkeypatch, caplog):
+    """The connection is lost after the transaction has written the send command's row, before the commit, and the
+    abort can't reach the server either: the transaction stays open there, holding that row until its lifetime ends.
+    Recording the decline would wait that long (or, with the database gone, wait out server selection and fail), so it
+    is bounded: the sender hears "not sent" at once, and a decline that can't land leaves the command pending, never
+    shown as sent."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    watch = {"lsid": None, "events": []}
+    original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
+
+    async def reply_lost(self, filter, update, *args, **kwargs):
+        result = await original_update_one(self, filter, update, *args, **kwargs)
+        if self.name == "message_send_commands" and kwargs.get("session") is not None:
+            # Written, but its reply lost: pymongo marks the server session dirty after a network error, so it is
+            # discarded, never reused (a write reusing it would end the open transaction as a side effect).
+            kwargs["session"].delegate._server_session.mark_dirty()
+            error = ConnectionFailure("connection to private-host-17:27017 closed")
+            error._add_error_label("TransientTransactionError")
+            raise error
+        return result
+
+    def unreachable(session):
+        raise ConnectionFailure("no route to private-host-17")  # the abort never reaches the server
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", reply_lost)
+    _hold_in_the_driver(monkeypatch, watch, "abort", unreachable)
+    started = time.monotonic()
+    try:
+        with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
+            answered = _send(client, admin, [att], subject="Row held", request_id="r2a-row-held")
+        took = time.monotonic() - started
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", original_update_one)
+        assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+        assert took < 15, f"the answer waited {took:.1f} s on recording the decline"
+        assert any("not declined" in r.getMessage() for r in caplog.records), [r.getMessage() for r in caplog.records]
+    finally:
+        _end_dead_session(db, watch.get("lsid"))
+    receipt = client.get("/api/messages/send-receipts/r2a-row-held", headers=admin).json()
+    assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
+    assert db.messages.count_documents({"subject": "Row held"}) == 0
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
 
 
 def test_a_session_that_cannot_be_started_is_answered_not_sent(client, replica_set, monkeypatch):

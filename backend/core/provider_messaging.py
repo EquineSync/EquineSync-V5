@@ -221,8 +221,9 @@ _WRITE_CONFLICT = 112
 COMMIT_ATTEMPTS = 3
 # Time, from a commit's first ask, for asking it again and for reading the store. Past it the outcome stays unknown:
 # an ask that waited out server selection (pymongo's own retry can, then raises the first connection error, about
-# 30 s later) is not followed by another such wait.
-COMMIT_SECONDS = 10.0
+# 30 s later) is not followed by another such wait. Longer than the commit's own limit (max_commit_time_ms, 10 s), so
+# a commit refused for running out of time (code 50) is still read back.
+COMMIT_SECONDS = 15.0
 # Time for the abort after a lost connection before the server is left to end the transaction (after its lifetime):
 # without it, the abort would wait out server selection (30 s by default) again before the sender hears "not sent".
 ABORT_SECONDS = 2.0
@@ -290,11 +291,18 @@ async def _commit(session, deadline: float) -> None:
 
 
 def _raised_at(exc: BaseException) -> str:
-    """Where a failure was raised (its last frame's folder, file and line), so a fault can be found; never its text."""
+    """Where a failure was raised, so a fault can be found, never its text: the last frame's folder, file and line,
+    and the last one in this application's ``core`` (the step that failed) when that is another."""
     import traceback
     from pathlib import Path
+
+    def where(frame) -> str:
+        return f"{'/'.join(Path(frame.filename).parts[-2:])}:{frame.lineno}"
     frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ is not None else []
-    return f"{'/'.join(Path(frames[-1].filename).parts[-2:])}:{frames[-1].lineno}" if frames else "unknown"
+    if not frames:
+        return "unknown"
+    ours = [frame for frame in frames if Path(frame.filename).parent.name == "core"]
+    return where(frames[-1]) + (f" via {where(ours[-1])}" if ours and ours[-1] is not frames[-1] else "")
 
 
 def _note_stored(stop, doc: Dict[str, Any]) -> bool:
