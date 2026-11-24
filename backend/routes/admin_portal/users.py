@@ -391,6 +391,11 @@ def register(router, ctx) -> None:
             "barn": barn,
             "horses": {"count": horses_count, "recent": horses_recent},
             "recent_audit": recent_audit,
+            # FF-42-R001 H2: whether this reader may approve / reject / suspend / reactivate, as those routes' own gate
+            # decides it (IDENTITY_FEATURES=platform_role_matrix), so the drawer offers no action the server refuses.
+            # It comes with the record the actions act on: there is no moment the drawer has one without the other.
+            "capabilities": {"users_write": platform_role(user) in platform_authority.roles(
+                "POST /api/admin/portal/users/{user_id}/approve", sorted(_USER_FULL_MUTATION_ROLES))},
         }
 
     @router.get("/admin/portal/approvals")

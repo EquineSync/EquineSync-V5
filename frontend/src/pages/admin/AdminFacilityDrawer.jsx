@@ -455,7 +455,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
               </section>
 
               {/* Status / actions */}
-              {canStatus && !editMode && (
+              {(canWrite || canStatus) && !editMode && (
                 <section
                   data-testid="facility-status-banner"
                   className="rounded-lg border border-equinesync-graphite/10 bg-white p-3 flex items-center justify-between gap-3"
@@ -465,7 +465,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
                       ? "This facility is currently disabled. Members cannot access product routes."
                       : "This facility is active. Members can access product routes."}
                   </div>
-                  {isDisabled ? (
+                  {!canStatus ? null : isDisabled ? (
                     <button
                       type="button"
                       onClick={() => setShowReenable(true)}

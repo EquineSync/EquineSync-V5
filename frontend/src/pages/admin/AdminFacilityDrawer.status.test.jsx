@@ -17,11 +17,20 @@ const open=()=>render(<AdminFacilityDrawer open barnId='barn-1' onClose={jest.fn
 
 beforeEach(()=>{jest.clearAllMocks();mockUser={id:'operator',barn_id:'hq',role:'horse_owner',platform_role:'platform_admin'};});
 
-test('an editor who may not change the status sees Edit but not Disable',async()=>{
+test('an editor who may not change the status sees Edit and the status, but not Disable',async()=>{
   serve({facilities_write:true,facilities_status_write:false});
   open();
   expect(await screen.findByTestId('facility-edit-btn')).toBeInTheDocument();
+  expect(screen.getByTestId('facility-status-banner')).toHaveTextContent('This facility is active.');
   expect(screen.queryByTestId('facility-disable-btn')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('facility-reenable-btn')).not.toBeInTheDocument();
+});
+
+test('a reader who may do neither sees no Edit, status or Disable',async()=>{
+  serve({facilities_write:false,facilities_status_write:false});
+  open();
+  expect(await screen.findByTestId('admin-facility-drawer-profile')).toBeInTheDocument();
+  expect(screen.queryByTestId('facility-edit-btn')).not.toBeInTheDocument();
   expect(screen.queryByTestId('facility-status-banner')).not.toBeInTheDocument();
 });
 

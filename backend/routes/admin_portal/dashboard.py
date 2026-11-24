@@ -28,7 +28,6 @@ from pydantic import BaseModel, Field
 from core import audit, platform_authority
 
 from ._observations import MetricSet
-from .users import _USER_FULL_MUTATION_ROLES
 from core.recurring_revenue import compute_recurring_revenue, headline_cents  # P01-F
 from core.permissions import (
     PLATFORM_ROLES,
@@ -187,13 +186,12 @@ def register(router, ctx) -> None:
             # support_admin sees the facility list but no Save / Disable.
             "capabilities": {
                 "facilities_write": role in ("super_admin", "platform_admin"),
-                # FF-42-R001 H2: the actions IDENTITY_FEATURES=platform_role_matrix narrows, as their own gates
-                # decide them, so a drawer offers none the server refuses. Disable and re-enable share their roles,
-                # as do the four users actions (test_platform_authority_h2 holds each pair of rows equal).
+                # FF-42-R001 H2: disable / re-enable, as their own gate decides them (IDENTITY_FEATURES=
+                # platform_role_matrix), so the facility drawer offers neither when the server refuses it. The two
+                # rows share their roles (test_platform_authority_h2 holds them equal). The users actions' answer
+                # comes with the user detail instead (routes/admin_portal/users.py).
                 "facilities_status_write": role in platform_authority.roles(
                     "POST /api/admin/portal/facilities/{barn_id}/disable", sorted(_FACILITY_WRITER_ROLES)),
-                "users_write": role in platform_authority.roles(
-                    "POST /api/admin/portal/users/{user_id}/approve", sorted(_USER_FULL_MUTATION_ROLES)),
             },
         }
 

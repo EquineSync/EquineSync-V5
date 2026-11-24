@@ -51,19 +51,11 @@ function UserDetailBody({
     return () => { cancelled = true; };
   }, [open, userId,capture,requestConfig,locked]);
 
-  // FF-42-R001 H2: approve / reject / suspend / reactivate follow /me's `capabilities.users_write`, which follows the
-  // server's own gate (IDENTITY_FEATURES=platform_role_matrix); an older /me without it keeps the role rule below.
-  const [usersWrite, setUsersWrite] = useState(null);
-  useEffect(() => {
-    if (!open || locked) return;
-    let cancelled = false;
-    api.get("/admin/portal/me", requestConfig)
-      .then((r) => { const v = r?.data?.capabilities?.users_write; if (!cancelled) setUsersWrite(typeof v === "boolean" ? v : null); })
-      .catch(() => { if (!cancelled) setUsersWrite(null); });
-    return () => { cancelled = true; };
-  }, [open, requestConfig, locked]);
-
   const u = detail?.user;
+  // FF-42-R001 H2: approve / reject / suspend / reactivate follow the detail's `capabilities.users_write`, which
+  // follows the server's own gate (IDENTITY_FEATURES=platform_role_matrix) and arrives with the record; a detail from
+  // an older server without it keeps the role rule below.
+  const usersWrite = typeof detail?.capabilities?.users_write === "boolean" ? detail.capabilities.users_write : null;
   const actorPlatformRole = String((actor?.platform_role || "")).toLowerCase();
   const targetIsSelf = u && actor && u.id === actor.id;
   const targetIsSuperAdmin = u && String((u.platform_role || "")).toLowerCase() === "super_admin";

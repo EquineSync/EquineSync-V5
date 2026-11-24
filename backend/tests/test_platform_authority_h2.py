@@ -447,9 +447,11 @@ def test_with_the_switch_on_an_alias_s_source_receipt_and_other_commands_keep_th
 @pytest.mark.requires_mongo
 @pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
 def test_the_portal_tells_each_role_which_of_these_actions_it_may_take(_require_mongo, monkeypatch, on):
-    """``/me``'s capabilities follow the gates, so the drawers offer no action the server refuses: the users actions
-    and the facility disable / re-enable are SA PA today and the founder's with the switch on; the facility edit (a row
-    H2 doesn't change) stays SA PA."""
+    """The capabilities the drawers read follow the gates, so they offer no action the server refuses. ``/me`` says
+    whether the reader may disable / re-enable a facility (the facility drawer reads ``/me``); the user detail says
+    whether the reader may approve / reject / suspend / reactivate (the user drawer reads that detail, so the answer
+    comes with the record it acts on). Both are SA PA today and the founder's with the switch on; the facility edit (a
+    row H2 doesn't change) stays SA PA."""
     if on:
         monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
     else:
@@ -460,16 +462,23 @@ def test_the_portal_tells_each_role_which_of_these_actions_it_may_take(_require_
     async def check(db):
         who = _Who()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            await db.users.insert_one({"id": "subject", "role": "trainer", "role_status": "pending",
+                                       "account_status": "active", "barn_id": "home-barn"})
             for n, role in enumerate(PLATFORM):
                 who.user = _user(role, barn_admin=False, n=n)
-                got[role] = (await c.get("/api/admin/portal/me")).json()["capabilities"]
+                me = (await c.get("/api/admin/portal/me")).json()["capabilities"]
+                detail = await c.get("/api/admin/portal/users/subject")
+                caps = detail.json().get("capabilities") if detail.status_code == 200 else "refused"
+                got[role] = {**me, "detail": caps}
 
     run_db(check)
     pa = _pa()  # each capability stands for rows that share their roles
     assert len({pa.AUTHORITY[k].execute for k in CRITICAL[:4]}) == len({pa.AUTHORITY[k].execute for k in CRITICAL[4:6]}) == 1
     writers = {"super_admin"} if on else {"super_admin", "platform_admin"}
+    readers = {"super_admin", "platform_admin", "support_admin", "read_only_auditor"} if on else set(PLATFORM)
     assert got == {role: {"facilities_write": role in ("super_admin", "platform_admin"),
-                          "facilities_status_write": role in writers, "users_write": role in writers}
+                          "facilities_status_write": role in writers,
+                          "detail": {"users_write": role in writers} if role in readers else "refused"}
                    for role in PLATFORM}, got
 
 
