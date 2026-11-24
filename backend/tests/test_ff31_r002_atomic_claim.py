@@ -153,17 +153,20 @@ def _record_writes(monkeypatch, watch=None):
     return calls
 
 
-def _fail_commit(session, error, *, aborted_on_server=False, lost=None):
-    """What a real failed commit leaves: pymongo reads the transaction as committed and discards the server session
-    after a network error. ``aborted_on_server`` ends the server's transaction (a transient failure the server
-    aborted); otherwise it stays open, as after a commit lost on the wire, until the test ends it."""
+def _fail_commit(session, error, *, aborted_on_server=False, lost=None, dirty=True):
+    """What a real failed commit leaves: pymongo reads the transaction as committed, and discards the server session
+    after a network error (``dirty``; a selection timeout, raised before any connection is used, leaves it to be used
+    again, which ends its open transaction on the server). ``aborted_on_server`` ends the server's transaction (a
+    transient failure the server aborted); otherwise it stays open, as after a commit lost on the wire, until the test
+    ends it."""
     from pymongo.client_session import _TxnState
     delegate = session.delegate
     lsid = delegate._server_session.session_id["id"].hex()
     if lost is not None:
         lost.add(lsid)
     delegate._transaction.state = _TxnState.COMMITTED
-    delegate._server_session.mark_dirty()
+    if dirty:
+        delegate._server_session.mark_dirty()
     if aborted_on_server:
         import pymongo as _pymongo
         with _pymongo.MongoClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=5000) as server:
@@ -723,7 +726,8 @@ def test_a_database_that_cannot_be_reached_is_answered_not_sent_at_once_without_
     assert "private-host-17" not in " ".join(logged)
 
 
-def test_a_commit_that_fails_transiently_is_tried_again_and_the_message_sends(client, replica_set, monkeypatch):
+def test_a_commit_the_server_aborts_on_a_write_conflict_is_tried_again_and_the_message_sends(client, replica_set,
+                                                                                             monkeypatch):
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -750,6 +754,34 @@ def test_a_commit_that_fails_transiently_is_tried_again_and_the_message_sends(cl
     assert sent.status_code == 200, sent.text
     assert db.messages.count_documents({"subject": "Retried"}) == 1
     assert db.message_attachments.find_one({"id": att})["message_id"] == sent.json()["id"]
+
+
+def test_a_commit_the_server_aborts_for_another_reason_is_answered_not_sent(client, replica_set, monkeypatch):
+    """The server aborts the commit for a reason other than a write conflict (NoSuchTransaction, code 251, labelled
+    transient): nothing was stored. That isn't a file another send holds, so the send is not tried again: it is
+    answered not sent and declined as such."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+    asked = []
+
+    async def aborted(self, *args, **kwargs):
+        asked.append(True)
+        error = OperationFailure("Transaction has been aborted.", code=251)
+        error._add_error_label("TransientTransactionError")
+        _fail_commit(self, error, aborted_on_server=True)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", aborted)
+    answered = _send(client, admin, [att], subject="Aborted 251", request_id="r2a-aborted-251")
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
+    assert asked == [True], "the send was tried again"
+    assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+    assert client.get("/api/messages/send-receipts/r2a-aborted-251", headers=admin).json() == NOT_STORED_RECEIPT
+    assert db.messages.count_documents({"subject": "Aborted 251"}) == 0
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
 
 
 def test_a_commit_whose_answer_is_lost_but_applied_is_confirmed_from_the_store_and_the_send_completes(
@@ -888,7 +920,7 @@ def test_a_commit_that_finds_no_server_is_not_asked_again_or_read_back(client, r
         else:
             error = ServerSelectionTimeoutError("no primary at private-host-17:27017")
         error._add_error_label("UnknownTransactionCommitResult")  # as pymongo labels a commit's network failure
-        _fail_commit(self, error, lost=lost)
+        _fail_commit(self, error, lost=lost, dirty=not isinstance(error, ServerSelectionTimeoutError))
 
     def find_one(self, *args, **kwargs):
         if self.name == "messages" and self.read_concern.level == "majority":
@@ -2135,7 +2167,7 @@ def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_
         client, replica_set, monkeypatch, caplog, commit_outcome):
     """The request is cancelled while its commit is on the wire, and the commit then fails. A commit the server aborted
     stored nothing, so the send is declined as such, as is one whose first ask found no server (no commit was sent;
-    the server then ends the transaction). A commit whose answer was lost may still have applied, so the
+    its decline lands once the transaction, still open on the server, has ended). A commit whose answer was lost may still have applied, so the
     send stays "not yet confirmed": declining it could say "nothing was stored" about a stored message. One that did
     apply is found in the store: the send reads completed, and the log says it was stored after its request was
     cancelled (its notices were not sent)."""
@@ -2165,7 +2197,7 @@ def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_
             from pymongo.errors import ServerSelectionTimeoutError
             error = ServerSelectionTimeoutError("no primary at private-host-17:27017")
             error._add_error_label("UnknownTransactionCommitResult")  # as pymongo labels a commit's network failure
-            _fail_commit(self, error, aborted_on_server=True)
+            _fail_commit(self, error, lost=lost, dirty=False)  # the transaction stays open on the server
         error = ConnectionFailure("connection lost during commit")
         error._add_error_label("UnknownTransactionCommitResult")
         _fail_commit(self, error, lost=lost)
@@ -2176,6 +2208,11 @@ def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_
             with pytest.raises(BaseException) as raised:
                 _send(client, admin, [att], subject="Commit failed", request_id="r2a-commit-failed")
             assert "CancelledError" in type(raised.value).__name__
+            if commit_outcome == "no_server_at_first_ask":
+                # The decline waits behind the transaction still open on the server, until the server ends it (after
+                # its lifetime, or when its session is next used); here the test ends it.
+                for lsid in lost:
+                    _end_dead_session(db, lsid)
             from core import provider_messaging
             assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20)
         receipt = client.get("/api/messages/send-receipts/r2a-commit-failed", headers=admin).json()
@@ -2303,6 +2340,36 @@ def test_every_safeguarding_gate_runs_before_the_transaction_stores_the_message(
     for gate in ("require_sender_for_minors", "message_minor_communication_gate", "message_guardian_minor_safeguarding_gate",
                  "apply_message_minor_recipient_rules", "delivery_policy_record"):
         assert source.index(gate) < store, gate
+
+
+def test_switch_on_a_message_stored_with_its_files_still_records_its_outcomes_and_notice(client, replica_set,
+                                                                                          monkeypatch):
+    """With the switch on, a message stored with its files in the transaction still has its outcomes recorded and its
+    readers' notice queued afterwards, as today."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from core import message_notices, message_outcomes
+    calls = []
+    original_record, original_emit = message_outcomes.record_send, message_notices.emit
+
+    async def record_send(db_, message, readers):
+        calls.append(("outcomes", message["id"]))
+        return await original_record(db_, message, readers)
+
+    async def emit(db_, message, sender, audience=None):
+        calls.append(("notice", message["id"]))
+        return await original_emit(db_, message, sender, audience=audience)
+
+    monkeypatch.setattr(message_outcomes, "record_send", record_send)
+    monkeypatch.setattr(message_notices, "emit", emit)
+    sent = _send(client, admin, [att], subject="Noticed")
+    assert sent.status_code == 200, sent.text
+    stored = db.messages.find_one({"subject": "Noticed"})
+    assert stored is not None and db.message_attachments.find_one({"id": att})["message_id"] == stored["id"]
+    assert calls == [("outcomes", stored["id"]), ("notice", stored["id"])], calls
 
 
 def test_switch_on_leaves_a_message_without_attachments_as_before(client, replica_set, monkeypatch):
