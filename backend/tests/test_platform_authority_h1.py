@@ -274,10 +274,11 @@ def _ran(key: str, response, founder) -> bool:
 
 
 def _cases(rows, key, on: bool):
-    """(user, should run) for every platform role, a barn admin with no platform role, and no one."""
+    """(user, should run) for every platform role, a barn admin with no platform role, and no one. With the switch on,
+    each platform role is also called holding the barn role admin, which must not change the matrix's answer."""
     if on:
         run = _pa().AUTHORITY[key].execute
-        out = [(_user(r, barn_admin=False), r in run) for r in PLATFORM]
+        out = [(_user(r, barn_admin=b), r in run) for r in PLATFORM for b in (False, True)]
         out.append((_user(None, barn_admin=True), False))  # a barn admin is not a platform role
     else:
         today = _today(rows[key])
@@ -361,9 +362,9 @@ def test_with_the_switch_on_the_seed_s_audit_row_names_the_platform_role_that_de
 
 @pytest.mark.parametrize("on, platform_role, writes", [
     (True, "read_only_auditor", False), (True, "billing_admin", True), (True, "super_admin", True),
-    (False, "billing_admin", True), (False, "platform_admin", True),
-], ids=["switch_on-auditor", "switch_on-billing_admin", "switch_on-founder", "switch_off-billing_admin",
-        "switch_off-platform_admin"])
+    (True, "platform_admin", True), (False, "billing_admin", True), (False, "platform_admin", True),
+], ids=["switch_on-auditor", "switch_on-billing_admin", "switch_on-founder", "switch_on-platform_admin",
+        "switch_off-billing_admin", "switch_off-platform_admin"])
 def test_a_receipt_read_shows_its_audit_repair_and_only_a_billing_role_s_read_writes_it(monkeypatch, on, platform_role,
                                                                                         writes):
     """The receipt read repairs a summary whose audit verification was unknown, once the audit store finds the outcome
@@ -381,15 +382,21 @@ def test_a_receipt_read_shows_its_audit_repair_and_only_a_billing_role_s_read_wr
         return {"audit_action_id": action_id, "audit_outcome": "success", "audit_outcome_recorded": True}
 
     monkeypatch.setattr("core.audit.outcome_status", found)
-    unknown = {"audit_action_id": "act-receipt-1", "audit_outcome_recorded": None}
+    unknown = {field: {"audit_action_id": f"act-{field}-1", "audit_outcome_recorded": None}
+               for field in ("audit", "reconcile_audit")}
     client.db["admin_operations"].rows.append({"_id": "op-receipt-0001", "action": "admin.billing.credit",
-                                               "state": "succeeded", "lease_version": 3, "audit": dict(unknown)})
+                                               "state": "succeeded", "lease_version": 3,
+                                               **{field: dict(row) for field, row in unknown.items()}})
     who.user = _user(platform_role, barn_admin=False)
     r = client.get("/api/admin/billing/operations/op-receipt-0001", headers={"Authorization": "Bearer test"})
     assert r.status_code == 200, r.text
-    assert r.json()["audit"]["audit_outcome_recorded"] is True  # the caller is shown what the audit store confirmed
-    repaired = {**unknown, "audit_outcome": "success", "audit_outcome_recorded": True}
-    assert client.db["admin_operations"].rows[0]["audit"] == (repaired if writes else unknown)
+    repaired = {field: {**row, "audit_outcome": "success", "audit_outcome_recorded": True}
+                for field, row in unknown.items()}
+    for field in unknown:  # the caller is shown what the audit store confirmed, whether or not it is written
+        assert r.json()[field] == repaired[field], field
+    stored = client.db["admin_operations"].rows[0]
+    assert {field: stored[field] for field in unknown} == (repaired if writes else unknown)
+    assert client.db.written == ({"admin_operations"} if writes else set())  # nor to any other collection this read uses
 
 
 # ---------------------------------------------------------------- the route lock

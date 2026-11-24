@@ -812,9 +812,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # version this read observed, so a newer summary is never overwritten. When
         # the comparison fails the current row is shown instead, unrepaired.
         # FF-42-R001 H1: an auditor mutates nothing (FD-2026-09-25-35) and reaches this
-        # read only with the switch on, so it is shown the repair and nothing is
-        # written. The roles that read it today (_BILLING_PLATFORM_ROLES) still write it.
-        may_write = has_platform_role(user, *_BILLING_PLATFORM_ROLES)
+        # read only with the switch on, so it is shown the repair and nothing is written
+        # to the operation. The roles that read it today (_BILLING_PLATFORM_ROLES) still
+        # write it. The gate above has already enforced the privileged session.
+        may_write = has_platform_role(user, *_BILLING_PLATFORM_ROLES) and privileged_session.ok(user)
         for field in ("audit", "reconcile_audit"):
             saved = row.get(field)
             if not (isinstance(saved, dict) and saved.get("audit_action_id") and "audit_outcome_recorded" in saved
@@ -831,7 +832,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 continue
             merged = ops.json_safe({**saved, **fresh})
             if not may_write:
-                row[field] = merged  # shown, not written; the next billing role's read writes it
+                row[field] = merged  # shown, not written; a billing role's read of the unrepaired row writes it
                 continue
             try:
                 result = await db[ops.COLLECTION].update_one(
