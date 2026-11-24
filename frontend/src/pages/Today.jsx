@@ -124,9 +124,11 @@ export default function Today() {
       const kind = readFailure(error);
       // Removing the tasks also ends bulk mode, so nothing can be sent for tasks no longer shown.
       if (kind !== "failed") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
-      // A read that only fails says nothing about the sign-in. Once it has ended, the line stays until a read is
-      // answered or refused: the server refuses only a session it accepted.
-      setReadFailed((previous) => (kind === "failed" && previous === "signedOut" ? previous : kind));
+      // Once the sign-in has ended, the line stays until a read shows the server accepted the session: an answer, or
+      // a 403, which it gives only after the sign-in check. A failed read says nothing about the sign-in, and nor
+      // does a 404, which a route that is not there gives before that check.
+      const accepted = error?.response?.status === 403;
+      setReadFailed((previous) => (previous === "signedOut" && !accepted ? previous : kind));
     };
     const reads = [];
     try {

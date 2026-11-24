@@ -439,3 +439,19 @@ test('after a 401, a refusal replaces the sign-in line: a session the server acc
  expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
  expect(screen.getByTestId('card-zone')).toBeInTheDocument();
 });
+
+// CodeRabbit (#1699, at 49de6e0d): a 404 is a refusal too, but it does not show that the server accepted the session
+// (a route that is not there answers 404 before any sign-in check). Only a 403 or an answer shows that.
+test('after a 401, a 404 keeps the sign-in line too, and the cards stay off the page',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:401}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ today=()=>Promise.reject({response:{status:404}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'},
+                                       {id:'q2',state:'synced',task_id:'y',kind:'single'}]);});
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toHaveTextContent('Sign in again to see this.');
+ expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('card-zone')).not.toBeInTheDocument();
+});
