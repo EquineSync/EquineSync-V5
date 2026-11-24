@@ -242,6 +242,7 @@ def _watch_the_transaction_session(monkeypatch, watch):
     sessions, which every plain read or write also ends. Motor binds pymongo's session methods when it builds its
     classes, so its asynchronous abort is watched on Motor's class, and the synchronous ones on pymongo's."""
     original_async_abort = motor.motor_asyncio.AsyncIOMotorClientSession.abort_transaction
+    original_async_end = motor.motor_asyncio.AsyncIOMotorClientSession.end_session
     original_abort = pymongo.client_session.ClientSession.abort_transaction
     original_end = pymongo.client_session.ClientSession.end_session
 
@@ -255,6 +256,11 @@ def _watch_the_transaction_session(monkeypatch, watch):
             watch["events"].append("abort")
         return await original_async_abort(self, *args, **kwargs)
 
+    async def async_end(self, *args, **kwargs):
+        if ours(self.delegate):
+            watch["events"].append("session ended")
+        return await original_async_end(self, *args, **kwargs)
+
     def abort(self, *args, **kwargs):
         if ours(self):
             watch["events"].append("abort")
@@ -266,6 +272,7 @@ def _watch_the_transaction_session(monkeypatch, watch):
         return original_end(self, *args, **kwargs)
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "abort_transaction", async_abort)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "end_session", async_end)
     monkeypatch.setattr(pymongo.client_session.ClientSession, "abort_transaction", abort)
     monkeypatch.setattr(pymongo.client_session.ClientSession, "end_session", end)
 
@@ -550,9 +557,11 @@ def test_a_failed_message_write_inside_the_transaction_leaves_the_files_free(
                       headers=admin).json() == NOT_STORED_RECEIPT
     assert not any("private-host-17" in r.getMessage() for r in caplog.records)
     # Where it was raised is logged, so a fault doesn't pass for the database's: here, the test's own failing write.
+    # A fault is an error (Sentry sees it, by class and place); a document bson refuses is a warning.
     raised = type(FAILED_WRITES[failure]()).__name__
-    assert any(f"{raised} raised at test_ff31_r002_atomic_claim.py:" in r.getMessage() for r in caplog.records), \
-        [r.getMessage() for r in caplog.records]
+    noted = [r for r in caplog.records if f"{raised} raised at tests/test_ff31_r002_atomic_claim.py:" in r.getMessage()]
+    assert noted, [r.getMessage() for r in caplog.records]
+    assert noted[0].levelno == {"unexpected_error": logging.ERROR, "invalid_document": logging.WARNING}[failure]
 
     # Nothing was committed, so nothing had to be undone: the only write to the files is the claim itself, in the
     # transaction, and no compensating "release" write (which could itself be lost) was needed.
@@ -813,10 +822,14 @@ def test_a_lost_commit_answer_with_a_store_that_cannot_be_read_stays_unknown(cli
     assert receipt == {"state": "completed", "result": {"id": stored["id"]}}
 
 
-def test_a_commit_with_no_server_to_reach_is_answered_unknown_at_once(client, replica_set, monkeypatch):
-    """The commit can't reach any server. Asking it again, or reading the store, would each wait out server selection
-    (30 s by default) once more, so neither happens: the answer is unknown at once and the command stays pending (a
-    commit an earlier attempt sent may still have applied)."""
+@pytest.mark.parametrize("ask", ["first_ask", "ask_again"])
+def test_a_commit_that_finds_no_server_is_not_asked_again_or_read_back(client, replica_set, monkeypatch, ask):
+    """A commit ask finds no server. Asking again, or reading the store, would each wait out server selection (30 s by
+    default) once more, so neither happens: the answer is unknown at once and the command stays pending. On an ask
+    again, the earlier ask (its connection lost) may have applied. On the first ask no commit was sent (pymongo raises
+    a selection timeout only when a call's first selection fails), but the transaction is still open on the server,
+    holding the command row and the files until the server ends it after its lifetime: declining the send would wait
+    that long, so it stays pending and the receipt reconciliation (FF-31-R012 PR 2) declines it after that."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -829,7 +842,10 @@ def test_a_commit_with_no_server_to_reach_is_answered_unknown_at_once(client, re
 
     async def no_server(self, *args, **kwargs):
         asked.append(True)
-        error = ServerSelectionTimeoutError("no primary at private-host-17:27017")
+        if ask == "ask_again" and len(asked) == 1:
+            error = ConnectionFailure("connection to private-host-17:27017 closed during commit")
+        else:
+            error = ServerSelectionTimeoutError("no primary at private-host-17:27017")
         error._add_error_label("UnknownTransactionCommitResult")  # as pymongo labels a commit's network failure
         _fail_commit(self, error, lost=lost)
 
@@ -848,7 +864,7 @@ def test_a_commit_with_no_server_to_reach_is_answered_unknown_at_once(client, re
         for lsid in lost:
             _end_dead_session(db, lsid)
 
-    assert asked == [True], "the commit was asked again with no server to reach"
+    assert asked == {"first_ask": [True], "ask_again": [True, True]}[ask], "asked again with no server to reach"
     assert read == [], "the store was read with no server to reach"
     assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
     receipt = client.get("/api/messages/send-receipts/r2a-no-server-commit", headers=admin).json()
@@ -1008,15 +1024,26 @@ def test_a_commit_that_ran_out_of_time_is_not_asked_again(client, replica_set, m
         error._add_error_label("UnknownTransactionCommitResult")
         _fail_commit(self, error, lost=lost)
 
+    original_find_one = motor.motor_asyncio.AsyncIOMotorCollection.find_one
+    read = []
+
+    def find_one(self, *args, **kwargs):
+        if self.name == "messages" and self.read_concern.level == "majority":
+            read.append(True)
+        return original_find_one(self, *args, **kwargs)
+
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", out_of_time)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "find_one", find_one)
     try:
         answered = _send(client, admin, [att], subject="Out of time")
     finally:
         monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "find_one", original_find_one)
         for lsid in lost:
             _end_dead_session(db, lsid)
 
     assert asked == [True]
+    assert read == [True], "the store was not read instead"
     assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
 
 
@@ -1230,7 +1257,8 @@ def test_a_transaction_cancelled_by_the_event_loop_leaves_its_session_to_the_ser
         # The server's transaction is ended only once the driver's operation on its session has finished, on every
         # path. An operation still running after this wait is never cut off: the test fails below instead, and the
         # server ends the transaction after its lifetime.
-        finished = _wait_for(lambda: f"{during} finished" in watch["events"], 60)
+        finished = (f"{during} started" not in watch["events"]
+                    or _wait_for(lambda: f"{during} finished" in watch["events"], 60))
         if finished:
             _end_dead_session(db, watch.get("lsid"))
     assert finished, f"the driver's {during} was still running on the session: {watch}"
@@ -1456,6 +1484,77 @@ def test_a_request_cancelled_just_after_its_try_ended_with_nothing_stored_is_dec
     assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-just-after", headers=admin).json()
                      == NOT_STORED_RECEIPT)
     assert db.messages.count_documents({"subject": "Just after"}) == 0
+
+
+@pytest.mark.parametrize("failure", ["connection_lost", "refused"])
+def test_an_abort_after_a_lost_connection_runs_under_a_short_time_limit(client, replica_set, monkeypatch, failure):
+    """After a lost connection, aborting would wait out server selection (30 s by default) again before the sender
+    hears "not sent", and holds shutdown's drain as long: that abort runs under a short time limit, and if it runs out
+    the server ends the transaction after its lifetime. An abort after a refusal (a file taken meanwhile) has none."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from pymongo import _csot
+    watch = {"lsid": None, "events": []}
+    original_insert = motor.motor_asyncio.AsyncIOMotorCollection.insert_one
+    original_update = motor.motor_asyncio.AsyncIOMotorCollection.update_many
+
+    def lost_at_insert(self, document, *args, **kwargs):
+        if self.name == "messages" and kwargs.get("session") is not None and failure == "connection_lost":
+            error = ConnectionFailure("connection to private-host-17:27017 closed")
+            error._add_error_label("TransientTransactionError")
+            raise error
+        return original_insert(self, document, *args, **kwargs)
+
+    def taken_first(self, filter, update, *args, **kwargs):
+        if self.name == "message_attachments" and kwargs.get("session") is not None and failure == "refused":
+            db.message_attachments.update_one({"id": att}, {"$set": {"message_id": "msg-rival"}})
+        return original_update(self, filter, update, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", lost_at_insert)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", taken_first)
+    _hold_in_the_driver(monkeypatch, watch, "abort", lambda session: watch.update(limit=_csot.get_timeout()))
+    answered = _send(client, admin, [att], subject="Aborted")
+
+    assert "abort started" in watch["events"], watch
+    if failure == "connection_lost":
+        assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+        assert watch["limit"] is not None and 0 < watch["limit"] <= 2, watch
+    else:
+        assert answered.status_code == 422
+        assert watch["limit"] is None, watch
+    assert db.messages.count_documents({"subject": "Aborted"}) == 0
+
+
+def test_a_request_cancelled_just_after_its_try_stored_the_message_is_logged_as_such(client, replica_set, monkeypatch,
+                                                                                     caplog):
+    """The commit succeeds before the cancellation lands, and the request is cancelled before it picks up the answer:
+    the message, its files and its completed command are stored, its notices are not sent, and the log says so."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from core import provider_messaging
+    request = _watch_the_request(monkeypatch)
+    original_ended = provider_messaging._ended
+
+    def cancel_as_the_try_ends(stop, done):
+        original_ended(stop, done)
+        request["task"].cancel()  # runs before the request is woken with the try's answer
+
+    monkeypatch.setattr(provider_messaging, "_ended", cancel_as_the_try_ends)
+    with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
+        with pytest.raises(BaseException) as raised:
+            _send(client, admin, [att], subject="Stored just before", request_id="r2a-stored-just-before")
+    assert "CancelledError" in type(raised.value).__name__
+    stored = db.messages.find_one({"subject": "Stored just before"})
+    assert stored is not None and db.message_attachments.find_one({"id": att})["message_id"] == stored["id"]
+    assert client.get("/api/messages/send-receipts/r2a-stored-just-before", headers=admin).json() == {
+        "state": "completed", "result": {"id": stored["id"]}}
+    assert any("stored after its request was cancelled" in r.getMessage() for r in caplog.records)
 
 
 def test_every_safeguarding_gate_runs_before_the_transaction_stores_the_message():

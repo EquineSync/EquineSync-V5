@@ -223,6 +223,9 @@ COMMIT_ATTEMPTS = 3
 # an ask that waited out server selection (pymongo's own retry can, then raises the first connection error, about
 # 30 s later) is not followed by another such wait.
 COMMIT_SECONDS = 10.0
+# Time for the abort after a lost connection before the server is left to end the transaction (after its lifetime):
+# without it, the abort would wait out server selection (30 s by default) again before the sender hears "not sent".
+ABORT_SECONDS = 2.0
 _MAX_TIME_EXPIRED = 50
 _LOGGED_LABELS = ("TransientTransactionError", "UnknownTransactionCommitResult", "RetryableWriteError")
 _BIND_FIELDS = {"message_id", "barn_id"}
@@ -276,11 +279,11 @@ async def _commit(session, deadline: float) -> None:
 
 
 def _raised_at(exc: BaseException) -> str:
-    """Where a failure was raised (the file and line of its last frame), so a fault can be found; never its text."""
-    import os
+    """Where a failure was raised (its last frame's folder, file and line), so a fault can be found; never its text."""
     import traceback
+    from pathlib import Path
     frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ is not None else []
-    return f"{os.path.basename(frames[-1].filename)}:{frames[-1].lineno}" if frames else "unknown"
+    return f"{'/'.join(Path(frames[-1].filename).parts[-2:])}:{frames[-1].lineno}" if frames else "unknown"
 
 
 def _note_stored(stop, doc: Dict[str, Any]) -> bool:
@@ -291,16 +294,20 @@ def _note_stored(stop, doc: Dict[str, Any]) -> bool:
     return True
 
 
-async def _end_session(session) -> None:
+async def _end_session(session, limit: Optional[float] = None) -> None:
     """Abort what never reached its commit (nothing is stored), then end the session. Only the transaction's own task
     calls this, once its last operation has finished, so the session is never touched while an operation runs on it.
     If the event loop cancels the task (shutdown) while the abort itself is still running on Motor's worker thread,
     the session is left to the server, never aborted again or ended from the loop."""
     import asyncio
+    import contextlib
+    import pymongo
     from pymongo.errors import PyMongoError
     if session.in_transaction:
         try:
-            await session.abort_transaction()
+            # ``limit`` bounds the abort, server selection included; Motor carries it to its worker thread.
+            with (pymongo.timeout(limit) if limit is not None else contextlib.nullcontext()):
+                await session.abort_transaction()
         except asyncio.CancelledError:
             logger.warning("a message transaction's abort was cancelled; its session is left to the server to end")
             raise
@@ -327,7 +334,7 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
     request only sets ``stop``: the operation in flight finishes, the transaction stops at its next step, and its
     session is aborted and ended here, never while an operation is still using it."""
     import asyncio
-    from pymongo.errors import PyMongoError, ServerSelectionTimeoutError
+    from pymongo.errors import ConnectionFailure, PyMongoError, ServerSelectionTimeoutError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
 
@@ -342,6 +349,7 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
             await _decline_unsent(db, doc)
         raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
     left_to_the_server, nothing_stored = False, True  # nothing is stored until the commit is asked for
+    connection_lost = False  # its abort is then bounded (ABORT_SECONDS)
     try:
         try:
             if stop.is_set():
@@ -366,14 +374,18 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
             # The transaction never reached its commit, so nothing was stored.
             if getattr(exc, "code", None) == _WRITE_CONFLICT:
                 return False
+            connection_lost = isinstance(exc, ConnectionFailure)
             _log_database_error(doc, "not stored", exc)
             raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
         except HTTPException:
             raise  # a refusal (a file that can't be claimed): nothing stored, answered as it is
         except Exception as exc:
             # Any other failure before the commit (bson refusing the document, or a fault) stored nothing either. Its
-            # class and where it was raised are logged, so a fault doesn't pass for the database's; never its text.
-            logger.warning("message %s not stored: %s raised at %s", doc["id"], type(exc).__name__, _raised_at(exc))
+            # class and where it was raised are logged, never its text; a fault is logged as an error, so it doesn't
+            # pass for the database's.
+            from bson.errors import BSONError
+            log = logger.warning if isinstance(exc, BSONError) else logger.error
+            log("message %s not stored: %s raised at %s", doc["id"], type(exc).__name__, _raised_at(exc))
             raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
         nothing_stored = False
         deadline = _now() + COMMIT_SECONDS
@@ -403,7 +415,7 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
         raise
     finally:
         if not left_to_the_server:
-            await _end_session(session)
+            await _end_session(session, ABORT_SECONDS if connection_lost else None)
             stop.nothing_stored = nothing_stored  # read by a request cancelled after this try ended
             if nothing_stored and stop.is_set() and doc.get("send_command_key"):
                 # The request was cancelled and this try stored nothing (it stopped, was refused, failed before its
@@ -468,6 +480,8 @@ async def _try_to_store(db, user: Dict[str, Any], doc: Dict[str, Any], attachmen
         if work.done() and getattr(stop, "nothing_stored", False) and doc.get("send_command_key"):
             # The try ended, storing nothing, before it could see the cancellation: the send is declined here.
             _hold(asyncio.ensure_future(_decline_unsent(db, doc)))
+        elif work.done() and not work.cancelled() and work.exception() is None and work.result():
+            _note_stored(stop, doc)  # the try stored the message before it could see the cancellation
         raise
 
 
