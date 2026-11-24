@@ -38,6 +38,7 @@ KEPT = {"id", "provider_user_id", "kind", "credential_label", "issuer", "jurisdi
         "license_key", "status", "restrictions", "expires_at", "verification", "verification_history", "history",
         "revision", "created_at", "updated_at", "provider_deleted_at", "retention_from"}
 GONE = "This provider's account was deleted, so this record is kept and can't be decided or reopened."
+CLOSED_TO_ANSWERS = "This account was deleted, so this decline can't be answered."
 
 
 @pytest.fixture
@@ -191,6 +192,46 @@ def test_a_kept_record_leaves_what_barns_and_owners_see(client, db, step_ups):
     assert pc.summary([_row(db, verified)]) == {"credentials": [], "on_record": False, "adverse": False}
 
 
+def test_a_record_not_yet_closed_is_already_hidden_from_barns_and_owners(client, db, step_ups, monkeypatch):
+    """The closing step can fail while the deletion completes (the hourly pass finishes it): until then the verified
+    row carries no stamp, and the account being deleted is enough to hide it (CodeRabbit on #1711)."""
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    verified, _, _ = _three(client, db)
+
+    async def fails(*a, **k):
+        raise RuntimeError("synthetic: the database went away")
+    monkeypatch.setattr(pc, "close_for_deleted_account", fails)
+    _delete_the_vet(client, db)
+    assert _row(db, verified)["status"] == pc.VERIFIED and "provider_deleted_at" not in _row(db, verified)
+
+    async def summaries():
+        handle = AsyncIOMotorClient(os.environ["MONGO_URL"], directConnection=True)
+        try:
+            return (await pc.summary_for(handle[db.name], tpc.VET), await pc.summary_for(handle[db.name], tpc.VET2),
+                    await pc.summary_for(handle[db.name], "no-such-provider"))
+        finally:
+            handle.close()
+    gone, living, unknown = asyncio.run(summaries())
+    nothing = {"credentials": [], "on_record": False, "adverse": False}
+    assert gone == nothing and living == nothing and unknown == nothing
+
+
+def test_a_living_providers_summary_is_as_before(client, db, step_ups):
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    verified, waiting, answered = _three(client, db)
+
+    async def summary():
+        handle = AsyncIOMotorClient(os.environ["MONGO_URL"], directConnection=True)
+        try:
+            return await pc.summary_for(handle[db.name], tpc.VET)
+        finally:
+            handle.close()
+    seen = asyncio.run(summary())
+    assert {c["id"] for c in seen["credentials"]} == {verified, waiting, answered} and seen["on_record"] is True
+
+
 def test_the_deleted_provider_reaches_no_provider_route(client, db, step_ups):
     verified, _, answered = _three(client, db)
     _delete_the_vet(client, db)
@@ -272,7 +313,7 @@ def test_an_answer_already_under_way_is_refused_once_its_record_is_closed(client
                                                                    "retention_from": stamp}})
     before = _row(db, declined)
     out = _answer(client, declined)
-    assert out.status_code == 409 and out.json()["detail"] == GONE, out.text
+    assert out.status_code == 409 and out.json()["detail"] == CLOSED_TO_ANSWERS, out.text   # the provider's words
     assert _row(db, declined) == before
 
 
@@ -521,6 +562,18 @@ def test_the_kept_block_says_what_is_kept_of_a_licence_check_and_for_how_long():
     assert "your licence number" in line and line.endswith("kept for at least seven years.")
     assert retention.LEGAL_RECORD_RETENTION_DAYS >= 7 * 365
     assert retention.LEGAL_RECORD_COLLECTIONS[pc.COLLECTION] == pc.RETENTION_FROM
+
+
+def test_the_register_keeps_its_decided_row_and_names_this_as_provisional():
+    """The register's retention table is the Founder's decided policy; KEEP is the lead's ruling until the Founder
+    confirms it, so it is a provisional note beside the table, not a change to a decided row (CodeRabbit on #1711)."""
+    from pathlib import Path
+    register = (Path(__file__).resolve().parents[2] / "docs" / "SERVICE_PROVIDER_REGISTER.md").read_text("utf-8")
+    decided = next(line for line in register.splitlines() if line.startswith("| Legal and audit records"))
+    assert "consent and attestation records, signed documents, KYC reviews)" in decided
+    assert "licence" not in decided
+    note = next(line for line in register.splitlines() if line.startswith("**Provisional"))
+    assert "a deleted provider's licence checks" in note and "seven years" in note and "Founder" in note
 
 
 # ---- the provider's own export -------------------------------------------------------------------------------------

@@ -243,10 +243,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def _account_gone(row) -> bool:
         """Whether this record's account was deleted: the row carries the stamp, or its account is deleted and the row
         isn't closed yet (a step that failed, an account under a legal hold, a row written while it was deleted)."""
-        if pc.account_deleted(row):
-            return True
-        owner = await db.users.find_one({"id": row.get("provider_user_id")}, {"_id": 0, "account_status": 1})
-        return str((owner or {}).get("account_status") or "").strip().lower() == "deleted"
+        return pc.account_deleted(row) or await pc.provider_account_deleted(db, row.get("provider_user_id"))
 
     async def _with_the_number(row, work):
         """Run ``work(session, rows)`` in one snapshot transaction that every answer and reopen of this row's licence
@@ -305,7 +302,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             now = pc.now_utc()
             if pc.account_deleted(row):
                 # The account was deleted while this request was under way: the record is closed.
-                raise HTTPException(409, pc.ACCOUNT_DELETED_REFUSAL)
+                raise HTTPException(409, pc.ACCOUNT_DELETED_ANSWER_REFUSAL)
             if row.get("status") != pc.REJECTED:
                 raise not_declined(row, now)
             if pc.sibling_on_record(row, same, now):

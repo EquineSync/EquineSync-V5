@@ -34,9 +34,11 @@ Adding a provider to this list is a founder decision; adding an integration to t
 | Deleted-user private-draft export | 30 days after closure, if the account closes within 30 days of preparing the export (otherwise 30 days after preparing it) | only the frozen private drafts the member prepared before closing, read with their recovery code (`core/recovery_custody_operations.py`), and only where input recovery is switched on (`INPUT_RECOVERY_ENABLED`). Account records are not exported after deletion: the member downloads them first from Settings, Your data, and afterwards emails support (founder 31-2, 14 Nov 2026, replacing FD-2026-09-09-20's 30-day export window) |
 | Soft-delete recovery | 30 days | a soft-deleted record (`archived_at`, `deleted_at`) can be restored by an admin during the window; after it, it enters irreversible deletion |
 | Routine backups | 30 days, unless the provider's default is longer (Atlas continuous backup and snapshots follow the cluster's policy) | rotated by the provider |
-| Legal and audit records (audit log, billing ledgers, `billing_actions`, `provider_billing_actions`, consent and attestation records, signed documents, KYC reviews, a deleted provider's licence checks) | 7 years | irreversible deletion, unless a legal hold applies |
+| Legal and audit records (audit log, billing ledgers, `billing_actions`, `provider_billing_actions`, consent and attestation records, signed documents, KYC reviews) | 7 years | irreversible deletion, unless a legal hold applies |
 | Clinical dose records (archived dose records in the Health Care Logs store, with their corrections) | 7 years from archive (FD-2026-09-20-01 D-V6 default; a longer override may be set) | irreversible deletion, unless a legal hold applies |
 | Irreversible deletion | completed within 90 days of the request, unless a legal hold applies | object storage keys and database rows removed; backups age out on the schedule above |
+
+**Provisional, not yet a decided row** (the lead's ruling, 24 Nov 2026, board #1708; awaiting the Founder's confirmation before `PROVIDER_FEATURES=credentials` goes on in production): a deleted provider's licence checks (`provider_credentials`) are treated as records of the legal class above. Each is minimised at deletion and kept seven years from the account's deletion, then removed unless a legal hold applies. The decided rows above are unchanged.
 
 ## 3. Archival and deletion SLAs
 

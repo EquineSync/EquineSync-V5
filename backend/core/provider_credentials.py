@@ -406,6 +406,7 @@ RETENTION_FROM = "retention_from"
 EVENT_ACCOUNT_DELETED = "account_deleted"
 ACCOUNT_DELETED_REASON = "The provider's account was deleted."
 ACCOUNT_DELETED_REFUSAL = "This provider's account was deleted, so this record is kept and can't be decided or reopened."
+ACCOUNT_DELETED_ANSWER_REFUSAL = "This account was deleted, so this decline can't be answered."   # to the provider
 # What the check rests on (the lead's list): the identity as matched, the issuing authority and jurisdiction, the
 # identifier, status and restrictions, validity dates, the evidence each decision cites, the reviewer, the
 # timestamps and the status history with each decision and its reason. Every other field is removed.
@@ -417,6 +418,16 @@ KEPT_AFTER_DELETION = frozenset({
 
 def account_deleted(row: Dict[str, Any]) -> bool:
     return bool(row.get(DELETED_AT))
+
+
+async def provider_account_deleted(db, provider_user_id: Optional[str]) -> bool:
+    """Whether this provider's account is deleted, read from the account itself: true before its records are closed
+    too (a closing step that failed, an account a legal hold keeps the hourly pass away from, a row written while
+    the account was being deleted). A record with no account row reads as a living account's."""
+    if not provider_user_id:
+        return False
+    owner = await db.users.find_one({"id": provider_user_id}, {"_id": 0, "account_status": 1})
+    return str((owner or {}).get("account_status") or "").strip().lower() == "deleted"
 
 
 def removed_at_deletion(row: Dict[str, Any]) -> List[str]:
@@ -513,6 +524,8 @@ def summary(rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> D
 async def summary_for(db, provider_user_id: Optional[str], now: Optional[datetime] = None) -> Dict[str, Any]:
     if not provider_user_id:
         return summary([], now)
+    if await provider_account_deleted(db, provider_user_id):
+        return summary([], now)   # deleted, whether or not its records are closed yet (CodeRabbit on #1711)
     rows = await db[COLLECTION].find(
         {"provider_user_id": provider_user_id, "status": {"$nin": list(HIDDEN_FROM_SUMMARY)}, DELETED_AT: None},
         {"_id": 0}).sort("created_at", 1).to_list(None)
