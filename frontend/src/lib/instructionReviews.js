@@ -77,7 +77,8 @@ const NONE = { available: false, items: [], byHorse: {} };
 
 // A fresh read of the worker's reviews to do, for pages that act on them (Today). Read again when the window regains
 // focus or the page asks (after a sync failure), so a change recorded or reviewed elsewhere shows here. Only the
-// newest read is applied; a "not here" (404) clears it, any other failure keeps what was last read.
+// newest read is applied; a "not here" (404) clears it, any other failure keeps what was last read (before any answer,
+// the check has not run: `unchecked`).
 export function useMyInstructionReviews(enabled = true) {
   const [state, setState] = useState(NONE);
   const seq = useRef(0);
@@ -87,13 +88,25 @@ export function useMyInstructionReviews(enabled = true) {
     if (!force && inFlight.current) return;
     inFlight.current = true;
     const mine = ++seq.current;
+    // FF-01-R006 (R006-1b), the lead (23 Nov 2026): until a read answers, the check has not run (`unchecked`), which
+    // Today says, with Try again (`retrying` while one is on its way). It never reads as "nothing to review".
+    setState((previous) => (previous.unchecked ? { ...previous, retrying: true } : previous));
     api.get(MINE)
       .then((r) => {
         if (mine !== seq.current) return;
         const items = Array.isArray(r?.data?.items) ? r.data.items : null;
-        setState(items ? { available: true, items, byHorse: reviewsByHorse(items) } : NONE);
+        // An answer this cannot read is a failed check. It keeps the last answer, so a hold still stands, and it says
+        // the check could not run (`unchecked`), so Try again is there: an old hold is never left blocking with no
+        // way to read again. (On main an unreadable answer cleared the hold.)
+        setState((previous) => (items ? { available: true, items, byHorse: reviewsByHorse(items), answered: true }
+          : previous.answered ? { ...previous, unchecked: true, retrying: false } : { ...NONE, unchecked: true }));
       })
-      .catch((e) => { if (mine === seq.current && e?.response?.status === 404) setState(NONE); })
+      .catch((e) => {
+        if (mine !== seq.current) return;
+        if (e?.response?.status === 404) setState(NONE);
+        // Any other failure keeps what was last read, as on main; a Try again that was out is over.
+        else setState((previous) => (previous.answered ? { ...previous, retrying: false } : { ...NONE, unchecked: true }));
+      })
       .finally(() => { if (mine === seq.current) inFlight.current = false; });
   }, []);
   useEffect(() => {
@@ -123,9 +136,13 @@ export const HOLD_OUTCOMES = ["done", "partial"];
 // The worker's reviews to do plus the client side of the C65 hold, shared by Today and the engine task pages, so the
 // rule is the same on each. Their toast names the horse whose instructions changed (true in every case); Turnout's
 // held line prints HOLD_SENTENCE, the server's own refusal. The server enforces the hold whatever this says.
-export function useInstructionReviewHold(enabled = true) {
+// FF-01-R006 (R006-1b): a hold kept across an answer that could not be read stands only where the page says the
+// check could not run and offers Try again (`saysUnchecked`: Today). A page that cannot say it shows no hold then,
+// as on main, so an old hold is never left blocking there with nothing said.
+const NO_HOLDS = {};
+export function useInstructionReviewHold(enabled = true, { saysUnchecked = false } = {}) {
   const reviews = useMyInstructionReviews(enabled);
-  const { byHorse } = reviews;
+  const byHorse = reviews.unchecked && !saysUnchecked ? NO_HOLDS : reviews.byHorse;
   const isHeld = useCallback((task, outcome = "done") =>
     HOLD_OUTCOMES.includes(outcome) && urgentHeldHorses(task, byHorse).length > 0, [byHorse]);
   const message = useCallback((tasks, horses = {}) => {
@@ -133,7 +150,7 @@ export function useInstructionReviewHold(enabled = true) {
       .map((id) => horses[id]?.name || byHorse[id]?.horseName || "a horse"))].join(", ");
     return `Care instructions for ${names} changed urgently. Review the change before marking ${tasks.length > 1 ? "those tasks" : "this task"} done.`;
   }, [byHorse]);
-  return { ...reviews, isHeld, message };
+  return { ...reviews, byHorse, isHeld, message };
 }
 
 // The task ids of queue items that failed since the last snapshot (``seen`` is the previous snapshot's failed ids,
