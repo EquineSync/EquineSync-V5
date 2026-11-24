@@ -11,6 +11,14 @@ import { readFailure } from "../lib/readFailure";
 // Only the newest read is applied. `config` is passed to the request only when given; it must be stable (memoised).
 // A new path or config (another horse) starts again from loading, so one horse's rows are never shown as another's; a
 // `load` kept from before (a refresh after a decision on the last horse) neither reads nor writes.
+// FF-01-R006 (R006-1c), the lead (24 Nov 2026): a decision's own answer feeds the read. A card with a decision of its
+// own passes a failed decision to `hear(error, id)`, with the id of the row it was made on:
+// - 401: the signed-out state at once. The rows are cleared and no read is started.
+// - 403: the rows are removed at once and the card reads again. What shows is what that read says.
+// - 404: that one row is dropped at once and the card reads again. The other rows stay until the read answers.
+// - Anything else says nothing about the read: `hear` returns false and changes nothing, and the card does as before.
+// A 401 or 403 is numbered as the newest word on the rows, so a read already out never brings them back. Like `load`,
+// a `hear` kept from before (a decision on the last horse) neither reads nor writes.
 const failedFrom = (previous, at) => ({
   status: "failed", at, rows: previous.rows || null,
   since: previous.status === "answered" ? previous.at : previous.since || null,
@@ -31,7 +39,13 @@ export default function useWidgetRead(path, pick, config) {
   const seq = useRef(0);
   const shown = useRef(0);      // the newest read whose word on the rows is shown: its answer, or their removal
   const scope = useRef(null);   // the read now shown: this path and config
-  const load = useMemo(() => {
+  // The lead (24 Nov 2026): a row whose decision the server has just confirmed is known to be decided. It is dropped
+  // at once, whatever the refresh then does; the other rows stay, and a failed refresh keeps them as they now are.
+  const drop = useCallback((id) => {
+    setRead((previous) => (Array.isArray(previous.rows)
+      ? { ...previous, rows: previous.rows.filter((row) => row.id !== id) } : previous));
+  }, []);
+  const [load, hear] = useMemo(() => {
     const token = {};
     const run = () => {
       if (scope.current !== token) return Promise.resolve();   // a path or config no longer shown
@@ -59,19 +73,25 @@ export default function useWidgetRead(path, pick, config) {
         });
     };
     run.token = token;
-    return run;
-  }, [path, pick, config]);
+    // The lead (24 Nov 2026): what a failed decision's own answer said about the read (the header has the rule).
+    const said = (error, id) => {
+      // A path or config no longer shown: a decision on the last horse says nothing about this one's rows.
+      if (scope.current !== token) return false;
+      const status = error?.response?.status;
+      // A decision's answer is newer than every read already out. Its 401 or 403 takes the next number as the newest
+      // word on the rows, so an older read's answer, failure or refusal is not applied when it lands.
+      if (status === 401) { shown.current = ++seq.current; setRead({ status: "signedOut" }); return true; }
+      if (status === 403) { shown.current = ++seq.current; setRead({ status: "loading" }); run(); return true; }
+      if (status === 404) { drop(id); run(); return true; }
+      return false;
+    };
+    return [run, said];
+  }, [path, pick, config, drop]);
   useEffect(() => {
     scope.current = load.token;
     setRead({ status: "loading" });
     load();
     return () => { seq.current += 1; scope.current = null; };   // a read on its way is never applied after this
   }, [load]);
-  // The lead (24 Nov 2026): a row whose decision the server has just confirmed is known to be decided. It is dropped
-  // at once, whatever the refresh then does; the other rows stay, and a failed refresh keeps them as they now are.
-  const drop = useCallback((id) => {
-    setRead((previous) => (Array.isArray(previous.rows)
-      ? { ...previous, rows: previous.rows.filter((row) => row.id !== id) } : previous));
-  }, []);
-  return [read, load, drop];
+  return [read, load, drop, hear];
 }
