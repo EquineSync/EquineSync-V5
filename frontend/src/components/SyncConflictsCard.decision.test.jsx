@@ -229,6 +229,33 @@ test("a decision that answers 404, then a read that fails: the other row stays, 
   expect(screen.queryByTestId("sync-conflicts-read-failed")).not.toBeInTheDocument();
 });
 
+// The shared read's own rule: what is kept from the last horse neither reads nor writes. A decision made on the last
+// horse says nothing about the next horse's rows, whatever it answers.
+test.each([401, 403, 404])("a decision on the last horse that answers %s leaves the next horse's rows as they are", async (status) => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  const decision = held();
+  const nextHorse = held();
+  api.get.mockImplementation((_path, config) => (config?.params?.horse_id === "h2" ? nextHorse.promise
+    : Promise.resolve({ data: { items: [first], count: 1 } })));
+  api.post.mockReturnValueOnce(decision.promise);
+  const view = render(<SyncConflictsCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  view.rerender(<SyncConflictsCard horseId="h2" />);
+  await act(async () => { nextHorse.answer({ data: { items: [second, third], count: 2 } }); });
+  expect(screen.getByTestId("sync-conflict-sc_2")).toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflict-sc_3")).toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledTimes(2);
+
+  await act(async () => { decision.fail({ response: { status } }); });
+
+  expect(screen.getByTestId("sync-conflict-sc_2")).toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflict-sc_3")).toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflicts-count")).toHaveTextContent("2");
+  expect(screen.queryByTestId("sync-conflicts-read-signed-out")).not.toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
 // Anything else: unchanged.
 test.each([
   ["a 409", { response: { status: 409, data: { detail: "Already decided elsewhere." } } }, "Already decided elsewhere."],
