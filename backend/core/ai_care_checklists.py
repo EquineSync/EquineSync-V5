@@ -34,41 +34,106 @@ NOT_A_SOURCE_NOTE = "This checklist doesn't read these and chose nothing for the
 NOT_SOURCES = (('medication', 'Medication orders and doses'), ('supplements', 'Supplements'),
                ('rehabilitation', 'Rehabilitation and exercise restrictions'))
 WITHHELD = 'An AI line that named an amount is not shown. Amounts come only from a recorded source.'
-_MONTHS = (r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|'
-           r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])')
-# Numbers that aren't quantities: clock times, dates, years, ordinals, and the number of a place.
-_NOT_QUANTITIES = re.compile(
-    r'\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?\b|\b\d{1,2}\s*[ap]\.?m\b\.?|\b\d{4}-\d{2}-\d{2}\b|\b(?:19|20)\d{2}\b'
-    r'|\b\d+(?:st|nd|rd|th)\b' + rf'|\b\d{{1,2}}\s+{_MONTHS}\b|\b{_MONTHS}\s+\d{{1,2}}\b'
-    r'|\b(?:stall|paddock|pasture|barn|field|box|aisle|shelf|row|wing|group|block|room|bay|pen|lot|area|zone|run'
-    r'|turnout|section|horse)s?\s*#?\s*[\w-]*\d[\w-]*', re.IGNORECASE)
-_NUM = (r'(?:\d+(?:[.,/]\d+)?[½¼¾⅓⅔⅛]?(?:\s+(?:hundred|thousand|million))?|[½¼¾⅓⅔⅛]|half(?:\s+an?)?|(?:one|two|three|'
-        r'four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|'
-        r'nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|quarter|third|'
-        r'dozen|couple|few|single|double|triple)\b)')
-_FILL = r'(?:\s+(?:full|level|heaping|heaped|rounded|large|small|big|extra|more|half|quarter|of|single|double|triple|generous|good|whole))*'
-_FUL = r'(?:fuls?)?'
-# Units that are always an amount after a number.
-_UNITS = (r'(?:ml|mls|millilit(?:re|er)s?|cc|ccs|mg|mgs|milligrams?|mcg|mcgs|micrograms?|µg|ug|gm|gms|grams?|kg|kgs|'
-          r'kilos?|kilograms?|lbs?|pounds?|oz|ounces?|ius?|international\s+units?|tabs?|tablets?|caps?|capsules?|pills?|'
-          r'doses?|drops?|quarts?|qts?|pints?|gallons?|gal|ltrs?|lit(?:re|er)s?|tsps?|tbsps?|tbs|pumps?|bales?|sachets?|'
-          r'squirts?|slices?|biscuits?|wedges?|measures?|servings?|vials?|flakes?|handfuls?|portions?|rations?|'
-          rf'scoop{_FUL}s?|cup{_FUL}s?|teaspoon{_FUL}s?|tablespoon{_FUL}s?|cap{_FUL}s?|syringe{_FUL}s?)')
-# Containers count only as a measure of something ("2 bags of grain") or after a feeding verb ("hang 1 net").
-_CONTAINERS = r'(?:bags?|buckets?|nets?|bottles?|(?:coffee\s+)?cans?|packets?|packs?|tubs?|bins?|tubes?|syringes?|units?)'
-_A_UNITS = (r'(?:scoop|flake|cup|handful|teaspoon|tablespoon|tsp|tbsp|sachet|slice|biscuit|wedge|measure|serving|cap|'
-            rf'pound|quart|ounce|pint|gallon|kilo|litre|liter|bale|portion){_FUL}s?')
-_GAP = rf'(?:\s*|\s*-\s*|{_FILL}\s+)'
-_START = r'(?<![\w½¼¾⅓⅔⅛.,/])(?<!\d:)'
-_AMOUNT_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
-    rf'{_START}{_NUM}{_GAP}{_UNITS}(?![a-z])',                                   # 5 mL, two full scoops, a 10-mL dose
-    rf'{_START}(?:{_NUM}|an?){_GAP}{_CONTAINERS}\s+of\b',                          # 2 bags of grain, a packet of salts
-    rf'\b(?:give|feed|add|offer|soak|fill|put|use|hang|administer)\b.*?{_START}{_NUM}{_GAP}{_CONTAINERS}(?![a-z])',
-    rf'\ban?{_FILL}\s+{_A_UNITS}\b',                                               # a scoop, a pound, a single scoop
-    r'\d\s*(?:g|l)\b(?!-)',                                                        # 2g, 2 L
-    r'\d\s*%',                                                                     # 2% of body weight
-    r'\b(?:double|halve|halved|triple|increase|decrease|reduce|cut|raise|lower)\s+(?:the\s+)?(?:\w+\s+)?'
-    r'(?:dose|doses|ration|rations|amount|feed|grain|hay|portion)\b'))
+def _words(*names):
+    return frozenset(word for name in names for word in name.split())
+
+
+# A line is read as sentences, then as words, once each: no pattern backtracks, so a long line costs little more than
+# its length. A number is a quantity only when a unit follows it (with at most a few filler words between), or a
+# container and then "of", or a container after a giving verb in the same sentence. "A"/"an" before a measuring unit
+# counts with a giving verb in the sentence, or "of", "per" or "each" right after. A number that names a place, a
+# year, a date, a time or an order is not a quantity unless a unit follows it all the same.
+_UNITS = _words(
+    'ml mls millilitre millilitres milliliter milliliters cc ccs mg mgs milligram milligrams mcg mcgs microgram '
+    'micrograms µg ug gm gms gram grams g kg kgs kilo kilos kilogram kilograms lb lbs pound pounds oz ounce ounces '
+    'iu ius tab tabs tablet tablets cap caps capsule capsules pill pills dose doses drop drops quart quarts qt qts pint '
+    'pints gallon gallons gal ltr ltrs litre litres liter liters l tsp tsps tbsp tbsps tbs pump pumps bale bales sachet '
+    'sachets squirt squirts slice slices biscuit biscuits wedge wedges measure measures serving servings vial vials '
+    'flake flakes handful handfuls portion portions ration rations scoop scoops scoopful scoopfuls cup cups cupful '
+    'cupfuls teaspoon teaspoons teaspoonful teaspoonfuls tablespoon tablespoons tablespoonful tablespoonfuls capful '
+    'capfuls syringeful syringefuls puff puffs bolus boluses u')
+_SINGLE_LETTERS = _words('g l u')   # only as a unit when nothing joins them to a following word ("4 L-wing")
+_CONTAINERS = _words('bag bags bucket buckets net nets bottle bottles can cans packet packets pack packs tub tubs '
+                     'bin bins tube tubes syringe syringes unit units')
+_A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet slice biscuit wedge measure serving cap '
+                  'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
+                  'dose scoops')
+_FILLERS = _words('full level heaping heaped rounded large small big extra more half quarter of single double triple '
+                  'generous good whole international coffee a an')
+_NUMBER_WORDS = _words('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
+                       'seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred '
+                       'thousand million half quarter third dozen couple few single double triple')
+_GIVING = _words('give gives giving feed feeds add adds offer offers soak soaks fill fills put puts use uses hang hangs '
+                 'administer administers mix mixes top')
+_PLACES = _words('stall stalls paddock paddocks pasture pastures barn barns field fields box aisle shelf row wing group '
+                 'block room bay pen lot area zone run turnout section gate trailer door')
+_MONTHS = _words('jan january feb february mar march apr april may jun june jul july aug august sep sept september oct '
+                 'october nov november dec december')
+_CHANGES = _words('double doubled halve halved triple tripled increase increased decrease decreased reduce reduced cut '
+                  'raise raised lower lowered')
+_CHANGED = _words('dose doses ration rations amount feed grain hay portion')
+_AFTER_CHANGE = _words('by to for at in on of from and or per each a')
+_OF = _words('of per each')
+_TIME_OR_ORDER = _words('am pm st nd rd th')
+_CLOCK = re.compile(r'\b\d{1,2}:\d{2}(?::\d{2})?\b')
+_SENTENCE = re.compile(r'[?!;\n]|\.(?=\s|$)')
+_TOKEN = re.compile(r'(\d+(?:[.,/]\d+)*[½¼¾⅓⅔⅛]?|\.\d+|[½¼¾⅓⅔⅛])([a-zµ%]*)|([a-zµ]+)|(%)')
+
+
+def _sentence_has_amount(sentence):
+    tokens = []   # (kind, word, suffix, joined_after)
+    for match in _TOKEN.finditer(sentence):
+        joined = match.end() < len(sentence) and sentence[match.end()] == '-'
+        if match.group(1):
+            tokens.append(('number', match.group(1), match.group(2), joined))
+        elif match.group(3):
+            word = match.group(3)
+            tokens.append(('number' if word in _NUMBER_WORDS else 'word', word, '', joined))
+        else:
+            tokens.append(('word', '%', '', joined))
+    giving = False
+    for i, (kind, word, suffix, joined) in enumerate(tokens):
+        giving = giving or word in _GIVING
+        before = tokens[i - 1][1] if i else ''
+        if word in _CHANGES:
+            j = i + 1
+            if j < len(tokens) and tokens[j][1] == 'the':
+                j += 1
+            for step in (0, 1):                                 # "double the ration", "reduce the hay ration"
+                k = j + step
+                if k < len(tokens) and tokens[k][1] in _CHANGED:
+                    after = tokens[k + 1][1] if k + 1 < len(tokens) else ''
+                    if not after or after in _AFTER_CHANGE or after in _CHANGED:
+                        return True
+        if kind == 'number':
+            if suffix in ('%',) or (suffix and suffix in _UNITS and not (suffix in _SINGLE_LETTERS and before in _PLACES)):
+                return True                                     # 5mL, 2g, 10U, 2%
+            if suffix:                                          # 2nd, 5pm, 4L after a place word
+                continue
+            j = i + 1
+            while j < len(tokens) and j <= i + 3 and tokens[j][1] in _FILLERS:
+                j += 1
+            following = tokens[j] if j < len(tokens) else None
+            nxt = following[1] if following else ''
+            if nxt == '%':
+                return True
+            if nxt in _UNITS and not (nxt in _SINGLE_LETTERS and (following[3] or before in _PLACES)):
+                return True                                     # 5 mL, two full scoops, 2000 IU, 2 L of water
+            if nxt in _CONTAINERS and ((j + 1 < len(tokens) and tokens[j + 1][1] == 'of') or giving):
+                return True                                     # 2 bags of grain; hang 1 net
+            continue
+        if word in ('a', 'an'):
+            j = i + 1
+            while j < len(tokens) and j <= i + 3 and tokens[j][1] in _FILLERS:
+                j += 1
+            nxt = tokens[j][1] if j < len(tokens) else ''
+            after = tokens[j + 1][1] if j + 1 < len(tokens) else ''
+            if nxt in _A_UNITS and (giving or after in _OF):
+                return True                                     # give a scoop; a pound of beet pulp
+            if nxt in _CONTAINERS and after == 'of':
+                return True                                     # a packet of electrolytes
+            continue
+    return False
 
 
 def source_gaps_enabled(env=None):
@@ -76,12 +141,11 @@ def source_gaps_enabled(env=None):
 
 
 def names_an_amount(text):
-    """A line naming an amount: a number right before a unit, a container of something, "a"/"an" before a measuring
-    unit, a percentage, or a change to a dose or ration. Times, dates and the number of a place are read first."""
-    if not isinstance(text, str):
+    """Whether a line the model wrote names an amount (see the word lists above)."""
+    if not isinstance(text, str) or not text:
         return False
-    text = _NOT_QUANTITIES.sub(' ', text)
-    return any(pattern.search(text) for pattern in _AMOUNT_PATTERNS)
+    text = _CLOCK.sub(' ', text.lower())
+    return any(_sentence_has_amount(part) for part in _SENTENCE.split(text))
 
 
 def _withhold_strings(value):

@@ -391,7 +391,11 @@ AMOUNTS = [
     'Add a pound of beet pulp', 'Give a quart of grain twice a day', 'Add an ounce of electrolytes', 'Give a pint of oil',
     'Give a gallon of water', 'Give a kilo of chaff', 'Feed a bale a day', 'Give a packet of electrolytes',
     'Give a single scoop', 'Give a generous scoop', 'Give a double dose of bute', 'Double the grain ration',
-    'Reduce the hay ration', 'Give a tube of dewormer', 'Give 2 doses', 'maybe 3 cups', 'Give 3 scoops on Mar 3']
+    'Reduce the hay ration', 'Give a tube of dewormer', 'Give 2 doses', 'maybe 3 cups', 'Give 3 scoops on Mar 3',
+    'Give the horse 5 mL of bute', 'Give the horse 2 tablets', 'Each horse 1 scoop', 'After turnout 2 flakes of hay',
+    'In the field 2 flakes', 'Give 2000 IU vitamin E', 'Give 2000 mg', 'Give 1999 mL', 'Give a gram of bute',
+    'Give her a tablet', 'Give a pill', 'Give her a capsule', 'Give .5 mL', '.5 cc', '2 puffs', '10 U', '2 boluses',
+    'Lower the dose?']
 ORDINARY = [
     'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Turn out with 2 horses', 'Which of the two sources is current?',
     'Which of the two sections is current?', 'Stall 4 L-wing', 'Is she in stall 4L?', 'No dose is recorded here.',
@@ -402,7 +406,10 @@ ORDINARY = [
     'Which of the two feed bags is current?', 'Is a dose recorded for the 8am feed?', 'Is the next dose due on 24 November?',
     'Is the dose recorded in the 2024 plan?', 'What safety measures apply in paddock 3?',
     'Is the dewormer a tube or a paste?', 'Which of the two hay nets is hers?', 'Is the 2nd feed at noon?',
-    'Is the vet due on May 3?', 'Is the next one on 3 March?']
+    'Is the vet due on May 3?', 'Is the next one on 3 March?', 'How much does a scoop hold?',
+    'Is hay fed as a flake or loose?', 'Is only a portion of the hay soaked?', 'Is a pound the right unit here?',
+    'Lower the hay net?', 'Raise the feed bucket?', 'Reduce the hay waste?', 'Offer water first. Which of the 2 buckets is hers?',
+    'Is the gate at stall 4 closed?', 'Is the 3rd scoop from the bin current?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS] + [(t, False) for t in ORDINARY])
@@ -483,3 +490,18 @@ def test_photo_observations_written_by_ai_are_read_the_same_way(monkeypatch):
     assert shown['photo']['observations'] == [{'text': WITHHELD, 'uncertainties': [WITHHELD]},
                                               {'text': 'Hay net is hung', 'uncertainties': []}]
     assert original['photo']['observations'][0]['text'] == 'Bucket holds 2 scoops'  # the sent original is not changed
+
+
+@pytest.mark.parametrize('text', [
+    'add ' * 83 + 'half ' * 133, 'give ' * 100 + 'double ' * 100, ('give 1 ' * 140)[:1000], 'a ' * 499,
+    ('stall 4 ' * 125), '1' * 1000, ('half a ' * 140)[:1000]],
+    ids=['add-half', 'give-double', 'give-1', 'a-a', 'stall-4', 'digits', 'half-a'])
+def test_reading_a_long_line_is_quick(text):
+    """A model line is up to 1000 characters, and a photo observation up to 2000: reading one stays well under a
+    hundredth of a second, whatever its words, so the read and the review never wait on it."""
+    import time
+    started = time.perf_counter()
+    for _ in range(20):
+        care.names_an_amount(text)
+        care.names_an_amount(text * 2)
+    assert (time.perf_counter() - started) / 40 < 0.01
