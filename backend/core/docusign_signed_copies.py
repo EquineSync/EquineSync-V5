@@ -52,6 +52,7 @@ WAIT_MARGIN = 5                 # past the deadline, the check stops waiting for
 STORE_DEADLINE = 60             # seconds for each private write
 JSON_LIMIT = 2 * 1024 * 1024    # an envelope or a refusal is small
 HOLD = timedelta(hours=24)      # a copy sent in the other mode waits, its tries unchanged
+FOLLOWED_UP = "followed_up_at"  # on a verified copy: what waited on it (guardian consent, lease start) has run
 _clock = time.monotonic
 DOCUMENT_KIND, CERTIFICATE_KIND = "signed_agreement", "signed_agreement_certificate"
 PDF_TYPE = "application/pdf"
@@ -249,7 +250,8 @@ class _Adapter(HTTPAdapter):
 
 def _abort(watch: _Watch, box: Dict[str, Any]) -> None:
     """The watchdog, at the deadline: every socket the read connected is shut down. Only when it holds none (a test's
-    fake response, or a read that has just ended and closed them) is the response's own shut down through urllib3,
+    fake response, a read that has just ended and closed them, or one still looking up the name or connecting, which
+    ``hold`` then shuts at once; review at 460b6703) is the response's own shut down through urllib3,
     which keeps the socket's shutdown even once http.client has let the connection go (review at 4c22f533); a held
     socket is shut under the watch's lock, so never once the read has closed it (review at 0763a87b). Anything read
     after this is refused."""
@@ -464,6 +466,11 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             return None
         signed = row.get(FIELD) or {}
         if signed.get("state") in FINAL:
+            due = signed.get("follow_up_next_at")
+            if not signed.get(FOLLOWED_UP) and (not due or datetime.fromisoformat(due) <= at):
+                # What waited on it has not run yet (reviews at c74c9382, 75e707f3), and any backoff is over
+                # (CodeRabbit on #1690).
+                await _follow_up(db, row, report, now)
             return signed["state"]
         if signed.get("state") == PENDING and signed.get("next_at") and \
                 datetime.fromisoformat(signed["next_at"]) > at:
@@ -515,8 +522,8 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             kept = await _check_and_store(row, env=env)
         except Mismatch as exc:
             if not (exc.args[0].endswith("_not_found") and not sent.get("account_id")):
-                return await _write(db, row, {"state": MISMATCH, "reason": exc.args[0], "attempts": attempts,
-                                              "at": at.isoformat()}, at, claim)
+                return await _finish(db, row, {"state": MISMATCH, "reason": exc.args[0], "attempts": attempts,
+                                               "at": at.isoformat()}, at, claim, report, now)
             # Sent before its account was recorded: "not found" may only mean another account, so it is tried
             # again and, if it keeps failing, ends failed for staff, never a mismatch.
             code = "docusign_not_found_account_unknown"
@@ -528,11 +535,11 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             logger.warning("signed copy check for document request %s failed: %s", row["id"], type(exc).__name__)
             code = "unexpected"
         else:
-            return await _write(db, row, {"state": VERIFIED, **kept, "attempts": attempts,
-                                          "fetched_at": at.isoformat()}, at, claim)
+            return await _finish(db, row, {"state": VERIFIED, **kept, "attempts": attempts,
+                                           "fetched_at": at.isoformat()}, at, claim, report, now)
         if attempts >= MAX_ATTEMPTS:
-            return await _write(db, row, {"state": FAILED, "attempts": attempts, "last_error": code,
-                                          "failed_at": at.isoformat()}, at, claim)
+            return await _finish(db, row, {"state": FAILED, "attempts": attempts, "last_error": code,
+                                           "failed_at": at.isoformat()}, at, claim, report, now)
         return await _write(db, row, {"state": PENDING, "attempts": attempts,
                                       "next_at": (at + BACKOFF[attempts - 1]).isoformat(), "last_error": code,
                                       "last_attempt_at": at.isoformat()}, at, claim)
@@ -541,6 +548,57 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         if report is not None:
             report["unrecorded"] = True
         return None
+
+
+async def _finish(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime, claim: Optional[str],
+                  report: Optional[Dict[str, bool]], now: Optional[datetime]) -> str:
+    """A final write, then its follow-up when the stored state is final (whoever wrote it)."""
+    state = await _write(db, row, fields, at, claim)
+    if state in FINAL:
+        await _follow_up(db, row, report, now)
+    return state
+
+
+async def _follow_up(db, row: Dict[str, Any], report: Optional[Dict[str, bool]] = None,
+                     now: Optional[datetime] = None) -> None:
+    """FF-30-R006 F1b (lead FQ-1): once a copy is final, what waited on it goes ahead: the request's guardian copies are
+    settled (a copy that failed or mismatched lets the next in order count, or sends the request to staff) and its
+    lease is started (only on a verified copy), as the webhook does. Both change nothing when repeated. The copy is
+    marked followed up only once both have run, so if either fails, or the process stops in between, the hourly retry
+    runs them again, with backoff, and the pass is reported failed (reviews at c74c9382 and 75e707f3). The settlement
+    is called directly: its wrapper for the webhook never raises. Never raises itself: the copy is recorded."""
+    from core import guardian_envelopes, lease_agreements
+    requests_ = db[DOCUMENT_REQUESTS_COLLECTION]
+    final = {"id": row["id"], "barn_id": row.get("barn_id"), f"{FIELD}.state": {"$in": list(FINAL)},
+             f"{FIELD}.{FOLLOWED_UP}": {"$exists": False}}
+    try:
+        if row.get(guardian_envelopes.PARENT_FIELD):
+            child = await requests_.find_one({"id": row["id"], "barn_id": row.get("barn_id")}, {"_id": 0})
+            if child:
+                await guardian_envelopes.settle(db, collection=DOCUMENT_REQUESTS_COLLECTION, child=child, background=True)
+        await lease_agreements.start_linked_lease(db, row["id"])
+        marked = await requests_.update_one(final, {"$set": {f"{FIELD}.{FOLLOWED_UP}": _now().isoformat()}})
+        if report is not None and getattr(marked, "modified_count", 0):
+            report["followed_up"] = True
+    except Exception as exc:  # noqa: BLE001 - its text may hold a provider value
+        logger.warning("signed copy for document request %s is final, but what waited on it did not run: %s",
+                       row.get("id"), type(exc).__name__)
+        if report is not None:
+            report["follow_up_failed"] = True
+        try:
+            current = await requests_.find_one(final, {"_id": 0, FIELD: 1}) or {}
+            tries = int((current.get(FIELD) or {}).get("follow_up_attempts") or 0)
+            failed_at = _now(now)          # from when it failed, not when the check began (CodeRabbit on #1690)
+            await requests_.update_one(final, {
+                "$set": {f"{FIELD}.follow_up_next_at": (failed_at + BACKOFF[min(tries, len(BACKOFF) - 1)]).isoformat()},
+                "$inc": {f"{FIELD}.follow_up_attempts": 1}})
+        except Exception:  # noqa: BLE001 - the retry still finds it, only without the backoff
+            pass
+
+
+def pass_failed(counts: Mapping[str, int]) -> bool:
+    """Whether a retry pass marks its job failed: a result it could not record, or a follow-up that failed."""
+    return bool(counts.get("unrecorded") or counts.get("follow_up_failed"))
 
 
 async def mark_pending(db, doc: Dict[str, Any], *, now: Optional[datetime] = None) -> None:
@@ -570,27 +628,44 @@ async def drain() -> None:
 
 async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optional[datetime] = None,
                     limit: int = RETRY_LIMIT) -> Dict[str, int]:
-    """The hourly retry: pending copies whose time has come, oldest first, at most ``limit``. Reads nothing with the
-    switch off. Says how many were selected, how many checks ran, how many results could not be recorded, and the
-    states reached (CodeRabbit on #1668: a copy another check holds is selected, not checked)."""
-    counts = {"selected": 0, "ran": 0, "unrecorded": 0, VERIFIED: 0, PENDING: 0, FAILED: 0, MISMATCH: 0}
+    """The hourly retry, at most ``limit`` a pass, in this order (review at c74c9382): pending copies whose time has
+    come, oldest first; final copies whose follow-up has not run, past any backoff (F1b); then completed envelopes EquineSync sent that
+    were never marked (a mark that failed with no event resent, and those completed before the switch went on), oldest
+    first. Reads nothing with the switch off. Says how many were selected, how many checks ran, how many results could
+    not be recorded, how many waited for the next pass, and the states reached (CodeRabbit on #1668: a copy another
+    check holds is selected, not checked)."""
+    counts = {"selected": 0, "ran": 0, "unrecorded": 0, "deferred": 0, "followed_up": 0, "follow_up_failed": 0,
+              VERIFIED: 0, PENDING: 0, FAILED: 0, MISMATCH: 0}
     if not enabled(env):
         return counts
     at = _now(now)
-    rows = await db[DOCUMENT_REQUESTS_COLLECTION].find(
-        {f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}}, {"_id": 0}
-    ).sort(f"{FIELD}.next_at", 1).to_list(limit)
+    requests_ = db[DOCUMENT_REQUESTS_COLLECTION]
+    rows = await requests_.find({f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}},
+                                {"_id": 0}).sort(f"{FIELD}.next_at", 1).to_list(limit)
+    if len(rows) < limit:
+        rows += await requests_.find({f"{FIELD}.state": {"$in": list(FINAL)}, f"{FIELD}.{FOLLOWED_UP}": {"$exists": False},
+                                      "$or": [{f"{FIELD}.follow_up_next_at": {"$exists": False}},
+                                              {f"{FIELD}.follow_up_next_at": {"$lte": at.isoformat()}}]},
+                                     {"_id": 0}).sort([(f"{FIELD}.follow_up_next_at", 1), ("updated_at", 1)]
+                                                      ).to_list(limit - len(rows))
+    if len(rows) < limit:
+        rows += await requests_.find({"local_status": "completed", "docusign_send.state": "sent",
+                                      "provider_envelope_id": {"$nin": [None, ""]}, f"{FIELD}.state": {"$exists": False}},
+                                     {"_id": 0}).sort("updated_at", 1).to_list(limit - len(rows))
     counts["selected"] = len(rows)
-    for row in rows:
+    for done, row in enumerate(rows, start=1):
         report: Dict[str, bool] = {}
         # Each check takes its own time (None in production), so a long pass never claims with a time already past.
         state = await fetch_and_verify(db, row, env=env, now=now, report=report)
         counts["ran"] += bool(report.get("ran"))
         counts["unrecorded"] += bool(report.get("unrecorded"))
+        counts["followed_up"] += bool(report.get("followed_up"))
+        counts["follow_up_failed"] += bool(report.get("follow_up_failed"))
         if state in counts:
             counts[state] += 1
         if report.get("store_timed_out"):
             # Its write may still hold one of the shared workers the store writes on: the rest wait for the next
-            # pass rather than pile more up (review at 8a08740d).
+            # pass rather than pile more up (review at 8a08740d), and the count says so (review at 460b6703).
+            counts["deferred"] = len(rows) - done
             break
     return counts
