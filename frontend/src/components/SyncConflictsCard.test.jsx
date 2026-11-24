@@ -270,3 +270,30 @@ test("the last row decided, then a failed refresh: no count and nothing to choos
   expect(screen.queryByTestId("sync-conflicts-count")).not.toBeInTheDocument();
   expect(screen.getByTestId("sync-conflicts-card")).not.toHaveTextContent("These field notes arrived");
 });
+
+// CodeRabbit's summary at f9bb6b92 (security, low; under the lead's freeze): a card's older read that is refused or
+// finds the sign-in ended is never lost behind a newer read that merely failed.
+test.each([[401, "sync-conflicts-read-signed-out"], [403, null]])(
+  "an older read that answers %s after a newer read failed still removes the rows", async (status, line) => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  const second = { ...held, id: "sc_2", item_label: "Banamine" };
+  const third = { ...held, id: "sc_3", item_label: "Wormer" };
+  let endOlder;
+  api.get.mockResolvedValueOnce({ data: { items: [held, second, third], count: 3 } })
+    .mockReturnValueOnce(new Promise((_resolve, reject) => { endOlder = reject; }))   // the read after the first decision
+    .mockRejectedValueOnce({ response: { status: 500 } });                             // the read after the second
+  api.post.mockResolvedValue({ data: { status: "resolved" } });
+  render(<SyncConflictsCard />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  await waitFor(() => expect(screen.queryByTestId("sync-conflict-sc_1")).not.toBeInTheDocument());
+  fireEvent.click(screen.getByTestId("sync-conflict-keep-sc_2"));
+  expect(await screen.findByTestId("sync-conflicts-stale")).toBeInTheDocument();   // the newer read failed
+  expect(screen.getByTestId("sync-conflict-sc_3")).toBeInTheDocument();
+  await act(async () => { endOlder({ response: { status } }); });
+  expect(screen.queryByTestId("sync-conflict-sc_3")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflicts-stale")).not.toBeInTheDocument();
+  if (line) expect(screen.getByTestId(line)).toBeInTheDocument();
+  else expect(screen.queryByTestId("sync-conflicts-card")).not.toBeInTheDocument();
+  api.get.mockReset();
+  api.post.mockReset();
+});

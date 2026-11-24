@@ -29,6 +29,7 @@ export const listOf = listWhere(() => true);
 export default function useWidgetRead(path, pick, config) {
   const [read, setRead] = useState({ status: "loading" });
   const seq = useRef(0);
+  const shown = useRef(0);      // the newest read whose word on the rows is shown: its answer, or their removal
   const scope = useRef(null);   // the read now shown: this path and config
   const load = useMemo(() => {
     const token = {};
@@ -41,12 +42,17 @@ export default function useWidgetRead(path, pick, config) {
           if (mine !== seq.current || scope.current !== token) return;
           const rows = pick(response?.data);
           const at = new Date().toISOString();
+          if (rows) shown.current = mine;
           setRead((previous) => (rows ? { status: "answered", rows, at } : failedFrom(previous, at)));
         },
         (error) => {
-          if (mine !== seq.current || scope.current !== token) return;
-          const at = new Date().toISOString();
+          if (scope.current !== token) return;
           const kind = readFailure(error);
+          // A plain failure is said only by the newest read. A refusal or an ended sign-in removes the rows unless a
+          // newer read's answer or removal is already shown: it is never lost behind a newer read that merely failed.
+          if (kind === "failed" ? mine !== seq.current : mine < shown.current) return;
+          if (kind !== "failed") shown.current = mine;
+          const at = new Date().toISOString();
           setRead((previous) => (kind === "signedOut" ? { status: "signedOut" }
             : kind === "refused" ? { status: "refused", code: error?.response?.status }
             : { ...failedFrom(previous, at), code: error?.response?.status }));
