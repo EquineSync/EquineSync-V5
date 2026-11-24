@@ -6,6 +6,7 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDateTime: () => "3 Nov 09:00" }));
 jest.mock("./CareWatch", () => ({ restrictionText: () => "" }));
 import { api } from "../lib/api";
+import { toast } from "sonner";
 import RehabReviewItems from "./RehabReviewItems";
 
 const item = { id: "crf_1", task_title: "Walk Comet", reasons: ["minutes_over_task_limit", "surface_differs"],
@@ -67,8 +68,9 @@ test("a failed read says so with Try again and when it was tried, in barn time",
   expect(screen.getByTestId("rehab-review-items-checked")).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
 });
 
-test("a failed refresh after resolving keeps the rows, with the time they are from and Try again", async () => {
-  api.get.mockResolvedValueOnce({ data: { items: [item] } }).mockRejectedValueOnce({ response: { status: 500 } });
+test("a failed refresh after resolving keeps the other rows, with the time they are from and Try again", async () => {
+  const second = { ...item, id: "crf_2", task_title: "Trot Comet" };
+  api.get.mockResolvedValueOnce({ data: { items: [item, second] } }).mockRejectedValueOnce({ response: { status: 500 } });
   api.post.mockResolvedValue({ data: { ...item, status: "resolved" } });
   render(<RehabReviewItems timezone={BARN_ZONE} />);
   await userEvent.click(await screen.findByTestId("rehab-review-open-crf_1"));
@@ -78,7 +80,10 @@ test("a failed refresh after resolving keeps the rows, with the time they are fr
   expect(stale).toHaveTextContent(/Not refreshed since .*(GMT\+14|Kiritimati)/);
   expect(stale).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
   expect(within(stale).getByRole("button", { name: "Try again" })).toBeInTheDocument();
-  expect(screen.getByTestId("rehab-review-item-crf_1")).toBeInTheDocument();
+  // The item the server confirmed as resolved is gone, with its action; the other stays.
+  expect(screen.queryByTestId("rehab-review-item-crf_1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("rehab-review-open-crf_1")).not.toBeInTheDocument();
+  expect(screen.getByTestId("rehab-review-item-crf_2")).toBeInTheDocument();
 });
 
 test("an answer in the wrong shape is a failed read, never a crash", async () => {
@@ -159,4 +164,34 @@ test("a 401 on a refresh after resolving clears the rows shown and says to sign 
   expect(await screen.findByTestId("rehab-review-items-read-signed-out")).toHaveTextContent("Sign in again to see this.");
   expect(screen.queryByTestId("rehab-review-item-crf_1")).not.toBeInTheDocument();
   expect(screen.queryByTestId("rehab-review-items-stale")).not.toBeInTheDocument();
+});
+
+// The lead (24 Nov 2026, 01:01Z): a row whose decision the server has just confirmed is known to be decided. It is
+// dropped at once, whatever the refresh then does; the other rows stay, marked if the refresh fails. A decision
+// that fails keeps its row, with its error.
+const resolveFirst = async () => {
+  await userEvent.click(await screen.findByTestId("rehab-review-open-crf_1"));
+  await userEvent.type(screen.getByTestId("rehab-review-note-crf_1"), "Spoke to Gus");
+  await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_1"));
+};
+
+test("a resolve the server confirms drops its item at once, before the refresh answers", async () => {
+  const second = { ...item, id: "crf_2", task_title: "Trot Comet" };
+  api.get.mockResolvedValueOnce({ data: { items: [item, second] } }).mockReturnValueOnce(new Promise(() => {}));
+  api.post.mockResolvedValue({ data: { ...item, status: "resolved" } });
+  render(<RehabReviewItems />);
+  await resolveFirst();
+  await waitFor(() => expect(screen.queryByTestId("rehab-review-item-crf_1")).not.toBeInTheDocument());
+  expect(screen.getByTestId("rehab-review-item-crf_2")).toBeInTheDocument();
+});
+
+test("a resolve that fails keeps its item, with its error", async () => {
+  const second = { ...item, id: "crf_2", task_title: "Trot Comet" };
+  api.get.mockResolvedValue({ data: { items: [item, second] } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "This item was already resolved." } } });
+  render(<RehabReviewItems />);
+  await resolveFirst();
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This item was already resolved."));
+  expect(screen.getByTestId("rehab-review-item-crf_1")).toBeInTheDocument();
+  expect(screen.getByTestId("rehab-review-item-crf_2")).toBeInTheDocument();
 });

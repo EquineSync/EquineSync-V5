@@ -75,9 +75,10 @@ test("without the barn's zone, the time is the viewer's own clock, with its zone
   expect(screen.getByTestId("sync-conflicts-checked")).toHaveTextContent(viewerZone());
 });
 
-test("a failed refresh after a decision keeps the rows, with the time they are from and Try again", async () => {
+test("a failed refresh after a decision keeps the other rows, with the time they are from and Try again", async () => {
   useAuth.mockReturnValue({ user: { role: "barn_manager" } });
-  api.get.mockResolvedValueOnce({ data: { items: [held], count: 1 } }).mockRejectedValueOnce({ response: { status: 500 } });
+  const second = { ...held, id: "sc_2", item_label: "Banamine" };
+  api.get.mockResolvedValueOnce({ data: { items: [held, second], count: 2 } }).mockRejectedValueOnce({ response: { status: 500 } });
   api.post.mockResolvedValueOnce({ data: { status: "resolved" } });
   render(<SyncConflictsCard timezone={BARN_ZONE} />);
   fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
@@ -85,7 +86,10 @@ test("a failed refresh after a decision keeps the rows, with the time they are f
   expect(stale).toHaveTextContent(/Not refreshed since .*(GMT\+14|Kiritimati)/);
   expect(stale).toHaveTextContent(/Checked .*(GMT\+14|Kiritimati)/);
   expect(within(stale).getByRole("button", { name: "Try again" })).toBeInTheDocument();
-  expect(screen.getByTestId("sync-conflict-sc_1")).toBeInTheDocument();
+  // The row the server confirmed as decided is gone, with its actions; the other stays.
+  expect(screen.queryByTestId("sync-conflict-sc_1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflict-keep-sc_1")).not.toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflict-sc_2")).toBeInTheDocument();
 });
 
 test("another horse's read starts again: a failure there never shows the last horse's rows", async () => {
@@ -224,4 +228,31 @@ test("a 401 leaves no error line from an earlier decision", async () => {
   view.rerender(<SyncConflictsCard horseId="h2" />);
   expect(await screen.findByTestId("sync-conflicts-read-signed-out")).toBeInTheDocument();
   expect(screen.queryByText("Already decided elsewhere.")).not.toBeInTheDocument();
+});
+
+// The lead (24 Nov 2026, 01:01Z): a row whose decision the server has just confirmed is known to be decided. It is
+// dropped at once, whatever the refresh then does; the other rows stay, marked if the refresh fails. A decision
+// that fails keeps its row, with its error.
+test("a decision the server confirms drops its row at once, before the refresh answers", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  const second = { ...held, id: "sc_2", item_label: "Banamine" };
+  api.get.mockResolvedValueOnce({ data: { items: [held, second], count: 2 } }).mockReturnValueOnce(new Promise(() => {}));
+  api.post.mockResolvedValueOnce({ data: { status: "resolved" } });
+  render(<SyncConflictsCard />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  await waitFor(() => expect(screen.queryByTestId("sync-conflict-sc_1")).not.toBeInTheDocument());
+  expect(screen.getByTestId("sync-conflict-sc_2")).toBeInTheDocument();
+});
+
+test("a decision that fails keeps its row, with its error", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  const second = { ...held, id: "sc_2", item_label: "Banamine" };
+  api.get.mockResolvedValueOnce({ data: { items: [held, second], count: 2 } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "Already decided elsewhere." } } });
+  render(<SyncConflictsCard />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  expect(await screen.findByText("Already decided elsewhere.")).toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflict-sc_1")).toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflict-keep-sc_1")).toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflict-sc_2")).toBeInTheDocument();
 });

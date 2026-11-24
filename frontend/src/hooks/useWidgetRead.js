@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { readFailure } from "../lib/readFailure";
 
@@ -61,5 +61,11 @@ export default function useWidgetRead(path, pick, config) {
     load();
     return () => { seq.current += 1; scope.current = null; };   // a read on its way is never applied after this
   }, [load]);
-  return [read, load];
+  // The lead (24 Nov 2026): a row whose decision the server has just confirmed is known to be decided. It is dropped
+  // at once, whatever the refresh then does; the other rows stay, and a failed refresh keeps them as they now are.
+  const drop = useCallback((id) => {
+    setRead((previous) => (Array.isArray(previous.rows)
+      ? { ...previous, rows: previous.rows.filter((row) => row.id !== id) } : previous));
+  }, []);
+  return [read, load, drop];
 }

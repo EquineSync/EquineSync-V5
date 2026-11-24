@@ -27,7 +27,7 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const config = useMemo(() => (horseId ? { params: { horse_id: horseId } } : undefined), [horseId]);
-  const [read, load] = useWidgetRead("/care/rehab-flags", pick, config);
+  const [read, load, drop] = useWidgetRead("/care/rehab-flags", pick, config);
   // The lane is on when the server answered, or refused a reader who may not review (403); off on a 404 or any failed
   // read, a dropped connection or an answer this cannot read included, as before.
   useEffect(() => {
@@ -42,6 +42,7 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
     setBusy(true);
     try {
       await api.post(`/care/rehab-flags/${id}/resolve`, { note: note.trim() });
+      drop(id);   // resolved: gone at once, whatever the refresh then does
       toast.success("Review item resolved"); setOpen(null); setNote(""); load();
     } catch (err) {
       const detail = err?.response?.data?.detail;

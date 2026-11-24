@@ -25,12 +25,13 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
   const [error, setError] = useState(null);   // a decision that could not be saved
   const canResolve = RESOLVER_ROLES.has(String(user?.role || "").toLowerCase());
   const config = useMemo(() => ({ params: horseId ? { status: "open", horse_id: horseId } : { status: "open" } }), [horseId]);
-  const [read, load] = useWidgetRead("/sync-conflicts", pick, config);
+  const [read, load, drop] = useWidgetRead("/sync-conflicts", pick, config);
 
   const resolve = async (id, decision) => {
     setBusy(id);
     try {
       await api.post(`/sync-conflicts/${id}/resolve`, { decision });
+      drop(id);   // decided: gone at once, whatever the refresh then does
       setError(null);
       await load();
     } catch (e) {
