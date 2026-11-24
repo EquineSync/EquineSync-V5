@@ -1763,6 +1763,49 @@ def test_a_background_decline_whose_try_waits_for_a_worker_ends_with_its_time(mo
                       "TimeoutError; it may stay pending"], logged
 
 
+def test_a_background_decline_whose_try_ran_out_in_flight_may_still_have_landed(replica_set, monkeypatch, caplog):
+    """A try whose write reached the server but whose answer came back too late: the decline's wait runs out while
+    the call is still in flight on Motor's worker thread, so the decline gives up without knowing and says so ("wasn't
+    confirmed", "may stay pending"). Here the write did land: the command is declined all the same."""
+    db = replica_set
+    key = "r2a-in-flight-" + "0" * 50
+    db.message_send_commands.insert_one({"_id": key, "state": "pending"})
+    from core import communication_commands
+    monkeypatch.setattr(communication_commands, "DECLINE_LATER_SECONDS", 0.3, raising=False)
+    finished = threading.Event()
+    _HELD_OPERATIONS.append(finished)  # the database is not cleared before this operation has finished
+    original = pymongo.collection.Collection._update_retryable
+
+    def applied_then_late(self, criteria, document, *args, **kwargs):
+        if self.name != "message_send_commands" or criteria.get("_id") != key:
+            return original(self, criteria, document, *args, **kwargs)
+        try:
+            result = original(self, criteria, document, *args, **kwargs)  # applied on the server
+            time.sleep(2)  # its answer comes back after the decline's wait (0.3 s, and 1 s past it) has run out
+            return result
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(pymongo.collection.Collection, "_update_retryable", applied_then_late)
+
+    async def scenario():
+        motor_client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await communication_commands._decline_later(motor_client[db.name], key,
+                                                        {"state": "rejected", "reason": "not_stored"})
+            await asyncio.get_running_loop().run_in_executor(None, finished.wait, 10)  # the call in flight ends
+        finally:
+            motor_client.close()
+
+    with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
+        asyncio.run(scenario())
+    assert finished.is_set()
+    logged = [r.getMessage() for r in caplog.records if "wasn't confirmed after" in r.getMessage()]
+    assert logged == ["send command r2a-in-fligh: its decline as not stored wasn't confirmed after 1 tries: "
+                      "TimeoutError; it may stay pending"], logged
+    assert db.message_send_commands.find_one({"_id": key}) == {"_id": key, "state": "rejected", "reason": "not_stored"}
+
+
 def test_a_background_decline_whose_pause_overran_its_time_tries_no_more(monkeypatch, caplog):
     """A pause that sleeps past the decline's time (a busy event loop, say) starts no further try: the decline ends
     there, leaving the command pending. The clock is simulated."""
