@@ -18,6 +18,9 @@ function Source({ source }) {
 
 // FF-08-R007 (#1700): a line the server withheld is its notice, not something the AI asked or said.
 const aiLine = (prefix, text, withheld) => (withheld && text === withheld ? text : `${prefix}: ${text}`);
+// FF-08-R007 (#1700): how many AI lines were left out and why, never the lines themselves.
+const leftOut = count => (count === 1 ? "1 AI line was left out because it names a number or an amount."
+  : `${count} AI lines were left out because they name a number or an amount.`);
 
 export default function CareChecklistPanel({ horseId }) {
   const { user } = useAuth() || {};
@@ -185,6 +188,7 @@ function ReviewProposal({ root, horseId, jobId, onLock }) {
       {view.original.photo && <div><h5>Photo observations — uncertain, not horse identification</h5><pre className="whitespace-pre-wrap">{JSON.stringify(view.original.photo.observations, null, 2)}</pre></div>}
       {view.original.supplied_details && <p>Reviewer-supplied details, unverified: {view.original.supplied_details}</p>}
       <h5>AI-curated preparation proposal — not applied care</h5>
+      {view.withheld_lines > 0 && <p>{leftOut(view.withheld_lines)}</p>}
       {(view.proposal?.items || []).map((item, i) => <div key={i} className="border rounded p-2"><p>Preparation item {i + 1}: review these instructions before preparation; administration and completion are separate.</p>{item.sources.map(source => <Source key={source.id} source={source} />)}{item.questions?.map((q, n) => <p key={n}>{aiLine("Unverified AI question", q, view.withheld_text)}</p>)}</div>)}
       {['conflicts', 'ambiguities', 'missing_information'].map(key => <div key={key}>{(view.proposal?.[key] || []).map((text, i) => <p key={i}>{aiLine("Unverified AI concern", text, view.withheld_text)}</p>)}</div>)}
       {view.not_sources?.length > 0 && <div><h5 id="care-checklist-not-sources">This checklist doesn't read these</h5><ul aria-labelledby="care-checklist-not-sources">{view.not_sources.map(row => <li key={row.id}>{row.label}. {row.note}</li>)}</ul></div>}

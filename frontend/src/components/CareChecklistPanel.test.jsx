@@ -166,13 +166,21 @@ test("the sources this checklist never reads are listed by name when the read na
 });
 
 test("a withheld AI line reads as withheld, never as an AI question or concern", async () => {
-  await openWith({ withheld_text: WITHHELD,
+  await openWith({ withheld_text: WITHHELD, withheld_lines: 2,
                    proposal: { ...copy(view.proposal), items: [{ sources: [source, legacy], questions: [WITHHELD, "Which instruction is current?"] }],
                                conflicts: [WITHHELD] } });
   expect(screen.getAllByText(WITHHELD)).toHaveLength(2);
   expect(screen.queryByText(`Unverified AI question: ${WITHHELD}`)).toBeNull();
   expect(screen.queryByText(`Unverified AI concern: ${WITHHELD}`)).toBeNull();
   expect(screen.getByText("Unverified AI question: Which instruction is current?")).toBeInTheDocument();
+  // the reader is told how many AI lines were left out and why, never the lines (lead, #1700, 24 Nov 06:56Z)
+  expect(screen.getByText("2 AI lines were left out because they name a number or an amount.")).toBeInTheDocument();
+});
+
+test("one withheld AI line is counted in the singular", async () => {
+  await openWith({ withheld_text: WITHHELD, withheld_lines: 1,
+                   proposal: { ...copy(view.proposal), conflicts: [WITHHELD] } });
+  expect(screen.getByText("1 AI line was left out because it names a number or an amount.")).toBeInTheDocument();
 });
 
 test("with the switch off the read names no gaps and its lines read as before", async () => {
@@ -181,4 +189,5 @@ test("with the switch off the read names no gaps and its lines read as before", 
   expect(screen.getByText("Unverified AI question: Which instruction is current?")).toBeInTheDocument();
   expect(screen.getByText("Unverified AI concern: Amounts disagree")).toBeInTheDocument();
   expect(screen.queryByText(/is not shown/)).toBeNull();
+  expect(screen.queryByText(/left out because/)).toBeNull();
 });

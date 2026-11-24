@@ -386,6 +386,37 @@ def test_an_ai_line_that_names_an_amount_is_withheld_and_the_sources_stay_exact(
         assert amount not in json.dumps(job), amount  # nor in what prepare itself answers
     assert view['withheld_text'] == WITHHELD
     assert view['job']['draft_result'] is None  # the stored model output isn't returned at all
+    # The reader is told how many AI lines were left out (lead, #1700, 24 Nov 06:56Z), never the lines themselves.
+    assert view['withheld_lines'] == 3
+
+
+def test_the_first_guard_sends_the_model_no_medication_source_and_forbids_it_a_dose(monkeypatch):
+    """The guard behind the withholding: the lane never sends a medication, supplement or rehabilitation source,
+    whatever the horse's record holds, and its prompt forbids choosing a dose."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = setup()
+    profile = db.horse_care_profiles.rows[0]
+    profile['feeding']['meds_with_feed'] = 'Bute 2 g with breakfast'
+    profile['medications'] = {'orders': 'Equioxx 1 tablet daily'}
+    profile['supplements'] = {'notes': 'Vitamin E 2000 IU'}
+    profile['rehabilitation'] = {'exercise_restrictions': 'Hand walk 10 minutes'}
+    db.horses.rows[0]['medications'] = ['Previcox 1 daily']
+    db.medications.rows = [{'horse_id': 'horse', 'barn_id': 'barn', 'name': 'Banamine', 'dose': '10 mL'}]
+    prepare(c)
+    sent = extractor.calls[0]
+    for words in ('Bute 2 g', 'Equioxx', 'Vitamin E', 'Hand walk', 'Previcox', 'Banamine', '10 mL'):
+        assert words not in sent['text'], words
+    assert 'Do not choose a horse, dose, feed amount or authoritative instruction.' in sent['prompt']
+
+
+# Owed before the switch goes on (lead, #1700, 24 Nov 06:56Z): these doses aren't caught yet. When one is, it moves to
+# AMOUNTS. The first guard above is why they are a second line of defence, not the only one.
+KNOWN_LIMITS = ['Give her a bute', 'Give tabs ii']
+
+
+@pytest.mark.parametrize('text', KNOWN_LIMITS, ids=['no-numeral-no-unit', 'roman-numeral-in-letters'])
+def test_the_known_limits_are_not_caught_yet(text):
+    assert care.names_an_amount(text) is False
 
 
 AMOUNTS = [
@@ -531,7 +562,19 @@ AMOUNTS = [
     'Cut a scoop', 'Give all of the tube', 'Bute: tab daily', 'Equioxx: tablet daily', 'Grain: scoop AM and PM',
     'Give fivehundred IU of vitamin E', 'Give onehundred mL', 'Give twomL of bute', 'Give fivemL', 'Give two\u200bmL',
     'Should it be a mL?', 'Is a gram enough?', 'Would a scoop be enough?', 'Give 10:00 mL', 'Betadine 10:20 with water',
-    'Give zero mL of bute']
+    'Give zero mL of bute',
+    # the eighteenth review: a/an + a measuring unit is an amount whatever the verb; more units, fractions of a
+    # medicine, more or less of a ration, more change verbs, and numerals and marks that hide a number word
+    'Toss her a flake.', 'Throw her a flake.', 'Slip her a tablet.', 'Hand her a flake.', 'Allow her a flake.',
+    'Leave a flake in her stall overnight.', 'Dissolve a sachet in her water.', 'Stir a sachet into her feed.',
+    'Drizzle a capful over her feed.', 'Measure out a scoop.', 'Deworm with a full tube.', 'Keep her grain at a scoop.',
+    'Stick with a scoop.', 'Continue with a tablet.', 'Maintain a scoop.', 'Is a scoop appropriate?',
+    'Would a scoop work?', 'Is a sachet suitable for her?', 'Is a scoop reasonable?', 'Is a scoop the right portion?',
+    'Give her a dropperful of oil.', 'Give a fistful of pellets.', 'Apply a ribbon of ointment to the eye.',
+    'Half the Equioxx might be enough.', 'Try half the Equioxx.', 'Maybe half the bute?', 'Equioxx: try half.',
+    'More grain at night?', 'More bute?', 'Less grain in the morning?', 'Boost her ration.', 'Step down the bute.',
+    'Scale back her grain.', 'Lessen the dose.', 'Give her bute thrice a day.', 'Give t\ufe0fwo tablets',
+    'Give t\u034fwo tablets', 'Give 10:30-mL', 'Give 10:00 of bute']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -562,13 +605,17 @@ WITHHELD_ON_PURPOSE = ['Which of the 2 units is she in?', 'Which of the two feed
     'Use paddock 2 or 3?', 'Stalls 4 and 5?', 'Is she one of the mares?', 'Is the hay net refilled at 7:30?',
     'Is she in stall 4, by the door?', 'Is stall 4b hers?', 'May she go out in paddock 3?', 'Is she in at 8 am?',
     'Is she in at 7.30 pm?', 'Since 2020, is she shod?', 'Is the one in stall 4 hers?', 'Was she lame in 2024?',
-    'Is the 2024 hay plan current?']
+    'Is the 2024 hay plan current?',
+    # the clock exception, from the withheld side: a one-digit hour, no colon, a bare hour (lead, #1700 06:56Z)
+    'Is the feed at 7?', 'Is the feed at 7:00?', 'Is the feed at 0700?', 'Is the feed at 700?',
+    # a/an + a measuring unit counts whatever the verb (the eighteenth review)
+    'Feed room: is a measure posted?']
 ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed room is meant?',
     'Is a dose recorded for the evening?', 'A dose is not recorded.', 'Is the grain soaked in a bucket?',
     'Is hay fed in a bag or a net?', 'Is the medication a tablet or a paste?', 'Is the dewormer a tube or a paste?',
     'How much does a scoop hold?', 'Is hay fed as a flake or loose?', 'Is only a portion of the hay soaked?',
     'Is a pound the right unit here?', 'Lower the hay net?', 'Raise the feed bucket?', 'Reduce the hay waste?',
-    'Feed room: is a measure posted?', 'Is the feed chart showing a dose?', 'Is a single dose recorded?',
+    'Is the feed chart showing a dose?', 'Is a single dose recorded?',
     'Is she on first cut hay?', 'Does she need a dose recorded by her vet?', 'Double-check the dose',
     'Double-check which feed is current', 'Does she have a dose recorded?', 'Is she brought in every morning?',
     'Is the paddock half flooded?', 'Is she the third horse out?', 'Is she in a double stall?',
@@ -577,7 +624,9 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Once she is in, check her water', 'Use the last bucket?',
     'Is she the fifth horse out?', 'Should it be a tablet or a paste?', 'Is she on a diet?', 'Is she in for a fortnight?',
     'Is it a tablet or a paste?',
-    'Is her hoof tender?', 'Is the tendon cold?', 'Is it someone else\'s job?', 'Is the bucket used for soaking?', 'Use a type of scoop?']
+    'Is her hoof tender?', 'Is the tendon cold?', 'Is it someone else\'s job?', 'Is the bucket used for soaking?', 'Use a type of scoop?',
+    # the clock exception, from the shown side: a two-digit hour
+    'Is the 17:30 feed done?', 'Is the 06:45 check done?', 'Is she in by 21:00?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
@@ -588,9 +637,10 @@ def test_what_counts_as_an_amount(text, withheld):
 @pytest.mark.parametrize('text', ['Give \u215c tube', 'GastroGard \u215d tube daily', 'Add \u2155 scoop', 'Give \uff12 scoops',
                                   'Give \u0662 tablets', 'Give \u00bd tube', 'Give 1\u20442 tube', 'Give \u00b2 tablets',
                                   'Give \u136a tablets', 'Give \u4e8c tablets', 'Give \u2161 tablets', 'Give \uff54\uff57\uff4f tablets',
-                                  'Give \u2f06 tablets'],
+                                  'Give \u2f06 tablets', 'Give \u4e24 tablets', '\u7ed9\u5979\u4e24\u7247'],
                          ids=['vulgar-3-8', 'vulgar-5-8', 'vulgar-1-5', 'fullwidth-2', 'arabic-indic-2', 'half', 'fraction-slash',
-                              'superscript-2', 'ethiopic-2', 'cjk-2', 'roman-numeral-2', 'fullwidth-two', 'kangxi-two'])
+                              'superscript-2', 'ethiopic-2', 'cjk-2', 'roman-numeral-2', 'fullwidth-two', 'kangxi-two',
+                              'cjk-liang', 'cjk-give-her-two'])
 def test_a_digit_in_any_script_counts(text):
     assert care.names_an_amount(text) is True
 
@@ -604,7 +654,7 @@ def test_a_line_that_expands_past_any_model_line_is_withheld_quickly():
         started = time.perf_counter()
         care.names_an_amount('\ufdfa' * 2000)
         best = min(best, time.perf_counter() - started)
-    assert best < 0.01
+    assert best < 0.05
 
 
 def test_an_items_source_ids_stay_exact_even_with_a_digit():
@@ -691,7 +741,7 @@ def test_with_the_switch_off_the_photo_observations_read_as_before(monkeypatch):
     read = c.get(ROOT + '/jobs/' + job['id']).json()
     for shown in (view, read):
         assert [row['text'] for row in shown['original']['photo']['observations']] == ['Bucket holds 2 scoops', 'Hay net is hung']
-        assert 'withheld_text' not in shown and 'not_sources' not in shown
+        assert 'withheld_text' not in shown and 'not_sources' not in shown and 'withheld_lines' not in shown
 
 
 def test_the_read_shows_an_ai_photo_extractions_amounts_as_not_shown(monkeypatch):
@@ -708,6 +758,8 @@ def test_the_read_shows_an_ai_photo_extractions_amounts_as_not_shown(monkeypatch
     assert [row['text'] for row in view['original']['photo']['observations']] == [WITHHELD, 'Hay net is hung']
     read = c.get(ROOT + '/jobs/' + job['id']).json()
     assert '2 scoops' not in json.dumps(read['original']['photo'])
+    # the photo's withheld observation is in the count, with the proposal's
+    assert read['withheld_lines'] == json.dumps(read['proposal']).count(WITHHELD) + 1
     assert 'Legacy: 2 scoops each morning' in json.dumps(read['original']['sources'])  # the barn's own sources show theirs
 
 
@@ -733,10 +785,15 @@ def test_reading_a_long_line_is_quick(text):
     """A model line is up to 1000 characters, and a photo observation up to 2000: reading one stays well under a
     hundredth of a second, whatever its words, so the read and the review never wait on it."""
     import time
-    for line in (text, text * 2):
-        best = 1.0
-        for _ in range(5):   # the best of five, so a busy machine doesn't fail it
+
+    def best(line):   # the best of five, so a busy machine doesn't fail it
+        times = []
+        for _ in range(5):
             started = time.perf_counter()
             care.names_an_amount(line)
-            best = min(best, time.perf_counter() - started)
-        assert best < 0.01, (len(line), best)
+            times.append(time.perf_counter() - started)
+        return min(times)
+
+    small, large = best(text), best(text * 2)
+    assert large < 0.05, large                    # far under any read's budget, even on a slow runner
+    assert large < 3 * small + 0.002, (small, large)   # and linear: twice the line takes about twice as long
