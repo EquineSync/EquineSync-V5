@@ -38,124 +38,102 @@ def _words(*names):
     return frozenset(word for name in names for word in name.split())
 
 
-# A line is read as sentences, then as words, once each: no pattern backtracks, so a long line costs little more than
-# its length. A number is a quantity only when a unit follows it (after at most a few filler words, or one more word
-# after a giving verb), or a container and then "of", or a container after a giving verb in the same sentence. A unit
-# followed by a container or another unit is a size ("a 5 gallon bucket"), and grams in a sentence about a rug are its
-# fill weight. "A"/"an"/"another" before a measuring unit counts with a giving verb earlier in the sentence, or "of",
-# "per" or "each" right after. A percentage counts only "of" something. So the number of a place, a year, a date or a
-# time ("stall 4", "2024", "24 November", "8am") is never read as a quantity unless a unit follows it all the same.
+# The plain rule, read sentence by sentence and word by word (one pass, nothing backtracks): a sentence names an amount
+# when it holds a number and a unit of measure anywhere in it, "a"/"an"/"another" before a measuring unit with a giving
+# verb in the sentence (or "of", "per", "each" after it), a percentage of something, or a change to a dose or ration.
+# A number that is a clock time, a date, a year, an ordinal or the number of a place ("stall 4") is not counted, unless
+# a unit follows it straight away ("2000 IU"). Some ordinary questions are hidden by this ("which of the 2 buckets is
+# hers?"), on purpose: a missed dose costs more than a hidden question, and every recorded source is shown exactly.
 _UNITS = _words(
     'ml mls millilitre millilitres milliliter milliliters cc ccs mg mgs milligram milligrams mcg mcgs microgram '
-    'micrograms µg ug gm gms gram grams g kg kgs kilo kilos kilogram kilograms lb lbs pound pounds oz ounce ounces '
+    'micrograms µg ug gm gms gram grams kg kgs kilo kilos kilogram kilograms lb lbs pound pounds oz ounce ounces '
     'iu ius tab tabs tablet tablets cap caps capsule capsules pill pills dose doses drop drops quart quarts qt qts pint '
-    'pints gallon gallons gal ltr ltrs litre litres liter liters l tsp tsps tbsp tbsps tbs pump pumps bale bales sachet '
+    'pints gallon gallons gal ltr ltrs litre litres liter liters tsp tsps tbsp tbsps tbs pump pumps bale bales sachet '
     'sachets squirt squirts slice slices biscuit biscuits wedge wedges measure measures serving servings vial vials '
     'flake flakes handful handfuls portion portions ration rations scoop scoops scoopful scoopfuls cup cups cupful '
     'cupfuls teaspoon teaspoons teaspoonful teaspoonfuls tablespoon tablespoons tablespoonful tablespoonfuls capful '
-    'capfuls syringeful syringefuls puff puffs bolus boluses u')
-_SINGLE_LETTERS = _words('g l u')   # only as a unit when nothing joins them to a following word ("4 L-wing")
-_CONTAINERS = _words('bag bags bucket buckets net nets bottle bottles can cans packet packets pack packs tub tubs '
-                     'bin bins tube tubes syringe syringes unit units')
+    'capfuls syringeful syringefuls puff puffs bolus boluses bag bags bucket buckets net nets bottle bottles can cans '
+    'packet packets pack packs tub tubs bin bins tube tubes syringe syringes unit units percent')
+_SINGLE_LETTERS = _words('g l u')   # a unit only right after a number, and not joined on by a hyphen ("4 L-wing")
 _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet slice biscuit wedge measure serving cap '
                   'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
-                  'dose scoops')
+                  'tube syringe')
 _FILLERS = _words('full level heaping heaped rounded large small big extra more half quarter of single double triple '
-                  'generous good whole international coffee a an second')
+                  'generous good whole second')
 _NUMBER_WORDS = _words('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
                        'seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred '
-                       'thousand million half quarter third dozen couple few')
+                       'thousand million half quarter third dozen couple few twice')
 _GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills put puts use '
                  'uses hang hangs administer administers administered mix mixes top get gets getting receive receives '
-                 'receiving need needs')
-_FEED = _words('feed feeds')   # giving only as a verb: "feed her 2 flakes", never "the 8am feed"
+                 'receiving need needs have has take takes')
+_FEED = _words('feed feeds')        # giving only as a verb: "feed her 2 flakes", never "the 8am feed"
 _FEED_OBJECTS = _words('a an another her him them each every the this that his')
-_APPAREL = _words('rug rugs blanket blankets sheet sheets fill cooler coolers lightweight mediumweight heavyweight')
-_GRAMS = _words('g gm gms gram grams')
 _PLACES = _words('stall stalls paddock paddocks pasture pastures barn barns field fields box aisle shelf row wing group '
                  'block room bay pen lot area zone run turnout section gate trailer door')
-_CHANGES = _words('double doubled halve halved triple tripled increase increased decrease decreased reduce reduced cut '
+_MONTHS = _words('jan january feb february mar march apr april may jun june jul july aug august sep sept september oct '
+                 'october nov november dec december')
+_CHANGES = _words('double doubled halve halved triple tripled increase increased decrease decreased reduce reduced '
                   'raise raised lower lowered')
-_CHANGED = _words('dose doses ration rations amount feed grain hay portion')
-_AFTER_CHANGE = _words('by to for at in on of from and or per each a')
+_CHANGED = _words('dose doses ration rations amount portion grain')
 _OF = _words('of per each')
+_VAGUE = _words('portion portions percent')   # "a portion of the hay" names no amount
+_NOT_COUNTS = _words('st nd rd th am pm')
 _CLOCK = re.compile(r'\b\d{1,2}:\d{2}(?::\d{2})?\b')
 _SENTENCE = re.compile(r'[?!;\n]|\.(?=\s|$)')
 _TOKEN = re.compile(r'(\d+(?:[.,/]\d+)*[½¼¾⅓⅔⅛]?|\.\d+|[½¼¾⅓⅔⅛])([a-zµ%]*)|([a-zµ]+)|(%)')
 
 
 def _sentence_has_amount(sentence):
-    tokens = []   # (kind, word, suffix, joined to the next word by a hyphen)
+    tokens = []   # (number?, word, suffix, joined to what follows by a hyphen)
     for match in _TOKEN.finditer(sentence):
         joined = match.end() < len(sentence) and sentence[match.end()] == '-'
         if match.group(1):
-            tokens.append(('number', match.group(1), match.group(2), joined))
+            tokens.append((True, match.group(1), match.group(2), joined))
         elif match.group(3):
-            word = match.group(3)
-            tokens.append(('number' if word in _NUMBER_WORDS else 'word', word, '', joined))
+            tokens.append((match.group(3) in _NUMBER_WORDS, match.group(3), '', joined))
         else:
-            tokens.append(('word', '%', '', joined))
+            tokens.append((False, '%', '', joined))
     words = [token[1] for token in tokens]
-    apparel = any(word in _APPAREL for word in words)
     at = lambda k: words[k] if 0 <= k < len(words) else ''
 
-    def counts_as_unit(unit, k, joined=False, before=''):
-        if unit not in _UNITS:
-            return False
-        if unit in _SINGLE_LETTERS and (joined or before in _PLACES):
-            return False                                    # "4 L-wing", "stall 4L"
-        if unit in _GRAMS and apparel:
-            return False                                    # a rug's fill weight
-        if at(k + 1) in _CONTAINERS:
-            return False                                    # a size: "a 5 gallon bucket"
-        if at(k + 1) in _UNITS:
-            return before in ('a', 'an')                    # one of that size, "a 1-gram sachet"; not "the 1 lb scoop"
-        return True
+    def unit_after(k):
+        """The word right after a number is a unit (single letters only here)."""
+        word = at(k)
+        if word in _SINGLE_LETTERS:
+            return not tokens[k][3]
+        return word in _UNITS or word == '%'
 
-    giving = False
-    for i, (kind, word, suffix, joined) in enumerate(tokens):
-        if word in _GIVING or (word in _FEED and (at(i + 1) in _FEED_OBJECTS or (i + 1 < len(tokens) and tokens[i + 1][0] == 'number'))):
-            giving = True
-        before = at(i - 1)
-        if word in _CHANGES:
-            j = i + 1 + (at(i + 1) == 'the')
-            for k in (j, j + 1):                            # "double the ration", "reduce the hay ration"
-                if at(k) in _CHANGED and (not at(k + 1) or at(k + 1) in _AFTER_CHANGE or at(k + 1) in _CHANGED):
-                    return True
-        if kind == 'number':
-            if suffix == '%':
-                if at(i + 1) == 'of':
-                    return True                             # 2% of body weight
+    giving = any(word in _GIVING or (word in _FEED and (at(i + 1) in _FEED_OBJECTS or (i + 1 < len(tokens) and tokens[i + 1][0])))
+                 for i, word in enumerate(words))
+    counted, measure, changes, changed = False, False, False, False
+    for i, (is_number, word, suffix, joined) in enumerate(tokens):
+        measure = measure or word in _UNITS or word == '%'
+        changes = changes or word in _CHANGES
+        changed = changed or word in _CHANGED
+        if is_number:
+            if suffix and suffix not in _NOT_COUNTS:
+                if suffix == '%' or suffix in _UNITS or suffix in _SINGLE_LETTERS:
+                    if not (suffix in _SINGLE_LETTERS and at(i - 1) in _PLACES):   # "stall 4L" is a stall
+                        return True                                               # 5mL, 2g, 10U, 2%
                 continue
-            if suffix:                                      # 5mL, 2g, 10U; 2nd, 8am and stall 4L are not
-                if counts_as_unit(suffix, i, before=before):
-                    return True
-                continue
-            j = i + 1
-            while j < len(tokens) and j <= i + 3 and words[j] in _FILLERS:
-                j += 1
-            candidates = (j, j + 1) if giving else (j,)     # after a giving verb, one more word: "hang 2 hay nets"
-            for k in candidates:
-                if k >= len(tokens):
-                    break
-                if words[k] == '%' and at(k + 1) == 'of':
-                    return True
-                if counts_as_unit(words[k], k, tokens[k][3], before):
-                    return True
-                if words[k] in _CONTAINERS and (at(k + 1) == 'of' or giving):
-                    return True                             # 2 bags of grain; hang 1 net
-                if words[k] in _UNITS:
-                    break                                   # a size, or a unit that doesn't count: look no further
-            continue
+            if suffix or at(i + 1) in ('am', 'pm'):
+                continue                                                          # 2nd, 8am, 5 pm
+            if unit_after(i + 1):
+                return True                                                       # 5 mL, 2000 IU, 2 L of water
+            if word.isdigit() and len(word) == 4 and word[:2] in ('19', '20'):
+                continue                                                          # a year
+            if at(i - 1) in _PLACES or at(i - 1) in _MONTHS or at(i + 1) in _MONTHS:
+                continue                                                          # stall 4, May 3, 24 November
+            counted = True
         if word in ('a', 'an', 'another'):
             j = i + 1
             while j < len(tokens) and j <= i + 3 and words[j] in _FILLERS:
                 j += 1
-            if at(j) in _A_UNITS and (giving or at(j + 1) in _OF):
-                return True                                 # give a scoop; a pound of beet pulp
-            if at(j) in _CONTAINERS and at(j + 1) == 'of':
-                return True                                 # a packet of electrolytes
-    return False
+            if at(j) in _A_UNITS and giving:
+                return True                                                       # give a scoop; she gets a flake
+            if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and at(j + 1) in _OF:
+                return True                                                       # a pound of pulp, a dose of bute
+    return (counted and measure) or (changes and changed)
 
 
 def source_gaps_enabled(env=None):

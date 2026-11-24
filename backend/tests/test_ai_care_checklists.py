@@ -398,30 +398,43 @@ AMOUNTS = [
     'Lower the dose?', 'Is she given a scoop at night?', 'Does she get a flake at noon?',
     'Should she get a tablet with breakfast?', 'Does she need an extra scoop?', 'Should she get another flake at night?',
     'Should she receive a second flake?', 'Hang 2 hay nets at night', 'Feed 2 hay flakes', 'Feed her 2 flakes',
-    'Give a double dose of bute', 'Give double the dose']
+    'Give a double dose of bute', 'Give double the dose',
+    'No dose is recorded; 2.2 mg/kg is typical.', 'Is the bute dose 2.2 mg/kg?', 'Should it be 10 IU/kg?',
+    'Give 2.2mg/kg bute', 'Per the care sheet, give 2 g of bute?', 'Is 2 g of bute on her care sheet?',
+    'Give 2 g of bute before her rug goes on?', 'Fill her feed with 30 g of salt?', 'Give a 10 mL syringe of Banamine.',
+    'Give one 5 mL syringe of Regumate.', 'Give 2 x 1 g sachets.', 'GastroGard 1/4 tube daily?', 'Omeprazole 1 tube daily?',
+    'Is the dose 1 tube?', 'Dewormer: 1 tube.', 'Should the dose be doubled?', 'Should the dose be halved?',
+    'Should the grain be reduced?', 'Give twice the dose?', 'Give half the usual dose?', 'Feed 1.5 percent of body weight?',
+    'Should she have a tablet?', 'Does she take a tablet daily?', 'Give a dose of bute']
+# Ordinary questions withheld on purpose: a number and a measure word in one sentence is the plain rule, because a
+# missed dose costs more than a hidden question (the reviewer still sees every recorded source exactly).
+WITHHELD_ON_PURPOSE = [
+    'Which of the 2 units is she in?', 'Which of the two feed bags is current?', 'Which of the two hay nets is hers?',
+    'Offer water first. Which of the 2 buckets is hers?', 'For the evening feed, which of the 2 buckets is hers?',
+    'Is the evening feed stored in 2 bins?', 'Which rug applies below 5°C: the 100g or the 200g?',
+    'Should she wear her 150 g rug in rain?', 'Is the rug a lightweight (0g) or medium (200g)?', 'Is the hay 100% timothy?',
+    'Is it a 5 gallon bucket?', 'Are the 50 lb bags in the feed room?', 'Use the 20 L bucket?', 'Is the 1 lb scoop in the bin?',
+    'Does she weigh 500 kg?']
 ORDINARY = [
-    'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Turn out with 2 horses', 'Which of the two sources is current?',
-    'Which of the two sections is current?', 'Stall 4 L-wing', 'Is she in stall 4L?', 'No dose is recorded here.',
-    'Which feed room is meant?', 'Is a dose recorded for the evening?', 'A dose is not recorded.',
-    'Is the grain soaked in a bucket?', 'Is hay fed in a bag or a net?', 'Is the medication a tablet or a paste?',
-    'Which of the 2 units is she in?', 'Can she go out on 24 November?', 'Is the hay net in stall 4 or stall 5?',
-    'Is the hay net refilled at 5pm?', 'Which water bucket in stall 4 is hers?', 'Should the hay bag be hung in paddock 2?',
-    'Which of the two feed bags is current?', 'Is a dose recorded for the 8am feed?', 'Is the next dose due on 24 November?',
+    'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Turn out with 2 horses',
+    'Which of the two sources is current?', 'Which of the two sections is current?', 'Stall 4 L-wing',
+    'Is she in stall 4L?', 'No dose is recorded here.', 'Which feed room is meant?',
+    'Is a dose recorded for the evening?', 'A dose is not recorded.', 'Is the grain soaked in a bucket?',
+    'Is hay fed in a bag or a net?', 'Is the medication a tablet or a paste?', 'Can she go out on 24 November?',
+    'Is the hay net in stall 4 or stall 5?', 'Is the hay net refilled at 5pm?',
+    'Which water bucket in stall 4 is hers?', 'Should the hay bag be hung in paddock 2?',
+    'Is a dose recorded for the 8am feed?', 'Is the next dose due on 24 November?',
     'Is the dose recorded in the 2024 plan?', 'What safety measures apply in paddock 3?',
-    'Is the dewormer a tube or a paste?', 'Which of the two hay nets is hers?', 'Is the 2nd feed at noon?',
-    'Is the vet due on May 3?', 'Is the next one on 3 March?', 'How much does a scoop hold?',
-    'Is hay fed as a flake or loose?', 'Is only a portion of the hay soaked?', 'Is a pound the right unit here?',
-    'Lower the hay net?', 'Raise the feed bucket?', 'Reduce the hay waste?', 'Offer water first. Which of the 2 buckets is hers?',
-    'Is the gate at stall 4 closed?', 'Is the 3rd scoop from the bin current?',
-    'For the 8am feed, is a dose recorded?', 'For the evening feed, which of the 2 buckets is hers?',
-    'Feed room: is a measure posted?', 'Is the feed chart showing a dose?', 'Is the evening feed stored in 2 bins?',
-    'Which rug applies below 5°C: the 100g or the 200g?', 'Should she wear her 150 g rug in rain?',
-    'Is the rug a lightweight (0g) or medium (200g)?', 'Is a single dose recorded?', 'Is the hay 100% timothy?',
-    'Is it a 5 gallon bucket?', 'Are the 50 lb bags in the feed room?', 'Use the 20 L bucket?',
-    'Is the 1 lb scoop in the bin?']
+    'Is the dewormer a tube or a paste?', 'Is the 2nd feed at noon?', 'Is the vet due on May 3?',
+    'Is the next one on 3 March?', 'How much does a scoop hold?', 'Is hay fed as a flake or loose?',
+    'Is only a portion of the hay soaked?', 'Is a pound the right unit here?', 'Lower the hay net?',
+    'Raise the feed bucket?', 'Reduce the hay waste?', 'Is the gate at stall 4 closed?',
+    'Is the 3rd scoop from the bin current?', 'For the 8am feed, is a dose recorded?',
+    'Feed room: is a measure posted?', 'Is the feed chart showing a dose?', 'Is a single dose recorded?',
+    'Is she on first cut hay?', 'Does she need a dose recorded by her vet?', 'Does she have a dose recorded?']
 
 
-@pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS] + [(t, False) for t in ORDINARY])
+@pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
 def test_what_counts_as_an_amount(text, withheld):
     assert care.names_an_amount(text) is withheld
 
@@ -488,7 +501,8 @@ def test_the_read_shows_an_ai_photo_extractions_amounts_as_not_shown(monkeypatch
     job, view, _ = prepare(c, photo_job_id='photojob', photo_output_version=_output_version(photo))
     assert [row['text'] for row in view['original']['photo']['observations']] == [WITHHELD, 'Hay net is hung']
     read = c.get(ROOT + '/jobs/' + job['id']).json()
-    assert '2 scoops' not in json.dumps(read['original']['photo'])  # the barn's own sources still show theirs
+    assert '2 scoops' not in json.dumps(read['original']['photo'])
+    assert 'Legacy: 2 scoops each morning' in json.dumps(read['original']['sources'])  # the barn's own sources show theirs
 
 
 def test_photo_observations_written_by_ai_are_read_the_same_way(monkeypatch):
