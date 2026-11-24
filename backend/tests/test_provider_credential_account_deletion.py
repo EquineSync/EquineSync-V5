@@ -414,6 +414,7 @@ def test_a_providers_export_holds_what_they_sent_and_each_decision_and_names_no_
     assert rows[answered]["answer"]["evidence"]                               # what they sent
     assert tpc.ADMIN not in str(body["provider_credentials"]) and "reviewer_user_id" not in str(rows)
     assert body["cut_off"]["provider_credentials"] is False
+    assert "if you are a provider, your licence checks" in body["note"]
 
 
 def test_someone_with_no_credentials_has_no_such_section(client, db, step_ups):

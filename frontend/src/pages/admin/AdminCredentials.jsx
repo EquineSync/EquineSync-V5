@@ -219,7 +219,12 @@ function Review({ id, onChanged }) {
           This is the provider's answer to your own decline. Another platform admin or a super admin decides it.
         </p>
       )}
-      {decidable.length > 0 && !row.can_decide && row.decide_blocked !== "own_decline" && (
+      {row.account_deleted && (
+        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-account-deleted">
+          This provider's account was deleted{row.provider_deleted_at ? ` on ${fmtDate(row.provider_deleted_at)}` : ""}. The record of the check is kept as it stood, for seven years from then. It can't be decided or reopened.
+        </p>
+      )}
+      {decidable.length > 0 && !row.can_decide && !row.account_deleted && row.decide_blocked !== "own_decline" && (
         <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-read-only">
           You can read this credential. Only a platform admin or a super admin decides it, and never their own.
         </p>

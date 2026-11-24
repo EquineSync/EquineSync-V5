@@ -241,6 +241,23 @@ test("an answered claim shows the provider's answer", async () => {
   expect(screen.getByTestId("admin-credential-action-verify")).toBeInTheDocument();
 });
 
+test("a deleted account's kept record says so, and offers no decision", async () => {
+  serve({ ...claim({ status: "verified", effective_status: "verified" }), account_deleted: true, provider_deleted_at: "2026-11-20T10:00:00+00:00", can_decide: false, decide_blocked: "account_deleted", can_reopen: false });
+  render(<AdminCredentials />);
+  await open();
+  expect(screen.getByTestId("admin-credential-account-deleted")).toHaveTextContent("This provider's account was deleted on date:2026-11-20T10:00:00+00:00. The record of the check is kept as it stood, for seven years from then. It can't be decided or reopened.");
+  expect(screen.queryByTestId("admin-credential-read-only")).toBeNull();
+  expect(screen.queryByTestId("admin-credential-action-suspend")).toBeNull();
+  expect(screen.queryByTestId("admin-credential-reopen")).toBeNull();
+});
+
+test("a living account's record carries no such line", async () => {
+  serve(claim());
+  render(<AdminCredentials />);
+  await open();
+  expect(screen.queryByTestId("admin-credential-account-deleted")).toBeNull();
+});
+
 test("whoever declined it is told another admin decides the answer, and is offered no decision", async () => {
   serve({ ...claim(), can_decide: false, decide_blocked: "own_decline", decline_state: "answered", answer: { evidence: "New evidence" } });
   render(<AdminCredentials />);

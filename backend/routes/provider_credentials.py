@@ -396,7 +396,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # ``decline_state`` is what the decline allows its provider: one answer still, an answer waiting, or nothing
         # more (final). The lead, 15 Nov 2026: a super admin may reopen a final decline, never their own credential.
         own = row.get("provider_user_id") == user.get("id")
-        blocked = ("own_credential" if own
+        gone = pc.account_deleted(row)   # a deleted account's kept record: read here, never decided or reopened
+        blocked = ("account_deleted" if gone else "own_credential" if own
                    else "own_decline" if pc.declined_by(row) == user.get("id") else None)
         declined = pc.decline_state(row, [row, *related], now)
         # The two role reads stay last, directly above the decision route: test_privileged_session_p01d scans for a
@@ -404,7 +405,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         view = {**pc.reviewer_view(row, now), "related": [pc.reviewer_view(r, now) for r in related],
                 "decide_blocked": blocked, "decline_state": declined}
         view["can_decide"] = blocked is None and has_platform_role(user, *pc.DECIDER_ROLES)
-        view["can_reopen"] = declined == pc.DECLINE_FINAL and not own and has_platform_role(user, "super_admin")
+        view["can_reopen"] = (declined == pc.DECLINE_FINAL and not own and not gone
+                              and has_platform_role(user, "super_admin"))
         return view
 
     @router.post("/admin/provider-credentials/{credential_id}/decision")
@@ -414,6 +416,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Credential not found")
+        if pc.account_deleted(row):
+            raise HTTPException(409, pc.ACCOUNT_DELETED_REFUSAL)
         if row.get("provider_user_id") == user.get("id"):
             raise HTTPException(403, "A reviewer cannot decide their own credential.")
         if pc.declined_by(row) == user.get("id"):
@@ -490,6 +494,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Credential not found")
+        if pc.account_deleted(row):
+            raise HTTPException(409, pc.ACCOUNT_DELETED_REFUSAL)
         if row.get("provider_user_id") == user.get("id"):
             raise HTTPException(403, "A reviewer cannot reopen their own credential.")
         reason = _clean(body.reason)
@@ -502,6 +508,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             current = next((r for r in same if r.get("id") == credential_id), None)
             if not current:
                 raise HTTPException(404, "Credential not found")
+            if pc.account_deleted(current):
+                raise HTTPException(409, pc.ACCOUNT_DELETED_REFUSAL)
             if current.get("status") != pc.REJECTED:
                 raise HTTPException(409, f"This credential is {current.get('status')}; only a final decline can be "
                                          "reopened.")

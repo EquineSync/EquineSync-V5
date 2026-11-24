@@ -391,7 +391,63 @@ def owner_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str,
 def reviewer_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     out = {k: v for k, v in row.items() if k != "_id"}
     out["effective_status"] = effective_status(row, now)
+    out["account_deleted"] = account_deleted(row)   # a kept record of a deleted account: read, never decided
     return out
+
+
+# ---- a deleted account's records (board #1708; the lead's ruling, 24 Nov 2026, to be confirmed by the Founder) ----
+# A licence check is a record of a check: FD-2026-09-20-01 AT-10 ("Identity, source, status/restrictions, verifier,
+# and timestamp are retained and reviewable") and the register's seven-year legal class. When the provider's account
+# is deleted each row is kept, minimised to KEPT_AFTER_DELETION, and stamped; core/retention removes it seven years
+# after the stamp (LEGAL_RECORD_COLLECTIONS, on RETENTION_FROM). A living account's rows carry no stamp, so the
+# retention job never selects them.
+DELETED_AT = "provider_deleted_at"
+RETENTION_FROM = "retention_from"
+EVENT_ACCOUNT_DELETED = "account_deleted"
+ACCOUNT_DELETED_REASON = "The provider's account was deleted."
+ACCOUNT_DELETED_REFUSAL = ("This provider's account was deleted, so this record is kept as it stood. It can't be "
+                           "decided or reopened.")
+# What the check rests on (the lead's list): the identity as matched, the issuing authority and jurisdiction, the
+# identifier, status and restrictions, validity dates, the evidence each decision cites, the reviewer, the
+# timestamps and the status history with each decision and its reason. Every other field is removed.
+KEPT_AFTER_DELETION = frozenset({
+    "id", "provider_user_id", "kind", "credential_label", "issuer", "jurisdiction", "license_number", "license_key",
+    "status", "restrictions", "expires_at", "verification", "verification_history", "history", "revision",
+    "created_at", "updated_at", DELETED_AT, RETENTION_FROM})
+
+
+def account_deleted(row: Dict[str, Any]) -> bool:
+    return bool(row.get(DELETED_AT))
+
+
+def removed_at_deletion(row: Dict[str, Any]) -> List[str]:
+    """The fields of this row that deletion removes: everything not named in KEPT_AFTER_DELETION."""
+    return sorted(k for k in row if k != "_id" and k not in KEPT_AFTER_DELETION)
+
+
+async def close_for_deleted_account(db, provider_user_id: str, *, at: str) -> int:
+    """Close a deleted provider's credential records and return how many rows it closed. ``at`` is when the account
+    was deleted (a pc.iso string): the seven years run from it, whenever this is run.
+
+    Each row not yet closed is stamped and minimised; a claim still waiting is withdrawn, with a history entry that
+    says why, so it is never decided. The number's own rows in ANSWERS hold nothing a check rests on and are removed.
+    Safe to run again: a closed row is not touched twice."""
+    closed = 0
+    async for row in db[COLLECTION].find({"provider_user_id": provider_user_id, DELETED_AT: None}):
+        update: Dict[str, Any] = {"$set": {DELETED_AT: at, RETENTION_FROM: at, "updated_at": at},
+                                  "$inc": {"revision": 1}}
+        if row.get("status") == PENDING_REVIEW:
+            update["$set"]["status"] = WITHDRAWN
+            update["$push"] = {"history": {"at": at, "event": EVENT_ACCOUNT_DELETED, "actor_user_id": None,
+                                           "from": PENDING_REVIEW, "to": WITHDRAWN,
+                                           "reason": ACCOUNT_DELETED_REASON}}
+        gone = removed_at_deletion(row)
+        if gone:
+            update["$unset"] = {name: "" for name in gone}
+        result = await db[COLLECTION].update_one({"_id": row["_id"], DELETED_AT: None}, update)
+        closed += int(getattr(result, "modified_count", 0) or 0)
+    await db[ANSWERS].delete_many({"provider_user_id": provider_user_id})
+    return closed
 
 
 def summary(rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -405,6 +461,8 @@ def summary(rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> D
     current = now or now_utc()
     items: List[Dict[str, Any]] = []
     for row in rows:
+        if account_deleted(row):
+            continue   # a deleted account's kept record is for platform reviewers only
         state = effective_status(row, current)
         if state in (WITHDRAWN, REJECTED, EFFECTIVE_UNKNOWN):
             continue
@@ -423,7 +481,7 @@ async def summary_for(db, provider_user_id: Optional[str], now: Optional[datetim
     if not provider_user_id:
         return summary([], now)
     rows = await db[COLLECTION].find(
-        {"provider_user_id": provider_user_id, "status": {"$nin": list(HIDDEN_FROM_SUMMARY)}}, {"_id": 0}) \
-        .sort("created_at", 1).to_list(None)
+        {"provider_user_id": provider_user_id, "status": {"$nin": list(HIDDEN_FROM_SUMMARY)}, DELETED_AT: None},
+        {"_id": 0}).sort("created_at", 1).to_list(None)
     return summary(rows, now)
 

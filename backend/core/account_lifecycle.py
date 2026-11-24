@@ -531,6 +531,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     cut_off["subscription_history"] = any(len(out["subscription_history"].get(k) or []) >= 2000
                                           for k in ("subscriptions", "store_billing_events"))
     cut_off["owner_tack"] = cut_off["recurring_orders"] = cut_off["report_settings"] = False
+    cut_off["provider_credentials"] = False
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
         from core.rider_health import export_for_account
@@ -562,11 +563,21 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
             saved = sorted(saved[:EXPORT_CAP],
                            key=lambda r: (str(r.get("barn_id") or ""), str(r.get("name_key") or "")))
             out["report_settings"] = [_only(r, _REPORT_SETTING_FIELDS) for r in saved]
+        # Board #1708: a provider's own licence checks, as their own card shows them: what they sent and each decision,
+        # with no reviewer named (provider_credentials.owner_view). Present only when they have any; read whether or
+        # not the switch is on today.
+        from core import provider_credentials
+        checks = await db[provider_credentials.COLLECTION].find({"provider_user_id": uid}, {"_id": 0}) \
+            .sort("created_at", 1).to_list(EXPORT_CAP + 1)
+        cut_off["provider_credentials"] = len(checks) > EXPORT_CAP
+        if checks:
+            out["provider_credentials"] = [provider_credentials.owner_view(r) for r in checks[:EXPORT_CAP]]
     out["note"] = (
         "This export holds your account details; the records about you in your current barn: your own rider profile and "
         "records, your guardian links, the incidents you reported, and your own activity log (what you did and when); "
         "and, wherever they are kept, the bills you pay, your subscription history, rider health records, tack, "
-        "recurring orders and saved report settings. Records you created about other people are not included, and "
+        "recurring orders, saved report settings and, if you are a provider, your licence checks. Records you created "
+        "about other people are not included, and "
         "neither are messages. Horses are listed by reference only, not exported in full - a horse's record is not "
         "your personal data. A section marked in cut_off reached the limit of 2000 records."
     )
@@ -908,6 +919,9 @@ OWNER_TACK_STEP = "owner_tack"
 RECURRING_ORDERS_STEP = "recurring_orders"
 REPORT_SETTINGS_STEP = "report_settings"
 PROVIDER_BROUGHT_IN_STEP = "provider_brought_in"
+# Board #1708: a provider's licence checks are closed, not removed (core/provider_credentials.close_for_deleted_account)
+# so this step is not one of the lists below; close_credentials_of_deleted_accounts finishes it.
+PROVIDER_CREDENTIALS_STEP = "provider_credentials"
 _PERSONAL_LIST_STEPS = {OWNER_TACK_STEP: "owner_tack_items", RECURRING_ORDERS_STEP: "recurring_orders",
                         REPORT_SETTINGS_STEP: "report_settings",
                         PROVIDER_BROUGHT_IN_STEP: "provider_brought_in_records"}   # core.provider_brought_in.RECORDS
@@ -983,9 +997,49 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
                 except Exception:
                     logger.exception("account deletion: %s for %s not finished", step, uid)
                     counts["failed"] += 1
+    credentials = await close_credentials_of_deleted_accounts(db, deleted, apply=apply)
+    counts["credentials_open"], counts["credentials_closed"] = credentials["open"], credentials["closed"]
+    if credentials["held"]:
+        counts["credentials_held"] = credentials["held"]
+    counts["failed"] += credentials["failed"]
     gmail = await revoke_gmail_of_deleted_accounts(db, apply=apply)
     counts["gmail_open"], counts["gmail_revoked"] = gmail["open_connections"], gmail["revoked"]
     counts["failed"] += gmail["failed"]
+    return counts
+
+
+async def close_credentials_of_deleted_accounts(db, deleted: List[str], *, apply: bool = True) -> Dict[str, int]:
+    """Finish the closing of a deleted provider's licence checks (board #1708) where the deletion could not: its step
+    failed, or a row was written by a request racing the deletion. Selected: any deleted account that still has a
+    credential row without the deletion stamp, a number's own row, or the step recorded. An account a legal hold
+    covers for these rows waits until the hold is lifted. ``open`` counts the rows still to close, ``closed`` the
+    rows this pass closed, ``held`` the accounts left alone; a dry run (``apply=False``) changes nothing."""
+    from core import provider_credentials as pc
+    counts = {"open": 0, "closed": 0, "held": 0, "failed": 0}
+    due = set()
+    for start in range(0, len(deleted), 500):
+        chunk = deleted[start:start + 500]
+        still_open = {"provider_user_id": {"$in": chunk}, pc.DELETED_AT: None}
+        due.update(await db[pc.COLLECTION].distinct("provider_user_id", still_open))
+        counts["open"] += await db[pc.COLLECTION].count_documents(still_open)
+        due.update(await db[pc.ANSWERS].distinct("provider_user_id", {"provider_user_id": {"$in": chunk}}))
+    async for user in db.users.find({"account_status": "deleted",
+                                     "deletion_cleanup_incomplete": PROVIDER_CREDENTIALS_STEP}, {"_id": 0, "id": 1}):
+        due.add(user["id"])
+    if not due:
+        return counts
+    held = await held_account_ids(db, due, collections=[pc.COLLECTION, pc.ANSWERS])
+    counts["held"] = len(held)
+    if not apply:
+        return counts
+    for uid in sorted(due - held):
+        try:
+            user = await db.users.find_one({"id": uid}, {"_id": 0, "deleted_at": 1}) or {}
+            counts["closed"] += await pc.close_for_deleted_account(db, uid, at=user.get("deleted_at") or _now_iso())
+            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": PROVIDER_CREDENTIALS_STEP}})
+        except Exception:
+            logger.exception("account deletion: %s for %s not finished", PROVIDER_CREDENTIALS_STEP, uid)
+            counts["failed"] += 1
     return counts
 
 
@@ -1022,6 +1076,9 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "Bills, payments and your plan's history: they are financial records.",
         "Messages you sent and reports you filed: they stay with the people they were sent to, and where they name "
         "you, your name stays as it was written.",
+        "If you are a provider, the record of each licence check: your licence number, who issued it, and each "
+        "decision with its date and reason. A check still waiting is withdrawn, and only EquineSync's reviewers can "
+        "see the record: kept for at least seven years.",
         "The record of who did what and when (the audit trail), which shows your email address as it was, billing "
         "set-up records and your rider health consent choices: kept for at least seven years.",
     ]},
@@ -1092,6 +1149,10 @@ def deletion_rows() -> Dict[str, tuple]:
         "recurring_orders": ("owner_user_id",),
         "report_settings": ("owner_user_id",),
         "provider_brought_in_records": ("provider_user_id",),   # founder 21m: core.provider_brought_in.RECORDS
+        # Board #1708: a provider's licence checks are closed and minimised, and the number's own rows removed
+        # (core.provider_credentials COLLECTION and ANSWERS).
+        "provider_credentials": ("provider_user_id",),
+        "provider_credential_answers": ("provider_user_id",),
         inbox_gmail.CONNECTIONS: ("user_id",),
         inbox_gmail.CANDIDATES: ("user_id",),
     }
@@ -1171,9 +1232,11 @@ async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iter
             # Everything else by effect. The user row carries the home barn, so a hold on it is found here.
             for name, rows in ({only: targets[only]} if only else targets).items():
                 clauses = retention.hold_clauses(name, [hold])
-                if clauses and name == "provider_brought_in_records" and scope.get("record_id"):
+                if (clauses and name in ("provider_brought_in_records", "provider_credential_answers")
+                        and scope.get("record_id")):
                     # A record there written before core/provider_brought_in stored its key as ``id`` has only
                     # ``_id`` (#1525's rows, staging only): a hold naming that key covers it too, with nothing written.
+                    # A licence number's own row (core.provider_credentials.ANSWERS) has only ``_id`` as well.
                     clauses = [*clauses, {"_id": scope["record_id"]}]
                 if clauses and await db[name].find_one({"$and": [rows, {"$or": clauses}]}, {"_id": 1}):
                     covering.append(hold)
@@ -1353,6 +1416,13 @@ async def anonymize_and_deactivate_user(
         await db.provider_brought_in_records.delete_many({"provider_user_id": uid})
         await _remove_share_mark(db, uid)   # after the tombstone (above), so a racing mark is removed or refused
     await _step(PROVIDER_BROUGHT_IN_STEP, _provider_brought_in)  # finish_removals_of_deleted_accounts finishes it
+
+    async def _provider_credentials():
+        # Board #1708 (the lead, 24 Nov 2026): a licence check is a record of a check. It is kept, minimised and
+        # stamped for the seven-year clock; a claim still waiting is withdrawn; the number's own rows are removed.
+        from core import provider_credentials
+        await provider_credentials.close_for_deleted_account(db, uid, at=now)
+    await _step(PROVIDER_CREDENTIALS_STEP, _provider_credentials)  # close_credentials_of_deleted_accounts finishes it
 
     async def _gmail():
         # FF-05-R009: a Gmail grant given for inbox import is revoked at
