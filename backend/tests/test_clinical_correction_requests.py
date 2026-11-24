@@ -1269,7 +1269,7 @@ def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_f
         deadline = time.monotonic() + 30   # and is waited for, whatever happened above
         while task is not None and not task.done() and time.monotonic() < deadline:
             time.sleep(0.05)
-        if task is not None and not task.done():   # never left running into a later test: cancelled on its own loop, and joined
+        if task is not None and not task.done():   # cancelled on its own loop and waited for again; the test then fails
             task.get_loop().call_soon_threadsafe(task.cancel)
             deadline = time.monotonic() + 10
             while not task.done() and time.monotonic() < deadline:
@@ -1413,13 +1413,16 @@ def test_a_request_asked_on_a_merged_away_profile_is_closed_with_its_own_words_o
     monkeypatch.setattr(ccr, "went_stale", real)
     late = _correct(client, "manager", "injuries", applied, changes={"title": "Hock graze"}, reason="x",
                     request_id=on_apply)
-    assert late.status_code == 409 and late.json()["detail"] == ccr.STALE_FOR_THE_DECIDER, late.text
+    assert late.status_code == 409 and late.json()["detail"] == ccr.MERGED_FOR_THE_DECIDER, late.text   # not "changed"
     assert db.injuries.find_one({"id": applied})["title"] == "Hock scrape"
     mine = _mine(client)
     assert mine[on_read]["words"] == mine[on_apply]["words"] == ccr.MERGED_STALE_WORDS
     for request_id in (on_read, on_apply):
         saved = db[ccr.COLLECTION].find_one({"id": request_id})
         assert (saved["status"], saved["stale_because"]) == (ccr.STALE, "merged")
+        assert _told(db, ANSWERED, request_id) == {"owner_o"}   # the owner is told of each, with the same words
+    assert {n["summary"] for n in db.notifications.find({"event_type": ANSWERED, "user_id": "owner_o"})} == {
+        ccr.MERGED_STALE_WORDS}
 
 
 def test_with_records_not_moving_a_request_on_a_merged_away_profile_is_still_read_decided_and_withdrawn(
@@ -1463,6 +1466,7 @@ def test_with_the_switch_never_on_a_merge_is_held_by_nothing_from_this_change(cl
     monkeypatch.setenv(hlc_features.ENV_VAR, features)
     db = isolated_app_database
     _seed(db)
+    db.drop_collection(ccr.COLLECTION)   # never on: the store was never made (an ask makes it again, with its indexes)
     rid = _injury(client)
     merged = _merge(client, moving=bool(features))
     assert merged.status_code == 200, merged.text

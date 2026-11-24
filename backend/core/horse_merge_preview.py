@@ -138,7 +138,8 @@ def _hold_query(hold: Dict[str, Any], barn_id: Optional[str], source_id: str) ->
 
 
 def _hold_refusal(collection: str, hold: Dict[str, Any]) -> Dict[str, str]:
-    """A hold whose own switch is off can be ended by nobody, so its refusal never says to end it first."""
+    """A hold that names its switch (``switch``, ``while_off``) can be ended by nobody while that switch is off, so
+    its refusal says that then and never to end it first. A hold that names none reads as it always has."""
     off = bool(hold.get("switch")) and not hlc_features.enabled(hold["switch"])
     then = f"Keep that profile instead: {hold['while_off']}" if off else "Keep that profile instead, or end it first."
     return {"code": f"open_{collection}", "message": f"{hold['message']}. {then}"}
