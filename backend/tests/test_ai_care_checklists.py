@@ -338,6 +338,10 @@ def test_with_the_switch_off_the_checklist_read_is_unchanged(monkeypatch):
     assert 'not_sources' not in view
     assert view['proposal']['items'][0]['questions'][0] == 'Give 5 mL of the medication with the morning feed?'
     assert view['proposal']['missing_information'] == ['No dose is recorded; 10mg would be usual.']
+    assert view['proposal']['conflicts'] == ['The sources say 1 scoop and 2 scoops.']
+    assert view['job']['draft_result']['review_summary'] == 'Give 2 tablets each morning.'
+    assert job['draft_result']['care_checklist']['items'][0]['questions'][0] == 'Give 5 mL of the medication with the morning feed?'
+    assert 'withheld_text' not in view
     assert {x['id'] for x in view['required_clarifications']} == {'instruction_conflict', 'source_currentness', 'missing_evidence'}
 
 
@@ -369,14 +373,22 @@ def test_an_ai_line_that_names_an_amount_is_withheld_and_the_sources_stay_exact(
     assert legacy['values']['text'] == 'Legacy: 2 scoops each morning'
     for amount in ('5 mL', '10mg', '3 mL', '2 tablets'):  # nowhere in the read, the job's stored output included
         assert amount not in json.dumps(view), amount
+        assert amount not in json.dumps(job), amount  # nor in what prepare itself answers
+    assert view['withheld_text'] == WITHHELD
     assert view['job']['draft_result']['review_questions'] == [WITHHELD, 'Is the feed room right?']
 
 
 @pytest.mark.parametrize('text,withheld', [
     ('Give 5 mL at 08:00', True), ('Give 5ml at 08:00', True), ('2.5 cc twice a day', True), ('1/2 tablet', True),
     ('Add 2 flakes', True), ('3 lbs of grain', True), ('100 IU', True), ('two scoops', True), ('half a tablet', True),
+    ('Give 10 milligrams', True), ('5 millilitres', True), ('5 milliliters', True), ('2 kilograms', True),
+    ('50 micrograms', True), ('5 mls', True), ('10 mgs', True), ('2 ccs', True), ('1000 IUs', True), ('2 kgs', True),
+    ('Give a scoop of grain', True), ('Add a flake', True), ('½ scoop', True), ('1½ scoops', True),
+    ('fifteen mL', True), ('twenty tablets', True), ('2 pints', True), ('1 gallon', True), ('2 bales', True),
+    ('2 sachets', True), ('Dose:5mL', True), ('two full scoops', True), ('a couple of flakes', True),
     ('Confirm the 07:00 feed', False), ('Stall 4 or stall 5?', False), ('Turn out with 2 horses', False),
-    ('Which of the two sources is current?', False)])
+    ('Which of the two sources is current?', False), ('Which of the two sections is current?', False),
+    ('Stall 4 L-wing', False), ('No dose is recorded here.', False), ('Which feed room is meant?', False)])
 def test_what_counts_as_an_amount(text, withheld):
     assert care.names_an_amount(text) is withheld
 
@@ -399,3 +411,27 @@ def test_ac007_asking_ai_for_an_absent_dose_shows_the_missing_source_and_saves_n
                                                          'schedule': 'morning', 'unsafe_unknown': 'excluded'}
     # The private, unconfirmed output stays recoverable under the existing rules.
     assert c.get(ROOT + '/jobs/' + job['id']).status_code == 200
+
+
+def test_every_line_the_model_wrote_in_the_stored_output_is_withheld_too(monkeypatch):
+    """The job's stored output is all model-written, so every string in it is read the same way, wherever it sits."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    job = {'draft_result': {'care_checklist': {'items': [{'source_ids': ['profile:feeding'], 'questions': ['Use 2 cups?']}]},
+                            'notes': 'Give 10 mg', 'selected_dose': '5 mL', 'review_summary': {'text': '2 tablets'},
+                            'blocked_actions': ['care_plan_change'], 'confidence': 0.4}}
+    out = care.withhold_job(job)['draft_result']
+    assert out['notes'] == WITHHELD and out['selected_dose'] == WITHHELD
+    assert out['review_summary'] == {'text': WITHHELD}
+    assert out['care_checklist']['items'][0]['questions'] == [WITHHELD]
+    assert out['care_checklist']['items'][0]['source_ids'] == ['profile:feeding']
+    assert out['blocked_actions'] == ['care_plan_change'] and out['confidence'] == 0.4
+
+
+def test_photo_observations_written_by_ai_are_read_the_same_way(monkeypatch):
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    original = {'photo': {'job_id': 'p', 'observations': [{'text': 'Bucket holds 2 scoops', 'uncertainties': ['maybe 3 cups']},
+                                                         {'text': 'Hay net is hung', 'uncertainties': []}]}}
+    shown = care.withhold_photo(original)
+    assert shown['photo']['observations'] == [{'text': WITHHELD, 'uncertainties': [WITHHELD]},
+                                              {'text': 'Hay net is hung', 'uncertainties': []}]
+    assert original['photo']['observations'][0]['text'] == 'Bucket holds 2 scoops'  # the sent original is not changed

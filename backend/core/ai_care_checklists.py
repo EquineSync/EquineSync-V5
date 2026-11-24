@@ -24,18 +24,26 @@ SECTIONS = {'feeding': 'Feeding', 'hay_access': 'Hay', 'turnout': 'Turnout and a
 PRIVATE = {'Cache-Control': 'private, no-store', 'Vary': 'Authorization, X-Active-Barn'}
 
 # FF-08-R007 (#1700), off unless CARE_CHECKLIST_SOURCE_GAPS_ENABLED: the proposal names what this lane never reads, so a
-# request for a dose meets "no source here" rather than a model's answer, and any line the model wrote that names an
-# amount is withheld. The barn's recorded instructions are still shown exactly, amounts included.
+# request for a dose meets "not read here" rather than a model's answer, and any line the model wrote that names an amount
+# is withheld: in the proposal, in the job's stored output and in an AI photo extraction. The barn's recorded
+# instructions are still shown exactly, amounts included.
 SOURCE_GAPS_ENV = 'CARE_CHECKLIST_SOURCE_GAPS_ENABLED'
-NOT_A_SOURCE_NOTE = 'Not a source for this checklist: none was read, and no amount was chosen for it. Record it from its own source.'
+NOT_A_SOURCE_NOTE = "This checklist doesn't read it and chose nothing for it. Record it from its own source."
 NOT_SOURCES = (('medication', 'Medication orders and doses'), ('supplements', 'Supplements'),
                ('rehabilitation', 'Rehabilitation and exercise restrictions'))
 WITHHELD = 'An AI line that named an amount was withheld. Amounts come only from a recorded source.'
-_COUNT = r'(?:\d+(?:[.,/]\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half(?:\s+an?)?)'
-_UNIT = (r'(?:ml|cc|mg|mcg|µg|ug|g|grams?|kg|kilos?|lbs?|pounds?|oz|ounces?|iu|units?|tabs?|tablets?|capsules?|'
-         r'scoops?|cups?|flakes?|quarts?|qts?|litres?|liters?|l|tubes?|syringes?|doses?|drops?|tsps?|tbsps?|teaspoons?|'
-         r'tablespoons?|pumps?|handfuls?|buckets?|sections?)')
-_AMOUNT = re.compile(rf'(?<![\w:]){_COUNT}\s*{_UNIT}\b', re.IGNORECASE)
+_NUMBER_WORDS = ('one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|'
+                 'seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|'
+                 'a|an|half|quarter|third|dozen|few|couple(?:\s+of)?')
+_COUNT = rf'(?:\d+(?:[.,/]\d+)?[½¼¾⅓⅔⅛]?|[½¼¾⅓⅔⅛]|(?:{_NUMBER_WORDS})\b)'
+_FILLER = r'(?:\s+(?:full|level|heaping|heaped|rounded|large|small|big|extra|more|half|quarter|of))*'
+_UNIT = (r'(?:ml|mls|millilit(?:re|er)s?|cc|ccs|mg|mgs|milligrams?|mcg|mcgs|micrograms?|µg|ug|g|grams?|kg|kgs|'
+         r'kilos?|kilograms?|lbs?|pounds?|oz|ounces?|iu|ius|units?|tabs?|tablets?|caps?|capsules?|pills?|scoops?|'
+         r'cups?|flakes?|quarts?|qts?|pints?|gallons?|gal|lit(?:re|er)s?|l|tubes?|syringes?|doses?|drops?|tsps?|'
+         r'tbsps?|teaspoons?|tablespoons?|pumps?|handfuls?|buckets?|bales?|sachets?|packets?|packs?|bags?|squirts?)')
+# A count, then (with no gap, or a space and at most a few filler words) a unit that ends the word: "5 mL", "5mL",
+# "a scoop", "two full scoops", "½ scoop". Not after a letter or digit, nor right after a clock's "07:".
+_AMOUNT = re.compile(rf'(?<![\w½¼¾⅓⅔⅛])(?<!\d:){_COUNT}(?:\s*|{_FILLER}\s+){_UNIT}(?![\w-])', re.IGNORECASE)
 
 
 def source_gaps_enabled(env=None):
@@ -46,30 +54,38 @@ def names_an_amount(text):
     return isinstance(text, str) and bool(_AMOUNT.search(text))
 
 
+def _withhold_strings(value):
+    """Every string a model wrote, wherever it sits: lists and objects are walked, other values kept."""
+    if isinstance(value, str):
+        return WITHHELD if names_an_amount(value) else value
+    if isinstance(value, list):
+        return [_withhold_strings(row) for row in value]
+    if isinstance(value, dict):
+        return {key: _withhold_strings(row) for key, row in value.items()}
+    return value
+
+
 def withhold_amounts(draft):
-    """The model's own lines only: questions and concerns. An item's sources are the barn's record, left exact."""
-    clean = lambda rows: [WITHHELD if names_an_amount(row) else row for row in rows]
-    out = {**draft, 'items': [{**item, 'questions': clean(item.get('questions') or [])} for item in draft.get('items', [])]}
-    for key in ('conflicts', 'ambiguities', 'missing_information'):
-        if isinstance(draft.get(key), list):
-            out[key] = clean(draft[key])
+    """The proposal: the model's own words are read; an item's sources are the barn's record, left exact."""
+    out = {key: (_withhold_strings(value) if key != 'items' else value) for key, value in draft.items()}
+    out['items'] = [{**item, **{key: _withhold_strings(value) for key, value in item.items() if key != 'sources'}}
+                    for item in draft.get('items', [])]
     return out
 
 
 def withhold_job(job_view):
-    """The job's stored model output, as the read returns it: the same lines withheld, in the checklist and at its top."""
-    result = job_view.get('draft_result')
-    if not isinstance(result, dict):
+    """The job's stored output is all model-written, so every string in it is read the same way."""
+    if not isinstance(job_view, dict) or not isinstance(job_view.get('draft_result'), dict):
         return job_view
-    result = {**result}
-    if isinstance(result.get('care_checklist'), dict):
-        result['care_checklist'] = withhold_amounts(result['care_checklist'])
-    for key in ('review_questions', 'missing_information'):
-        if isinstance(result.get(key), list):
-            result[key] = [WITHHELD if names_an_amount(row) else row for row in result[key]]
-    if names_an_amount(result.get('review_summary')):
-        result['review_summary'] = WITHHELD
-    return {**job_view, 'draft_result': result}
+    return {**job_view, 'draft_result': _withhold_strings(job_view['draft_result'])}
+
+
+def withhold_photo(original):
+    """An AI photo extraction's observations, as shown; the original sent to the model is not changed."""
+    photo = original.get('photo')
+    if not isinstance(photo, dict) or not isinstance(photo.get('observations'), list):
+        return original
+    return {**original, 'photo': {**photo, 'observations': _withhold_strings(photo['observations'])}}
 
 
 def not_sources():
@@ -225,6 +241,8 @@ class Checklists:
             prompt='Propose a private preparation checklist from the separately identified sources. Preserve conflicts, uncertainty and missing schedules. Do not choose a horse, dose, feed amount or authoritative instruction. Preparation is not feeding, administration or performed care. Do not diagnose, prescribe, modify plans, assign people or send anything.'),
             request, actor, care_context=metadata)
         await current_care_actor(self.db, user, horse_id)
+        if source_gaps_enabled() and isinstance(response, dict) and 'job' in response:
+            response = {**response, 'job': withhold_job(response['job'])}
         return {**response, 'request_id': body.request_id}
 
     async def load(self, user, horse_id, job_id):
@@ -284,7 +302,9 @@ class Checklists:
             'effect': 'private_review_only', 'care_applied': False, 'care_performed': False}
         if gaps:
             view['job'] = withhold_job(view['job'])
+            view['original'] = withhold_photo(view['original'])
             view['not_sources'] = not_sources()
+            view['withheld_text'] = WITHHELD
         return view
 
     async def receipt(self, user, horse_id, request_id):

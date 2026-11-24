@@ -16,6 +16,9 @@ function Source({ source }) {
     <pre className="whitespace-pre-wrap break-words text-sm">{JSON.stringify(source.values, null, 2)}</pre></div>;
 }
 
+// FF-08-R007 (#1700): a line the server withheld is its notice, not something the AI asked or said.
+const aiLine = (prefix, text, withheld) => (withheld && text === withheld ? `Withheld: ${text}` : `${prefix}: ${text}`);
+
 export default function CareChecklistPanel({ horseId }) {
   const { user } = useAuth() || {};
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
@@ -182,9 +185,9 @@ function ReviewProposal({ root, horseId, jobId, onLock }) {
       {view.original.photo && <div><h5>Photo observations — uncertain, not horse identification</h5><pre className="whitespace-pre-wrap">{JSON.stringify(view.original.photo.observations, null, 2)}</pre></div>}
       {view.original.supplied_details && <p>Reviewer-supplied details, unverified: {view.original.supplied_details}</p>}
       <h5>AI-curated preparation proposal — not applied care</h5>
-      {(view.proposal?.items || []).map((item, i) => <div key={i} className="border rounded p-2"><p>Preparation item {i + 1}: review these instructions before preparation; administration and completion are separate.</p>{item.sources.map(source => <Source key={source.id} source={source} />)}{item.questions?.map((q, n) => <p key={n}>Unverified AI question: {q}</p>)}</div>)}
-      {['conflicts', 'ambiguities', 'missing_information'].map(key => <div key={key}>{(view.proposal?.[key] || []).map((text, i) => <p key={i}>Unverified AI concern: {text}</p>)}</div>)}
-      {view.not_sources?.length > 0 && <div><h5 id="care-checklist-not-sources">Not sources for this checklist</h5><ul aria-labelledby="care-checklist-not-sources">{view.not_sources.map(row => <li key={row.id}>{row.label}: {row.note}</li>)}</ul></div>}
+      {(view.proposal?.items || []).map((item, i) => <div key={i} className="border rounded p-2"><p>Preparation item {i + 1}: review these instructions before preparation; administration and completion are separate.</p>{item.sources.map(source => <Source key={source.id} source={source} />)}{item.questions?.map((q, n) => <p key={n}>{aiLine("Unverified AI question", q, view.withheld_text)}</p>)}</div>)}
+      {['conflicts', 'ambiguities', 'missing_information'].map(key => <div key={key}>{(view.proposal?.[key] || []).map((text, i) => <p key={i}>{aiLine("Unverified AI concern", text, view.withheld_text)}</p>)}</div>)}
+      {view.not_sources?.length > 0 && <div><h5 id="care-checklist-not-sources">This checklist doesn't read these</h5><ul aria-labelledby="care-checklist-not-sources">{view.not_sources.map(row => <li key={row.id}>{row.label}. {row.note}</li>)}</ul></div>}
       {!view.source_current && <p role="alert">The original sources changed. This proposal cannot be confirmed; retain it as history and prepare from current sources.</p>}
       {!view.proposal?.source_references_valid && <p role="alert">The proposal cites unavailable sources and cannot be confirmed.</p>}
       {view.reviewed_clarifications && <div><h5>Recorded private review clarifications</h5>{Object.entries(view.reviewed_clarifications).map(([key, text]) => <p key={key}>{text}</p>)}<p>Historical review only; current instructions still govern care.</p></div>}

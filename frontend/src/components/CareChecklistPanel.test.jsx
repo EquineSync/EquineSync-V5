@@ -141,27 +141,44 @@ test("retained reviewed clarifications reopen as history without fresh authority
 });
 
 // FF-08-R007 (#1700): what this checklist never reads is named, and the model's withheld lines read as withheld.
-test("the sources this checklist never reads are listed by name when the read names them", async () => {
-  const notSources = [
-    { id: "medication", label: "Medication orders and doses", note: "Not a source for this checklist: none was read, and no amount was chosen for it. Record it from its own source." },
-    { id: "supplements", label: "Supplements", note: "Not a source for this checklist: none was read, and no amount was chosen for it. Record it from its own source." }];
+const NOTE = "This checklist doesn't read it and chose nothing for it. Record it from its own source.";
+const WITHHELD = "An AI line that named an amount was withheld. Amounts come only from a recorded source.";
+async function openWith(extra) {
   api.get.mockImplementation(async path => {
     if (path.endsWith("/context")) return { data: copy(context) };
     if (path.endsWith("/photos")) return { data: { photos: [] } };
     if (path.endsWith("/jobs")) return { data: { jobs: [{ id: "job", created_at: null }] } };
-    if (path.endsWith("/jobs/job")) return { data: { ...copy(view), not_sources: notSources } };
+    if (path.endsWith("/jobs/job")) return { data: { ...copy(view), ...extra } };
     throw new Error("Unplanned path " + path);
   });
   render(<CareChecklistPanel horseId="horse" />);
   await openSources(); await userEvent.click(screen.getByRole("button", { name: /Open checklist 1/ }));
   await userEvent.click(screen.getByRole("button", { name: "Reload this private proposal" }));
-  const list = await screen.findByRole("list", { name: "Not sources for this checklist" });
-  expect(list).toHaveTextContent("Medication orders and doses: Not a source for this checklist");
-  expect(list).toHaveTextContent("Supplements");
+  await screen.findByText("AI-curated preparation proposal — not applied care");
+}
+
+test("the sources this checklist never reads are listed by name when the read names them", async () => {
+  await openWith({ not_sources: [{ id: "medication", label: "Medication orders and doses", note: NOTE },
+                                 { id: "supplements", label: "Supplements", note: NOTE }] });
+  const list = screen.getByRole("list", { name: "This checklist doesn't read these" });
+  expect(list).toHaveTextContent(`Medication orders and doses. ${NOTE}`);
+  expect(list).toHaveTextContent(`Supplements. ${NOTE}`);
 });
 
-test("with no named gaps in the read, no such list is shown", async () => {
-  render(<CareChecklistPanel horseId="horse" />); await openReview();
-  expect(screen.queryByRole("list", { name: "Not sources for this checklist" })).toBeNull();
-  expect(screen.queryByText(/Not sources for this checklist/)).toBeNull();
+test("a withheld AI line reads as withheld, never as an AI question or concern", async () => {
+  await openWith({ withheld_text: WITHHELD,
+                   proposal: { ...copy(view.proposal), items: [{ sources: [source, legacy], questions: [WITHHELD, "Which instruction is current?"] }],
+                               conflicts: [WITHHELD] } });
+  expect(screen.getAllByText(`Withheld: ${WITHHELD}`)).toHaveLength(2);
+  expect(screen.queryByText(`Unverified AI question: ${WITHHELD}`)).toBeNull();
+  expect(screen.queryByText(`Unverified AI concern: ${WITHHELD}`)).toBeNull();
+  expect(screen.getByText("Unverified AI question: Which instruction is current?")).toBeInTheDocument();
+});
+
+test("with the switch off the read names no gaps and its lines read as before", async () => {
+  await openWith({});
+  expect(screen.queryByRole("list", { name: "This checklist doesn't read these" })).toBeNull();
+  expect(screen.getByText("Unverified AI question: Which instruction is current?")).toBeInTheDocument();
+  expect(screen.getByText("Unverified AI concern: Amounts disagree")).toBeInTheDocument();
+  expect(screen.queryByText(/^Withheld:/)).toBeNull();
 });
