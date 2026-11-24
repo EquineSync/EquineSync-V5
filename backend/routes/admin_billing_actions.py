@@ -1855,8 +1855,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """FF-33-R001: find the Checkout Session of a barn-invoice checkout whose
         Stripe reply was lost, and bind it when exactly one matches the attempt
         (rules in core/invoice_checkout_lookup.py), so its own webhooks finish it.
-        Reads Stripe, never writes to it; no money moves. Anything but one match
-        leaves the invoice held. Behind FINANCE_FEATURES=checkout_lookup."""
+        Reads Stripe, never writes to it; no money moves. Every answer but a bind
+        leaves the invoice held: no match, more than one, a match that differs,
+        a list not read to its end, a changed quote, or a session Stripe expired
+        more than 30 days ago.
+        Behind FINANCE_FEATURES=checkout_lookup."""
         _require_platform_billing_authority(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
         if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
@@ -1902,6 +1905,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                    recorded_elsewhere=elsewhere)
         if not complete:
             verdict, session = lookup.INCOMPLETE, None
+        try:
+            too_old = verdict == lookup.BOUND and lookup.expired_past_resend(session, now=datetime.now(timezone.utc))
+        except lookup.UnreadableExpiry:
+            raise HTTPException(502, lookup.UNREADABLE_EXPIRY)
+        if too_old:
+            verdict, session = lookup.EXPIRED_PAST_RESEND, None  # Q32: left processing, for the release
         record, projection = None, None
         if verdict == lookup.BOUND:
             projection = (await enrich_invoices(db, [{**invoice, "financial_command": None}]))[0]["financial_projection"]
@@ -1943,8 +1952,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     raise HTTPException(500, lookup.UNRECORDED)
             else:
                 try:
-                    entry = await lookup.bind_and_record(db, invoice, session_id=candidate, record=record, row=row,
-                                                         now_iso=now)
+                    # The session's status and expiry go on the bind's row: a lookup again is answered from it
+                    # and names when an expired session's 30 days to resend end.
+                    bound_row = {**row, "session_status": session.get("status"),
+                                 "session_expires_at": session.get("expires_at")}
+                    entry = await lookup.bind_and_record(db, invoice, session_id=candidate, record=record,
+                                                         row=bound_row, now_iso=now)
                 except Exception:
                     logger.exception("invoice checkout lookup %s: the bind's transaction could not be confirmed",
                                      act.action_id)
