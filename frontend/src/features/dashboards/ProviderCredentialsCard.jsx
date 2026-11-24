@@ -122,7 +122,8 @@ export default function ProviderCredentialsCard() {
     }
   };
 
-  const openAnswer = (id) => { setAnswering(id); setAnswer(EMPTY_ANSWER); setAnswerNotice(null); };
+  // One answer form at a time; it stays as it is while an answer is being sent.
+  const openAnswer = (id) => { if (answerBusy) return; setAnswering(id); setAnswer(EMPTY_ANSWER); setAnswerNotice(null); };
 
   const sendAnswer = async (event, id) => {
     event.preventDefault();
@@ -214,7 +215,7 @@ export default function ProviderCredentialsCard() {
                     <button type="submit" className="btn-primary" disabled={!answer.evidence.trim() || answerBusy} data-testid={`provider-credential-answer-send-${row.id}`}>
                       {answerBusy ? "Sending..." : "Send my answer"}
                     </button>
-                    <button type="button" className="text-[12.5px] underline text-equine-inkMuted" onClick={() => setAnswering(null)}>Cancel</button>
+                    <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={answerBusy} onClick={() => setAnswering(null)}>Cancel</button>
                   </div>
                 </form>
               )}

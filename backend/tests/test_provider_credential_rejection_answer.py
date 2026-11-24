@@ -21,6 +21,7 @@ ALREADY = "You have already answered the decline of this credential."
 OWN_DECLINE = "Another platform admin decides an answer to your own decision."
 DECLINED = "This credential was declined. You can answer that decision once from your credentials."
 FINAL = "This credential was declined after your answer, so it can't be claimed again."
+ON_FILE = "Another record of this credential is on file, so this decline can't be answered."
 
 
 @pytest.fixture
@@ -231,9 +232,13 @@ def test_two_declined_rows_on_one_number_take_one_answer_between_them(client, db
     twin = {**_row(db, first), "id": "pcred_twin", "created_at": pc.iso(datetime.now(timezone.utc))}
     db.provider_credentials.insert_one(twin)
     assert _answer(client, first).status_code == 200
-    out = _answer(client, "pcred_twin")
+    out = _answer(client, "pcred_twin")                        # while the first waits, it is the record
+    assert out.status_code == 409 and out.json()["detail"] == ON_FILE
+    _reject(client, db, first, by=ADMIN2)
+    out = _answer(client, "pcred_twin")                        # declined again: the number's one answer is used
     assert out.status_code == 409 and out.json()["detail"] == ALREADY
     assert _row(db, "pcred_twin")["status"] == pc.REJECTED and "answer" not in _row(db, "pcred_twin")
+    assert _own(client, "pcred_twin")["decline_state"] == "final" and _own(client, first)["decline_state"] == "final"
 
 
 def test_a_row_write_that_fails_frees_the_answer(client, db, step_ups, monkeypatch):
@@ -353,7 +358,6 @@ def test_a_decline_the_provider_can_still_answer_is_not_reopened(client, db, ste
 def test_a_super_admin_does_not_reopen_their_own_credential(client, db, step_ups):
     cid = _final(client, db)
     db.provider_credentials.update_one({"id": cid}, {"$set": {"provider_user_id": SUPER}})
-    db[pc.ANSWERS].update_many({}, {"$set": {"provider_user_id": SUPER}})
     out = _reopen(client, db, cid)
     assert out.status_code == 403 and _row(db, cid)["status"] == pc.REJECTED
 
@@ -376,4 +380,136 @@ def test_a_stale_step_up_refuses_the_reopen_with_no_write(client, db, step_ups, 
     monkeypatch.setattr(tpc.privileged_session, "enforce_step_up", stale)
     assert _reopen(client, db, cid).status_code == 403
     assert _row(db, cid) == before
+
+
+# ---- rows main stored before a declined number stopped being claimable again ------------------------------------
+
+def _beside(client, db, **later):
+    """A declined row with a later row of the same number beside it, as main allowed: returns (declined, later)."""
+    declined = _declined(client, db)
+    other = {**_row(db, declined), "id": "pcred_later", "status": pc.PENDING_REVIEW, "revision": 0,
+             "created_at": pc.iso(datetime.now(timezone.utc)),
+             "history": [pc.history_entry("claimed", tpc.VET, datetime.now(timezone.utc), before=None,
+                                          after=pc.PENDING_REVIEW)], **later}
+    db.provider_credentials.insert_one(other)
+    return declined, "pcred_later"
+
+
+def test_a_declined_row_beside_another_record_is_neither_answered_nor_reopened(client, db, step_ups):
+    declined, later = _beside(client, db)
+    _verify(client, db, later, by=ADMIN2)
+    out = _answer(client, declined)
+    assert out.status_code == 409 and out.json()["detail"] == ON_FILE
+    assert _own(client, declined)["decline_state"] is None
+    seen = client.get(f"/api/admin/provider-credentials/{declined}", headers=_h(SUPER)).json()
+    assert seen["decline_state"] is None and seen["can_reopen"] is False
+    out = _reopen(client, db, declined)
+    assert out.status_code == 409 and "on file" in out.json()["detail"]
+    assert _row(db, declined)["status"] == pc.REJECTED and db[pc.ANSWERS].count_documents({}) == 0
+
+
+def test_an_answer_that_renews_an_expired_credential_carries_its_restrictions(client, db, step_ups):
+    declined, later = _beside(client, db)
+    _verify(client, db, later, by=ADMIN2, restrictions=["Equine only"])
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    db.provider_credentials.update_one({"id": later}, {"$set": {"expires_at": past}})      # time passes: it expires
+    out = _answer(client, declined)
+    assert out.status_code == 200, out.text
+    row = _row(db, declined)
+    assert row["renewal_of"] == [later] and row["prior_restrictions"] == ["Equine only"]
+
+
+# ---- the marker is a guard, not the record ------------------------------------------------------------------------
+
+def _marker(db, cid, age_seconds):
+    row = _row(db, cid)
+    made = pc.iso(datetime.now(timezone.utc) - timedelta(seconds=age_seconds))
+    db[pc.ANSWERS].insert_one({"_id": pc.answer_marker_id(tpc.VET, row["jurisdiction"], row["license_key"], "none"),
+                               "provider_user_id": tpc.VET, "credential_id": cid, "created_at": made})
+
+
+def test_a_marker_left_with_no_answer_recorded_is_taken_over_once_it_is_stale(client, db, step_ups):
+    """A request that died between its two writes leaves a marker and no answer: the claim still reads as answerable,
+    and the next answer takes the stale marker over."""
+    cid = _declined(client, db)
+    _marker(db, cid, age_seconds=pc.STALE_MARKER_SECONDS + 60)
+    assert _own(client, cid)["decline_state"] == "answerable"
+    assert _answer(client, cid).status_code == 200
+    assert db[pc.ANSWERS].count_documents({}) == 1 and _row(db, cid)["status"] == pc.PENDING_REVIEW
+
+
+def test_a_fresh_marker_refuses_a_second_answer_sent_with_the_first(client, db, step_ups):
+    """Two answers sent together: the second finds the first one's marker, still fresh, and is refused."""
+    cid = _declined(client, db)
+    _marker(db, cid, age_seconds=5)
+    out = _answer(client, cid)
+    assert out.status_code == 409 and out.json()["detail"] == ALREADY
+    assert _row(db, cid)["status"] == pc.REJECTED and db[pc.ANSWERS].count_documents({}) == 1
+
+
+@pytest.mark.parametrize("lands", [True, False])
+def test_a_row_write_that_raises_keeps_the_marker_only_if_it_landed(client, db, step_ups, monkeypatch, lands):
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    cid = _declined(client, db)
+    real = AsyncIOMotorCollection.update_one
+
+    async def raises(self, filt, update, *a, **k):
+        if self.name == "provider_credentials" and filt.get("status") == pc.REJECTED:
+            if lands:
+                await real(self, filt, update, *a, **k)
+            raise RuntimeError("synthetic: the reply was lost")
+        return await real(self, filt, update, *a, **k)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", raises)
+    with pytest.raises(RuntimeError):
+        _answer(client, cid)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
+    assert db[pc.ANSWERS].count_documents({}) == (1 if lands else 0)
+    assert _row(db, cid)["status"] == (pc.PENDING_REVIEW if lands else pc.REJECTED)
+    assert _own(client, cid)["decline_state"] == ("answered" if lands else "answerable")
+
+
+# ---- gaps the review named ----------------------------------------------------------------------------------------
+
+def test_a_reopened_claim_that_was_answered_still_cannot_be_withdrawn(client, db, step_ups):
+    cid = _final(client, db)
+    assert _reopen(client, db, cid).status_code == 200
+    out = client.post(f"/api/service-provider/credentials/{cid}/withdraw", headers=tpc.VET_H(), json={})
+    assert out.status_code == 409 and "can't be withdrawn" in out.json()["detail"]
+    assert _row(db, cid)["status"] == pc.PENDING_REVIEW
+
+
+def test_the_one_who_cannot_decide_is_whoever_made_the_latest_decline(client, db, step_ups):
+    """Declined by one admin, answered, declined by a second, reopened, declined by the second again, answered: the
+    second admin made the decline this answer answers, so the first admin decides it."""
+    cid = _declined(client, db, by=tpc.ADMIN)
+    assert _answer(client, cid).status_code == 200
+    _reject(client, db, cid, by=ADMIN2)
+    assert _reopen(client, db, cid).status_code == 200
+    _reject(client, db, cid, by=ADMIN2)
+    assert _answer(client, cid).status_code == 200
+    out = _decide(client, db, cid, "reject", by=ADMIN2, reason="Still no")
+    assert out.status_code == 403 and out.json()["detail"] == OWN_DECLINE
+    _reject(client, db, cid, by=tpc.ADMIN)
+
+
+def test_reopening_an_unknown_credential_is_404(client, db, step_ups):
+    out = client.post("/api/admin/provider-credentials/pcred_none/reopen", headers=_h(SUPER),
+                      json={"reason": "A long enough reason", "expected_revision": 0})
+    assert out.status_code == 404
+
+
+def _entry(event, at):
+    return {"event": event, "at": at}
+
+
+def test_an_epoch_starts_at_each_check_or_reopen_and_an_answer_is_used_only_within_it():
+    t = ["2026-11-01T10:00:00+00:00", "2026-11-02T10:00:00+00:00", "2026-11-03T10:00:00+00:00"]
+    assert pc.answer_epoch([{"history": [_entry("claimed", t[0]), _entry("reject", t[1])]}]) == "none"
+    for event in ("verify", "reinstate", "reopened"):
+        rows = [{"history": [_entry("answered", t[0])]}, {"history": [_entry(event, t[1])]}]
+        assert pc.answer_epoch(rows) == t[1] and pc.answer_used(rows) is False       # the answer came before it
+        assert pc.answer_used(rows + [{"history": [_entry("answered", t[2])]}]) is True
+    for event in ("suspend", "revoke", "restrict", "reject", "withdrawn"):
+        assert pc.answer_epoch([{"history": [_entry(event, t[1])]}]) == "none"
+    assert pc.answer_used([{"history": [_entry("answered", t[0])]}]) is True
 

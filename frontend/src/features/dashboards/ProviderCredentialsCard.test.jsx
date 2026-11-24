@@ -261,3 +261,20 @@ test("a refused answer shows the server's words and what is true now", async () 
   expect(screen.queryByTestId("provider-credential-answer-form-cred-1")).toBeNull();
 });
 
+test("while an answer is sending, Cancel and the other rows' answer buttons do nothing", async () => {
+  api.get.mockResolvedValue({ data: { items: [declined(), declined({ id: "cred-2" })] } });
+  let finish;
+  api.post.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  render(<ProviderCredentialsCard />);
+  fireEvent.click(await screen.findByTestId("provider-credential-answer-open-cred-1"));
+  fill("What is the new evidence?", "New evidence");
+  fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));
+  await waitFor(() => expect(screen.getByTestId("provider-credential-answer-send-cred-1")).toHaveTextContent("Sending..."));
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  fireEvent.click(screen.getByTestId("provider-credential-answer-open-cred-2"));
+  expect(screen.queryByTestId("provider-credential-answer-form-cred-2")).toBeNull();
+  expect(screen.getByTestId("provider-credential-answer-form-cred-1")).toBeInTheDocument();
+  finish({ data: {} });
+  await waitFor(() => expect(toast.success).toHaveBeenCalled());
+});
+

@@ -289,3 +289,14 @@ test("a reopen that needs the step-up keeps the reason and says what to do", asy
   expect(screen.getByLabelText(REOPEN_WHY)).toHaveValue("The board corrected its register.");
 });
 
+test("a reopen refused because the credential changed clears the reason and shows why", async () => {
+  serve({ ...claim({ status: "rejected", effective_status: "rejected" }), decline_state: "final", can_reopen: true }, [claim({ status: "rejected", effective_status: "rejected" })]);
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This credential changed since you loaded it. Reload and review again." } } });
+  render(<AdminCredentials />);
+  await open();
+  fill(REOPEN_WHY, "The board corrected its register.");
+  fireEvent.click(screen.getByTestId("admin-credential-reopen-save"));
+  expect(await screen.findByTestId("admin-credential-notice")).toHaveTextContent("This credential changed since you loaded it.");
+  await waitFor(() => expect(screen.getByLabelText(REOPEN_WHY)).toHaveValue(""));
+});
+

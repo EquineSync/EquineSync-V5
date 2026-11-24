@@ -162,6 +162,8 @@ function Review({ id, onChanged }) {
       if (privilegedSessionCode(error) === "step_up_required") {
         setNotice("Enter your authenticator code in the box that opened, then press Reopen again. Nothing was saved yet.");
       } else if (error?.response?.status === 409) {
+        // Changed since it was opened: the reason answered the old record, so it goes and the new one shows.
+        setReopenReason("");
         setNotice(detailOf(error, "This credential changed. Review it again."));
         await load();
       } else {

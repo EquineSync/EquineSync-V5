@@ -88,8 +88,9 @@ TRANSITIONS = {
 # credential, so no suspension, revocation or expiry can be pre-empted.
 WITHDRAWABLE = (PENDING_REVIEW,)
 # Effective states of an existing row with the same licence key that refuse a
-# new claim. An expired one may be renewed; a rejected or withdrawn claim
-# (never verified) may be claimed again.
+# new claim. An expired one may be renewed, and a withdrawn claim (never verified)
+# may be claimed again. A declined one is answered once, not claimed again (Q24-3:
+# the claim route refuses while a row of the number is stored rejected).
 DUPLICATE_BLOCKING = ("pending", "verified", "verified_restricted")
 ADVERSE_BLOCKING = ("suspended", "revoked")
 ADVERSE = ("suspended", "revoked", "expired")
@@ -99,12 +100,17 @@ MAX_PENDING_CLAIMS = 20
 HIDDEN_FROM_SUMMARY = (WITHDRAWN, REJECTED)
 
 # Founder Q24-3, 15 Nov 2026 ("accept"): a declined provider may answer once with new evidence, and a different
-# reviewer decides. "Once" is per licence number since its latest check, across rows: one marker in ANSWERS per
-# provider, jurisdiction, licence key and epoch (the latest verify or reopen on any row of that key), keyed on _id so a
-# second answer in the same epoch can't land, however the two requests interleave.
+# reviewer decides. "Once" is per licence number since its latest check, across rows. Whether it is used is read from
+# the rows' histories (answer_used). A marker in ANSWERS, one per provider, jurisdiction, licence key and epoch and
+# keyed on _id, is the guard that lets only one of two answers sent together land.
 ANSWERS = "provider_credential_answers"
 EVENT_ANSWERED = "answered"
 EVENT_REOPENED = "reopened"
+# What starts a new answer epoch: a recorded check against the authority, or a super admin's reopen.
+EPOCH_EVENTS = ("verify", "reinstate", EVENT_REOPENED)
+# A marker older than this with no answer recorded was left by a request that died between its two writes; the next
+# answer takes it over.
+STALE_MARKER_SECONDS = 300
 EVIDENCE_MAX = 2000
 REOPEN_REASON_MIN = 10
 # What a declined claim allows its provider (``decline_state``): one answer, nothing more once it is used, and
@@ -268,45 +274,68 @@ def declined_by(row: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def answer_epoch(rows: Iterable[Dict[str, Any]]) -> str:
-    """The latest verify or reopen on any row of one licence number ("none" before the first): the answer is once
-    per epoch, so a renewal declined after a verify, or a claim declined after a reopen, gets its own."""
+def _epoch_at(rows: Iterable[Dict[str, Any]]) -> str:
+    """When this licence number was last checked or reopened, as a pc.iso string ("" before the first)."""
     latest = ""
     for row in rows:
         for entry in row.get("history") or []:
-            if entry.get("event") in ("verify", EVENT_REOPENED) and (entry.get("at") or "") > latest:
+            if entry.get("event") in EPOCH_EVENTS and (entry.get("at") or "") > latest:
                 latest = entry["at"]
-    return latest or "none"
+    return latest
+
+
+def answer_epoch(rows: Iterable[Dict[str, Any]]) -> str:
+    """The epoch an answer belongs to: the latest check (verify or reinstate) or reopen on any row of one licence
+    number ("none" before the first). The answer is once per epoch, so a renewal declined after a check, or a claim
+    declined after a reopen, gets its own."""
+    return _epoch_at(rows) or "none"
+
+
+def answer_used(rows: Iterable[Dict[str, Any]]) -> bool:
+    """Whether this licence number's one answer is used in its current epoch: read from the rows' own histories, so
+    it is true exactly when an answer was recorded since the latest check or reopen."""
+    rows = list(rows)
+    since = _epoch_at(rows)
+    return any(entry.get("event") == EVENT_ANSWERED and (entry.get("at") or "") > since
+               for row in rows for entry in row.get("history") or [])
 
 
 def answer_marker_id(provider_user_id: Optional[str], jurisdiction: Optional[str], key: Optional[str],
                      epoch: str) -> str:
+    """The marker that lets only one of two answers sent together land (the route inserts it before the row write)."""
     return f"{provider_user_id}:{jurisdiction}:{key}:{epoch}"
 
 
-def decline_state(row: Dict[str, Any], answer_used: bool) -> Optional[str]:
-    """What a declined claim allows its provider; None for a claim that is neither declined nor answered and
-    waiting. ``answer_used`` is whether its licence number's answer is used in the current epoch."""
+def sibling_on_record(row: Dict[str, Any], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> bool:
+    """Whether another row of this licence number is waiting, verified, suspended or revoked: the states that refuse a
+    new claim (DUPLICATE_BLOCKING, ADVERSE_BLOCKING). A declined row beside one is neither answered nor reopened:
+    that other row is the record (rows main stored before a declined number stopped being claimable again)."""
+    blocking = set(DUPLICATE_BLOCKING) | set(ADVERSE_BLOCKING)
+    return any(other.get("id") != row.get("id") and effective_status(other, now) in blocking for other in rows)
+
+
+def decline_state(row: Dict[str, Any], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None
+                  ) -> Optional[str]:
+    """What a declined claim allows its provider, given every row of its licence number: one answer, nothing more
+    once it is used (final), or "answered" while that answer waits. None for a claim that is neither declined nor
+    answered and waiting, and for a declined row beside another record of the number."""
+    rows = list(rows)
     if row.get("status") == REJECTED:
-        return DECLINE_FINAL if answer_used else DECLINE_ANSWERABLE
+        if sibling_on_record(row, rows, now):
+            return None
+        return DECLINE_FINAL if answer_used(rows) else DECLINE_ANSWERABLE
     return DECLINE_ANSWERED if waits_on_answer(row) else None
 
 
-async def decline_states(db, rows: List[Dict[str, Any]]) -> Dict[str, Optional[str]]:
-    """``decline_state`` for each of one provider's rows, by id: one read of the provider's answer markers."""
-    declined = [r for r in rows if r.get("status") == REJECTED]
-    used: set = set()
-    if declined:
-        providers = sorted({r.get("provider_user_id") for r in declined if r.get("provider_user_id")})
-        used = {m["_id"] async for m in db[ANSWERS].find({"provider_user_id": {"$in": providers}}, {"_id": 1})}
-    out: Dict[str, Optional[str]] = {}
+def decline_states(rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> Dict[str, Optional[str]]:
+    """``decline_state`` by id, for all the rows of one or more providers (every row of each licence number)."""
+    groups: Dict[Any, List[Dict[str, Any]]] = {}
+    rows = list(rows)
     for row in rows:
-        same = [r for r in rows if r.get("provider_user_id") == row.get("provider_user_id")
-                and r.get("jurisdiction") == row.get("jurisdiction") and r.get("license_key") == row.get("license_key")]
-        marker = answer_marker_id(row.get("provider_user_id"), row.get("jurisdiction"), row.get("license_key"),
-                                  answer_epoch(same))
-        out[row.get("id")] = decline_state(row, marker in used)
-    return out
+        groups.setdefault((row.get("provider_user_id"), row.get("jurisdiction"), row.get("license_key")), []).append(row)
+    return {row.get("id"): decline_state(
+        row, groups[(row.get("provider_user_id"), row.get("jurisdiction"), row.get("license_key"))], now)
+        for row in rows}
 
 
 # Founder Q24-2, 15 Nov 2026 ("Q24-2 3"): a waiting check is overdue after 3 working days (core/working_days).
