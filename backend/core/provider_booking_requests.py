@@ -199,6 +199,15 @@ def _warning_text(warning: List[Dict[str, Any]]) -> str:
 SHARE_ASKED_EVENT = "provider_booking_request.share_asked"   # the owner side's notice (_ask_owner_side)
 
 
+async def notices_a_deletion_rewrites(db, provider_user_id: str) -> Optional[Dict[str, Any]]:
+    """A filter for the delivered notices ``forget_credential_labels`` would rewrite for this provider, or None when
+    there are none: the legal-hold check reads it, so a hold covering such a notice stops the deletion (21f)."""
+    from core import in_app_notices   # noqa: F401  (the collection the filter is for)
+    warned = [r["id"] async for r in db[COLLECTION].find(
+        {"provider_user_id": provider_user_id, "credential_warning.0": {"$exists": True}}, {"_id": 0, "id": 1})]
+    return {"event_type": SHARE_ASKED_EVENT, "event_id": {"$in": warned}} if warned else None
+
+
 async def forget_credential_labels(db, provider_user_id: str) -> int:
     """At a provider's deletion (board #1708; the lead, 24 Nov 2026): an owner's delivered notice stays as written,
     warning included, as their own history (the Founder's F-4), except what goes beyond the credential's kind,

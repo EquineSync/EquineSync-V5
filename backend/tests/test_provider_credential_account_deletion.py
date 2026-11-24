@@ -50,6 +50,10 @@ def step_ups(monkeypatch):
     monkeypatch.setattr(tpc.privileged_session, "enforce", lambda user: {"ok": True})
     monkeypatch.setattr(tpc.privileged_session, "touch_activity", lambda user, db=None: None)
     monkeypatch.setattr(tpc.privileged_session, "enforce_step_up", lambda user, now=None: {"ok": True})
+    monkeypatch.setattr(tpc.privileged_session, "ok", lambda user: True)   # the session verdict, as enforce above
+
+
+SUPPORT_ADMIN = "pcred-support"
 
 
 @pytest.fixture
@@ -58,7 +62,7 @@ def db(isolated_app_database, monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_account_deletion")
     monkeypatch.setattr("routes.account.stripe_client", lambda *a, **k: _Stripe())
     seeded = tpc.seed(isolated_app_database)
-    for uid, platform in ((ADMIN2, "platform_admin"), (SUPER, "super_admin")):
+    for uid, platform in ((ADMIN2, "platform_admin"), (SUPER, "super_admin"), (SUPPORT_ADMIN, "support_admin")):
         seeded.users.insert_one({"id": uid, "barn_id": tpc.BARN, "role": "admin", "platform_role": platform,
                                  "full_name": uid.title(), "email": uid + "@example.invalid", "email_verified": True,
                                  "account_status": "active", "role_status": "active"})
@@ -322,6 +326,56 @@ def test_an_answer_already_under_way_is_refused_once_its_record_is_closed(client
     assert _row(db, declined) == before
 
 
+def _listed(client, who, status):
+    out = client.get("/api/admin/provider-credentials", headers=_h(who), params={"status": status})
+    assert out.status_code == 200, out.text
+    return {i["id"]: i["account_deleted"] for i in out.json()["items"]}, out.json()["count"]
+
+
+def test_a_support_admin_reads_living_records_and_never_a_kept_one(client, db, step_ups):
+    """The lead, 24 Nov 2026: PV-1's "Only platform credential reviewers can read it" means the people who review.
+    A kept record is read by platform and super admins. A support admin reads the queue and the detail of living
+    accounts (Q24-1) and gets, for a kept record, the answer a record that doesn't exist gets."""
+    verified, waiting, answered = _three(client, db)
+    other = tpc.claim(client, h=tpc.headers(tpc.VET2, "farrier")).json()["id"]      # a living provider's, throughout
+    missing = client.get("/api/admin/provider-credentials/pcred_no_such_record", headers=_h(SUPPORT_ADMIN))
+    assert missing.status_code == 404
+    # While the account lives, every reviewer reads it, the support admin included.
+    for who in (SUPPORT_ADMIN, ADMIN2, SUPER):
+        assert _listed(client, who, "pending_review") == ({waiting: False, answered: False, other: False}, 3)
+        assert _listed(client, who, "verified") == ({verified: False}, 1)
+        assert client.get(f"/api/admin/provider-credentials/{verified}", headers=_h(who)).status_code == 200
+    _delete_the_vet(client, db)
+
+    # Platform and super admins read the kept records, marked.
+    for who in (ADMIN2, SUPER):
+        assert _listed(client, who, "verified") == ({verified: True}, 1)
+        assert _listed(client, who, "withdrawn") == ({waiting: True, answered: True}, 2)
+        for cid in (verified, waiting, answered):
+            seen = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(who))
+            assert seen.status_code == 200 and seen.json()["account_deleted"] is True, (who, cid, seen.text)
+    # The support admin's queue leaves them out, and the detail answers as for no such record.
+    assert _listed(client, SUPPORT_ADMIN, "verified") == ({}, 0)
+    assert _listed(client, SUPPORT_ADMIN, "withdrawn") == ({}, 0)
+    for cid in (verified, waiting, answered):
+        seen = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(SUPPORT_ADMIN))
+        assert (seen.status_code, seen.json()) == (missing.status_code, missing.json()), (cid, seen.text)
+    # A living provider's record is still theirs to read.
+    assert _listed(client, SUPPORT_ADMIN, "pending_review") == ({other: False}, 1)
+    assert client.get(f"/api/admin/provider-credentials/{other}", headers=_h(SUPPORT_ADMIN)).status_code == 200
+
+
+def test_a_support_admin_does_not_read_a_deleted_accounts_row_that_is_not_closed_yet(client, db, step_ups):
+    waiting = _claim(client, "SYN-1011")
+    db.users.update_one({"id": tpc.VET}, {"$set": {"account_status": "deleted"}})   # deleted; nothing stamped yet
+    assert "provider_deleted_at" not in _row(db, waiting)
+    assert _listed(client, SUPPORT_ADMIN, "pending_review") == ({}, 0)
+    seen = client.get(f"/api/admin/provider-credentials/{waiting}", headers=_h(SUPPORT_ADMIN))
+    assert seen.status_code == 404 and seen.json() == {"detail": "Credential not found"}
+    assert _listed(client, ADMIN2, "pending_review")[1] == 1                        # a decider still sees it
+    assert client.get(f"/api/admin/provider-credentials/{waiting}", headers=_h(ADMIN2)).json()["account_deleted"] is True
+
+
 def test_a_living_accounts_record_is_not_marked(client, db, step_ups):
     cid = _claim(client, "SYN-1005")
     view = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(ADMIN2)).json()
@@ -338,6 +392,8 @@ def test_the_deletion_names_both_collections_among_the_rows_it_changes():
 def test_the_deletion_names_the_booking_requests_whose_copy_it_empties():
     from core import provider_booking_requests as pbr
     assert pc.BOOKING_REQUESTS == pbr.COLLECTION
+    from core import in_app_notices
+    assert al._NOTICES == in_app_notices.COLLECTION
     assert al.deletion_rows()[pbr.COLLECTION] == ("provider_user_id",)
 
 
@@ -398,6 +454,69 @@ def test_a_hold_on_a_row_the_deletion_would_change_refuses_it(client, db, step_u
     assert [_row(db, cid) for cid in (verified, waiting, answered)] == before
     assert db[pc.ANSWERS].count_documents({"provider_user_id": tpc.VET}) == 1
     assert db[pc.BOOKING_REQUESTS].find_one({"id": "br-held"}) == copy_before
+
+
+def _warned_request_and_its_notice(db, provider, owner, rid="br-warned", nid="n-warned"):
+    """A booking request whose warning names the credential by the label the provider typed, and the owner side's
+    delivered notice of it: the deletion would rewrite that notice."""
+    from core import provider_booking_requests as pbr
+    request = _booking(rid, provider, "suspended")
+    request["credential_warning"][0]["credential_label"] = "Dr S, DVM"
+    notice = {"id": nid, "user_id": owner, "event_id": rid, "event_type": pbr.SHARE_ASKED_EVENT,
+              "category": "providers", "title": "Pat Manager asked Dr Synthetic about Comet",
+              "summary": "Nothing is shared with Dr Synthetic unless you choose to share the care records. "
+                         + pbr._warning_text(request["credential_warning"])}
+    db[pbr.COLLECTION].insert_one(dict(request))
+    db.notifications.insert_one(dict(notice))
+    return notice
+
+
+@pytest.mark.parametrize("held", ["the owner", "the notice itself"])
+def test_a_hold_on_a_notice_the_deletion_would_rewrite_refuses_it(client, db, step_ups, held):
+    """The deletion cuts the provider's typed label from an owner's delivered notice, so a hold covering that notice
+    (on the owner it was sent to, or on the notice) stops the deletion, as for any row it would change (21f; the
+    sixth review of #1711)."""
+    notice = _warned_request_and_its_notice(db, tpc.VET, tpc.OWNER)
+    if held == "the owner":
+        _place(db, user_id=tpc.OWNER)
+    else:
+        _place(db, collection="notifications", record_id=notice["id"])
+    out = _delete(client, tpc.VET_H())
+    assert out.status_code == 409 and out.json()["detail"]["code"] == "account_deletion_unavailable", out.text
+    assert not _deleted(db, {"id": tpc.VET})
+    assert db.notifications.find_one({"id": notice["id"]}, {"_id": 0}) == notice
+
+
+def test_a_hold_on_an_owner_with_no_such_notice_does_not_refuse(client, db, step_ups):
+    _warned_request_and_its_notice(db, tpc.VET2, tpc.OWNER)      # another provider's request: not this deletion's
+    _place(db, user_id=tpc.OWNER)
+    _delete_the_vet(client, db)
+
+
+def test_the_hourly_pass_leaves_a_held_notice_until_the_hold_is_lifted():
+    async def check(db):
+        from core import provider_booking_requests as pbr
+        await db.users.insert_one({"id": "vet-gone", "role": "veterinarian", "account_status": "deleted",
+                                   "barn_id": None, "email": "deleted-vet-gone@example.test",
+                                   "full_name": "Deleted User", "deleted_at": "2026-11-20T10:00:00+00:00"})
+        request = _booking("br-warned", "vet-gone", "suspended")
+        request["credential_warning"][0]["credential_label"] = "Dr S, DVM"
+        written = ("Nothing is shared with Dr Synthetic unless you choose to share the care records. "
+                   + pbr._warning_text(request["credential_warning"]))
+        await db[pbr.COLLECTION].insert_one(dict(request))
+        await db.notifications.insert_one({"id": "n-warned", "user_id": "owner-1", "event_id": "br-warned",
+                                           "event_type": pbr.SHARE_ASKED_EVENT, "summary": written})
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                                scope={"user_id": "owner-1"}, placed_by=SUPPORT)
+        counts = await al.finish_removals_of_deleted_accounts(db)
+        assert counts["credentials_held"] == 1
+        assert (await db.notifications.find_one({"id": "n-warned"}))["summary"] == written
+        assert (await db[pbr.COLLECTION].find_one({"id": "br-warned"}))["credentials_at_request"]["on_record"]
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        await al.finish_removals_of_deleted_accounts(db)
+        assert (await db.notifications.find_one({"id": "n-warned"}))["summary"].endswith(
+            "Warning: veterinary_license (US-KY) reads suspended.")
+    run_db(check)
 
 
 def test_a_hold_on_another_providers_credential_does_not_refuse(client, db, step_ups):
@@ -522,9 +641,8 @@ def test_a_delivered_notice_keeps_its_warning_without_the_label_the_provider_typ
             "Dr S, DVM, licence 4471"
         await db[pbr.COLLECTION].insert_many([dict(mine), dict(theirs)])
         await db.notifications.insert_many([notice("n-mine", mine), notice("n-other", theirs),
-                                            {"id": "n-plain", "user_id": "owner-1", "event_id": "br-2",
-                                             "event_type": "provider_booking_request.accepted",
-                                             "title": "Dr Synthetic accepted", "summary": "Dr S, DVM, licence 4471"}])
+                                            {**notice("n-plain", mine), "id": "n-plain",
+                                             "event_type": "provider_booking_request.accepted"}])
         other = await db.notifications.find_one({"id": "n-other"})
         plain = await db.notifications.find_one({"id": "n-plain"})
         assert "Dr S, DVM, licence 4471 (US-KY) reads suspended." in (await db.notifications.find_one(

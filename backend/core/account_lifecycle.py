@@ -1034,7 +1034,7 @@ async def close_credentials_of_deleted_accounts(db, deleted: List[str], *, apply
         due.add(user["id"])
     if not due:
         return counts
-    held = await held_account_ids(db, due, collections=[pc.COLLECTION, pc.ANSWERS, pc.BOOKING_REQUESTS])
+    held = await held_account_ids(db, due, collections=[pc.COLLECTION, pc.ANSWERS, pc.BOOKING_REQUESTS, _NOTICES])
     counts["held"] = len(held)
     if not apply:
         return counts
@@ -1166,6 +1166,9 @@ def deletion_rows() -> Dict[str, tuple]:
     }
 
 
+_NOTICES = "notifications"   # core.in_app_notices.COLLECTION
+
+
 def _derived_collections() -> tuple:
     from core import planned_rides, show_approvals
     return (planned_rides.COLLECTION, show_approvals.COLLECTION)
@@ -1194,6 +1197,12 @@ async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     if lease_ids:
         for name in _derived_collections():
             targets[name] = {"lease_id": {"$in": lease_ids}}
+    # Board #1708: an owner's delivered notice of this provider's booking request, whose credential label the
+    # deletion rewrites (core.provider_booking_requests.forget_credential_labels). It is another person's row.
+    from core import provider_booking_requests
+    notices = await provider_booking_requests.notices_a_deletion_rewrites(db, uid)
+    if notices:
+        targets[_NOTICES] = notices
     return targets
 
 
@@ -1222,7 +1231,7 @@ async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iter
     try:
         targets = await deletion_targets(db, user)
         if collections is not None:
-            known, narrowed = set(deletion_rows()) | set(_derived_collections()), {}
+            known, narrowed = set(deletion_rows()) | set(_derived_collections()) | {_NOTICES}, {}
             for name in collections:
                 if name not in known:
                     raise KeyError(name)   # fails closed (HoldsUnreadable below)

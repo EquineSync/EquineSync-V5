@@ -240,6 +240,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="provider_credential", resource_id=credential_id)
         return pc.owner_view(await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}), now)
 
+    def _reads_kept_records(user) -> bool:
+        """The lead, 24 Nov 2026, on the Founder's PV-1 ("Only platform credential reviewers can read it"): a deleted
+        account's kept record is read by the people who review, platform and super admins. A support admin reads
+        the queue and the detail of living accounts (Q24-1) and nothing of a kept record."""
+        return has_platform_role(user, *pc.DECIDER_ROLES) and privileged_session.ok(user)
+
     async def _account_gone(row) -> bool:
         """Whether this record's account was deleted: the row carries the stamp, or its account is deleted and the row
         isn't closed yet (a step that failed, an account under a legal hold, a row written while it was deleted)."""
@@ -382,6 +388,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           key=lambda r: (lambda at: (at is None, at or far))(pc.waiting_instant(r)))[:500]
         else:
             rows = await db[pc.COLLECTION].find({"status": status}, {"_id": 0}).sort("created_at", 1).to_list(500)
+        if not _reads_kept_records(user):
+            # A support admin's queue leaves out a deleted account's records, closed or not yet.
+            deleted = await pc.deleted_provider_ids(db, (r.get("provider_user_id") for r in rows))
+            rows = [r for r in rows if not pc.account_deleted(r) and r.get("provider_user_id") not in deleted]
         ids = sorted({r.get("provider_user_id") for r in rows if r.get("provider_user_id")})
         people = {u["id"]: u for u in await db.users.find(
             {"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1}).to_list(len(ids) or 1)}
@@ -405,6 +415,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # more (final). The lead, 15 Nov 2026: a super admin may reopen a final decline, never their own credential.
         own = row.get("provider_user_id") == user.get("id")
         gone = await _account_gone(row)   # a deleted account's kept record: read here, never decided or reopened
+        if gone and not _reads_kept_records(user):
+            raise HTTPException(404, "Credential not found")   # to a support admin, as a record that isn't there
         blocked = ("account_deleted" if gone else "own_credential" if own
                    else "own_decline" if pc.declined_by(row) == user.get("id") else None)
         # A deleted account's decline allows its provider nothing more.

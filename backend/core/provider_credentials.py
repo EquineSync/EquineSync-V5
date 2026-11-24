@@ -427,6 +427,15 @@ def account_deleted(row: Dict[str, Any]) -> bool:
     return bool(row.get(DELETED_AT))
 
 
+async def deleted_provider_ids(db, provider_user_ids: Iterable[Optional[str]]) -> set:
+    """Which of these providers' accounts are deleted (as ``provider_account_deleted``, for many at once)."""
+    ids = sorted({i for i in provider_user_ids if i})
+    if not ids:
+        return set()
+    rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "account_status": 1}).to_list(len(ids))
+    return {r["id"] for r in rows if str(r.get("account_status") or "").strip().lower() == "deleted"}
+
+
 async def provider_account_deleted(db, provider_user_id: Optional[str]) -> bool:
     """Whether this provider's account is deleted, read from the account itself: true before its records are closed
     too (a closing step that failed, an account a legal hold keeps the hourly pass away from, a row written while
