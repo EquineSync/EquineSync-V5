@@ -50,6 +50,7 @@ class _Stripe:
     def __init__(self):
         self.sessions, self.created, self.list_calls, self.made, self.intents = [], [], [], {}, {}
         self.lose_reply, self.list_error, self.intent_error = True, None, None
+        self.ignore_window = False  # a Stripe answer that disregards the `created` filter
         self.v1 = self
         self.checkout = SimpleNamespace(sessions=SimpleNamespace(create=self._create, list=self._list))
         self.payment_intents = SimpleNamespace(retrieve=self._retrieve)
@@ -87,7 +88,7 @@ class _Stripe:
         self.list_calls.append(params)
         if self.list_error:
             raise self.list_error
-        window = params.get("created") or {}
+        window = {} if self.ignore_window else (params.get("created") or {})
         rows = [s for s in sorted(self.sessions, key=lambda s: (-s["created"], s["id"]))
                 if window.get("gte", 0) <= s["created"] <= window.get("lte", 10 ** 12)]
         if params.get("starting_after"):
@@ -223,10 +224,14 @@ def test_only_platform_billing_authority_with_a_step_up_and_a_reason(monkeypatch
     async def check(c, world):
         row = await _issue(c, world)
         await _lose_reply(c, world, row)
+        support = {"id": "support-1", "platform_role": "support_admin", "role": "admin", "barn_id": "barn"}
         barn_admin = {"id": "barn-admin", "role": "admin", "barn_id": "barn"}
-        assert (await _lookup(world.db, row, user=barn_admin)).status_code == 403
-        no_step_up = {**BILLING_ADMIN, "_privileged_session": None}
-        assert (await _lookup(world.db, row, user=no_step_up)).status_code in (401, 403)
+        for who in (support, barn_admin):
+            assert (await _lookup(world.db, row, user=who)).status_code == 403, who
+        stale = {**BILLING_ADMIN, "_privileged_session": proven_verdict(step_up=False)}
+        r = await _lookup(world.db, row, user=stale)
+        assert r.status_code == 403 and "Step-up verification required" in r.text, r.text
+        assert (await _lookup(world.db, row, body={})).status_code == 422
         assert (await _lookup(world.db, row, body={"reason": "x"})).status_code == 422
         assert world.fake.list_calls == [] and await world.db.billing_actions.count_documents({}) == 0
     run(check, monkeypatch)
@@ -394,6 +399,22 @@ def test_a_session_outside_the_attempt_is_never_bound(monkeypatch, case, verdict
         await _unchanged(db, row, held)
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
         assert (entry["verdict"], entry["session_id"]) == (verdict, None)
+    run(check, monkeypatch)
+
+
+def test_a_session_stripe_returns_outside_the_window_is_never_bound(monkeypatch):
+    """The lookup applies the attempt's window itself, as well as asking Stripe for it."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        fake.sessions[-1]["created"] -= 7200
+        fake.ignore_window = True
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and (r.json()["verdict"], r.json()["sessions"]) == ("not_found", []), r.text
+        await _unchanged(db, row, held)
     run(check, monkeypatch)
 
 
