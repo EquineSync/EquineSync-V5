@@ -116,19 +116,37 @@ test('a failed read of held instructions says so, and a completion says it may s
  fireEvent.click(screen.getByTestId('complete-btn-muck'));
  await waitFor(()=>expect(toast.success).toHaveBeenCalledWith('Muck out Comet: completion saved for synchronization',expect.anything()));
 });
-test('a later answer that cannot be read keeps the last one: the hold stands and nothing says unchecked',async()=>{
+// CodeRabbit (#1699, at 087c760a): on main an unreadable answer cleared the hold. Here the hold stands, and the page
+// says the check could not run, so an old hold is never left blocking with no way to read again.
+test('a later answer that cannot be read keeps the last one and says so: the hold stands, with Try again',async()=>{
  let calls=0;
  mine=()=>(++calls===1?Promise.resolve({data:{items:[{horse_id:'comet',horse_name:'Comet',version:2,urgent:true,changes:[]}]}})
-   :Promise.resolve({data:{}}));
+   :calls===2?Promise.resolve({data:{}}):Promise.resolve({data:{items:[]}}));
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
  await screen.findByTestId('task-instruction-review-comet');
  await act(async()=>{window.dispatchEvent(new Event('focus'));});   // the page reads the reviews again
  await waitFor(()=>expect(calls).toBe(2));
- await act(async()=>{await Promise.resolve();});   // the second answer applied
- expect(screen.queryByTestId('instruction-reviews-unchecked')).not.toBeInTheDocument();
+ const line=await screen.findByTestId('instruction-reviews-unchecked');   // the second answer could not be read
  fireEvent.click(screen.getByTestId('complete-btn-muck'));
  await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Care instructions for Comet changed urgently')));
  expect(enqueueComplete).not.toHaveBeenCalled();
+ // Try again reads an answer with nothing held: the hold and the line both go.
+ fireEvent.click(within(line).getByRole('button',{name:'Try again'}));
+ await waitFor(()=>expect(screen.queryByTestId('instruction-reviews-unchecked')).not.toBeInTheDocument());
+ expect(screen.queryByTestId('task-instruction-review-comet')).not.toBeInTheDocument();
+});
+test('Try again after an unreadable answer is not left waiting when that read fails',async()=>{
+ let calls=0;
+ mine=()=>(++calls===1?Promise.resolve({data:{items:[{horse_id:'comet',horse_name:'Comet',version:2,urgent:true,changes:[]}]}})
+   :calls===2?Promise.resolve({data:{}}):Promise.reject({response:{status:500}}));
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
+ await screen.findByTestId('task-instruction-review-comet');
+ await act(async()=>{window.dispatchEvent(new Event('focus'));});
+ const line=await screen.findByTestId('instruction-reviews-unchecked');
+ fireEvent.click(within(line).getByRole('button',{name:'Try again'}));
+ await waitFor(()=>expect(calls).toBe(3));
+ await waitFor(()=>expect(within(screen.getByTestId('instruction-reviews-unchecked')).getByRole('button',{name:'Try again'})).toBeEnabled());
+ expect(screen.getByTestId('task-instruction-review-comet')).toBeInTheDocument();   // the hold still stands
 });
 test('a bulk completion sent while held instructions could not be checked says they may still be refused',async()=>{
  mine=()=>Promise.reject({response:{status:500}});

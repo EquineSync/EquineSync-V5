@@ -127,9 +127,13 @@ export default function Today() {
     // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date. A refused one removes
     // them, and so does a 401, which means the sign-in has ended.
     const said = (error) => {
-      if (!scoped() || mine < saidSeq.current) return;   // a newer read's result is already applied
-      saidSeq.current = mine;
+      if (!scoped()) return;
       const kind = readFailure(error);
+      // A plain failure is said unless a newer read's result is already applied. A refusal or an ended sign-in
+      // removes the tasks unless a newer read's word on them is already shown: it is never lost behind a newer
+      // read that merely failed.
+      if (kind === "failed" ? mine < saidSeq.current : mine < shownSeq.current) return;
+      saidSeq.current = Math.max(saidSeq.current, mine);
       // Removing the tasks is this read's word on them: an older answer never brings them back.
       if (kind !== "failed") shownSeq.current = mine;
       // Removing the tasks also ends bulk mode, so nothing can be sent for tasks no longer shown.

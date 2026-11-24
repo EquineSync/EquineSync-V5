@@ -95,14 +95,17 @@ export function useMyInstructionReviews(enabled = true) {
       .then((r) => {
         if (mine !== seq.current) return;
         const items = Array.isArray(r?.data?.items) ? r.data.items : null;
-        // An answer this cannot read is a failed check: it keeps the last answer, as any other failure does.
+        // An answer this cannot read is a failed check. It keeps the last answer, so a hold still stands, and it says
+        // the check could not run (`unchecked`), so Try again is there: an old hold is never left blocking with no
+        // way to read again. (On main an unreadable answer cleared the hold.)
         setState((previous) => (items ? { available: true, items, byHorse: reviewsByHorse(items), answered: true }
-          : previous.answered ? previous : { ...NONE, unchecked: true }));
+          : previous.answered ? { ...previous, unchecked: true, retrying: false } : { ...NONE, unchecked: true }));
       })
       .catch((e) => {
         if (mine !== seq.current) return;
         if (e?.response?.status === 404) setState(NONE);
-        else setState((previous) => (previous.answered ? previous : { ...NONE, unchecked: true }));
+        // Any other failure keeps what was last read, as on main; a Try again that was out is over.
+        else setState((previous) => (previous.answered ? { ...previous, retrying: false } : { ...NONE, unchecked: true }));
       })
       .finally(() => { if (mine === seq.current) inFlight.current = false; });
   }, []);

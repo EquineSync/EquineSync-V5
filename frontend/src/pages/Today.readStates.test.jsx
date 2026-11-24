@@ -532,3 +532,18 @@ test('Try again keeps waiting while the newest read is out, though an older read
  expect(button).toHaveTextContent('Trying again…');
  expect(button).toBeDisabled();
 });
+
+// The delta review of ae4679dc: a removal is never lost behind a newer read that merely failed.
+test.each([[403,'today-tasks-read-refused'],[401,'today-tasks-read-signed-out']])(
+ 'an older read that answers %s after a newer read failed still removes the tasks',async(status,line)=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ let endOlder;let calls=0;
+ today=()=>{calls+=1;return calls===1?new Promise((_resolve,reject)=>{endOlder=reject;}):Promise.reject({response:{status:500}});};
+ await nextRead(1);                                  // the older read is out
+ await nextRead(2);                                  // the newer read fails at once
+ expect(screen.getByTestId('today-tasks-read-stale')).toBeInTheDocument();
+ await act(async()=>{endOlder({response:{status}});});
+ expect(screen.getByTestId(line)).toBeInTheDocument();
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+});
