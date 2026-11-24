@@ -1283,16 +1283,127 @@ def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_f
 
 
 
-def test_a_waiting_request_whose_entry_was_merged_onto_another_profile_is_closed_with_its_own_words(
-        client, isolated_app_database, switched_on, monkeypatch):
-    """A duplicate merge moves a clinical entry to the profile that is kept, and nothing else. A request that slipped
-    past the merge's hold still names the merged profile, so it can never be applied as asked: reading it, or trying to
-    apply it, closes it and says to ask again on the kept profile."""
+# ---------------- A merge of the horse (the lead, 24 Nov 2026) ----------------
+
+MOVING = "clinical_corrections,historical_attribution,merge_moves_records"
+HELD = {"code": "open_clinical_correction_requests",
+        "message": "This profile has a correction request waiting for a decision. Keep that profile instead, or end it "
+                   "first."}
+HELD_WHILE_OFF = {"code": "open_clinical_correction_requests",
+                  "message": "This profile has a correction request waiting for a decision. Keep that profile instead: "
+                             "correction requests are switched off here, so it can't be decided or withdrawn until "
+                             "they're back on."}
+ASKED_AT = "2026-11-24T00:00:00+00:00"
+
+
+def _merge(client, uid="manager", keep="h2", away="h1", moving=True):
+    """Dasher is kept and Comet merged away, through the merge's own routes."""
+    body = {"source_horse_id": away, "reason": "Entered twice"}
+    if moving:
+        seen = client.get(f"/api/horses/{keep}/merge-preview?source_horse_id={away}", headers=_as(uid))
+        assert seen.status_code == 200, seen.text
+        body["preview_version"] = seen.json()["version"]
+    return client.post(f"/api/horses/{keep}/merge", headers=_as(uid), json=body)
+
+
+def _finish(client, merged, uid="manager", keep="h2"):
+    run = merged.json()["run"]
+    for _ in range(20):
+        if run["state"] != "running":
+            break
+        run = client.post(f"/api/horses/{keep}/merge-runs/{run['id']}/continue", headers=_as(uid)).json()
+    assert run["state"] == "completed", run
+
+
+async def _the_owner_asks(mdb, rid):
+    """The owner's ask, made on the app's own loop from inside another call (a merge, at a chosen point)."""
+    owner = await mdb.users.find_one({"id": "owner_o"}, {"_id": 0})
+    request, created = await ccr.ask(mdb, owner, "h1", _typed(rid), now=ASKED_AT)
+    assert created
+    return request["id"]
+
+
+def _withdraw(client, request_id, uid="owner_o"):
+    return client.post(f"/api/clinical-correction-requests/{request_id}/withdraw", headers=_as(uid))
+
+
+def test_a_request_saved_after_a_merges_hold_was_read_refuses_the_merge_in_its_own_transaction(
+        client, isolated_app_database, monkeypatch):
+    """The hold is read before the merge's transaction, so the transaction reads it again: a request saved in between
+    refuses the merge with the hold's own words, and is still where it was asked, to be decided there."""
+    from core import horse_identity_requests as identity
+    monkeypatch.setenv(hlc_features.ENV_VAR, MOVING)
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    real, saved = identity.ensure_serial, []
+
+    async def a_request_first(mdb, horse_id):
+        if not saved:   # once: the merge's own call, after its hold was read and before its transaction begins
+            saved.append(None)
+            saved[0] = await _the_owner_asks(mdb, rid)
+        return await real(mdb, horse_id)
+    monkeypatch.setattr(identity, "ensure_serial", a_request_first)
+    merged = _merge(client)
+    assert merged.status_code == 409, merged.text
+    assert merged.json()["detail"] == {"code": "horse_merge_refused", "message": HELD["message"], "refused": [HELD]}
+    assert db.horses.find_one({"id": "h1"}).get("lifecycle_state") != "merged"
+    assert db.horse_merges.count_documents({}) == 0 and db.injuries.find_one({"id": rid})["horse_id"] == "h1"
+    assert db[ccr.COLLECTION].find_one({"id": saved[0]})["status"] == ccr.PENDING
+    assert _decline(client, "manager", saved[0]).status_code == 200   # decided where it was asked
+
+
+def test_a_request_that_commits_while_a_merge_is_in_its_transaction_refuses_the_merge(
+        client, isolated_app_database, monkeypatch):
+    """A request's save writes the horse's serial, as the merge does. One that commits after the merge's transaction
+    began makes the merge start again, and it then reads the request and is refused: the two never commit past each
+    other."""
+    from core import horse_identity_requests as identity
+    monkeypatch.setenv(hlc_features.ENV_VAR, MOVING)
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    real, saved, bumps = identity.bump_serial, [], []
+
+    async def a_request_commits_first(mdb, horse_id, session):
+        bumps.append(horse_id)
+        if not saved:   # once: inside the merge's transaction, before it writes the serial
+            saved.append(None)
+            saved[0] = await _the_owner_asks(mdb, rid)
+        return await real(mdb, horse_id, session)
+    monkeypatch.setattr(identity, "bump_serial", a_request_commits_first)
+    merged = _merge(client)
+    assert merged.status_code == 409, merged.text
+    assert merged.json()["detail"] == {"code": "horse_merge_refused", "message": HELD["message"], "refused": [HELD]}
+    assert bumps == ["h1", "h1", "h1"]   # the merge's, the request's, and the merge's again once it had started over
+    assert db.horses.find_one({"id": "h1"}).get("lifecycle_state") != "merged"
+    assert db.horse_merges.count_documents({}) == 0 and db.injuries.find_one({"id": rid})["horse_id"] == "h1"
+    assert db[ccr.COLLECTION].find_one({"id": saved[0]})["status"] == ccr.PENDING
+
+
+def test_a_request_asked_on_a_merged_away_profile_is_closed_with_its_own_words_once_its_entry_has_moved(
+        client, isolated_app_database, monkeypatch):
+    """The fallback (CodeRabbit on #1702). A merge moves a clinical entry to the profile that is kept, and nothing else.
+    A request asked once the merge had committed, before its run moved the entry, names the merged-away profile, so it
+    can never be applied as asked: reading it, or trying to apply it, closes it and says to ask again on the kept
+    profile."""
+    from core import horse_merge_run
+    monkeypatch.setenv(hlc_features.ENV_VAR, MOVING)
     db = isolated_app_database
     _seed(db)
     read, applied = _injury(client), _injury(client, title="Hock scrape")
-    on_read, on_apply = _asked(client, read), _asked(client, applied)
-    db.injuries.update_many({"id": {"$in": [read, applied]}}, {"$set": {"horse_id": "h2"}})   # merged onto Dasher
+    advance, asked = horse_merge_run.advance, {}
+
+    async def asked_before_the_records_move(mdb, run_id):
+        if not asked:   # once: the merge has committed, and its run has moved nothing yet
+            asked.update(read=await _the_owner_asks(mdb, read), apply=await _the_owner_asks(mdb, applied))
+        return await advance(mdb, run_id)
+    monkeypatch.setattr(horse_merge_run, "advance", asked_before_the_records_move)
+    merged = _merge(client)
+    assert merged.status_code == 200, merged.text
+    _finish(client, merged)
+    assert {db.injuries.find_one({"id": rid})["horse_id"] for rid in (read, applied)} == {"h2"}   # the run moved them
+    on_read, on_apply = asked["read"], asked["apply"]
     real = ccr.went_stale
 
     async def down(*args, **kwargs):
@@ -1309,3 +1420,75 @@ def test_a_waiting_request_whose_entry_was_merged_onto_another_profile_is_closed
     for request_id in (on_read, on_apply):
         saved = db[ccr.COLLECTION].find_one({"id": request_id})
         assert (saved["status"], saved["stale_because"]) == (ccr.STALE, "merged")
+
+
+def test_with_records_not_moving_a_request_on_a_merged_away_profile_is_still_read_decided_and_withdrawn(
+        client, isolated_app_database, switched_on):
+    """With HLC_FEATURES lacking merge_moves_records (the default) a merge moves no record and reads no hold. The entry
+    stays on the merged-away profile, at its barn, and so does its request, with nothing about it changed: the owner
+    and the barn's staff still read it, staff still accept or decline it, and the owner can still withdraw it."""
+    db = isolated_app_database
+    _seed(db)
+    entries = {"accepted": _injury(client), "declined": _injury(client, title="Hock scrape"), "withdrawn": _vet(client)}
+    requests = {"accepted": _asked(client, entries["accepted"]), "declined": _asked(client, entries["declined"]),
+                "withdrawn": _asked(client, entries["withdrawn"], "vet_records")}
+    merged = _merge(client, moving=False)
+    assert merged.status_code == 200, merged.text
+    assert db.horses.find_one({"id": "h1"})["lifecycle_state"] == "merged"
+    assert {db.injuries.find_one({"id": entries[k]})["horse_id"] for k in ("accepted", "declined")} == {"h1"}
+    assert db.vet_records.find_one({"id": entries["withdrawn"]})["horse_id"] == "h1"
+
+    listed = client.get("/api/clinical-correction-requests", headers=_as("manager"))
+    assert listed.status_code == 200, listed.text
+    assert {r["id"] for r in listed.json()["requests"] if r["can_decide"]} == set(requests.values())
+    mine = _mine(client)
+    assert {mine[r]["words"] for r in requests.values()} == {ccr.WAITING_FOR_THE_BARN}
+    on_the_profile = _for_horse(client, "owner_o")
+    assert on_the_profile.status_code == 200, on_the_profile.text
+    assert {r["id"] for r in on_the_profile.json()["requests"]} == set(requests.values())
+
+    accepted = _correct(client, "manager", "injuries", entries["accepted"], changes={"title": "Heel bruise"},
+                        reason="The owner is right", request_id=requests["accepted"])
+    assert accepted.status_code == 200, accepted.text
+    assert db.injuries.find_one({"id": entries["accepted"]})["title"] == "Heel bruise"
+    assert _decline(client, "manager", requests["declined"]).status_code == 200
+    assert _withdraw(client, requests["withdrawn"]).status_code == 200
+    assert {k: db[ccr.COLLECTION].find_one({"id": v})["status"] for k, v in requests.items()} == {
+        "accepted": ccr.APPLIED, "declined": ccr.DECLINED, "withdrawn": ccr.WITHDRAWN}
+
+
+@pytest.mark.parametrize("features", ["merge_moves_records", ""], ids=["records-moving", "records-not-moving"])
+def test_with_the_switch_never_on_a_merge_is_held_by_nothing_from_this_change(client, isolated_app_database,
+                                                                              monkeypatch, features):
+    monkeypatch.setenv(hlc_features.ENV_VAR, features)
+    db = isolated_app_database
+    _seed(db)
+    rid = _injury(client)
+    merged = _merge(client, moving=bool(features))
+    assert merged.status_code == 200, merged.text
+    assert db.horses.find_one({"id": "h1"})["lifecycle_state"] == "merged"
+    assert db[ccr.COLLECTION].count_documents({}) == 0
+    if features:
+        _finish(client, merged)
+    assert db.injuries.find_one({"id": rid})["horse_id"] == ("h2" if features else "h1")
+
+
+def test_a_waiting_request_still_holds_a_merge_with_the_switch_turned_off_and_never_says_to_end_it(
+        client, isolated_app_database, monkeypatch):
+    """Turned off with a request waiting, the hold stays in full (the lead, 24 Nov 2026): nobody can decide or withdraw
+    it then, so the refusal says so, not to end it first. The ways on are to keep the other profile, or to turn the
+    switch back on."""
+    monkeypatch.setenv(hlc_features.ENV_VAR, MOVING)
+    db = isolated_app_database
+    _seed(db)
+    request_id = _asked(client, _injury(client))
+    monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
+    merged = _merge(client)
+    assert merged.status_code == 409, merged.text
+    assert merged.json()["detail"] == {"code": "horse_merge_refused", "message": HELD_WHILE_OFF["message"],
+                                       "refused": [HELD_WHILE_OFF]}
+    assert db.horses.find_one({"id": "h1"}).get("lifecycle_state") != "merged"
+    assert _decline(client, "manager", request_id).status_code == 404 and _withdraw(client, request_id).status_code == 404
+    monkeypatch.setenv(hlc_features.ENV_VAR, MOVING)   # back on: it is withdrawn, and then the merge goes through
+    assert _withdraw(client, request_id).status_code == 200
+    assert _merge(client).status_code == 200

@@ -83,10 +83,11 @@ DECLINED_LIMITED_WORDS = "Not changed."
 STALE_WORDS = "Not applied, because that entry has changed since you asked."
 MOVED_STALE_WORDS = ("Not applied, because the horse moved barns after you asked. You can ask about the entry at its new "
                      "barn.")
-MERGED_WORDS = ("This horse's profile was merged into another since you asked, so this can't be applied here. Withdraw "
-                "it, and ask again on the profile that was kept.")
-MERGED_STALE_WORDS = ("Not applied, because this horse's profile was merged into another after you asked. You can ask "
-                      "again on the profile that was kept.")
+# Neither says which came first: a request can be asked on a profile already merged away, before its entry has moved.
+MERGED_WORDS = ("This horse's profile was merged into another, so this can't be applied here. Withdraw it, and ask "
+                "again on the profile that was kept.")
+MERGED_STALE_WORDS = ("Not applied, because this horse's profile was merged into another. You can ask again on the "
+                      "profile that was kept.")
 STALE_BECAUSE = {"moved": MOVED_STALE_WORDS, "merged": MERGED_STALE_WORDS}
 WITHDRAWN_WORDS = "Withdrawn."
 VET_FINDING_WORDS = ("The vet who wrote this isn't on EquineSync, so nobody here can change their finding. Ask their "
@@ -385,12 +386,19 @@ async def _save(db, user: Dict[str, Any], row: Dict[str, Any], attachment_ids: A
              "horse_id": row["horse_id"], "status": PENDING}, {"_id": 1}):
         raise HTTPException(409, ALREADY_ASKED)
 
+    from core import horse_identity_requests as identity
+
     async def apply(session) -> None:
         files = await _claim(db, user, row["id"], attachment_ids, session=session)
         row.update(attachment_ids=[f["id"] for f in files], attachments=files)
         await _store(db, row, session=session)
+        # A merge of this profile writes the horse's serial in its own transaction too (routes/horses.merge_horse), so
+        # the two can't commit past each other: the later one starts again and reads the other. A request that
+        # committed first holds the merge; one saved after it is closed when next read (``_repaired``).
+        await identity.bump_serial(db, row["horse_id"], session)
 
     try:
+        await identity.ensure_serial(db, row["horse_id"])   # outside the transaction, which then only updates it
         await _transact(db, apply)
     except (HTTPException, DuplicateKeyError):
         raise
