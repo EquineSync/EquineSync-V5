@@ -1083,6 +1083,7 @@ def test_a_commit_whose_answer_is_lost_and_whose_driver_retry_cannot_pick_a_serv
             raise ConfigurationError("server at private-host-17:27017 reports an incompatible wire version")
 
     request_id = f"r2a-unpicked-{'applied' if applied else 'not-applied'}"
+    before = db.message_attachments.find_one({"id": att}, {"_id": 0, "message_id": 1, "barn_id": 1})
     watch = _in_the_drivers_commit(monkeypatch, sends, selections)
     try:
         answered = _send(client, admin, [att], subject="Retry unpicked", request_id=request_id)
@@ -1102,8 +1103,11 @@ def test_a_commit_whose_answer_is_lost_and_whose_driver_retry_cannot_pick_a_serv
         return
     assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
     assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
+    # None of the transaction's writes is there: no message, the file as it was, the command still pending.
     assert db.messages.count_documents({"subject": "Retry unpicked"}) == 0
-    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+    assert db.message_attachments.find_one({"id": att}, {"_id": 0, "message_id": 1, "barn_id": 1}) == before
+    command = db.message_send_commands.find_one({"actor_id": "r2a_admin"}, {"_id": 0})
+    assert command["state"] == "pending" and "resource_id" not in command, command
 
 
 def test_a_commit_whose_driver_retry_finds_no_server_is_asked_again(client, replica_set, monkeypatch):
@@ -1158,9 +1162,9 @@ def test_a_commit_whose_first_ask_finds_no_server_in_the_driver_is_answered_not_
         answered = _send(client, admin, [att], subject="Never asked", request_id="r2a-never-asked")
     finally:
         monkeypatch.undo()
+        _end_dead_session(db, watch["lsid"])
     assert watch["sends"] == 0 and watch["selections"] == 1, watch
     assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
-    _end_dead_session(db, watch["lsid"])
     assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-never-asked", headers=admin).json()
                      == NOT_STORED_RECEIPT, 20)
     assert db.messages.count_documents({"subject": "Never asked"}) == 0
@@ -1665,8 +1669,8 @@ def test_a_background_decline_pause_really_waits():
 
 
 def test_a_background_decline_cancelled_at_shutdown_is_logged(caplog):
-    """Shutdown's drain cancels a background decline still being tried: the command stays pending, and that is logged
-    with the command's key prefix, by class only."""
+    """Shutdown's drain cancels a background decline still being tried: that is logged with the command's key prefix,
+    by class only, as a decline not confirmed (a try in flight may still have landed)."""
     import contextlib
     from core import communication_commands
     from pymongo.errors import ServerSelectionTimeoutError
@@ -1688,8 +1692,76 @@ def test_a_background_decline_cancelled_at_shutdown_is_logged(caplog):
 
     with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
         asyncio.run(scenario())
+    logged = [r.getMessage() for r in caplog.records if "not confirmed" in r.getMessage()]
+    assert logged == ["send command r2a-cancelle: its decline as not stored was cancelled, not confirmed; it may stay "
+                      "pending"], logged
+
+
+def test_a_background_decline_whose_try_waits_for_a_worker_ends_with_its_time(monkeypatch, caplog):
+    """A try still waiting for a Motor worker thread (all busy, say) when the decline's time is spent: the wait is
+    bounded as well as the driver's call, so the decline ends then (1 s after it, at most), leaving the command
+    pending, rather than outliving its time."""
+    from core import communication_commands
+    monkeypatch.setattr(communication_commands, "DECLINE_LATER_SECONDS", 0.3, raising=False)
+
+    class Commands:
+        async def update_one(self, *args, **kwargs):
+            await asyncio.sleep(30)  # never gets a worker thread
+
+    class Database:
+        message_send_commands = Commands()
+
+    async def scenario():
+        started = time.monotonic()
+        await communication_commands._decline_later(Database(), "r2a-queued-" + "0" * 50, {"state": "rejected"})
+        return time.monotonic() - started
+
+    async def bounded():
+        try:
+            return await asyncio.wait_for(scenario(), 10)
+        except asyncio.TimeoutError:
+            return None
+
+    with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
+        took = asyncio.run(bounded())
+    assert took is not None and took < 2.0, took  # 0.3 s, and the 1 s the wait has past the driver's limit
     logged = [r.getMessage() for r in caplog.records if "stays pending" in r.getMessage()]
-    assert logged == ["send command r2a-cancelle not declined as not stored: cancelled; it stays pending"], logged
+    assert logged == ["send command r2a-queued-0 not declined as not stored after 1 tries: TimeoutError; it stays "
+                      "pending"], logged
+
+
+def test_a_background_decline_whose_pause_overran_its_time_tries_no_more(monkeypatch, caplog):
+    """A pause that sleeps past the decline's time (a busy event loop, say) starts no further try: the decline ends
+    there, leaving the command pending. The clock is simulated."""
+    from core import communication_commands
+    from pymongo import _csot
+    from pymongo.errors import ServerSelectionTimeoutError
+    clock = {"now": 1000.0}
+    limits = []
+    monkeypatch.setattr(communication_commands, "DECLINE_LATER_SECONDS", 0.5, raising=False)
+    monkeypatch.setattr(communication_commands, "DECLINE_PAUSES", (0.1,), raising=False)
+    monkeypatch.setattr(communication_commands, "_now", lambda: clock["now"], raising=False)
+
+    async def overslept(seconds):
+        clock["now"] += seconds + 1.0
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(communication_commands, "_pause", overslept, raising=False)
+
+    class Commands:
+        async def update_one(self, *args, **kwargs):
+            limits.append(_csot.get_timeout())
+            raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+
+    class Database:
+        message_send_commands = Commands()
+
+    with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
+        asyncio.run(communication_commands._decline_later(Database(), "r2a-overran-" + "0" * 50, {"state": "rejected"}))
+    assert limits == [0.5], limits
+    logged = [r.getMessage() for r in caplog.records if "stays pending" in r.getMessage()]
+    assert logged == ["send command r2a-overran- not declined as not stored after 1 tries: "
+                      "ServerSelectionTimeoutError; it stays pending"], logged
 
 
 def test_a_background_decline_never_moves_a_command_that_is_no_longer_pending(replica_set):

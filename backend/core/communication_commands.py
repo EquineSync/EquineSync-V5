@@ -142,31 +142,41 @@ async def _pause(seconds: float) -> None:
 async def _decline_later(db, key, rejected):
     """A decline of a send known to have stored nothing, made in the background (held, and drained at shutdown): one
     that couldn't land at once, or the decline after a cancelled request. Each try runs within DECLINE_TRY_SECONDS, or
-    what is left of DECLINE_LATER_SECONDS if less (the driver's limit), and a try that fails is made again after a
-    pause, until one lands (or finds the command no longer pending) or one more pause would pass DECLINE_LATER_SECONDS.
-    The command then stays pending, never shown as sent; that is logged by class only."""
+    what is left of DECLINE_LATER_SECONDS if less (the driver's limit, and the wait 1 s past it), and a try that fails
+    is made again after a pause, until one lands (or finds the command no longer pending), or DECLINE_LATER_SECONDS
+    are spent or one more pause would pass them. The command then stays pending, never shown as sent; that is logged
+    by class only."""
     import asyncio
     import logging
     import pymongo
     from pymongo.errors import PyMongoError
     log = logging.getLogger(__name__)
-    give_up_at, tries = _now() + DECLINE_LATER_SECONDS, 0
+    give_up_at, tries, failed = _now() + DECLINE_LATER_SECONDS, 0, None
     try:
         while True:
+            limit = min(DECLINE_TRY_SECONDS, max(give_up_at - _now(), 0.001))
             try:
-                with pymongo.timeout(min(DECLINE_TRY_SECONDS, max(give_up_at - _now(), 0.001))):
-                    await db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected})
+                with pymongo.timeout(limit):
+                    # The wait is bounded too (1 s past the driver's limit, which ends a call on the server first), so
+                    # a try still queued for a worker thread can't outlive the decline's time.
+                    await asyncio.wait_for(
+                        db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected}),
+                        limit + 1.0)
                 return
-            except PyMongoError as exc:
+            except (PyMongoError, asyncio.TimeoutError) as exc:
                 pause = DECLINE_PAUSES[min(tries, len(DECLINE_PAUSES) - 1)]
-                tries += 1
-                if _now() + pause >= give_up_at:
-                    log.warning("send command %s not declined as not stored after %d tries: %s; it stays pending",
-                                key[:12], tries, type(exc).__name__)
-                    return
+                tries, failed = tries + 1, type(exc).__name__
+            if _now() + pause >= give_up_at:
+                break
             await _pause(pause)
+            if _now() >= give_up_at:  # the pause itself overran the decline's time
+                break
+        log.warning("send command %s not declined as not stored after %d tries: %s; it stays pending", key[:12], tries,
+                    failed)
     except asyncio.CancelledError:
-        log.warning("send command %s not declined as not stored: cancelled; it stays pending", key[:12])  # shutdown
+        # Shutdown's drain: a try in flight may still land (only while the command is pending), so this isn't known.
+        log.warning("send command %s: its decline as not stored was cancelled, not confirmed; it may stay pending",
+                    key[:12])
         raise
 
 
