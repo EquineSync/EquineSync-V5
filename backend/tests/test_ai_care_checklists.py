@@ -449,7 +449,17 @@ AMOUNTS = [
     'A scoop morning and night?', 'A scoop in the morning', 'Is the dosage 2?', 'Dosage: 2.2', 'Is the amount 2?',
     'Bute: 2 in the morning, 1 in the evening.', '2 bute with breakfast?', 'Oil: 1 pt.', 'Water: 2 gals',
     'Grain: 2 pails', 'Potassium: 20 mEq?', 'Oil: 2 tbl', 'Set the dewormer dial to 1,250?', 'Should the dose be at 2?',
-    'Bute: half/day', 'Bute: half t.i.d.', 'Bute: half with each feed', 'Give 2000 i.u.', 'Bute: half twice daily']
+    'Bute: half/day', 'Bute: half t.i.d.', 'Bute: half with each feed', 'Give 2000 i.u.', 'Bute: half twice daily',
+    # the eleventh review: a skip rule (place, month, hour, year, "one", a suffix, a clock) never excuses a dose
+    'In her stall, 1 bute at night.', 'After turnout, 2 bute daily.', 'After turnout 2 bute daily', 'In the stall: 2 Equioxx.',
+    'In May, 2 bute daily.', 'Bute: 2 may be given daily.', '1 may be needed',
+    'Keep the Equioxx at 1 daily until the vet calls.', 'Equioxx at 1 a day', 'Bute at 2 per day', 'Equioxx at 1/day',
+    'Should she stay at 2 bute a day?', 'Bute at 1 each evening', 'Dexamethasone at 0.05 daily?',
+    'Give one of her Equioxx tablets daily.', 'Give one of those sachets', 'Give one of his sachets of bute',
+    'Give her one of them daily', 'Vitamin E: 2000 daily?', 'Is the vitamin E dose 2000?', 'Give 2000 of vitamin E',
+    'Bute 1bid?', 'Give 2tid', 'Give 2mgkg', 'Give 2bute', 'Dilute 1:10 in water', 'Mix 1:20 with water',
+    'No amount is recorded; typically a scoop.', 'Is it the one scoop?', 'Vitamin E 2000 international units',
+    'Vitamin E 2000 i.u.', 'Is it only one Equioxx?', 'Equioxx at 1, daily', 'Dexamethasone at 0.05?']
 # Ordinary questions withheld on purpose: any number the model writes that isn't a time, a date, a year, an ordinal or
 # a place number is the plain rule, because a missed dose costs more than a hidden question (the reviewer still sees
 # every recorded source exactly).
@@ -464,7 +474,7 @@ WITHHELD_ON_PURPOSE = [
     'Keep 2 horses apart?', 'Turn out with 2 horses', 'Which of the two sources is current?',
     'Which of the two sections is current?', 'Turn out with 2 horses after lunch', 'Keep her in for 2 days?',
     'Is the rug on hook 2?', 'Does she need 2 handlers for clipping?', 'Has she been in for 3 days?',
-    'Up to 2 horses per paddock?']
+    'Up to 2 horses per paddock?', 'Is hay given at 5 each evening?', 'Is the 7:30 feed done?']
 ORDINARY = [
     'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Stall 4 L-wing',
     'Is she in stall 4L?', 'No dose is recorded here.', 'Which feed room is meant?',
@@ -486,8 +496,10 @@ ORDINARY = [
     'Turn her out every 2 days?', 'Is she brought in every morning?', 'Which one is hers?', 'Is she the one in stall 4?',
     'Start turnout at 7.30?', 'Keep stall 4 clean', 'Start in paddock 2?',
     'Is the water checked with each feed in stall 4?', 'Can she go out on 3 May?', 'Use paddock 2 or 3?',
-    'Stalls 4 and 5?', 'Hay: is the net hung at 5?', 'Is hay given at 5 each evening?', 'Is she one of the mares?',
-    'Is the paddock half flooded?', 'Is she the third horse out?']
+    'Stalls 4 and 5?', 'Hay: is the net hung at 5?', 'Is she one of the mares?',
+    'Is the paddock half flooded?', 'Is she the third horse out?', 'Is the hay net hung at 5 sharp?',
+    'Is the vet due at 3 on Tuesday?', 'Is the hay net refilled at 7:30?', 'Is she in stall 4, by the door?',
+    'Is stall 4b hers?', 'May she go out in paddock 3?', 'Is the 2nd feed at 12.30?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
