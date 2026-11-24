@@ -228,7 +228,9 @@ def _client(monkeypatch, who: _Who, seen: Dict[str, list]) -> TestClient:
                    admin_routes.build_router(db=db, get_current_user=get_current_user, track=track,
                                              run_seed=run_seed)):
         app.include_router(router, prefix="/api")
-    return TestClient(app, raise_server_exceptions=False)
+    client = TestClient(app, raise_server_exceptions=False)
+    client.db = db
+    return client
 
 
 def _user(platform_role: Optional[str], *, barn_admin: bool) -> Dict[str, Any]:
@@ -355,6 +357,39 @@ def test_with_the_switch_on_the_seed_s_audit_row_names_the_platform_role_that_de
     attempts = [r for r in seen["records"] if r.get("action") == "admin.seed.attempt"]
     assert [(a["outcome"], a["metadata"].get("platform_role")) for a in attempts] == [
         ("success", "super_admin"), ("denied", "platform_admin")]
+
+
+@pytest.mark.parametrize("on, platform_role, writes", [
+    (True, "read_only_auditor", False), (True, "billing_admin", True), (True, "super_admin", True),
+    (False, "billing_admin", True), (False, "platform_admin", True),
+], ids=["switch_on-auditor", "switch_on-billing_admin", "switch_on-founder", "switch_off-billing_admin",
+        "switch_off-platform_admin"])
+def test_a_receipt_read_shows_its_audit_repair_and_only_a_billing_role_s_read_writes_it(monkeypatch, on, platform_role,
+                                                                                        writes):
+    """The receipt read repairs a summary whose audit verification was unknown, once the audit store finds the outcome
+    row. An auditor mutates nothing (FD-2026-09-25-35) and reaches this read only with the switch on, so it is shown the
+    repair and the stored row stays as it was (CodeRabbit on #1709). The billing roles that read it today still write
+    it, with the switch on or off."""
+    if on:
+        monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
+    else:
+        monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+    who, seen = _Who(), {"records": [], "denials": []}
+    client = _client(monkeypatch, who, seen)
+
+    async def found(action_id, _db=None):
+        return {"audit_action_id": action_id, "audit_outcome": "success", "audit_outcome_recorded": True}
+
+    monkeypatch.setattr("core.audit.outcome_status", found)
+    unknown = {"audit_action_id": "act-receipt-1", "audit_outcome_recorded": None}
+    client.db["admin_operations"].rows.append({"_id": "op-receipt-0001", "action": "admin.billing.credit",
+                                               "state": "succeeded", "lease_version": 3, "audit": dict(unknown)})
+    who.user = _user(platform_role, barn_admin=False)
+    r = client.get("/api/admin/billing/operations/op-receipt-0001", headers={"Authorization": "Bearer test"})
+    assert r.status_code == 200, r.text
+    assert r.json()["audit"]["audit_outcome_recorded"] is True  # the caller is shown what the audit store confirmed
+    repaired = {**unknown, "audit_outcome": "success", "audit_outcome_recorded": True}
+    assert client.db["admin_operations"].rows[0]["audit"] == (repaired if writes else unknown)
 
 
 # ---------------------------------------------------------------- the route lock
