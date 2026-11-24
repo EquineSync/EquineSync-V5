@@ -256,3 +256,17 @@ test("a decision that fails keeps its row, with its error", async () => {
   expect(screen.getByTestId("sync-conflict-keep-sc_1")).toBeInTheDocument();
   expect(screen.getByTestId("sync-conflict-sc_2")).toBeInTheDocument();
 });
+
+// The reviewer's check of 65a812e0 (wrong data, under the lead's freeze): with the last row decided and the refresh
+// failed, there is nothing to count or to choose, only when it was last refreshed.
+test("the last row decided, then a failed refresh: no count and nothing to choose, only the stale note", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [held], count: 1 } }).mockRejectedValueOnce({ response: { status: 500 } });
+  api.post.mockResolvedValueOnce({ data: { status: "resolved" } });
+  render(<SyncConflictsCard timezone={BARN_ZONE} />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  expect(await screen.findByTestId("sync-conflicts-stale")).toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflict-sc_1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflicts-count")).not.toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflicts-card")).not.toHaveTextContent("These field notes arrived");
+});

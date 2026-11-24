@@ -187,7 +187,8 @@ test("a resolve the server confirms drops its item at once, before the refresh a
 
 test("a resolve that fails keeps its item, with its error", async () => {
   const second = { ...item, id: "crf_2", task_title: "Trot Comet" };
-  api.get.mockResolvedValue({ data: { items: [item, second] } });
+  // The read after the failed resolve stays out, so an item dropped by mistake could not be put back by it.
+  api.get.mockResolvedValueOnce({ data: { items: [item, second] } }).mockReturnValueOnce(new Promise(() => {}));
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "This item was already resolved." } } });
   render(<RehabReviewItems />);
   await resolveFirst();

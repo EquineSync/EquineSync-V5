@@ -45,9 +45,9 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
     <section data-testid="sync-conflicts-card" className="mb-5 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-4">
       <div className="flex items-center justify-between mb-2">
         <div className="label-eyebrow">{title}</div>
-        {read.rows && <span className="text-[11px] text-equine-inkMuted" data-testid="sync-conflicts-count">{items.length}</span>}
+        {items.length > 0 && <span className="text-[11px] text-equine-inkMuted" data-testid="sync-conflicts-count">{items.length}</span>}
       </div>
-      {read.rows && (
+      {items.length > 0 && (
         <p className="text-[12.5px] text-equine-inkMuted mb-3">
           These field notes arrived while a matching record already existed. They were not saved twice; choose what to keep.
         </p>
