@@ -1029,7 +1029,7 @@ async def close_credentials_of_deleted_accounts(db, deleted: List[str], *, apply
         due.add(user["id"])
     if not due:
         return counts
-    held = await held_account_ids(db, due, collections=[pc.COLLECTION, pc.ANSWERS])
+    held = await held_account_ids(db, due, collections=[pc.COLLECTION, pc.ANSWERS, pc.BOOKING_REQUESTS])
     counts["held"] = len(held)
     if not apply:
         return counts
@@ -1154,6 +1154,8 @@ def deletion_rows() -> Dict[str, tuple]:
         # (core.provider_credentials COLLECTION and ANSWERS).
         "provider_credentials": ("provider_user_id",),
         "provider_credential_answers": ("provider_user_id",),
+        # The copy of the provider's credential summary on each booking request is emptied (the request stays).
+        "provider_booking_requests": ("provider_user_id",),   # core.provider_credentials.BOOKING_REQUESTS
         inbox_gmail.CONNECTIONS: ("user_id",),
         inbox_gmail.CANDIDATES: ("user_id",),
     }

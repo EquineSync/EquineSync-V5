@@ -330,19 +330,69 @@ def test_the_deletion_names_both_collections_among_the_rows_it_changes():
     assert rows[pc.COLLECTION] == ("provider_user_id",) and rows[pc.ANSWERS] == ("provider_user_id",)
 
 
-@pytest.mark.parametrize("held", ["a credential", "the number's own row"])
+def test_the_deletion_names_the_booking_requests_whose_copy_it_empties():
+    from core import provider_booking_requests as pbr
+    assert pc.BOOKING_REQUESTS == pbr.COLLECTION
+    assert al.deletion_rows()[pbr.COLLECTION] == ("provider_user_id",)
+
+
+def _booking(rid, provider, status="verified"):
+    """A booking request as core/provider_booking_requests stores one, with the copy of the provider's credential
+    summary it took when the owner asked (``credentials_at_request``) and the warning made from it."""
+    credential = {"id": "pcred_x", "kind": "veterinary_license", "credential_label": "Veterinary licence",
+                  "jurisdiction": "US-KY", "status": status}
+    return {"id": rid, "provider_user_id": provider, "requester_user_id": "owner-1", "provider_name": "Dr Synthetic",
+            "status": "declined", "version": 2, "created_at": "2026-11-01T12:00:00+00:00",
+            "credentials_at_request": {"credentials": [credential], "on_record": True, "adverse": status == "suspended"},
+            "credential_warning": ([{k: credential[k] for k in ("kind", "credential_label", "jurisdiction", "status")}]
+                                   if status == "suspended" else [])}
+
+
+def test_the_copy_of_the_summary_on_a_booking_request_is_emptied_at_deletion():
+    """An owner's booking request keeps the provider's credential summary as it read when they asked, and shows it
+    to them for good. It is a copy of what the kept record holds, so it leaves with the rest of what barns and owners
+    see (found by the third review of #1711)."""
+    from core import provider_booking_requests as pbr
+
+    async def check(db):
+        await _gone(db)
+        await db[pbr.COLLECTION].insert_many([_booking("br-1", "vet-gone"), _booking("br-2", "vet-gone", "suspended"),
+                                              _booking("br-other", "vet-alive", "suspended")])
+        other = await db[pbr.COLLECTION].find_one({"id": "br-other"})
+        before = await db[pbr.COLLECTION].find_one({"id": "br-2"}, {"_id": 0})
+        assert pbr.requester_view(before)["credentials_at_request"]["credentials"][0]["status"] == "suspended"
+        await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00")
+        nothing = {"credentials": [], "on_record": False, "adverse": False}
+        for rid in ("br-1", "br-2"):
+            row = await db[pbr.COLLECTION].find_one({"id": rid}, {"_id": 0})
+            shown = pbr.requester_view(row)
+            assert shown["credentials_at_request"] == nothing and shown["credential_warning"] == []
+            assert row["credentials_at_request"] == nothing and row["credential_warning"] == []
+        after = await db[pbr.COLLECTION].find_one({"id": "br-2"}, {"_id": 0})
+        assert {k: v for k, v in after.items() if k not in ("credentials_at_request", "credential_warning")} == \
+            {k: v for k, v in before.items() if k not in ("credentials_at_request", "credential_warning")}
+        assert await db[pbr.COLLECTION].find_one({"id": "br-other"}) == other   # another provider's is untouched
+    run_db(check)
+
+
+@pytest.mark.parametrize("held", ["a credential", "the number's own row", "a booking request's copy"])
 def test_a_hold_on_a_row_the_deletion_would_change_refuses_it(client, db, step_ups, held):
     verified, waiting, answered = _three(client, db)
+    db[pc.BOOKING_REQUESTS].insert_one(_booking("br-held", tpc.VET))
     if held == "a credential":
         _place(db, collection=pc.COLLECTION, record_id=verified)
-    else:
+    elif held == "the number's own row":
         _place(db, collection=pc.ANSWERS, record_id=db[pc.ANSWERS].find_one({"provider_user_id": tpc.VET})["_id"])
+    else:
+        _place(db, collection=pc.BOOKING_REQUESTS, record_id="br-held")
+    copy_before = db[pc.BOOKING_REQUESTS].find_one({"id": "br-held"})
     before = [_row(db, cid) for cid in (verified, waiting, answered)]
     out = _delete(client, tpc.VET_H())
     assert out.status_code == 409 and out.json()["detail"]["code"] == "account_deletion_unavailable", out.text
     assert not _deleted(db, {"id": tpc.VET})
     assert [_row(db, cid) for cid in (verified, waiting, answered)] == before
     assert db[pc.ANSWERS].count_documents({"provider_user_id": tpc.VET}) == 1
+    assert db[pc.BOOKING_REQUESTS].find_one({"id": "br-held"}) == copy_before
 
 
 def test_a_hold_on_another_providers_credential_does_not_refuse(client, db, step_ups):
@@ -458,13 +508,16 @@ def test_the_hourly_pass_leaves_a_living_accounts_rows_alone():
     run_db(check)
 
 
-@pytest.mark.parametrize("held", ["a credential", "the number's own row"])
+@pytest.mark.parametrize("held", ["a credential", "the number's own row", "a booking request's copy"])
 def test_the_hourly_pass_keeps_a_held_accounts_rows_until_the_hold_is_lifted(held):
     async def check(db):
         cid = await _gone(db)
+        await db[pc.BOOKING_REQUESTS].insert_one(_booking("br-held", "vet-gone"))
         before = await db[pc.COLLECTION].find_one({"id": cid})
         scope = ({"collection": pc.COLLECTION, "record_id": cid} if held == "a credential" else
-                 {"collection": pc.ANSWERS, "record_id": (await db[pc.ANSWERS].find_one({}))["_id"]})
+                 {"collection": pc.ANSWERS, "record_id": (await db[pc.ANSWERS].find_one({}))["_id"]}
+                 if held == "the number's own row" else
+                 {"collection": pc.BOOKING_REQUESTS, "record_id": "br-held"})
         hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
                                                 scope=scope, placed_by=SUPPORT)
         counts = await al.finish_removals_of_deleted_accounts(db)

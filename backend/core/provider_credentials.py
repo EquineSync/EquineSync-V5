@@ -403,6 +403,9 @@ def reviewer_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[s
 # retention job never selects them.
 DELETED_AT = "provider_deleted_at"
 RETENTION_FROM = "retention_from"
+# core.provider_booking_requests.COLLECTION (that module imports this one, so the name is repeated here). Each
+# booking request keeps a copy of the provider's summary as it read when the owner asked, and shows it to them.
+BOOKING_REQUESTS = "provider_booking_requests"
 EVENT_ACCOUNT_DELETED = "account_deleted"
 ACCOUNT_DELETED_REASON = "The provider's account was deleted."
 ACCOUNT_DELETED_REFUSAL = "This provider's account was deleted, so this record is kept and can't be decided or reopened."
@@ -453,8 +456,8 @@ async def close_for_deleted_account(db, provider_user_id: str, *, at: str) -> in
     Each row not yet closed is stamped and minimised; a claim still waiting is withdrawn, with a history entry that
     says why, so it is never decided. Each write is fenced on the revision it read: a row that changed in between (a
     decision, a reopen or an answer already under way) is read again and closed as it then stands. The number's own
-    rows in ANSWERS hold nothing a check rests on and are removed. Safe to run again: a closed row is not touched
-    twice."""
+    rows in ANSWERS hold nothing a check rests on and are removed, and the copy of the summary on the provider's
+    booking requests is emptied. Safe to run again: a closed row is not touched twice."""
     closed = 0
     still_open = {"provider_user_id": provider_user_id, DELETED_AT: None}
     for _ in range(5):
@@ -481,6 +484,11 @@ async def close_for_deleted_account(db, provider_user_id: str, *, at: str) -> in
             # Rows kept changing under it: the caller records the step as unfinished and the hourly pass tries again.
             raise RuntimeError("provider credential records kept changing while the account was being closed")
     await db[ANSWERS].delete_many({"provider_user_id": provider_user_id})
+    # The copy of the summary on each booking request (``credentials_at_request``, and the warning made from it) is
+    # what barns and owners were shown: it is emptied, and the request itself stays as the owner's history.
+    await db[BOOKING_REQUESTS].update_many(
+        {"provider_user_id": provider_user_id},
+        {"$set": {"credentials_at_request": summary([]), "credential_warning": []}})
     return closed
 
 
