@@ -61,12 +61,15 @@ def _no_transaction_outlives_the_test():
 
 @pytest.fixture
 def replica_set(isolated_app_database):
-    """The application database, on a server that runs transactions."""
-    if isolated_app_database.client.admin.command("hello").get("setName"):
-        return isolated_app_database
-    if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
-        pytest.fail("These tests need a MongoDB replica set; CI starts one.")
-    pytest.skip("Needs a MongoDB replica set: a standalone server refuses transactions.")
+    """The application database, on a server that runs transactions. Torn down before the database is cleared, it
+    first waits for every transaction the test started (one may outlive its cancelled request) to end."""
+    if not isolated_app_database.client.admin.command("hello").get("setName"):
+        if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
+            pytest.fail("These tests need a MongoDB replica set; CI starts one.")
+        pytest.skip("Needs a MongoDB replica set: a standalone server refuses transactions.")
+    yield isolated_app_database
+    from core import provider_messaging
+    assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20), provider_messaging._TRANSACTIONS
 
 
 def _headers(user_id: str, role: str, barn: str = BARN):
@@ -99,6 +102,10 @@ def _session_id(session):
     return session.session_id["id"].hex() if session is not None else None
 
 
+def _transaction_number(session):
+    return session.delegate._server_session.transaction_id if session is not None and session.in_transaction else None
+
+
 def _record_writes(monkeypatch, watch=None):
     """Record every write to message_attachments (update_many, update_one, find_one_and_update) and every messages
     insert: what it set, whether it ran inside a transaction, and on which session. ``watch["lsid"]`` is set to the
@@ -118,7 +125,7 @@ def _record_writes(monkeypatch, watch=None):
                 session = kwargs.get("session")
                 seen(session)
                 calls.append(("claim_or_stamp", dict(update.get("$set") or {}),
-                              bool(session and session.in_transaction), _session_id(session)))
+                              bool(session and session.in_transaction), _session_id(session), _transaction_number(session)))
             return originals[name](self, filter, update, *args, **kwargs)
         return write
 
@@ -126,7 +133,8 @@ def _record_writes(monkeypatch, watch=None):
         if self.name == "messages":
             session = kwargs.get("session")
             seen(session)
-            calls.append(("insert", document.get("id"), bool(session and session.in_transaction), _session_id(session)))
+            calls.append(("insert", document.get("id"), bool(session and session.in_transaction), _session_id(session),
+                          _transaction_number(session)))
         return originals["insert_one"](self, document, *args, **kwargs)
 
     for name in ("update_many", "update_one", "find_one_and_update"):
@@ -417,6 +425,7 @@ def test_the_claim_insert_and_barn_stamp_run_in_one_transaction(client, replica_
     assert _shape(calls) == [("claim_or_stamp", {"message_id": message_id, "barn_id": BARN}, True),
                              ("insert", message_id, True)]
     assert calls[0][3] and calls[0][3] == calls[1][3], "both writes ran on one session"
+    assert calls[0][4] is not None and calls[0][4] == calls[1][4], "both writes ran in one transaction"
     row = db.message_attachments.find_one({"id": att})
     assert (row["message_id"], row["barn_id"]) == (message_id, BARN)
     stored = db.messages.find_one({"id": message_id})
@@ -1061,17 +1070,23 @@ def test_a_request_cancelled_between_tries_is_declined_as_nothing_stored(client,
     att = _confirmed(client, admin)
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import provider_messaging
-    monkeypatch.setattr(provider_messaging, "_TRANSACTION_PAUSES", (1.0, 1.0, 1.0))
     request = _watch_the_request(monkeypatch)
     calls = _record_writes(monkeypatch)
-    original = motor.motor_asyncio.AsyncIOMotorCollection.update_many
+    held = []
 
-    def cancel_during_the_pause(self, filter, update, *args, **kwargs):
-        if self.name == "message_attachments" and kwargs.get("session") is not None and not request.get("timer"):
-            request["timer"] = asyncio.get_running_loop().call_later(0.3, request["task"].cancel)
-        return original(self, filter, update, *args, **kwargs)
+    class _CancelAsThePauseStarts:
+        def __getitem__(self, attempt):
+            request["task"].cancel()  # the request is cancelled as it starts to wait before its next try
+            return 1.0
 
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", cancel_during_the_pause)
+    original_hold = provider_messaging._hold
+
+    def hold(task):
+        held.append(task)
+        original_hold(task)
+
+    monkeypatch.setattr(provider_messaging, "_TRANSACTION_PAUSES", _CancelAsThePauseStarts())
+    monkeypatch.setattr(provider_messaging, "_hold", hold)
     with db.client.start_session() as holder:
         holder.start_transaction()
         db.message_attachments.update_one({"id": att}, {"$set": {"message_id": "msg-in-progress"}}, session=holder)
@@ -1082,6 +1097,7 @@ def test_a_request_cancelled_between_tries_is_declined_as_nothing_stored(client,
             holder.abort_transaction()
     assert "CancelledError" in type(raised.value).__name__
     assert len([c for c in calls if c[0] == "claim_or_stamp"]) == 1  # cancelled before its second try
+    assert len(held) == 1, "declined from a task of its own, held until it ends"
     assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-paused", headers=admin).json()
                      == NOT_STORED_RECEIPT)
     assert db.messages.count_documents({"subject": "Paused"}) == 0
@@ -1119,6 +1135,78 @@ def test_a_refusal_whose_code_is_not_text_is_declined_as_any_refusal():
                                                new_id=lambda: "m", compose=refuse))
     (row,) = db.message_send_commands.rows.values()
     assert (row["state"], row["status_code"], row.get("reason")) == ("rejected", 403, None)
+
+@pytest.mark.parametrize("commit_outcome", ["aborted_by_the_server", "answer_lost"])
+def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_can_have_been_stored(
+        client, replica_set, monkeypatch, commit_outcome):
+    """The request is cancelled while its commit is on the wire, and the commit then fails. A commit the server aborted
+    stored nothing, so the send is declined as such. A commit whose answer was lost may still have applied, so the
+    send stays "not yet confirmed": declining it could say "nothing was stored" about a stored message."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    request = _watch_the_request(monkeypatch)
+    lost = set()
+
+    async def fails_after_the_cancellation(self, *args, **kwargs):
+        request["task"].cancel()
+        await asyncio.sleep(0.2)
+        if commit_outcome == "aborted_by_the_server":
+            error = OperationFailure("the commit hit a write conflict", code=112)
+            error._add_error_label("TransientTransactionError")
+            _fail_commit(self, error, aborted_on_server=True)
+        error = ConnectionFailure("connection lost during commit")
+        error._add_error_label("UnknownTransactionCommitResult")
+        _fail_commit(self, error, lost=lost)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", fails_after_the_cancellation)
+    try:
+        with pytest.raises(BaseException) as raised:
+            _send(client, admin, [att], subject="Commit failed", request_id="r2a-commit-failed")
+        assert "CancelledError" in type(raised.value).__name__
+        from core import provider_messaging
+        assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20)
+        receipt = client.get("/api/messages/send-receipts/r2a-commit-failed", headers=admin).json()
+        if commit_outcome == "aborted_by_the_server":
+            assert receipt == NOT_STORED_RECEIPT
+        else:
+            assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
+    finally:
+        for lsid in lost:
+            _end_dead_session(db, lsid)
+    assert db.messages.count_documents({"subject": "Commit failed"}) == 0
+
+def test_a_request_cancelled_just_after_its_try_ended_with_nothing_stored_is_declined(client, replica_set, monkeypatch):
+    """The cancellation lands after the try has finished (another transaction holds the file, so nothing was stored)
+    but before the request picks up its answer: the try ended without seeing it, so the request declines the send."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from core import provider_messaging
+    request = _watch_the_request(monkeypatch)
+    original_ended = provider_messaging._ended
+
+    def cancel_as_the_try_ends(stop, done):
+        original_ended(stop, done)
+        request["task"].cancel()  # runs before the request is woken with the try's answer
+
+    monkeypatch.setattr(provider_messaging, "_ended", cancel_as_the_try_ends)
+    with db.client.start_session() as holder:
+        holder.start_transaction()
+        db.message_attachments.update_one({"id": att}, {"$set": {"message_id": "msg-in-progress"}}, session=holder)
+        try:
+            with pytest.raises(BaseException) as raised:
+                _send(client, admin, [att], subject="Just after", request_id="r2a-just-after")
+        finally:
+            holder.abort_transaction()
+    assert "CancelledError" in type(raised.value).__name__
+    assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-just-after", headers=admin).json()
+                     == NOT_STORED_RECEIPT)
+    assert db.messages.count_documents({"subject": "Just after"}) == 0
 
 
 def test_every_safeguarding_gate_runs_before_the_transaction_stores_the_message():

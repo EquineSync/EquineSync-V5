@@ -366,6 +366,7 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
     finally:
         if not left_to_the_server:
             await _end_session(session)
+            stop.nothing_stored = nothing_stored  # read by a request cancelled after this try ended
             if nothing_stored and stop.is_set() and doc.get("send_command_key"):
                 # The request was cancelled and this try stored nothing (it stopped, was refused, failed before its
                 # commit, or the server aborted the commit), so its send command is declined as such.
@@ -426,6 +427,9 @@ async def _try_to_store(db, user: Dict[str, Any], doc: Dict[str, Any], attachmen
         return await asyncio.shield(work)
     except asyncio.CancelledError:
         stop.set()  # the transaction stops at its next step and ends its own session
+        if work.done() and getattr(stop, "nothing_stored", False) and doc.get("send_command_key"):
+            # The try ended, storing nothing, before it could see the cancellation: the send is declined here.
+            _hold(asyncio.ensure_future(_decline_unsent(db, doc)))
         raise
 
 
