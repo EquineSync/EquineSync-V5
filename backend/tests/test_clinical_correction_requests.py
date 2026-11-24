@@ -1134,8 +1134,13 @@ def test_two_sends_of_one_operation_at_once_with_the_same_file_are_one_request(c
             await real(db_, row, session=session)
 
         async def counted(db_, user, request_id, ids, session=None):
-            claims.append(request_id)   # each send has its own request id
+            claims.append(request_id)   # each send has its own request id; a retried transaction claims again
             return await real_claim(db_, user, request_id, ids, session=session)
+
+        def the_second_met_a_write_conflict():
+            """The second send's claim ran more than once: its transaction was retried, which only a write conflict
+            with the first send's uncommitted claim causes."""
+            return any(claims.count(r) >= 2 for r in set(claims) if r != held[0])
         ccr._store, ccr._claim = held_once, counted
         one = two = None
         try:
@@ -1148,11 +1153,11 @@ def test_two_sends_of_one_operation_at_once_with_the_same_file_are_one_request(c
                 one.result()   # the first send ended early: its own error is the failure to report
             assert held, "the first send never reached its store"
             two = asyncio.ensure_future(ccr.ask(mdb, owner, "h1", dict(body), now="2026-11-23T00:00:00+00:00"))
-            for _ in range(1000):   # until the second send has tried its claim against the first's uncommitted one
-                if len(set(claims)) >= 2 or two.done():
+            for _ in range(1000):   # until the second send's claim has met the first's uncommitted one and been retried
+                if the_second_met_a_write_conflict() or two.done():
                     break
                 await asyncio.sleep(0.01)
-            assert len(set(claims)) >= 2, "the second send never attempted its claim"
+            assert the_second_met_a_write_conflict(), "the second send never met the first send's claim"
             assert not one.done(), "the first send finished before the second met its claim"
             gate.set()
             return await asyncio.wait_for(asyncio.gather(one, two), timeout=60)
