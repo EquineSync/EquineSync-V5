@@ -37,10 +37,15 @@ from test_retention_job import NOW, SUPER as RETENTION_SUPER, storage  # noqa: F
 # The Founder, PV-1 (saved 2026-11-24T05:27:43Z): "PV-1 keep it for 7 years after deletion, then remove it", with the
 # option's text: "Kept: the licence number, the issuing body, the decision, who decided and when, and the status
 # history. Everything else on the record is removed. Only platform credential reviewers can read it, and the privacy
-# policy says so". What the provider typed as the credential's label is not on that list, so it goes.
-KEPT = {"id", "provider_user_id", "kind", "issuer", "jurisdiction", "license_number",
-        "license_key", "status", "restrictions", "expires_at", "verification", "verification_history", "history",
-        "revision", "created_at", "updated_at", "provider_deleted_at", "retention_from"}
+# policy says so". The lead's ruling on that sentence, 24 Nov 2026: the kept record is cut to it. Beyond the sentence
+# only three fields stay, each for a reason: ``kind`` (which credential it was), and ``jurisdiction`` with
+# ``license_key`` (a licence number is only unique within a jurisdiction; together they are what another account's
+# claim is matched on). The id, the tombstoned account's id, the revision, the timestamps and the two stamps make it
+# a record. Every field on a kept row is named here: a field added to the credential later is not kept by default.
+KEPT = {"id", "provider_user_id", "kind", "issuer", "jurisdiction", "license_number", "license_key", "status",
+        "history", "revision", "created_at", "updated_at", "provider_deleted_at", "retention_from"}
+# Each kept history event: when, what, who, from, to and the decision's reason.
+KEPT_IN_HISTORY = {"at", "event", "actor_user_id", "from", "to", "reason"}
 GONE = "This provider's account was deleted, so this record is kept and can't be decided or reopened."
 CLOSED_TO_ANSWERS = "This account was deleted, so this decline can't be answered."
 
@@ -70,10 +75,10 @@ def db(isolated_app_database, monkeypatch):
 
 
 def _without_the_providers_own_words(history):
-    """The history as deletion leaves it: every event stays, without what the provider wrote in an answer or when
-    withdrawing. What reviewers wrote (a decision's reason, source and evidence note) stays."""
-    own = {"answered": ("evidence", "source"), "withdrawn": ("reason",)}
-    return [{k: v for k, v in entry.items() if k not in own.get(entry["event"], ())} for entry in history]
+    """The history as deletion leaves it: every event stays with its time, actor, from, to and reason, and nothing
+    else (no evidence, source, expiry or restrictions). A withdrawal's reason is the provider's own words and goes."""
+    return [{k: v for k, v in entry.items()
+             if k in KEPT_IN_HISTORY and not (k == "reason" and entry["event"] == "withdrawn")} for entry in history]
 
 
 def _claim(client, number, **more):
@@ -113,17 +118,23 @@ def test_deleting_a_provider_keeps_each_credential_as_a_minimised_record(client,
         row = _row(db, cid)
         assert set(row) <= KEPT, sorted(set(row) - KEPT)
         assert row["provider_deleted_at"] == row["retention_from"] == deleted_at
-        # What the check rests on stays exactly as it was.
-        for field in ("id", "provider_user_id", "kind", "issuer", "jurisdiction",
-                      "license_number", "license_key", "restrictions", "expires_at", "verification", "created_at"):
+        # What the Founder's sentence keeps stays exactly as it was.
+        for field in ("id", "provider_user_id", "kind", "issuer", "jurisdiction", "license_number", "license_key",
+                      "created_at"):
             assert row.get(field) == before[cid].get(field), (cid, field)
+        for gone in ("restrictions", "expires_at", "verification", "verification_history"):
+            assert gone in before[verified] and gone not in row, (cid, gone)
+        assert all(set(event) <= KEPT_IN_HISTORY for event in row["history"]), row["history"]
         assert before[cid]["credential_label"] and "credential_label" not in row   # what the provider typed goes
         assert row["history"][:len(before[cid]["history"])] == _without_the_providers_own_words(before[cid]["history"])
-    # The verified credential keeps its status, its restriction and who checked it against what.
+    # The verified credential keeps its status and the decision: who decided, when, from what to what.
     kept = _row(db, verified)
-    assert kept["status"] == pc.VERIFIED and kept["restrictions"] == ["Equine only"]
-    assert kept["verification"]["reviewer_user_id"] == tpc.ADMIN and kept["verification"]["identity_match"] is True
-    assert kept["history"] == before[verified]["history"]
+    assert kept["status"] == pc.VERIFIED
+    decision, was = kept["history"][-1], before[verified]["history"][-1]
+    assert (decision["event"], decision["actor_user_id"], decision["from"], decision["to"], decision["at"]) == (
+        "verify", tpc.ADMIN, pc.PENDING_REVIEW, pc.VERIFIED, was["at"])
+    assert was["source"] and was["restrictions"] == ["Equine only"]          # the evidence was there, and is gone
+    assert "source" not in decision and "restrictions" not in decision and "authority_status_seen" not in decision
 
 
 def test_a_waiting_claim_is_withdrawn_at_deletion_and_never_decided(client, db, step_ups):
@@ -863,9 +874,68 @@ def test_only_the_named_fields_are_kept_whatever_else_a_row_holds():
            "waiting_since": "2026-11-01T00:00:00+00:00", "answer": {"evidence": "x"}, "renewal_of": ["pcred_a"],
            "prior_restrictions": ["Equine only"], "something_added_later": True, "_id": "mongo-id"}
     removed = pc.removed_at_deletion(row)
-    assert removed == sorted(["answer", "claimed_expires_at", "credential_label", "prior_restrictions",
-                              "provider_role_at_claim", "renewal_of", "self_reported", "something_added_later",
-                              "waiting_since"])
+    assert removed == sorted(["answer", "claimed_expires_at", "credential_label", "expires_at", "prior_restrictions",
+                              "provider_role_at_claim", "renewal_of", "restrictions", "self_reported",
+                              "something_added_later", "verification", "waiting_since"])
+    assert set(row) - set(removed) - {"_id"} <= KEPT                # nothing else is on a new row to keep
+    assert set(pc.KEPT_IN_HISTORY) == KEPT_IN_HISTORY
+
+
+def test_the_stamp_and_the_removal_are_one_write(monkeypatch):
+    """No row is ever stamped with the extra fields still on it: the stamp, the removal and the cut history go in
+    one write per row, and a write that fails leaves the row exactly as it was."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real = AsyncIOMotorCollection.update_one
+
+    async def check(db):
+        cid = await _gone(db)
+        await db[pc.COLLECTION].update_one({"id": cid}, {"$set": {
+            "status": pc.VERIFIED, "restrictions": ["Equine only"], "expires_at": "2030-01-01T00:00:00+00:00",
+            "verification": {"reviewer_user_id": "a1", "source": "https://board.example.invalid"},
+            "verification_history": [{"reviewer_user_id": "a1"}]}})
+        before = await db[pc.COLLECTION].find_one({"id": cid})
+        writes = []
+
+        async def fails(self, filt, update, *a, **k):
+            if self.name == pc.COLLECTION:
+                writes.append(update)
+                raise RuntimeError("synthetic: the database went away")
+            return await real(self, filt, update, *a, **k)
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", fails)
+        with pytest.raises(RuntimeError):
+            await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00")
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
+        assert await db[pc.COLLECTION].find_one({"id": cid}) == before          # not stamped, nothing removed
+        assert len(writes) == 1
+        write = writes[0]
+        assert write["$set"]["provider_deleted_at"] == write["$set"]["retention_from"] == "2026-11-20T10:00:00+00:00"
+        assert {"restrictions", "expires_at", "verification", "verification_history"} <= set(write["$unset"])
+        assert all(set(event) <= KEPT_IN_HISTORY for event in write["$set"]["history"])
+        await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00")
+        assert set(await db[pc.COLLECTION].find_one({"id": cid}, {"_id": 0})) <= KEPT
+    run_db(check)
+
+
+def test_a_cut_declined_record_still_carries_what_another_accounts_claim_is_matched_on(client, db, step_ups):
+    """C3b's other-account check (not built yet) flags a new account claiming a number another account was declined
+    for. It matches on the jurisdiction and the licence key, and reads the decline: a cut record keeps all three."""
+    declined = _claim(client, "SYN-1015")
+    _reject(client, db, declined)
+    was = _row(db, declined)
+    _delete_the_vet(client, db)
+    # Another account claims the same number in the same jurisdiction, spelled its own way.
+    made = tpc.claim(client, body={**tpc.CLAIM, "license_number": "syn 1015"}, h=tpc.headers(tpc.VET2, "farrier"))
+    assert made.status_code == 200, made.text                       # another account's decline doesn't refuse it today
+    theirs = _row(db, made.json()["id"])
+    match = list(db.provider_credentials.find(
+        {"jurisdiction": theirs["jurisdiction"], "license_key": theirs["license_key"],
+         "provider_user_id": {"$ne": tpc.VET2}, "status": pc.REJECTED}, {"_id": 0}))
+    assert [m["id"] for m in match] == [declined]
+    kept = match[0]
+    assert kept["provider_deleted_at"] and set(kept) <= KEPT
+    assert (kept["license_number"], kept["issuer"], kept["kind"]) == (was["license_number"], was["issuer"], was["kind"])
+    decline = next(e for e in kept["history"] if e["event"] == "reject")
+    assert decline["actor_user_id"] == tpc.ADMIN and decline["reason"] == "No match on the board's register"
 
 
 def test_the_history_keeps_every_event_and_drops_only_what_the_provider_wrote():
@@ -882,11 +952,16 @@ def test_the_history_keeps_every_event_and_drops_only_what_the_provider_wrote():
         {"at": "t6", "event": "reopened", "actor_user_id": "s1", "from": "rejected", "to": "pending_review",
          "reason": "The board corrected its register."},
     ]
+    history[1]["something_added_later"] = "a field a later change adds to an event"
     kept = pc.history_after_deletion(history)
     assert kept == _without_the_providers_own_words(history)
-    assert kept[3] == history[3] and kept[1] == history[1] and kept[5] == history[5]   # reviewers' words stay
+    assert kept[1] == {"at": "t2", "event": "reject", "actor_user_id": "a1", "from": "pending_review",
+                       "to": "rejected", "reason": "No match"}                  # the decision and its reason
+    assert kept[5]["reason"] == "The board corrected its register."              # a reopen's reason is a decision's
+    assert kept[3] == {"at": "t4", "event": "verify", "actor_user_id": "a2", "from": "pending_review",
+                       "to": "verified", "reason": None}                         # no source, no status seen
     assert kept[2] == {k: history[2][k] for k in ("at", "event", "actor_user_id", "from", "to")}
-    assert "reason" not in kept[4]
+    assert "reason" not in kept[4]                                               # the provider's own words
 
 
 # ---- retention -----------------------------------------------------------------------------------------------------

@@ -413,14 +413,19 @@ ACCOUNT_DELETED_ANSWER_REFUSAL = "This account was deleted, so this decline can'
 # The Founder, PV-1 (saved 2026-11-24T05:27:43Z): "PV-1 keep it for 7 years after deletion, then remove it"; the
 # option's text: "Kept: the licence number, the issuing body, the decision, who decided and when, and the status
 # history. Everything else on the record is removed. Only platform credential reviewers can read it, and the privacy
-# policy says so". Beyond that sentence this list keeps only what FD-2026-09-20-01 names for a credential (AT-10 and
-# the Credential row: the identity as matched, the jurisdiction, status and restrictions, validity dates, the
-# verification evidence) and what makes the row a record at all (its id, kind and timestamps). What the provider
-# typed (the credential's label, and their own words in the history) is removed with everything else.
+# policy says so". The lead's ruling on it, 24 Nov 2026: the kept record is cut to that sentence. AT-10 and the
+# directive's Credential row describe a credential while the account lives, and still apply there.
+# - The sentence: ``license_number``, ``issuer``, ``status``, and ``history`` with each event's time, actor, from, to
+#   and reason (KEPT_IN_HISTORY).
+# - Three reasoned additions: ``kind`` (which credential it was); ``jurisdiction`` and ``license_key`` (a licence
+#   number is only unique within a jurisdiction, and together they are what another account's claim is matched on).
+# - What makes it a record: its id, the tombstoned account's id, the revision, the timestamps and the two stamps.
+# Removed with everything else: restrictions, expiry, the verification evidence, what the provider typed (the
+# credential's label and their own words in the history). This is an allowlist: a field added later is not kept.
 KEPT_AFTER_DELETION = frozenset({
-    "id", "provider_user_id", "kind", "issuer", "jurisdiction", "license_number", "license_key",
-    "status", "restrictions", "expires_at", "verification", "verification_history", "history", "revision",
-    "created_at", "updated_at", DELETED_AT, RETENTION_FROM})
+    "id", "provider_user_id", "kind", "issuer", "jurisdiction", "license_number", "license_key", "status", "history",
+    "revision", "created_at", "updated_at", DELETED_AT, RETENTION_FROM})
+KEPT_IN_HISTORY = ("at", "event", "actor_user_id", "from", "to", "reason")
 
 
 def account_deleted(row: Dict[str, Any]) -> bool:
@@ -451,15 +456,21 @@ def removed_at_deletion(row: Dict[str, Any]) -> List[str]:
     return sorted(k for k in row if k != "_id" and k not in KEPT_AFTER_DELETION)
 
 
-# What the provider themself wrote is not part of what a check rests on: an answer's evidence and where to check it,
-# and the reason given when withdrawing. The events stay; a reviewer's reason, source and evidence note stay.
-_PROVIDERS_OWN_WORDS = {EVENT_ANSWERED: ("evidence", "source"), "withdrawn": ("reason",)}
+# A withdrawal is the provider's own act and its reason their own words, so that reason goes; an answer's evidence
+# and source are not among the kept keys at all. A reviewer's reason is the decision's and stays.
+_PROVIDERS_OWN_EVENTS = ("withdrawn",)
 
 
 def history_after_deletion(history: Optional[Iterable[Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """The status history as deletion keeps it: every event, without the provider's own words."""
-    return [{k: v for k, v in entry.items() if k not in _PROVIDERS_OWN_WORDS.get(entry.get("event"), ())}
-            for entry in history or []]
+    """The status history as deletion keeps it: every event, with only KEPT_IN_HISTORY, and without the reason of an
+    event that is the provider's own."""
+    kept = []
+    for entry in history or []:
+        event = {k: entry[k] for k in KEPT_IN_HISTORY if k in entry}
+        if entry.get("event") in _PROVIDERS_OWN_EVENTS:
+            event.pop("reason", None)
+        kept.append(event)
+    return kept
 
 
 async def close_for_deleted_account(db, provider_user_id: str, *, at: str) -> int:
