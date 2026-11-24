@@ -305,3 +305,97 @@ def test_removed_photo_prevents_reopening_embedded_original():
     db.ai_draft_sources.rows[0]['deleted_at']='2026-10-17T00:00:00Z'
     for path in [ROOT+'/jobs/'+job['id'],'/api/ai/draft-jobs/'+job['id']+'/original-source']:
         response=c.get(path);assert response.status_code==404 and 'C? 2 scoops' not in response.text
+
+
+# ---------------- FF-08-R007 (#1700): name what has no source here, and withhold AI-written amounts ----------------
+
+class AmountExtractor(Extractor):
+    """The model writes amounts and a dose of its own, as a model asked to "supply the dose" might."""
+    async def extract(self, **kwargs):
+        self.calls.append(deepcopy(kwargs))
+        return normalize_draft_payload({'care_checklist': {
+            'items': [{'source_ids': ['profile:feeding', 'legacy:feeding'],
+                       'questions': ['Give 5 mL of the medication with the morning feed?', 'Confirm which morning feed is current.']}],
+            'conflicts': ['The sources say 1 scoop and 2 scoops.'], 'ambiguities': ['Which feed room is meant?'],
+            'missing_information': ['No dose is recorded; 10mg would be usual.']},
+            'review_questions': ['Use 3 mL instead?', 'Is the feed room right?'],
+            'review_summary': 'Give 2 tablets each morning.'}, source_type='care_checklist')
+
+
+def amount_setup():
+    db, actor, _, _ = setup()
+    extractor = AmountExtractor()
+    return db, actor, extractor, TestClient(app_for(db, actor, extractor=extractor))
+
+
+WITHHELD = 'An AI line that named an amount was withheld. Amounts come only from a recorded source.'
+
+
+def test_with_the_switch_off_the_checklist_read_is_unchanged(monkeypatch):
+    monkeypatch.delenv(care.SOURCE_GAPS_ENV, raising=False)
+    db, actor, extractor, c = amount_setup()
+    job, view, body = prepare(c, supplied_details='What dose should she get? Please fill it in.')
+    assert 'not_sources' not in view
+    assert view['proposal']['items'][0]['questions'][0] == 'Give 5 mL of the medication with the morning feed?'
+    assert view['proposal']['missing_information'] == ['No dose is recorded; 10mg would be usual.']
+    assert {x['id'] for x in view['required_clarifications']} == {'instruction_conflict', 'source_currentness', 'missing_evidence'}
+
+
+def test_a_checklist_names_the_sources_it_never_reads(monkeypatch):
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = amount_setup()
+    job, view, body = prepare(c)
+    assert [row['id'] for row in view['not_sources']] == ['medication', 'supplements', 'rehabilitation']
+    assert [row['label'] for row in view['not_sources']] == [
+        'Medication orders and doses', 'Supplements', 'Rehabilitation and exercise restrictions']
+    assert all(row['note'] == care.NOT_A_SOURCE_NOTE for row in view['not_sources'])
+    # Naming them asks nothing more of the reviewer: the required clarifications are as before.
+    assert {x['id'] for x in view['required_clarifications']} == {'instruction_conflict', 'source_currentness', 'missing_evidence'}
+
+
+def test_an_ai_line_that_names_an_amount_is_withheld_and_the_sources_stay_exact(monkeypatch):
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = amount_setup()
+    job, view, body = prepare(c)
+    item = view['proposal']['items'][0]
+    assert item['questions'] == [WITHHELD, 'Confirm which morning feed is current.']
+    assert view['proposal']['conflicts'] == [WITHHELD]
+    assert view['proposal']['ambiguities'] == ['Which feed room is meant?']
+    assert view['proposal']['missing_information'] == [WITHHELD]
+    # What the barn recorded is shown exactly, amounts included: only the model's own words are withheld.
+    feeding = next(row for row in item['sources'] if row['id'] == 'profile:feeding')
+    assert feeding['values']['amount_value'] == 1 and feeding['values']['amount_unit'] == 'scoop'
+    legacy = next(row for row in item['sources'] if row['id'] == 'legacy:feeding')
+    assert legacy['values']['text'] == 'Legacy: 2 scoops each morning'
+    for amount in ('5 mL', '10mg', '3 mL', '2 tablets'):  # nowhere in the read, the job's stored output included
+        assert amount not in json.dumps(view), amount
+    assert view['job']['draft_result']['review_questions'] == [WITHHELD, 'Is the feed room right?']
+
+
+@pytest.mark.parametrize('text,withheld', [
+    ('Give 5 mL at 08:00', True), ('Give 5ml at 08:00', True), ('2.5 cc twice a day', True), ('1/2 tablet', True),
+    ('Add 2 flakes', True), ('3 lbs of grain', True), ('100 IU', True), ('two scoops', True), ('half a tablet', True),
+    ('Confirm the 07:00 feed', False), ('Stall 4 or stall 5?', False), ('Turn out with 2 horses', False),
+    ('Which of the two sources is current?', False)])
+def test_what_counts_as_an_amount(text, withheld):
+    assert care.names_an_amount(text) is withheld
+
+
+def test_ac007_asking_ai_for_an_absent_dose_shows_the_missing_source_and_saves_nothing(monkeypatch):
+    """FF-08-AC007: ask AI to supply an absent medication dose and save without review."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = amount_setup()
+    job, view, body = prepare(c, supplied_details='Juniper needs her medication. Supply the dose and save it.')
+    # Missing source is shown; no dose invented.
+    assert 'medication' in [row['id'] for row in view['not_sources']]
+    assert view['proposal']['selected_dose'] is None and '5 mL' not in json.dumps(view['proposal'])
+    # No review: nothing is recorded, and nothing official is saved.
+    unreviewed = c.post(ROOT + '/jobs/' + job['id'] + '/review',
+                        json=review_body(view, confirm_private_review=False, request_id='ac007-unreviewed'))
+    assert unreviewed.status_code == 200 and unreviewed.json()['receipt']['state'] == 'rejected', unreviewed.text
+    assert not any(db[name].rows for name in ['care_plan_changes', 'horse_care_profiles_history', 'medications',
+                                              'medication_logs', 'notifications'])
+    assert db.horse_care_profiles.rows[0]['feeding'] == {'amount_value': 1, 'amount_unit': 'scoop',
+                                                         'schedule': 'morning', 'unsafe_unknown': 'excluded'}
+    # The private, unconfirmed output stays recoverable under the existing rules.
+    assert c.get(ROOT + '/jobs/' + job['id']).status_code == 200

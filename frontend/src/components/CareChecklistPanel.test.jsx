@@ -139,3 +139,29 @@ test("retained reviewed clarifications reopen as history without fresh authority
   expect(screen.getByRole("button", { name: "Confirm private review — no care changes" })).toBeDisabled();
   expect(api.post).not.toHaveBeenCalled();
 });
+
+// FF-08-R007 (#1700): what this checklist never reads is named, and the model's withheld lines read as withheld.
+test("the sources this checklist never reads are listed by name when the read names them", async () => {
+  const notSources = [
+    { id: "medication", label: "Medication orders and doses", note: "Not a source for this checklist: none was read, and no amount was chosen for it. Record it from its own source." },
+    { id: "supplements", label: "Supplements", note: "Not a source for this checklist: none was read, and no amount was chosen for it. Record it from its own source." }];
+  api.get.mockImplementation(async path => {
+    if (path.endsWith("/context")) return { data: copy(context) };
+    if (path.endsWith("/photos")) return { data: { photos: [] } };
+    if (path.endsWith("/jobs")) return { data: { jobs: [{ id: "job", created_at: null }] } };
+    if (path.endsWith("/jobs/job")) return { data: { ...copy(view), not_sources: notSources } };
+    throw new Error("Unplanned path " + path);
+  });
+  render(<CareChecklistPanel horseId="horse" />);
+  await openSources(); await userEvent.click(screen.getByRole("button", { name: /Open checklist 1/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Reload this private proposal" }));
+  const list = await screen.findByRole("list", { name: "Not sources for this checklist" });
+  expect(list).toHaveTextContent("Medication orders and doses: Not a source for this checklist");
+  expect(list).toHaveTextContent("Supplements");
+});
+
+test("with no named gaps in the read, no such list is shown", async () => {
+  render(<CareChecklistPanel horseId="horse" />); await openReview();
+  expect(screen.queryByRole("list", { name: "Not sources for this checklist" })).toBeNull();
+  expect(screen.queryByText(/Not sources for this checklist/)).toBeNull();
+});

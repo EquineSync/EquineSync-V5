@@ -7,6 +7,8 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
+import re
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,6 +22,58 @@ SCHEMA = 'care-checklist:v1'
 REVIEWS = 'ai_care_checklist_reviews'
 SECTIONS = {'feeding': 'Feeding', 'hay_access': 'Hay', 'turnout': 'Turnout and apparel', 'handling_behavior': 'Handling and grooming'}
 PRIVATE = {'Cache-Control': 'private, no-store', 'Vary': 'Authorization, X-Active-Barn'}
+
+# FF-08-R007 (#1700), off unless CARE_CHECKLIST_SOURCE_GAPS_ENABLED: the proposal names what this lane never reads, so a
+# request for a dose meets "no source here" rather than a model's answer, and any line the model wrote that names an
+# amount is withheld. The barn's recorded instructions are still shown exactly, amounts included.
+SOURCE_GAPS_ENV = 'CARE_CHECKLIST_SOURCE_GAPS_ENABLED'
+NOT_A_SOURCE_NOTE = 'Not a source for this checklist: none was read, and no amount was chosen for it. Record it from its own source.'
+NOT_SOURCES = (('medication', 'Medication orders and doses'), ('supplements', 'Supplements'),
+               ('rehabilitation', 'Rehabilitation and exercise restrictions'))
+WITHHELD = 'An AI line that named an amount was withheld. Amounts come only from a recorded source.'
+_COUNT = r'(?:\d+(?:[.,/]\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half(?:\s+an?)?)'
+_UNIT = (r'(?:ml|cc|mg|mcg|µg|ug|g|grams?|kg|kilos?|lbs?|pounds?|oz|ounces?|iu|units?|tabs?|tablets?|capsules?|'
+         r'scoops?|cups?|flakes?|quarts?|qts?|litres?|liters?|l|tubes?|syringes?|doses?|drops?|tsps?|tbsps?|teaspoons?|'
+         r'tablespoons?|pumps?|handfuls?|buckets?|sections?)')
+_AMOUNT = re.compile(rf'(?<![\w:]){_COUNT}\s*{_UNIT}\b', re.IGNORECASE)
+
+
+def source_gaps_enabled(env=None):
+    return ((os.environ if env is None else env).get(SOURCE_GAPS_ENV) or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def names_an_amount(text):
+    return isinstance(text, str) and bool(_AMOUNT.search(text))
+
+
+def withhold_amounts(draft):
+    """The model's own lines only: questions and concerns. An item's sources are the barn's record, left exact."""
+    clean = lambda rows: [WITHHELD if names_an_amount(row) else row for row in rows]
+    out = {**draft, 'items': [{**item, 'questions': clean(item.get('questions') or [])} for item in draft.get('items', [])]}
+    for key in ('conflicts', 'ambiguities', 'missing_information'):
+        if isinstance(draft.get(key), list):
+            out[key] = clean(draft[key])
+    return out
+
+
+def withhold_job(job_view):
+    """The job's stored model output, as the read returns it: the same lines withheld, in the checklist and at its top."""
+    result = job_view.get('draft_result')
+    if not isinstance(result, dict):
+        return job_view
+    result = {**result}
+    if isinstance(result.get('care_checklist'), dict):
+        result['care_checklist'] = withhold_amounts(result['care_checklist'])
+    for key in ('review_questions', 'missing_information'):
+        if isinstance(result.get(key), list):
+            result[key] = [WITHHELD if names_an_amount(row) else row for row in result[key]]
+    if names_an_amount(result.get('review_summary')):
+        result['review_summary'] = WITHHELD
+    return {**job_view, 'draft_result': result}
+
+
+def not_sources():
+    return [{'id': key, 'label': label, 'note': NOT_A_SOURCE_NOTE} for key, label in NOT_SOURCES]
 
 
 def digest(value):
@@ -213,6 +267,9 @@ class Checklists:
         draft['selected_dose'] = None
         draft['care_applied'] = False
         draft['care_performed'] = False
+        gaps = source_gaps_enabled()
+        if gaps:
+            draft = withhold_amounts(draft)
         reviewed_input = None
         if job.get('care_review_input'):
             from core.ai_original_sources import _open
@@ -221,10 +278,14 @@ class Checklists:
                 fail('Private review input is unavailable.')
             reviewed_input = json.loads(_open(retained, job_id))
         await current_care_actor(self.db, user, horse_id)
-        return {'job': _job_projection(job), 'request_id': (job.get('care_checklist_context') or {}).get('request_id'), 'original': original, 'source_current': source_current,
+        view = {'job': _job_projection(job), 'request_id': (job.get('care_checklist_context') or {}).get('request_id'), 'original': original, 'source_current': source_current,
             'proposal': draft, 'required_clarifications': issues(original, draft),
             'review_receipt': job.get('care_review_receipt'), 'reviewed_clarifications': reviewed_input,
             'effect': 'private_review_only', 'care_applied': False, 'care_performed': False}
+        if gaps:
+            view['job'] = withhold_job(view['job'])
+            view['not_sources'] = not_sources()
+        return view
 
     async def receipt(self, user, horse_id, request_id):
         actor = await current_care_actor(self.db, user, horse_id)
