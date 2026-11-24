@@ -412,7 +412,7 @@ export default function Today() {
       {/* FF-01-R006 (R006-1b): each card says when it read, on the barn's clock: the zone this page's own read named. */}
       {/* Each card in its own boundary: one that cannot draw its answer says so, and the others still render. */}
       {/* The cards read once, so their rows would outlast this page's own 401: while the sign-in has ended they are off
-          the page, and they read afresh when an answer returns. */}
+          the page. They mount and read afresh as soon as this page's read says anything else. */}
       {readFailed !== "signedOut" && (
         <>
           <WidgetBoundary name="SyncConflictsCard" what="Held writes" testid="sync-conflicts-boundary">

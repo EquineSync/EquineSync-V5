@@ -388,4 +388,23 @@ test('a refused or failed read of the day leaves the cards on the page',async()=
  await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
  expect(await screen.findByTestId('today-tasks-read-refused')).toBeInTheDocument();
  expect(screen.getByTestId('card-zone')).toBeInTheDocument();
+ today=()=>Promise.reject({response:{status:500}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'},
+                                       {id:'q2',state:'synced',task_id:'y',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-failed')).toBeInTheDocument();
+ expect(screen.getByTestId('card-zone')).toBeInTheDocument();
+});
+
+test('a 500 that arrives after a refusal does not replace it: the tasks stay removed, in the words of the refusal',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:403}});
+ let fail;
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?new Promise((_resolve,reject)=>{fail=reject;})
+   :Promise.reject({response:{status:404}}));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(screen.getByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ await act(async()=>{fail({response:{status:500}});});
+ expect(screen.getByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-failed')).not.toBeInTheDocument();
 });
