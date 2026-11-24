@@ -34,23 +34,41 @@ NOT_A_SOURCE_NOTE = "This checklist doesn't read these and chose nothing for the
 NOT_SOURCES = (('medication', 'Medication orders and doses'), ('supplements', 'Supplements'),
                ('rehabilitation', 'Rehabilitation and exercise restrictions'))
 WITHHELD = 'An AI line that named an amount is not shown. Amounts come only from a recorded source.'
-_TIMES = re.compile(r'\b\d{1,2}:\d{2}(?::\d{2})?\b|\b\d{4}-\d{2}-\d{2}\b')
-_NUMBER = re.compile(r'[\d½¼¾⅓⅔⅛]|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|'
-                     r'fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|'
-                     r'eighty|ninety|hundred|thousand|million|half|quarter|third|dozen|couple|few)\b', re.IGNORECASE)
+_MONTHS = (r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|'
+           r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])')
+# Numbers that aren't quantities: clock times, dates, years, ordinals, and the number of a place.
+_NOT_QUANTITIES = re.compile(
+    r'\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?\b|\b\d{1,2}\s*[ap]\.?m\b\.?|\b\d{4}-\d{2}-\d{2}\b|\b(?:19|20)\d{2}\b'
+    r'|\b\d+(?:st|nd|rd|th)\b' + rf'|\b\d{{1,2}}\s+{_MONTHS}\b|\b{_MONTHS}\s+\d{{1,2}}\b'
+    r'|\b(?:stall|paddock|pasture|barn|field|box|aisle|shelf|row|wing|group|block|room|bay|pen|lot|area|zone|run'
+    r'|turnout|section|horse)s?\s*#?\s*[\w-]*\d[\w-]*', re.IGNORECASE)
+_NUM = (r'(?:\d+(?:[.,/]\d+)?[½¼¾⅓⅔⅛]?(?:\s+(?:hundred|thousand|million))?|[½¼¾⅓⅔⅛]|half(?:\s+an?)?|(?:one|two|three|'
+        r'four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|'
+        r'nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|quarter|third|'
+        r'dozen|couple|few|single|double|triple)\b)')
+_FILL = r'(?:\s+(?:full|level|heaping|heaped|rounded|large|small|big|extra|more|half|quarter|of|single|double|triple|generous|good|whole))*'
 _FUL = r'(?:fuls?)?'
-_MEASURE = re.compile(
-    r'(?<![a-z])(?:ml|mls|millilit(?:re|er)s?|cc|ccs|mg|mgs|milligrams?|mcg|mcgs|micrograms?|µg|ug|gm|gms|grams?|'
-    r'kg|kgs|kilos?|kilograms?|lbs?|pounds?|oz|ounces?|ius?|international\s+units?|tabs?|tablets?|caps?|capsules?|'
-    r'pills?|doses?|drops?|quarts?|qts?|pints?|gallons?|gal|ltrs?|lit(?:re|er)s?|tubes?|syringes?|tsps?|tbsps?|'
-    r'pumps?|buckets?|bales?|sachets?|packets?|packs?|bags?|squirts?|slices?|biscuits?|wedges?|nets?|measures?|'
-    r'servings?|vials?|bottles?|coffee\s+cans?|flakes?|handfuls?|'
-    rf'scoop{_FUL}s?|cup{_FUL}s?|teaspoon{_FUL}s?|tablespoon{_FUL}s?|cap{_FUL}s?|syringe{_FUL}s?)(?![a-z])',
-    re.IGNORECASE)
-_A_MEASURE = re.compile(
-    r'\b(?:a|an)\s+(?:(?:full|level|heaping|heaped|rounded|large|small|big|extra|half)\s+)*'
-    rf'(?:scoop|flake|cup|handful|teaspoon|tablespoon|tsp|tbsp|tube|syringe|sachet|slice|biscuit|wedge|measure|'
-    rf'serving|cap){_FUL}s?\b', re.IGNORECASE)
+# Units that are always an amount after a number.
+_UNITS = (r'(?:ml|mls|millilit(?:re|er)s?|cc|ccs|mg|mgs|milligrams?|mcg|mcgs|micrograms?|µg|ug|gm|gms|grams?|kg|kgs|'
+          r'kilos?|kilograms?|lbs?|pounds?|oz|ounces?|ius?|international\s+units?|tabs?|tablets?|caps?|capsules?|pills?|'
+          r'doses?|drops?|quarts?|qts?|pints?|gallons?|gal|ltrs?|lit(?:re|er)s?|tsps?|tbsps?|tbs|pumps?|bales?|sachets?|'
+          r'squirts?|slices?|biscuits?|wedges?|measures?|servings?|vials?|flakes?|handfuls?|portions?|rations?|'
+          rf'scoop{_FUL}s?|cup{_FUL}s?|teaspoon{_FUL}s?|tablespoon{_FUL}s?|cap{_FUL}s?|syringe{_FUL}s?)')
+# Containers count only as a measure of something ("2 bags of grain") or after a feeding verb ("hang 1 net").
+_CONTAINERS = r'(?:bags?|buckets?|nets?|bottles?|(?:coffee\s+)?cans?|packets?|packs?|tubs?|bins?|tubes?|syringes?|units?)'
+_A_UNITS = (r'(?:scoop|flake|cup|handful|teaspoon|tablespoon|tsp|tbsp|sachet|slice|biscuit|wedge|measure|serving|cap|'
+            rf'pound|quart|ounce|pint|gallon|kilo|litre|liter|bale|portion){_FUL}s?')
+_GAP = rf'(?:\s*|\s*-\s*|{_FILL}\s+)'
+_START = r'(?<![\w½¼¾⅓⅔⅛.,/])(?<!\d:)'
+_AMOUNT_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
+    rf'{_START}{_NUM}{_GAP}{_UNITS}(?![a-z])',                                   # 5 mL, two full scoops, a 10-mL dose
+    rf'{_START}(?:{_NUM}|an?){_GAP}{_CONTAINERS}\s+of\b',                          # 2 bags of grain, a packet of salts
+    rf'\b(?:give|feed|add|offer|soak|fill|put|use|hang|administer)\b.*?{_START}{_NUM}{_GAP}{_CONTAINERS}(?![a-z])',
+    rf'\ban?{_FILL}\s+{_A_UNITS}\b',                                               # a scoop, a pound, a single scoop
+    r'\d\s*(?:g|l)\b(?!-)',                                                        # 2g, 2 L
+    r'\d\s*%',                                                                     # 2% of body weight
+    r'\b(?:double|halve|halved|triple|increase|decrease|reduce|cut|raise|lower)\s+(?:the\s+)?(?:\w+\s+)?'
+    r'(?:dose|doses|ration|rations|amount|feed|grain|hay|portion)\b'))
 
 
 def source_gaps_enabled(env=None):
@@ -58,11 +76,12 @@ def source_gaps_enabled(env=None):
 
 
 def names_an_amount(text):
+    """A line naming an amount: a number right before a unit, a container of something, "a"/"an" before a measuring
+    unit, a percentage, or a change to a dose or ration. Times, dates and the number of a place are read first."""
     if not isinstance(text, str):
         return False
-    if _A_MEASURE.search(text):
-        return True
-    return bool(_MEASURE.search(text)) and bool(_NUMBER.search(_TIMES.sub(' ', text)))
+    text = _NOT_QUANTITIES.sub(' ', text)
+    return any(pattern.search(text) for pattern in _AMOUNT_PATTERNS)
 
 
 def _withhold_strings(value):

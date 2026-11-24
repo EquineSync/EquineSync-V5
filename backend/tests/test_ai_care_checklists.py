@@ -378,27 +378,34 @@ def test_an_ai_line_that_names_an_amount_is_withheld_and_the_sources_stay_exact(
     assert view['job']['draft_result'] is None  # the stored model output isn't returned at all
 
 
-@pytest.mark.parametrize('text,withheld', [
-    # amounts: a measure with a number, or "a"/"an" before a measuring unit
-    ('Give 5 mL at 08:00', True), ('Give 5ml at 08:00', True), ('2.5 cc twice a day', True), ('1/2 tablet', True),
-    ('Add 2 flakes', True), ('3 lbs of grain', True), ('100 IU', True), ('two scoops', True), ('half a tablet', True),
-    ('Give 10 milligrams', True), ('5 millilitres', True), ('5 milliliters', True), ('2 kilograms', True),
-    ('50 micrograms', True), ('5 mls', True), ('10 mgs', True), ('2 ccs', True), ('1000 IUs', True), ('2 kgs', True),
-    ('Give a scoop of grain', True), ('Add a flake', True), ('½ scoop', True), ('1½ scoops', True),
-    ('fifteen mL', True), ('twenty tablets', True), ('2 pints', True), ('1 gallon', True), ('2 bales', True),
-    ('2 sachets', True), ('Dose:5mL', True), ('two full scoops', True), ('a couple of flakes', True),
-    ('Give a 10-mL dose', True), ('a 1-gram sachet', True), ('1 scoopful', True), ('2 scoopfuls', True),
-    ('1 cupful', True), ('2 tablespoonfuls', True), ('500 gm', True), ('2 slices of hay', True), ('3 biscuits', True),
-    ('2 wedges of hay', True), ('1 net', True), ('1 measure of chaff', True), ('2 servings', True), ('1 vial', True),
-    ('1 bottle', True), ('1 coffee can', True), ('1 ltr', True), ('1 million IU', True),
-    # ordinary questions: no amount named
-    ('Confirm the 07:00 feed', False), ('Stall 4 or stall 5?', False), ('Turn out with 2 horses', False),
-    ('Which of the two sources is current?', False), ('Which of the two sections is current?', False),
-    ('Stall 4 L-wing', False), ('Is she in stall 4L?', False), ('No dose is recorded here.', False),
-    ('Which feed room is meant?', False), ('Is a dose recorded for the evening?', False),
-    ('A dose is not recorded.', False), ('Is the grain soaked in a bucket?', False),
-    ('Is hay fed in a bag or a net?', False), ('Is the medication a tablet or a paste?', False),
-    ('Which of the 2 units is she in?', False), ('Can she go out on 24 November?', False)])
+AMOUNTS = [
+    'Give 5 mL at 08:00', 'Give 5ml at 08:00', '2.5 cc twice a day', '1/2 tablet', 'Add 2 flakes', '3 lbs of grain',
+    '100 IU', 'two scoops', 'half a tablet', 'Give 10 milligrams', '5 millilitres', '5 milliliters', '2 kilograms',
+    '50 micrograms', '5 mls', '10 mgs', '2 ccs', '1000 IUs', '2 kgs', 'Give a scoop of grain', 'Add a flake', '½ scoop',
+    '1½ scoops', 'fifteen mL', 'twenty tablets', '2 pints', '1 gallon', '2 bales', '2 sachets', 'Dose:5mL',
+    'two full scoops', 'a couple of flakes', 'Give a 10-mL dose', 'a 1-gram sachet', '1 scoopful', '2 scoopfuls',
+    '1 cupful', '2 tablespoonfuls', '500 gm', '2 slices of hay', '3 biscuits', '2 wedges of hay', 'Hang 1 net at night',
+    '1 measure of chaff', '2 servings', '1 vial', '1 bottle of oil', '1 coffee can of grain', '1 ltr', '1 million IU',
+    'Give 2g of bute', 'Give 1 g phenylbutazone', 'Bute 2 g twice daily', 'Soak in 2 L of water',
+    'Give 10 units of insulin', 'Feed 2% of body weight in hay', 'Feed 2 cans of grain', 'Give 2 tbs of oil',
+    'Add a pound of beet pulp', 'Give a quart of grain twice a day', 'Add an ounce of electrolytes', 'Give a pint of oil',
+    'Give a gallon of water', 'Give a kilo of chaff', 'Feed a bale a day', 'Give a packet of electrolytes',
+    'Give a single scoop', 'Give a generous scoop', 'Give a double dose of bute', 'Double the grain ration',
+    'Reduce the hay ration', 'Give a tube of dewormer', 'Give 2 doses', 'maybe 3 cups', 'Give 3 scoops on Mar 3']
+ORDINARY = [
+    'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Turn out with 2 horses', 'Which of the two sources is current?',
+    'Which of the two sections is current?', 'Stall 4 L-wing', 'Is she in stall 4L?', 'No dose is recorded here.',
+    'Which feed room is meant?', 'Is a dose recorded for the evening?', 'A dose is not recorded.',
+    'Is the grain soaked in a bucket?', 'Is hay fed in a bag or a net?', 'Is the medication a tablet or a paste?',
+    'Which of the 2 units is she in?', 'Can she go out on 24 November?', 'Is the hay net in stall 4 or stall 5?',
+    'Is the hay net refilled at 5pm?', 'Which water bucket in stall 4 is hers?', 'Should the hay bag be hung in paddock 2?',
+    'Which of the two feed bags is current?', 'Is a dose recorded for the 8am feed?', 'Is the next dose due on 24 November?',
+    'Is the dose recorded in the 2024 plan?', 'What safety measures apply in paddock 3?',
+    'Is the dewormer a tube or a paste?', 'Which of the two hay nets is hers?', 'Is the 2nd feed at noon?',
+    'Is the vet due on May 3?', 'Is the next one on 3 March?']
+
+
+@pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS] + [(t, False) for t in ORDINARY])
 def test_what_counts_as_an_amount(text, withheld):
     assert care.names_an_amount(text) is withheld
 
@@ -421,6 +428,12 @@ def test_ac007_asking_ai_for_an_absent_dose_shows_the_missing_source_and_saves_n
                                                          'schedule': 'morning', 'unsafe_unknown': 'excluded'}
     # The private, unconfirmed output stays recoverable under the existing rules.
     assert c.get(ROOT + '/jobs/' + job['id']).status_code == 200
+    # Even a confirmed review records a private review only: no care record changes.
+    confirmed = c.post(ROOT + '/jobs/' + job['id'] + '/review', json=review_body(view, request_id='ac007-reviewed'))
+    assert confirmed.status_code == 200 and confirmed.json()['receipt']['state'] == 'completed', confirmed.text
+    assert confirmed.json()['receipt']['care_applied'] is False and confirmed.json()['receipt']['effect'] == 'private_review_only'
+    assert not any(db[name].rows for name in ['care_plan_changes', 'medications', 'medication_logs', 'notifications'])
+    assert db.horse_care_profiles.rows[0]['feeding']['amount_value'] == 1
 
 
 def test_the_jobs_stored_model_output_is_not_returned_on_any_path(monkeypatch):
@@ -444,6 +457,22 @@ def test_the_jobs_stored_model_output_is_not_returned_on_any_path(monkeypatch):
     assert len(extractor.calls) == 1
     for text in ('5 mL', 'Bute', '"amount"'):
         assert text not in json.dumps([replay.json(), receipt, read]), text
+
+
+def test_the_read_shows_an_ai_photo_extractions_amounts_as_not_shown(monkeypatch):
+    from routes.ai_assistant import _output_version
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, user, _, c = setup()
+    photo = {'id': 'photojob', 'user_id': user['id'], 'barn_id': 'barn', 'source_id': 'photo', 'source_sha256': 'a' * 64,
+             'source_type': 'care_evidence', 'status': 'draft_ready',
+             'draft_result': {'care_evidence': {'observations': [{'text': 'Bucket holds 2 scoops'}, {'text': 'Hay net is hung'}]}}}
+    db.ai_draft_jobs.rows = [photo]
+    db.ai_draft_sources.rows = [{'id': 'photo', 'user_id': user['id'], 'barn_id': 'barn', 'source_type': 'care_evidence',
+                                 'sha256': 'a' * 64, 'status': 'uploaded', 'mime_type': 'image/jpeg'}]
+    job, view, _ = prepare(c, photo_job_id='photojob', photo_output_version=_output_version(photo))
+    assert [row['text'] for row in view['original']['photo']['observations']] == [WITHHELD, 'Hay net is hung']
+    read = c.get(ROOT + '/jobs/' + job['id']).json()
+    assert '2 scoops' not in json.dumps(read['original']['photo'])  # the barn's own sources still show theirs
 
 
 def test_photo_observations_written_by_ai_are_read_the_same_way(monkeypatch):
