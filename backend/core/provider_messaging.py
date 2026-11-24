@@ -265,12 +265,20 @@ async def _commit(session) -> None:
 
 async def _end_session(session) -> None:
     """Abort what never reached its commit (nothing is stored), then end the session. Only the transaction's own task
-    calls this, once its last operation has finished, so the session is never touched while an operation runs on it."""
-    try:
-        if session.in_transaction:
+    calls this, once its last operation has finished, so the session is never touched while an operation runs on it.
+    If the event loop cancels the task (shutdown) while the abort itself is still running on Motor's worker thread,
+    the session is left to the server, never aborted again or ended from the loop."""
+    import asyncio
+    from pymongo.errors import PyMongoError
+    if session.in_transaction:
+        try:
             await session.abort_transaction()
-    finally:
-        session.delegate.end_session()  # no transaction is left by now, so this only returns the session to the pool
+        except asyncio.CancelledError:
+            logger.warning("a message transaction's abort was cancelled; its session is left to the server to end")
+            raise
+        except PyMongoError:
+            pass  # the server ends a transaction it never committed after its lifetime
+    session.delegate.end_session()  # no transaction is left by now, so this only returns the session to the pool
 
 
 async def _stored(db, doc: Dict[str, Any]) -> bool:
@@ -300,16 +308,18 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
     except PyMongoError as exc:
         _log_database_error(doc, "not stored", exc)
         raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
-    left_to_the_server = False
+    left_to_the_server = stopped = False
     try:
         try:
             if stop.is_set():
+                stopped = True
                 return None
             session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
                                       max_commit_time_ms=10000)
             await claim_attachments(db, user, attachment_ids, bind={"message_id": doc["id"], "barn_id": doc.get("barn_id")},
                                     session=session)
             if stop.is_set():
+                stopped = True
                 return None
             await db.messages.insert_one(doc, session=session)
             if doc.get("send_command_key"):
@@ -320,6 +330,7 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
                     {"_id": doc["send_command_key"]}, {"$set": {"state": "completed", "resource_id": doc["id"]}},
                     session=session)
             if stop.is_set():
+                stopped = True
                 return None
         except PyMongoError as exc:
             # The transaction never reached its commit, so nothing was stored.
@@ -355,6 +366,26 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
     finally:
         if not left_to_the_server:
             await _end_session(session)
+            if stopped and doc.get("send_command_key"):
+                await _decline_unsent(db, doc)
+
+
+async def _decline_unsent(db, doc: Dict[str, Any]) -> None:
+    """A request cancelled before its commit: nothing was stored, so its send command is declined as such (only while
+    still pending), rather than left "not yet confirmed" for good. Runs once the transaction's session has ended."""
+    from pymongo.errors import PyMongoError
+    try:
+        await db.message_send_commands.update_one({"_id": doc["send_command_key"], "state": "pending"},
+                                                  {"$set": {"state": "rejected", "reason": "not_stored"}})
+    except PyMongoError as exc:
+        _log_database_error(doc, "not declined after its request was cancelled", exc)
+
+
+async def drain_transactions() -> None:
+    """Wait for the transactions still running, including any whose request was cancelled (shutdown, tests)."""
+    import asyncio
+    while _TRANSACTIONS:
+        await asyncio.gather(*list(_TRANSACTIONS), return_exceptions=True)
 
 
 # Transaction tasks that are still running, kept referenced until they end: one outlives its request when the request

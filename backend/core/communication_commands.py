@@ -13,7 +13,7 @@ OUTCOME_UNKNOWN = 'message_send_unknown'
 OUTCOME_NOT_SENT = 'message_not_sent'
 OUTCOME_BUSY = 'attachment_busy'
 NOT_STORED = frozenset({OUTCOME_NOT_SENT, OUTCOME_BUSY})
-NOT_STORED_RECEIPT = "This send didn't go through and nothing was stored. You can send it again."
+NOT_STORED_RECEIPT = "This send didn't go through and nothing was stored. Start a new send to try again."
 
 
 def require_active(user):
