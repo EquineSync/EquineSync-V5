@@ -83,6 +83,11 @@ DECLINED_LIMITED_WORDS = "Not changed."
 STALE_WORDS = "Not applied, because that entry has changed since you asked."
 MOVED_STALE_WORDS = ("Not applied, because the horse moved barns after you asked. You can ask about the entry at its new "
                      "barn.")
+MERGED_WORDS = ("This horse's profile was merged into another since you asked, so this can't be applied here. Withdraw "
+                "it, and ask again on the profile that was kept.")
+MERGED_STALE_WORDS = ("Not applied, because this horse's profile was merged into another after you asked. You can ask "
+                      "again on the profile that was kept.")
+STALE_BECAUSE = {"moved": MOVED_STALE_WORDS, "merged": MERGED_STALE_WORDS}
 WITHDRAWN_WORDS = "Withdrawn."
 VET_FINDING_WORDS = ("The vet who wrote this isn't on EquineSync, so nobody here can change their finding. Ask their "
                      "practice for an amended report; the barn can then record it.")
@@ -557,6 +562,8 @@ def _waiting(row: Dict[str, Any], newer: Optional[Dict[str, Any]], state: str) -
     """A waiting request, as its requester reads it. ``state``: why it can't be decided as asked, if it can't."""
     if state == "gone":
         return PROVIDER_GONE_WORDS
+    if state == "merged":
+        return MERGED_WORDS
     if state == "moved":
         return MOVED_WORDS
     if state == "changed":
@@ -602,7 +609,7 @@ def _words(row: Dict[str, Any], *, limited: bool, newer: Optional[Dict[str, Any]
     if status == UNRESOLVED:
         return UNRESOLVED_WORDS.get(row.get("unresolved_because"), NO_REVIEWER)
     if status == STALE:   # a limited receipt says nothing of a move
-        return MOVED_STALE_WORDS if row.get("stale_because") == "moved" and not limited else STALE_WORDS
+        return STALE_WORDS if limited else STALE_BECAUSE.get(row.get("stale_because"), STALE_WORDS)
     return WITHDRAWN_WORDS
 
 
@@ -625,25 +632,33 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _cant_apply(row: Dict[str, Any], entry: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> str:
+    """Why a waiting barn request can never be applied as asked, or "" when it can: its entry is no longer on the
+    request's horse ("merged": a duplicate merge moved the entry to the profile that was kept, CodeRabbit on #1702);
+    its horse has left the barn that entered the entry ("moved"); or the entry changed since it was asked
+    ("changed", 14a)."""
+    if entry.get("horse_id") != row.get("horse_id"):
+        return "merged"
+    if horse and entry.get("barn_id") != horse.get("barn_id"):
+        return "moved"
+    return "changed" if cc.version(entry) != row.get("record_version") else ""
+
+
 async def _repaired(db, row: Dict[str, Any]) -> Dict[str, Any]:
     """14a's recovery, when a waiting barn request is read by someone who may read it. It is made stale here, and its
-    requester told, when it can never be applied as asked: its horse has left the barn that entered the entry (R008-A
-    lets nobody correct it then; the words say so, and point to the entry's copy at the new barn), or its entry has
-    changed and the change's own follow-up missed it. So it never stays stored as waiting, holding a merge or refusing
-    a new ask. Returns the request as stored now. A failure leaves it as it was: it still reads as moved or changed
-    (``_blocked``) and can never be applied (``to_apply``)."""
+    requester told, when it can never be applied as asked (``_cant_apply``): its entry was merged onto another profile
+    or its horse left the barn that entered the entry (R008-A lets nobody correct it then; the words say which, and
+    where to ask again), or its entry has changed and the change's own follow-up missed it. So it never stays stored as
+    waiting, holding a merge or refusing a new ask. Returns the request as stored now. A failure leaves it as it was:
+    it still reads as merged, moved or changed (``_blocked``) and can never be applied (``to_apply``)."""
     if row.get("status") != PENDING or row.get("route") != BARN:
         return row
     try:
         entry, horse = await _entry_and_horse(db, row)
-        if not entry:
+        why = _cant_apply(row, entry, horse) if entry else ""
+        if not why:
             return row
-        if horse and entry.get("barn_id") != horse.get("barn_id"):
-            await went_stale(db, [row], now=_now(), because="moved")
-        elif cc.version(entry) != row.get("record_version"):
-            await went_stale(db, [row], now=_now())
-        else:
-            return row
+        await went_stale(db, [row], now=_now(), because=None if why == "changed" else why)
         return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
     except Exception:  # noqa: BLE001
         log.exception("clinical correction request: a changed request could not be made stale")
@@ -665,10 +680,9 @@ async def _blocked(db, row: Dict[str, Any], *, reviewers: bool = False) -> str:
     entry, horse = await _entry_and_horse(db, row)
     if not entry or not horse:
         return ""
-    if entry.get("barn_id") != horse.get("barn_id"):
-        return "moved"
-    if cc.version(entry) != row.get("record_version"):
-        return "changed"
+    why = _cant_apply(row, entry, horse)
+    if why:
+        return why
     return "nobody" if reviewers and not await barn_deciders(db, entry, horse) else ""
 
 
@@ -907,8 +921,9 @@ async def to_apply(db, user: Dict[str, Any], collection: str, entry: Dict[str, A
         raise HTTPException(409, NOBODY_DECIDES)
     if row.get("status") != PENDING:
         raise HTTPException(409, NOT_WAITING)
-    if cc.version(entry) != row.get("record_version"):
-        await went_stale(db, [row], now=now)
+    why = _cant_apply(row, entry, horse)   # merged onto another profile, or changed since it was asked
+    if why:
+        await went_stale(db, [row], now=now, because=None if why == "changed" else why)
         raise HTTPException(409, STALE_FOR_THE_DECIDER)
     return row
 
@@ -934,8 +949,8 @@ def answered_in(db, request: Dict[str, Any], user: Dict[str, Any], *, result: st
 
 
 async def went_stale(db, rows: List[Dict[str, Any]], *, now: str, because: Optional[str] = None) -> None:
-    """``because``: "moved" when the horse left the barn that entered the entry, so the words say that and not that the
-    entry changed."""
+    """``because``: "moved" when the horse left the barn that entered the entry, "merged" when the entry was merged
+    onto another profile, so the words say that and not that the entry changed."""
     why = {"stale_because": because} if because else {}
     for row in rows:
         done = await db[COLLECTION].update_one({"id": row["id"], "status": PENDING}, {"$set": {

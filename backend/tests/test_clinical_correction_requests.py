@@ -1275,3 +1275,32 @@ def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_f
     again = _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
     assert again.status_code == 200 and again.json()["request"]["id"] == stored["id"], again.text
     assert _told(db, ASKED, stored["id"]) == {"groom_g", "manager", "barn_owner", "trainer_t"}   # told on the resend
+
+
+
+def test_a_waiting_request_whose_entry_was_merged_onto_another_profile_is_closed_with_its_own_words(
+        client, isolated_app_database, switched_on, monkeypatch):
+    """A duplicate merge moves a clinical entry to the profile that is kept, and nothing else. A request that slipped
+    past the merge's hold still names the merged profile, so it can never be applied as asked: reading it, or trying to
+    apply it, closes it and says to ask again on the kept profile."""
+    db = isolated_app_database
+    _seed(db)
+    read, applied = _injury(client), _injury(client, title="Hock scrape")
+    on_read, on_apply = _asked(client, read), _asked(client, applied)
+    db.injuries.update_many({"id": {"$in": [read, applied]}}, {"$set": {"horse_id": "h2"}})   # merged onto Dasher
+    real = ccr.went_stale
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("the store is down")
+    monkeypatch.setattr(ccr, "went_stale", down)
+    assert _mine(client)[on_read]["words"] == ccr.MERGED_WORDS   # not closed yet: still told why, and may withdraw
+    monkeypatch.setattr(ccr, "went_stale", real)
+    late = _correct(client, "manager", "injuries", applied, changes={"title": "Hock graze"}, reason="x",
+                    request_id=on_apply)
+    assert late.status_code == 409 and late.json()["detail"] == ccr.STALE_FOR_THE_DECIDER, late.text
+    assert db.injuries.find_one({"id": applied})["title"] == "Hock scrape"
+    mine = _mine(client)
+    assert mine[on_read]["words"] == mine[on_apply]["words"] == ccr.MERGED_STALE_WORDS
+    for request_id in (on_read, on_apply):
+        saved = db[ccr.COLLECTION].find_one({"id": request_id})
+        assert (saved["status"], saved["stale_because"]) == (ccr.STALE, "merged")
