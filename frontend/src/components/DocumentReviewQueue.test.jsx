@@ -91,3 +91,13 @@ test.each([[{ title: {} }], [{ horse_id: 7 }], [{ uploaded_at: [] }]])(
     view();
     expect(await screen.findByTestId("document-review-queue-read-failed")).toBeInTheDocument();
   });
+
+// The lead (24 Nov 2026, 00:02Z): a 401 means the sign-in has ended. The rows are cleared, with no stale note, and one
+// line says to sign in again.
+test("a 401 says to sign in again, never 'could not be loaded'", async () => {
+  api.get.mockReset();
+  api.get.mockRejectedValueOnce({ response: { status: 401 } });
+  inBarn();
+  expect(await screen.findByTestId("document-review-queue-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  expect(screen.queryByTestId("document-review-queue-read-failed")).not.toBeInTheDocument();
+});

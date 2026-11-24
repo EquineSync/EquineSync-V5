@@ -77,3 +77,13 @@ test.each([[{ title: {} }], [{ schedule_conflict_details: { overlaps: "x" } }], 
   render(<ScheduleConflictsCard />);
   expect(await screen.findByTestId("schedule-conflicts-read-failed")).toBeInTheDocument();
 });
+
+// The lead (24 Nov 2026, 00:02Z): a 401 means the sign-in has ended. The rows are cleared, with no stale note, and one
+// line says to sign in again.
+test("a 401 says to sign in again, never 'could not be loaded' and never 'no conflicts'", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 401 } });
+  render(<ScheduleConflictsCard timezone={BARN_ZONE} />);
+  expect(await screen.findByTestId("schedule-conflicts-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  expect(screen.queryByTestId("schedule-conflicts-read-failed")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("schedule-conflicts-checked")).not.toBeInTheDocument();
+});

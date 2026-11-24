@@ -12,6 +12,7 @@ import { api, fmtDateTime } from "../lib/api";
 import { reasonText } from "../lib/rehabLimits";
 import useWidgetRead, { isRecord, isText, isTextList, listWhere } from "../hooks/useWidgetRead";
 import ReadProblem from "./ReadProblem";
+import SignInAgain from "./SignInAgain";
 import WidgetReadNote from "./WidgetReadNote";
 import { Card } from "./Primitives";
 
@@ -56,6 +57,7 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
       {read.status === "failed" && !read.rows && (
         <ReadProblem kind="failed" what="Rehab sessions over their limits" testid="rehab-review-items" onRetry={load} retrying={read.retrying} />
       )}
+      {read.status === "signedOut" && <SignInAgain testid="rehab-review-items" />}
       {items.map((item) => (
         <div key={item.id} className="py-2 hairline" data-testid={`rehab-review-item-${item.id}`}>
           <div className="text-equine-ivory text-[13.5px]">{item.task_title || "Rehab session"}</div>

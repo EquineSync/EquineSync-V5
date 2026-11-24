@@ -9,6 +9,7 @@ import { FileCheck2 } from "lucide-react";
 import { fmtDate } from "../lib/api";
 import useWidgetRead, { isRow, isText } from "../hooks/useWidgetRead";
 import ReadProblem from "./ReadProblem";
+import SignInAgain from "./SignInAgain";
 import WidgetReadNote from "./WidgetReadNote";
 import { Card } from "./Primitives";
 
@@ -28,6 +29,7 @@ export default function DocumentReviewQueue({ className = "", timezone }) {
       {read.status === "failed" && !queue && (
         <ReadProblem kind="failed" what="Documents to review" testid="document-review-queue" onRetry={reload} retrying={read.retrying} />
       )}
+      {read.status === "signedOut" && <SignInAgain testid="document-review-queue" />}
       {(queue?.items || []).map((d) => (
         <div key={d.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`document-review-${d.id}`}>
           <div className="min-w-0">

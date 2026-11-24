@@ -8,6 +8,7 @@ jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import SyncConflictsCard from "./SyncConflictsCard";
+import WidgetBoundary from "./WidgetBoundary";
 
 const held = { id: "sc_1", kind: "medication_log", item_label: "Bute", differences: ["notes"], queued_at: "2026-09-22T07:00:00Z", incoming_written_id: null };
 
@@ -157,4 +158,57 @@ test("an unknown kind, even one named __proto__, is shown as it came, never a cr
   api.get.mockResolvedValueOnce({ data: { items: [{ ...held, kind: "__proto__" }] } });
   render(<SyncConflictsCard />);
   expect(await screen.findByTestId("sync-conflict-sc_1")).toHaveTextContent("__proto__");
+});
+
+// The lead (24 Nov 2026, 00:02Z): a 401 means the sign-in has ended. The rows are cleared, with no stale note, and one
+// line says to sign in again.
+test("a 401 on the first read says to sign in again, never 'could not be loaded'", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockRejectedValueOnce({ response: { status: 401 } });
+  render(<SyncConflictsCard timezone={BARN_ZONE} />);
+  expect(await screen.findByTestId("sync-conflicts-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
+  expect(screen.queryByTestId("sync-conflicts-read-failed")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+});
+
+test("a 401 on a refresh clears the rows shown and says to sign in again, with no stale note", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [held], count: 1 } }).mockRejectedValueOnce({ response: { status: 401 } });
+  api.post.mockResolvedValueOnce({ data: { status: "resolved" } });
+  render(<SyncConflictsCard timezone={BARN_ZONE} />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  expect(await screen.findByTestId("sync-conflicts-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  expect(screen.queryByTestId("sync-conflict-sc_1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflicts-stale")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflicts-checked")).not.toBeInTheDocument();
+});
+
+test("a 401 does not trip the card's boundary: nothing is thrown or reported", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+  api.get.mockRejectedValueOnce({ response: { status: 401 } });
+  render(
+    <WidgetBoundary name="SyncConflictsCard" what="Held writes" testid="sync-conflicts-boundary"><SyncConflictsCard /></WidgetBoundary>);
+  expect(await screen.findByTestId("sync-conflicts-read-signed-out")).toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflicts-boundary-read-failed")).not.toBeInTheDocument();
+  expect(logged.mock.calls.filter(([first]) => first === "SyncConflictsCard could not be shown")).toHaveLength(0);
+  logged.mockRestore();
+});
+
+// A count is shown only when there are rows to count: a failed or signed-out read never reads as 0.
+test("a failed first read shows no count, never 0", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockRejectedValueOnce({ response: { status: 500 } });
+  render(<SyncConflictsCard timezone={BARN_ZONE} />);
+  await screen.findByTestId("sync-conflicts-read-failed");
+  expect(screen.queryByTestId("sync-conflicts-count")).not.toBeInTheDocument();
+});
+
+test("a 401 shows no count either", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockRejectedValueOnce({ response: { status: 401 } });
+  render(<SyncConflictsCard timezone={BARN_ZONE} />);
+  await screen.findByTestId("sync-conflicts-read-signed-out");
+  expect(screen.queryByTestId("sync-conflicts-count")).not.toBeInTheDocument();
 });

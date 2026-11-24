@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { failureKind } from "../lib/readFailure";
+import { readFailure } from "../lib/readFailure";
 
 // FF-01-R006 (R006-1b): one widget's own read, with its as-of. The read is one of:
-// loading | answered (rows, at) | refused (code) | failed (at; rows and since kept from the last answer).
+// loading | answered (rows, at) | refused (code) | signedOut | failed (at; rows and since kept from the last answer).
 // - A refused read (403/404) hides the widget, as a refused refresh removes its rows.
+// - A 401 means the sign-in has ended: the rows are cleared, with no stale note, and the widget says to sign in again.
 // - A failed refresh never wipes the rows shown: they stay, with the time they are from.
 // - An answer `pick` cannot read (it returns null) is a failed read, never "none".
 // Only the newest read is applied. `config` is passed to the request only when given; it must be stable (memoised).
@@ -45,8 +46,10 @@ export default function useWidgetRead(path, pick, config) {
         (error) => {
           if (mine !== seq.current || scope.current !== token) return;
           const at = new Date().toISOString();
-          setRead((previous) => (failureKind(error) === "refused"
-            ? { status: "refused", code: error?.response?.status } : { ...failedFrom(previous, at), code: error?.response?.status }));
+          const kind = readFailure(error);
+          setRead((previous) => (kind === "signedOut" ? { status: "signedOut" }
+            : kind === "refused" ? { status: "refused", code: error?.response?.status }
+            : { ...failedFrom(previous, at), code: error?.response?.status }));
         });
     };
     run.token = token;

@@ -35,8 +35,9 @@ import RehabReviewItems from "../components/RehabReviewItems";
 import DocumentReviewQueue from "../components/DocumentReviewQueue";
 import { newlyRefused, useInstructionReviewHold, withoutRefused } from "../lib/instructionReviews";
 import ReadProblem from "../components/ReadProblem";
+import SignInAgain from "../components/SignInAgain";
 import WidgetBoundary from "../components/WidgetBoundary";
-import { failureKind } from "../lib/readFailure";
+import { readFailure } from "../lib/readFailure";
 
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash: its
 // groups, each (where given) a list of task records with their own ids; and the horses, a list of records.
@@ -114,11 +115,12 @@ export default function Today() {
     const mine = ++readSeq.current;
     const current = () => scoped() && mine === readSeq.current;
     setLoading(true);
-    // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date; a refused one removes them.
+    // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date. A refused one removes
+    // them, and so does a 401, which means the sign-in has ended.
     const said = (error) => {
-      const kind = failureKind(error);
-      // A refused refresh also ends bulk mode, so nothing can be sent for tasks no longer shown.
-      if (kind === "refused") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
+      const kind = readFailure(error);
+      // Removing the tasks also ends bulk mode, so nothing can be sent for tasks no longer shown.
+      if (kind !== "failed") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
       setReadFailed(kind);
     };
     const reads = [];
@@ -140,10 +142,10 @@ export default function Today() {
     } catch (e) {
       console.error(e);
       if (current()) said(e);
-      // A refusal still wins when it arrives after the other read failed, so a refused read always removes what it
-      // may not show.
-      if (failureKind(e) !== "refused") {
-        reads.forEach((read) => read.catch((later) => { if (failureKind(later) === "refused" && current()) said(later); }));
+      // A refusal or an ended sign-in still wins when it arrives after the other read failed, so such a read always
+      // removes what it may not show.
+      if (readFailure(e) === "failed") {
+        reads.forEach((read) => read.catch((later) => { if (readFailure(later) !== "failed" && current()) said(later); }));
       }
     } finally {
       if (current()) setLoading(false);
@@ -442,6 +444,8 @@ export default function Today() {
         <div className="grid place-items-center py-24 text-equine-inkMuted text-[13px]">
           Composing today…
         </div>
+      ) : !data && readFailed === "signedOut" ? (
+        <SignInAgain testid="today-tasks" />
       ) : !data && readFailed ? (
         <ReadProblem kind={readFailed} what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />
       ) : grouped ? (

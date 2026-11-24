@@ -137,3 +137,26 @@ test.each([[{ reasons: "x" }], [{ task_title: {} }], [{ check: { total_minutes: 
     render(<RehabReviewItems />);
     expect(await screen.findByTestId("rehab-review-items-read-failed")).toBeInTheDocument();
   });
+
+// The lead (24 Nov 2026, 00:02Z): a 401 means the sign-in has ended. The rows are cleared, with no stale note, and one
+// line says to sign in again.
+test("a 401 on the first read says to sign in again, never 'could not be loaded', and reads as off to its parent", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 401 } });
+  const onAvailable = jest.fn();
+  render(<RehabReviewItems timezone={BARN_ZONE} onAvailable={onAvailable} />);
+  expect(await screen.findByTestId("rehab-review-items-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  expect(screen.queryByTestId("rehab-review-items-read-failed")).not.toBeInTheDocument();
+  expect(onAvailable).toHaveBeenCalledWith(false);
+});
+
+test("a 401 on a refresh after resolving clears the rows shown and says to sign in again, with no stale note", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [item] } }).mockRejectedValueOnce({ response: { status: 401 } });
+  api.post.mockResolvedValue({ data: { ...item, status: "resolved" } });
+  render(<RehabReviewItems timezone={BARN_ZONE} />);
+  await userEvent.click(await screen.findByTestId("rehab-review-open-crf_1"));
+  await userEvent.type(screen.getByTestId("rehab-review-note-crf_1"), "Spoke to Gus");
+  await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_1"));
+  expect(await screen.findByTestId("rehab-review-items-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  expect(screen.queryByTestId("rehab-review-item-crf_1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("rehab-review-items-stale")).not.toBeInTheDocument();
+});

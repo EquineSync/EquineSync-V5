@@ -9,6 +9,7 @@ import { api, fmtDateTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import useWidgetRead, { isText, isTextList, listWhere } from "../hooks/useWidgetRead";
 import ReadProblem from "./ReadProblem";
+import SignInAgain from "./SignInAgain";
 import WidgetReadNote from "./WidgetReadNote";
 
 const KIND_LABEL = { daily_check: "Daily check", medication_log: "Medication note", incident: "Incident report" };
@@ -43,7 +44,7 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
     <section data-testid="sync-conflicts-card" className="mb-5 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-4">
       <div className="flex items-center justify-between mb-2">
         <div className="label-eyebrow">{title}</div>
-        <span className="text-[11px] text-equine-inkMuted" data-testid="sync-conflicts-count">{items.length}</span>
+        {read.rows && <span className="text-[11px] text-equine-inkMuted" data-testid="sync-conflicts-count">{items.length}</span>}
       </div>
       {read.rows && (
         <p className="text-[12.5px] text-equine-inkMuted mb-3">
@@ -53,6 +54,7 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
       {read.status === "failed" && !read.rows && (
         <ReadProblem kind="failed" what="Held writes" testid="sync-conflicts" onRetry={load} retrying={read.retrying} />
       )}
+      {read.status === "signedOut" && <SignInAgain testid="sync-conflicts" />}
       {error && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
       <ul className="space-y-2">
         {items.map((c) => (

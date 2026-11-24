@@ -282,3 +282,52 @@ test('a late refusal from an older read is ignored: its other read had failed, a
  expect(screen.getByTestId('complete-btn-gate')).toBeInTheDocument();
  expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
 });
+
+// The lead (24 Nov 2026, 00:02Z): a 401 means the sign-in has ended. The tasks are removed, as on a refusal, and one line
+// says to sign in again.
+test('a 401 on the first read says to sign in again, never "could not be loaded"',async()=>{
+ today=()=>Promise.reject({response:{status:401}});
+ await show();
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toHaveTextContent('Sign in again to see this.');
+ expect(screen.queryByTestId('today-tasks-read-failed')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+});
+
+test('a 401 on a refresh removes the tasks, ends bulk mode, and says to sign in again',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+ expect(screen.getByTestId('bulk-action-bar')).toBeInTheDocument();
+ today=()=>Promise.reject({response:{status:401}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toHaveTextContent('Sign in again to see this.');
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-stale')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('bulk-action-bar')).not.toBeInTheDocument();
+ expect(screen.getByTestId('last-synced')).toHaveTextContent('never synced');
+});
+
+test('a 401 from the horses read ends the display too, even after the task read failed',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:500}});
+ let end;
+ api.get.mockImplementation(path=>path==='/tasks/today'?today():path==='/horses'?new Promise((_resolve,reject)=>{end=reject;})
+   :Promise.reject({response:{status:404}}));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'synced',task_id:'x',kind:'single'}]);});
+ expect(screen.getByTestId('today-tasks-read-stale')).toBeInTheDocument();   // the 500 keeps the tasks, marked
+ await act(async()=>{end({response:{status:401}});});
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+});
+
+test("a 401 does not trip the task list's boundary: nothing is reported as undrawable",async()=>{
+ const logged=jest.spyOn(console,'error').mockImplementation(()=>{});
+ today=()=>Promise.reject({response:{status:401}});
+ await show();
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-boundary-read-failed')).not.toBeInTheDocument();
+ expect(logged.mock.calls.filter(([first])=>typeof first==='string'&&first.endsWith('could not be shown'))).toHaveLength(0);
+ logged.mockRestore();
+});

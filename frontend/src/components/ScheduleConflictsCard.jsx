@@ -7,6 +7,7 @@ import { CalendarX2 } from "lucide-react";
 import { fmtDate, fmtTime } from "../lib/api";
 import useWidgetRead, { isRecord, isText, listWhere } from "../hooks/useWidgetRead";
 import ReadProblem from "./ReadProblem";
+import SignInAgain from "./SignInAgain";
 import WidgetReadNote from "./WidgetReadNote";
 import { Card, StatusPill } from "./Primitives";
 
@@ -26,6 +27,7 @@ export default function ScheduleConflictsCard({ className = "", timezone }) {
       {read.status === "failed" && !read.rows && (
         <ReadProblem kind="failed" what="Schedule conflicts" testid="schedule-conflicts" onRetry={reload} retrying={read.retrying} />
       )}
+      {read.status === "signedOut" && <SignInAgain testid="schedule-conflicts" />}
       {items.map((t) => (
         <div key={t.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`schedule-conflict-${t.id}`}>
           <div className="min-w-0">
