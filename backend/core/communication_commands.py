@@ -145,23 +145,29 @@ async def _decline_later(db, key, rejected):
     what is left of DECLINE_LATER_SECONDS if less (the driver's limit), and a try that fails is made again after a
     pause, until one lands (or finds the command no longer pending) or one more pause would pass DECLINE_LATER_SECONDS.
     The command then stays pending, never shown as sent; that is logged by class only."""
+    import asyncio
     import logging
     import pymongo
     from pymongo.errors import PyMongoError
+    log = logging.getLogger(__name__)
     give_up_at, tries = _now() + DECLINE_LATER_SECONDS, 0
-    while True:
-        try:
-            with pymongo.timeout(min(DECLINE_TRY_SECONDS, max(give_up_at - _now(), 0.001))):
-                await db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected})
-            return
-        except PyMongoError as exc:
-            pause = DECLINE_PAUSES[min(tries, len(DECLINE_PAUSES) - 1)]
-            tries += 1
-            if _now() + pause >= give_up_at:
-                logging.getLogger(__name__).warning("send command %s not declined as not stored after %d tries: %s; it "
-                                                    "stays pending", key[:12], tries, type(exc).__name__)
+    try:
+        while True:
+            try:
+                with pymongo.timeout(min(DECLINE_TRY_SECONDS, max(give_up_at - _now(), 0.001))):
+                    await db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected})
                 return
-        await _pause(pause)
+            except PyMongoError as exc:
+                pause = DECLINE_PAUSES[min(tries, len(DECLINE_PAUSES) - 1)]
+                tries += 1
+                if _now() + pause >= give_up_at:
+                    log.warning("send command %s not declined as not stored after %d tries: %s; it stays pending",
+                                key[:12], tries, type(exc).__name__)
+                    return
+            await _pause(pause)
+    except asyncio.CancelledError:
+        log.warning("send command %s not declined as not stored: cancelled; it stays pending", key[:12])  # shutdown
+        raise
 
 
 async def message_receipt(db, user, request_id):

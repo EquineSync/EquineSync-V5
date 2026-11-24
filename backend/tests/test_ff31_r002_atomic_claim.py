@@ -347,6 +347,46 @@ def _hold_in_the_driver(monkeypatch, watch, operation, hold):
     monkeypatch.setattr(pymongo.client_session.ClientSession, "_finish_transaction_with_retry", finish)
 
 
+def _in_the_drivers_commit(monkeypatch, sends, selections):
+    """Patch pymongo's own commit, below Motor, on Motor's worker thread: ``sends(n, call)`` runs the n-th
+    commitTransaction sent on a connection (``call()`` sends it), and ``selections(n)`` may raise for the n-th server
+    selection made while a commit is being asked (pymongo's retry loop included). pymongo's own error handling and
+    labels then apply. Returns the counts and the transaction's session id."""
+    import pymongo.topology
+    watch = {"sends": 0, "selections": 0, "lsid": None}
+    local = threading.local()
+    original_retry = pymongo.client_session.ClientSession._finish_transaction_with_retry
+    original_finish = pymongo.client_session.ClientSession._finish_transaction
+    original_select = pymongo.topology.Topology.select_server
+
+    def finish_with_retry(self, command_name):
+        if command_name != "commitTransaction":
+            return original_retry(self, command_name)
+        watch["lsid"] = self.session_id["id"].hex()
+        local.committing = True
+        try:
+            return original_retry(self, command_name)
+        finally:
+            local.committing = False
+
+    def finish(self, conn, command_name):
+        if command_name != "commitTransaction":
+            return original_finish(self, conn, command_name)
+        watch["sends"] += 1
+        return sends(watch["sends"], lambda: original_finish(self, conn, command_name))
+
+    def select_server(self, *args, **kwargs):
+        if getattr(local, "committing", False):
+            watch["selections"] += 1
+            selections(watch["selections"])
+        return original_select(self, *args, **kwargs)
+
+    monkeypatch.setattr(pymongo.client_session.ClientSession, "_finish_transaction_with_retry", finish_with_retry)
+    monkeypatch.setattr(pymongo.client_session.ClientSession, "_finish_transaction", finish)
+    monkeypatch.setattr(pymongo.topology.Topology, "select_server", select_server)
+    return watch
+
+
 def _cancel_from_the_driver(task):
     """From Motor's worker thread: cancel ``task`` on its own event loop (a task is cancelled only from its loop)."""
     task.get_loop().call_soon_threadsafe(task.cancel)
@@ -1016,6 +1056,117 @@ def test_a_commit_lost_on_the_wire_leaves_the_file_held_until_the_server_ends_th
     assert _send(client, admin, [att]).status_code == 200
 
 
+@pytest.mark.parametrize("applied", [True, False], ids=["applied", "not_applied"])
+def test_a_commit_whose_answer_is_lost_and_whose_driver_retry_cannot_pick_a_server_is_not_read_as_aborted(
+        client, replica_set, monkeypatch, applied):
+    """The commit is sent and its answer lost; pymongo's own retry then can't pick a server for a reason other than a
+    timeout (a server reporting an incompatible version, say), and raises that error. pymongo labels any failure to
+    pick a server inside a transaction transient, but that is no answer from the server, and the commit may have
+    applied: it is never read as aborted ("not sent"). The store is read: the send reads as stored if the message is
+    there, and as unknown (left pending) if not."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from pymongo.errors import AutoReconnect, ConfigurationError
+
+    def sends(n, call):
+        if n == 1:
+            if applied:
+                call()  # applied on the server
+            raise AutoReconnect("connection to private-host-17:27017 closed")  # and its answer lost
+        return call()
+
+    def selections(n):
+        if n == 2:  # pymongo's own retry of that ask
+            raise ConfigurationError("server at private-host-17:27017 reports an incompatible wire version")
+
+    request_id = f"r2a-unpicked-{'applied' if applied else 'not-applied'}"
+    watch = _in_the_drivers_commit(monkeypatch, sends, selections)
+    try:
+        answered = _send(client, admin, [att], subject="Retry unpicked", request_id=request_id)
+    finally:
+        monkeypatch.undo()
+        if not applied:
+            _end_dead_session(db, watch["lsid"])  # as the server does after the transaction's lifetime
+
+    assert watch["sends"] == 1 and watch["selections"] == 2, watch
+    receipt = client.get(f"/api/messages/send-receipts/{request_id}", headers=admin).json()
+    if applied:
+        stored = db.messages.find_one({"subject": "Retry unpicked"})
+        assert answered.status_code == 200, answered.text
+        assert stored is not None and answered.json()["id"] == stored["id"]
+        assert db.message_attachments.find_one({"id": att})["message_id"] == stored["id"]
+        assert receipt == {"state": "completed", "result": {"id": stored["id"]}}
+        return
+    assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
+    assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
+    assert db.messages.count_documents({"subject": "Retry unpicked"}) == 0
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+
+
+def test_a_commit_whose_driver_retry_finds_no_server_is_asked_again(client, replica_set, monkeypatch):
+    """The commit is sent and lost (not applied), and pymongo's own retry then finds no server: pymongo raises the
+    first, network error, not the selection timeout. That ask may have reached the server, so it is never read as
+    never sent: the commit is asked again, and the message sends."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from pymongo.errors import AutoReconnect, ServerSelectionTimeoutError
+
+    def sends(n, call):
+        if n == 1:
+            raise AutoReconnect("connection to private-host-17:27017 closed")  # lost, not applied
+        return call()
+
+    def selections(n):
+        if n == 2:  # pymongo's own retry of the first ask
+            raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+
+    watch = _in_the_drivers_commit(monkeypatch, sends, selections)
+    try:
+        answered = _send(client, admin, [att], subject="Asked again", request_id="r2a-driver-retry")
+    finally:
+        monkeypatch.undo()
+    assert answered.status_code == 200, answered.text
+    assert watch["sends"] == 2 and watch["selections"] == 3, watch
+    stored = db.messages.find_one({"subject": "Asked again"})
+    assert stored is not None and db.message_attachments.find_one({"id": att})["message_id"] == stored["id"]
+
+
+def test_a_commit_whose_first_ask_finds_no_server_in_the_driver_is_answered_not_sent(client, replica_set, monkeypatch):
+    """The commit's first server selection, in pymongo's own retry loop, times out, so no commit was sent. pymongo
+    raises the selection timeout (labelled an unknown commit result, as any commit's connection failure), and the send
+    is answered not sent. It is declined once the transaction still open on the server has ended (the test ends it, as
+    the server does after its lifetime or when its session is next used)."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    def selections(n):
+        if n == 1:
+            raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+
+    watch = _in_the_drivers_commit(monkeypatch, lambda n, call: call(), selections)
+    try:
+        answered = _send(client, admin, [att], subject="Never asked", request_id="r2a-never-asked")
+    finally:
+        monkeypatch.undo()
+    assert watch["sends"] == 0 and watch["selections"] == 1, watch
+    assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+    _end_dead_session(db, watch["lsid"])
+    assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-never-asked", headers=admin).json()
+                     == NOT_STORED_RECEIPT, 20)
+    assert db.messages.count_documents({"subject": "Never asked"}) == 0
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+
+
 def test_a_commit_that_ran_out_of_time_is_not_asked_again(client, replica_set, monkeypatch):
     """A commit refused for exceeding its time limit (code 50) is not retried; the store is read instead."""
     db = replica_set
@@ -1513,6 +1664,53 @@ def test_a_background_decline_pause_really_waits():
     assert time.monotonic() - started >= 0.2
 
 
+def test_a_background_decline_cancelled_at_shutdown_is_logged(caplog):
+    """Shutdown's drain cancels a background decline still being tried: the command stays pending, and that is logged
+    with the command's key prefix, by class only."""
+    import contextlib
+    from core import communication_commands
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    class Commands:
+        async def update_one(self, *args, **kwargs):
+            raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+
+    class Database:
+        message_send_commands = Commands()
+
+    async def scenario():
+        task = asyncio.ensure_future(communication_commands._decline_later(Database(), "r2a-cancelled-" + "0" * 50,
+                                                                            {"state": "rejected"}))
+        await asyncio.sleep(0.1)  # its first try failed; it is in its first pause
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
+        asyncio.run(scenario())
+    logged = [r.getMessage() for r in caplog.records if "stays pending" in r.getMessage()]
+    assert logged == ["send command r2a-cancelle not declined as not stored: cancelled; it stays pending"], logged
+
+
+def test_a_background_decline_never_moves_a_command_that_is_no_longer_pending(replica_set):
+    """A late decline (one that lands after the command has completed, say) changes nothing."""
+    db = replica_set
+    done = {"_id": "r2a-completed-key", "state": "completed", "resource_id": "msg-done"}
+    db.message_send_commands.insert_one(dict(done))
+    from core import communication_commands
+
+    async def scenario():
+        motor_client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await communication_commands._decline_later(motor_client[db.name], done["_id"],
+                                                        {"state": "rejected", "reason": "not_stored"})
+        finally:
+            motor_client.close()
+
+    asyncio.run(scenario())
+    assert db.message_send_commands.find_one({"_id": done["_id"]}) == done
+
+
 def test_a_decline_after_a_cancelled_request_is_tried_again_until_it_lands(client, replica_set, monkeypatch):
     """The request is cancelled while its session is being started, the start fails, and the decline that follows
     finds the database still out: it is tried again, each try under a short limit, until it lands."""
@@ -1956,10 +2154,11 @@ def test_a_request_cancelled_just_after_its_try_ended_with_nothing_stored_is_dec
 
 
 @pytest.mark.parametrize("failure", ["connection_lost", "refused"])
-def test_an_abort_after_a_lost_connection_runs_under_a_short_time_limit(client, replica_set, monkeypatch, failure):
-    """After a lost connection, aborting would wait out server selection (30 s by default) again before the sender
-    hears "not sent", and holds shutdown's drain as long: that abort runs under a short time limit, and if it runs out
-    the server ends the transaction after its lifetime. An abort after a refusal (a file taken meanwhile) has none."""
+def test_every_abort_runs_under_a_short_time_limit(client, replica_set, monkeypatch, failure):
+    """An abort that meets a database out of reach (after a lost connection, or one lost just after a refusal) would
+    wait out server selection (30 s by default) before the sender hears the answer, and hold shutdown's drain as long.
+    So every abort runs under a short time limit; if it runs out, the server ends the transaction after its lifetime.
+    pymongo ignores an abort's own error either way."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -1990,10 +2189,9 @@ def test_an_abort_after_a_lost_connection_runs_under_a_short_time_limit(client, 
     assert "abort started" in watch["events"], watch
     if failure == "connection_lost":
         assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
-        assert watch["limit"] is not None and 0 < watch["limit"] <= 2, watch
     else:
         assert answered.status_code == 422
-        assert watch["limit"] is None, watch
+    assert watch["limit"] is not None and 0 < watch["limit"] <= 2, watch
     assert db.messages.count_documents({"subject": "Aborted"}) == 0
 
 

@@ -225,9 +225,10 @@ COMMIT_ATTEMPTS = 3
 # a commit refused for running out of time (code 50) is still read back. The first ask itself, like the operations
 # before it, has only the driver's own limits (server selection; no socket timeout is set for the app's client).
 COMMIT_SECONDS = 15.0
-# Time for the abort after a lost connection before the server is left to end the transaction (after its lifetime):
-# without it, the abort would wait out server selection (30 s by default) again before the sender hears "not sent".
-# It bounds the driver's call, not a wait for a free Motor worker thread.
+# Time for an abort before the server is left to end the transaction (after its lifetime): one that meets a database
+# out of reach would otherwise wait out server selection (30 s by default) before the sender hears the answer, and
+# hold shutdown's drain as long. pymongo ignores an abort's own error. It bounds the driver's call, not a wait for a
+# free Motor worker thread.
 ABORT_SECONDS = 2.0
 _MAX_TIME_EXPIRED = 50
 # IllegalOperation: a server that isn't a replica set member refuses transactions, so every send with files fails. A
@@ -370,7 +371,7 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
     request only sets ``stop``: the operation in flight finishes, the transaction stops at its next step, and its
     session is aborted and ended here, never while an operation is still using it."""
     import asyncio
-    from pymongo.errors import ConnectionFailure, PyMongoError, ServerSelectionTimeoutError
+    from pymongo.errors import OperationFailure, PyMongoError, ServerSelectionTimeoutError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
 
@@ -385,7 +386,6 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
             await _decline_unsent(db, doc)
         raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
     left_to_the_server, nothing_stored = False, True  # nothing is stored until the commit is asked for
-    connection_lost = False  # its abort is then bounded (ABORT_SECONDS)
     try:
         try:
             if stop.is_set():
@@ -410,7 +410,6 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
             # The transaction never reached its commit, so nothing was stored.
             if getattr(exc, "code", None) == _WRITE_CONFLICT:
                 return False
-            connection_lost = isinstance(exc, ConnectionFailure)
             _log_database_error(doc, "not stored", exc)
             raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
         except HTTPException:
@@ -435,8 +434,11 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
             _log_database_error(doc, "not stored", never.__cause__)
             raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
         except PyMongoError as exc:
-            if exc.has_error_label("TransientTransactionError") and not exc.has_error_label("UnknownTransactionCommitResult"):
-                # The server aborted it: nothing was stored.
+            if (isinstance(exc, OperationFailure) and exc.has_error_label("TransientTransactionError")
+                    and not exc.has_error_label("UnknownTransactionCommitResult")):
+                # The server aborted it: nothing was stored. Only the server's own answer says so: pymongo labels any
+                # failure to pick a server inside a transaction transient too (a closed client, a server of another
+                # version), even in its own retry of an ask whose answer was lost, which may have applied.
                 nothing_stored = True
                 if getattr(exc, "code", None) == _WRITE_CONFLICT:
                     return False
@@ -458,7 +460,7 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
         raise
     finally:
         if not left_to_the_server:
-            await _end_session(session, ABORT_SECONDS if connection_lost else None)
+            await _end_session(session, ABORT_SECONDS)
             stop.nothing_stored = nothing_stored  # read by a request cancelled after this try ended
             if nothing_stored and stop.is_set() and doc.get("send_command_key"):
                 # The request was cancelled and this try stored nothing (it stopped, was refused, failed before its
@@ -467,7 +469,8 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
 
 
 async def _decline_unsent(db, doc: Dict[str, Any]) -> None:
-    """A request cancelled before its commit: nothing was stored, so its send command is declined as such (only while
+    """A cancelled request whose try stored nothing (it stopped, was refused, failed before its commit, found no
+    server to ask to commit, or the server aborted the commit): its send command is declined as such (only while
     still pending), rather than left "not yet confirmed" for good. Runs once the transaction's session has ended; tried
     again for a while, each try bounded, if it can't land at once."""
     from core import communication_commands
