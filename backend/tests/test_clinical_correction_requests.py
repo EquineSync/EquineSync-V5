@@ -1237,57 +1237,67 @@ def test_a_request_declined_just_before_its_reviewers_are_told_tells_nobody_and_
     assert _told(db, ASKED, made.json()["request"]["id"]) == set()
 
 
+def _in_a_database_of_its_own(db, scenario):
+    """Runs ``scenario(mdb)`` on a copy of the test's world, in a database no other test opens, dropped afterwards. So a
+    commit whose result is unknown, or that is still in flight when the test ends, can only ever land there, never in
+    the shared database a later test reads (CodeRabbit on #1702)."""
+    import uuid
+    name = f"{db.name}_own_{uuid.uuid4().hex[:10]}"
+    own = db.client[name]
+    for collection in db.list_collection_names():
+        rows = [] if collection.startswith("system.") else list(db[collection].find({}))
+        if rows:
+            own[collection].insert_many(rows)
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await scenario(mongo[name])
+        finally:
+            mongo.close()
+    try:
+        return asyncio.run(go())
+    finally:
+        db.client.drop_database(name)
+
+
 def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_found_keeps_its_files(
         client, isolated_app_database, switched_on, monkeypatch):
     """The commit's answer is lost and the request isn't there yet when it is looked for, so the ask fails. The commit
     then lands. The claim and the request are one transaction, so the late request has its file, and sending the same
-    operation again is that request."""
-    import threading
-    import time
+    operation again is that request. Asked through the core, in a database of its own: the late commit is awaited to
+    its end, in line, and whatever became of it stays out of every other test's data."""
     db = isolated_app_database
     _seed(db)
     rid, att = _injury(client), _upload(client)
-    real, late = ccr._transact, []
-    release, abandon = threading.Event(), threading.Event()
+    body = _typed(rid, attachment_ids=[att], operation_id="ask-0000-0099")
+    real = ccr._transact
 
-    async def its_answer_is_lost_and_it_commits_late(db_, apply):
-        async def lands_late():
-            while not release.is_set():   # held until the test has seen that nothing is there yet
-                await asyncio.sleep(0.01)
-            if not abandon.is_set():      # a test that has already failed never starts it
-                await real(db_, apply)
-        late.append(asyncio.ensure_future(lands_late()))
-        raise RuntimeError("the commit's answer was lost")
-    monkeypatch.setattr(ccr, "_transact", its_answer_is_lost_and_it_commits_late)
-    try:
-        with pytest.raises(RuntimeError):
-            _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
-        assert db[ccr.COLLECTION].count_documents({}) == 0   # not there when it was looked for
-        assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
-    except BaseException:
-        abandon.set()   # failed before the commit was let go: it never starts, so nothing is left uncertain
-        raise
-    finally:
-        monkeypatch.setattr(ccr, "_transact", real)
-        release.set()   # the commit lands now (or, abandoned, ends without starting)
-        # The task is never cancelled: that would end it while the driver's commit still ran in its own thread. Left
-        # alone it ends only once the driver's call has returned or raised. The wait is longer than a transaction runs
-        # against a reachable server (a retry may start for up to 120 s; the commit is capped at 10 s).
-        task = late[0] if late else None
-        deadline = time.monotonic() + 150
-        while task is not None and not task.done() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if task is not None and not task.done():   # said whatever failed above
-            raise AssertionError("the late commit's task had not ended when the test did; if it was let go, its commit "
-                                 "may land in a later test")
-    assert task is not None, "the late commit never ran"
-    assert task.exception() is None, (f"the late commit raised {task.exception()!r}; if its result is unknown, it may "
-                                      "still land in a later test")
-    (stored,) = db[ccr.COLLECTION].find({})
-    assert db.message_attachments.find_one({"id": att})["correction_request_id"] == stored["id"]
-    again = _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
-    assert again.status_code == 200 and again.json()["request"]["id"] == stored["id"], again.text
-    assert _told(db, ASKED, stored["id"]) == {"groom_g", "manager", "barn_owner", "trainer_t"}   # told on the resend
+    async def scenario(mdb):
+        owner = await mdb.users.find_one({"id": "owner_o"}, {"_id": 0})
+        held = []
+
+        async def its_answer_is_lost(db_, apply):
+            held.append((db_, apply))   # nothing has been committed
+            raise RuntimeError("the commit's answer was lost")
+        monkeypatch.setattr(ccr, "_transact", its_answer_is_lost)
+        try:
+            with pytest.raises(RuntimeError):
+                await ccr.ask(mdb, owner, "h1", dict(body), now=ASKED_AT)
+        finally:
+            monkeypatch.setattr(ccr, "_transact", real)
+        assert await mdb[ccr.COLLECTION].count_documents({}) == 0   # not there when it was looked for
+        assert (await mdb.message_attachments.find_one({"id": att})).get("correction_request_id") is None
+        await real(*held[0])   # the commit lands now
+        (stored,) = await mdb[ccr.COLLECTION].find({}).to_list(5)
+        assert (await mdb.message_attachments.find_one({"id": att}))["correction_request_id"] == stored["id"]
+        again, created = await ccr.ask(mdb, owner, "h1", dict(body), now=ASKED_AT)
+        assert not created and again["id"] == stored["id"]
+        told = await mdb.notifications.find({"event_type": ASKED, "event_id": f"clinical_request:{stored['id']}"}).to_list(20)
+        assert {n["user_id"] for n in told} == {"groom_g", "manager", "barn_owner", "trainer_t"}   # told on the resend
+    _in_a_database_of_its_own(db, scenario)
+    assert db[ccr.COLLECTION].count_documents({}) == 0   # and nothing of it in the shared database
+    assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
 
 
 
