@@ -364,7 +364,7 @@ export default function AdminCredentials() {
                     <span className="block text-[11.5px] text-equinesync-graphite/55 break-all">{row.provider?.email}</span>
                   </span>
                   <span className="min-w-0 text-[13px] text-equinesync-graphite/75">
-                    {row.credential_label} · {KIND_LABEL[row.kind] || row.kind}
+                    {row.credential_label ? `${row.credential_label} · ` : ""}{KIND_LABEL[row.kind] || row.kind}
                     <span className="block text-[11.5px] text-equinesync-graphite/55">{STATUS_LABEL[row.effective_status] || row.effective_status} · sent {fmtDate(row.created_at)}</span>
                     {/* Q24-2: a waiting check is overdue after 3 working days; the server counts them. */}
                     {row.working_days_waiting != null && (

@@ -251,6 +251,17 @@ test("a deleted account's kept record says so, and offers no decision", async ()
   expect(screen.queryByTestId("admin-credential-reopen")).toBeNull();
 });
 
+test("a kept record with its label removed is listed by its kind alone", async () => {
+  const kept = { ...claim({ status: "withdrawn", effective_status: "withdrawn" }), account_deleted: true };
+  delete kept.credential_label;
+  serve(kept, [kept]);
+  render(<AdminCredentials />);
+  const row = await screen.findByTestId("admin-credential-row-cred-1");
+  expect(row).toHaveTextContent("Farrier certification");
+  expect(row).not.toHaveTextContent("undefined");
+  expect(row).not.toHaveTextContent("· Farrier certification");
+});
+
 test("a living account's record carries no such line", async () => {
   serve(claim());
   render(<AdminCredentials />);

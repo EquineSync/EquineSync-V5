@@ -395,7 +395,7 @@ def reviewer_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[s
     return out
 
 
-# ---- a deleted account's records (board #1708; the lead's ruling, 24 Nov 2026, to be confirmed by the Founder) ----
+# ---- a deleted account's records (board #1708; the lead's ruling and the Founder's PV-1, both 24 Nov 2026) ----
 # A licence check is a record of a check: FD-2026-09-20-01 AT-10 ("Identity, source, status/restrictions, verifier,
 # and timestamp are retained and reviewable") and the register's seven-year legal class. When the provider's account
 # is deleted each row is kept, minimised to KEPT_AFTER_DELETION, and stamped; core/retention removes it seven years
@@ -410,11 +410,15 @@ EVENT_ACCOUNT_DELETED = "account_deleted"
 ACCOUNT_DELETED_REASON = "The provider's account was deleted."
 ACCOUNT_DELETED_REFUSAL = "This provider's account was deleted, so this record is kept and can't be decided or reopened."
 ACCOUNT_DELETED_ANSWER_REFUSAL = "This account was deleted, so this decline can't be answered."   # to the provider
-# What the check rests on (the lead's list): the identity as matched, the issuing authority and jurisdiction, the
-# identifier, status and restrictions, validity dates, the evidence each decision cites, the reviewer, the
-# timestamps and the status history with each decision and its reason. Every other field is removed.
+# The Founder, PV-1 (saved 2026-11-24T05:27:43Z): "PV-1 keep it for 7 years after deletion, then remove it"; the
+# option's text: "Kept: the licence number, the issuing body, the decision, who decided and when, and the status
+# history. Everything else on the record is removed. Only platform credential reviewers can read it, and the privacy
+# policy says so". Beyond that sentence this list keeps only what FD-2026-09-20-01 names for a credential (AT-10 and
+# the Credential row: the identity as matched, the jurisdiction, status and restrictions, validity dates, the
+# verification evidence) and what makes the row a record at all (its id, kind and timestamps). What the provider
+# typed (the credential's label, and their own words in the history) is removed with everything else.
 KEPT_AFTER_DELETION = frozenset({
-    "id", "provider_user_id", "kind", "credential_label", "issuer", "jurisdiction", "license_number", "license_key",
+    "id", "provider_user_id", "kind", "issuer", "jurisdiction", "license_number", "license_key",
     "status", "restrictions", "expires_at", "verification", "verification_history", "history", "revision",
     "created_at", "updated_at", DELETED_AT, RETENTION_FROM})
 

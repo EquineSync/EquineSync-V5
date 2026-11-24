@@ -38,7 +38,7 @@ Adding a provider to this list is a founder decision; adding an integration to t
 | Clinical dose records (archived dose records in the Health Care Logs store, with their corrections) | 7 years from archive (FD-2026-09-20-01 D-V6 default; a longer override may be set) | irreversible deletion, unless a legal hold applies |
 | Irreversible deletion | completed within 90 days of the request, unless a legal hold applies | object storage keys and database rows removed; backups age out on the schedule above |
 
-**Provisional, not yet a decided row** (the lead's ruling, 24 Nov 2026, board #1708; awaiting the Founder's confirmation before `PROVIDER_FEATURES=credentials` goes on in production): a deleted provider's licence checks (`provider_credentials`) are treated as records of the legal class above. Each is minimised at deletion and kept seven years from the account's deletion, then removed unless a legal hold applies. The decided rows above are unchanged.
+**Founder decision PV-1 (24 Nov 2026, saved 05:27:43Z; board #1708), recorded beside the 9 September table, whose rows are unchanged:** "PV-1 keep it for 7 years after deletion, then remove it". The option the Founder chose reads: "Kept: the licence number, the issuing body, the decision, who decided and when, and the status history. Everything else on the record is removed. Only platform credential reviewers can read it, and the privacy policy says so". So a deleted provider's licence checks (`provider_credentials`) are minimised at deletion and kept seven years from the account's deletion, then removed unless a legal hold applies.
 
 ## 3. Archival and deletion SLAs
 

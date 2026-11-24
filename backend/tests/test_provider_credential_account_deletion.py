@@ -1,5 +1,5 @@
 """Account deletion and retention cover a provider's credential records (board #1708; the lead's ruling, 24 Nov 2026:
-KEEP, to be confirmed by the founder before ``credentials`` goes on in production).
+KEEP, confirmed by the Founder the same day: "PV-1 keep it for 7 years after deletion, then remove it").
 
 A licence check is a record of a check (FD-2026-09-20-01 AT-10: "Identity, source, status/restrictions, verifier, and
 timestamp are retained and reviewable"; docs/SERVICE_PROVIDER_REGISTER.md puts "KYC reviews" in the seven-year legal
@@ -34,7 +34,11 @@ from test_legal_hold_blocks_deletion import SUPPORT, _place
 from test_provider_credential_rejection_answer import ADMIN2, SUPER, _answer, _h, _reject, _reopen, _row, _verify
 from test_retention_job import NOW, SUPER as RETENTION_SUPER, storage  # noqa: F401
 
-KEPT = {"id", "provider_user_id", "kind", "credential_label", "issuer", "jurisdiction", "license_number",
+# The Founder, PV-1 (saved 2026-11-24T05:27:43Z): "PV-1 keep it for 7 years after deletion, then remove it", with the
+# option's text: "Kept: the licence number, the issuing body, the decision, who decided and when, and the status
+# history. Everything else on the record is removed. Only platform credential reviewers can read it, and the privacy
+# policy says so". What the provider typed as the credential's label is not on that list, so it goes.
+KEPT = {"id", "provider_user_id", "kind", "issuer", "jurisdiction", "license_number",
         "license_key", "status", "restrictions", "expires_at", "verification", "verification_history", "history",
         "revision", "created_at", "updated_at", "provider_deleted_at", "retention_from"}
 GONE = "This provider's account was deleted, so this record is kept and can't be decided or reopened."
@@ -106,9 +110,10 @@ def test_deleting_a_provider_keeps_each_credential_as_a_minimised_record(client,
         assert set(row) <= KEPT, sorted(set(row) - KEPT)
         assert row["provider_deleted_at"] == row["retention_from"] == deleted_at
         # What the check rests on stays exactly as it was.
-        for field in ("id", "provider_user_id", "kind", "credential_label", "issuer", "jurisdiction",
+        for field in ("id", "provider_user_id", "kind", "issuer", "jurisdiction",
                       "license_number", "license_key", "restrictions", "expires_at", "verification", "created_at"):
             assert row.get(field) == before[cid].get(field), (cid, field)
+        assert before[cid]["credential_label"] and "credential_label" not in row   # what the provider typed goes
         assert row["history"][:len(before[cid]["history"])] == _without_the_providers_own_words(before[cid]["history"])
     # The verified credential keeps its status, its restriction and who checked it against what.
     kept = _row(db, verified)
@@ -571,8 +576,9 @@ def test_only_the_named_fields_are_kept_whatever_else_a_row_holds():
            "waiting_since": "2026-11-01T00:00:00+00:00", "answer": {"evidence": "x"}, "renewal_of": ["pcred_a"],
            "prior_restrictions": ["Equine only"], "something_added_later": True, "_id": "mongo-id"}
     removed = pc.removed_at_deletion(row)
-    assert removed == sorted(["answer", "claimed_expires_at", "prior_restrictions", "provider_role_at_claim",
-                              "renewal_of", "self_reported", "something_added_later", "waiting_since"])
+    assert removed == sorted(["answer", "claimed_expires_at", "credential_label", "prior_restrictions",
+                              "provider_role_at_claim", "renewal_of", "self_reported", "something_added_later",
+                              "waiting_since"])
 
 
 def test_the_history_keeps_every_event_and_drops_only_what_the_provider_wrote():
@@ -646,16 +652,17 @@ def test_the_kept_block_says_what_is_kept_of_a_licence_check_and_for_how_long():
     assert retention.LEGAL_RECORD_COLLECTIONS[pc.COLLECTION] == pc.RETENTION_FROM
 
 
-def test_the_register_keeps_its_decided_row_and_names_this_as_provisional():
-    """The register's retention table is the Founder's decided policy; KEEP is the lead's ruling until the Founder
-    confirms it, so it is a provisional note beside the table, not a change to a decided row (CodeRabbit on #1711)."""
+def test_the_register_keeps_its_9_september_row_and_records_the_founders_pv_1_beside_it():
+    """The register's retention table is the Founder's decision of 9 Sep 2026 and stays as written. The Founder's
+    PV-1 (24 Nov 2026) is recorded beside it, in the Founder's words, not written into the older row."""
     from pathlib import Path
     register = (Path(__file__).resolve().parents[2] / "docs" / "SERVICE_PROVIDER_REGISTER.md").read_text("utf-8")
     decided = next(line for line in register.splitlines() if line.startswith("| Legal and audit records"))
     assert "consent and attestation records, signed documents, KYC reviews)" in decided
     assert "licence" not in decided
-    note = next(line for line in register.splitlines() if line.startswith("**Provisional"))
-    assert "a deleted provider's licence checks" in note and "seven years" in note and "Founder" in note
+    note = next(line for line in register.splitlines() if line.startswith("**Founder decision PV-1"))
+    assert '"PV-1 keep it for 7 years after deletion, then remove it"' in note
+    assert "a deleted provider's licence checks" in note and "Provisional" not in register
 
 
 # ---- the provider's own export -------------------------------------------------------------------------------------
