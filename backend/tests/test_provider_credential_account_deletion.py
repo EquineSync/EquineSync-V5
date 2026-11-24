@@ -774,6 +774,105 @@ def test_a_notice_written_while_the_provider_is_deleted_names_the_kind_not_the_l
     run_db(check)
 
 
+def test_a_notice_that_lands_after_the_deletion_has_finished_still_loses_the_label(monkeypatch):
+    """The interleaving CodeRabbit named: the writer reads the account (alive), the deletion and its whole closing
+    step then finish (they find no notice yet and empty the stored warning), and only then does the notice land. The
+    writer reads the account again after its write, so the notice it just wrote is rewritten."""
+    from core import in_app_notices
+    from core import provider_booking_requests as pbr
+    from core import provider_dormancy
+
+    async def owners(db, horse):
+        return ["owner-1", "owner-2"]
+    monkeypatch.setattr(provider_dormancy, "deciders", owners)
+    real_insert, landed = in_app_notices.insert_one, []
+
+    async def check(db):
+        await db.users.insert_one({"id": "vet-racing", "role": "veterinarian", "account_status": "active",
+                                   "barn_id": None})
+        request = _booking("br-racing", "vet-racing", "suspended")
+        request["credential_warning"][0]["credential_label"] = "Dr S, DVM"
+        request["requester_name"] = "Pat Manager"
+        await db[pbr.COLLECTION].insert_one(dict(request))
+
+        async def the_deletion_finishes_first(handle, doc, **kwargs):
+            if not landed:
+                landed.append(True)
+                await db.users.update_one({"id": "vet-racing"}, {"$set": {
+                    "account_status": "deleted", "deleted_at": "2026-11-20T10:00:00+00:00"}})
+                await pc.close_for_deleted_account(db, "vet-racing", at="2026-11-20T10:00:00+00:00")
+                assert await db.notifications.count_documents({}) == 0       # the close found no notice to rewrite
+            return await real_insert(handle, doc, **kwargs)
+        monkeypatch.setattr(in_app_notices, "insert_one", the_deletion_finishes_first)
+        assert await pbr._ask_owner_side(db, request, [{"id": "h1", "name": "Comet"}], {"id": "manager-1"}) == 2
+        notices = await db.notifications.find({"event_id": "br-racing"}).to_list(None)
+        assert len(notices) == 2 and landed
+        for notice in notices:
+            assert notice["summary"].endswith("Warning: veterinary_license (US-KY) reads suspended."), notice
+            assert "Dr S, DVM" not in notice["summary"]
+    run_db(check)
+
+
+def test_the_deletion_moves_every_revision_before_anything_else_so_a_stale_write_is_fenced_out(monkeypatch):
+    """Each answer, decision and reopen fences its write on the revision it read. The close moves every revision of
+    the provider's open rows as its first act, so a write that read a row before the deletion matches nothing
+    afterwards, even when the rest of the close then fails and the row is left unstamped."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real = AsyncIOMotorCollection.update_one
+
+    async def check(db):
+        cid = await _gone(db)
+        before = await db[pc.COLLECTION].find_one({"id": cid}, {"_id": 0})
+
+        async def fails(self, filt, update, *a, **k):
+            if self.name == pc.COLLECTION:
+                raise RuntimeError("synthetic: the database went away")
+            return await real(self, filt, update, *a, **k)
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", fails)
+        with pytest.raises(RuntimeError):
+            await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00")
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
+        after = await db[pc.COLLECTION].find_one({"id": cid}, {"_id": 0})
+        assert "provider_deleted_at" not in after and after["revision"] == before["revision"] + 1
+        assert {k: v for k, v in after.items() if k != "revision"} == {k: v for k, v in before.items() if k != "revision"}
+        # A decision that read the row before the deletion: its fenced write now matches nothing.
+        stale = await db[pc.COLLECTION].update_one(
+            {"id": cid, "status": before["status"], "revision": before["revision"]}, {"$set": {"status": pc.VERIFIED}})
+        assert stale.matched_count == 0
+    run_db(check)
+
+
+def test_a_label_with_a_null_character_or_pattern_characters_does_not_break_the_hold_check():
+    """The hold check finds the notices the close would still change by the same test the close uses (the written
+    warning is in the summary), not by a database pattern: a label can hold any character a provider typed."""
+    from core import provider_booking_requests as pbr
+
+    async def check(db):
+        await db.users.insert_one({"id": "vet-gone", "role": "veterinarian", "account_status": "deleted",
+                                   "barn_id": None, "email": "deleted-vet-gone@example.test",
+                                   "full_name": "Deleted User", "deleted_at": "2026-11-20T10:00:00+00:00"})
+        request = _booking("br-odd", "vet-gone", "suspended")
+        request["credential_warning"][0]["credential_label"] = "Dr\u0000S (DVM) [a-z]+ .*"
+        written = ("Nothing is shared with Dr Synthetic unless you choose to share the care records. "
+                   + pbr._warning_text(request["credential_warning"]))
+        await db[pbr.COLLECTION].insert_one(dict(request))
+        await db.notifications.insert_many([
+            {"id": "n-odd", "user_id": "owner-1", "event_id": "br-odd", "event_type": pbr.SHARE_ASKED_EVENT,
+             "summary": written},
+            {"id": "n-unrelated", "user_id": "owner-2", "event_id": "br-odd", "event_type": pbr.SHARE_ASKED_EVENT,
+             "summary": "Nothing is shared with Dr Synthetic unless you choose to share the care records."}])
+        target = await pbr.notices_a_deletion_rewrites(db, "vet-gone")
+        assert [n["id"] for n in await db.notifications.find(target).to_list(None)] == ["n-odd"]
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                                scope={"user_id": "owner-1"}, placed_by=SUPPORT)
+        assert (await al.finish_removals_of_deleted_accounts(db))["credentials_held"] == 1   # found, not an error
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        await al.finish_removals_of_deleted_accounts(db)
+        assert (await db.notifications.find_one({"id": "n-odd"}))["summary"].endswith(
+            "Warning: veterinary_license (US-KY) reads suspended.")
+    run_db(check)
+
+
 def test_a_notice_already_rewritten_no_longer_holds_the_account():
     """A hold counts only a notice the close would still change. One already rewritten (the close stopped after
     it) is not a row this deletion changes, so a hold on it doesn't keep the hourly pass away (CodeRabbit)."""
@@ -905,8 +1004,9 @@ def test_the_stamp_and_the_removal_are_one_write(monkeypatch):
         with pytest.raises(RuntimeError):
             await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00")
         monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
-        assert await db[pc.COLLECTION].find_one({"id": cid}) == before          # not stamped, nothing removed
-        assert len(writes) == 1
+        left = await db[pc.COLLECTION].find_one({"id": cid})
+        assert {k: v for k, v in left.items() if k != "revision"} == {k: v for k, v in before.items() if k != "revision"}
+        assert len(writes) == 1                                                 # not stamped, nothing removed
         write = writes[0]
         assert write["$set"]["provider_deleted_at"] == write["$set"]["retention_from"] == "2026-11-20T10:00:00+00:00"
         assert {"restrictions", "expires_at", "verification", "verification_history"} <= set(write["$unset"])

@@ -484,6 +484,10 @@ async def close_for_deleted_account(db, provider_user_id: str, *, at: str) -> in
     booking requests is emptied. Safe to run again: a closed row is not touched twice."""
     closed = 0
     still_open = {"provider_user_id": provider_user_id, DELETED_AT: None}
+    # Every answer, decision and reopen fences its write on the revision it read. Moving each open row's revision
+    # first means a write that read a row before the deletion matches nothing afterwards, even if the rest of this
+    # close then fails and the row stays unstamped until the hourly pass.
+    await db[COLLECTION].update_many(still_open, {"$inc": {"revision": 1}})
     for _ in range(5):
         rows = await db[COLLECTION].find(still_open).to_list(None)
         if not rows:

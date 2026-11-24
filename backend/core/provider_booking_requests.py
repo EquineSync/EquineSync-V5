@@ -217,13 +217,20 @@ async def _warned_requests(db, provider_user_id: str) -> List[Dict[str, Any]]:
 async def notices_a_deletion_rewrites(db, provider_user_id: str) -> Optional[Dict[str, Any]]:
     """A filter for the delivered notices ``forget_credential_labels`` would still change for this provider, or None
     when there are none: the legal-hold check reads it, so a hold covering such a notice stops the deletion (21f).
-    A notice already rewritten is not among them, so a hold on it keeps nothing waiting."""
-    clauses = []
+    A notice already rewritten is not among them, so a hold on it keeps nothing waiting. They are found by the test
+    the rewrite itself uses (the warning as written is in the summary), never by a database pattern: a label holds
+    whatever the provider typed, a null character included."""
+    from core import in_app_notices
+    ids = []
     for row in await _warned_requests(db, provider_user_id):
         rewrite = _label_rewrite(row)
-        if rewrite:
-            clauses.append({"event_id": row["id"], "summary": {"$regex": re.escape(rewrite[0])}})
-    return {"event_type": SHARE_ASKED_EVENT, "$or": clauses} if clauses else None
+        if not rewrite:
+            continue
+        async for notice in db[in_app_notices.COLLECTION].find(
+                {"event_id": row["id"], "event_type": SHARE_ASKED_EVENT}, {"_id": 1, "summary": 1}):
+            if rewrite[0] in (notice.get("summary") or ""):
+                ids.append(notice["_id"])
+    return {"_id": {"$in": ids}} if ids else None
 
 
 async def forget_credential_labels(db, provider_user_id: str) -> int:
@@ -233,20 +240,25 @@ async def forget_credential_labels(db, provider_user_id: str) -> int:
     such notice of this provider's requests the label gives way to the kind and the rest stays. Run before the
     request's own ``credential_warning`` is emptied; run again, it finds nothing to change. Returns the notices
     changed."""
-    from core import in_app_notices
     changed = 0
     for row in await _warned_requests(db, provider_user_id):
         rewrite = _label_rewrite(row)
-        if not rewrite:
-            continue
-        written, without = rewrite
-        async for notice in db[in_app_notices.COLLECTION].find(
-                {"event_id": row["id"], "event_type": SHARE_ASKED_EVENT}, {"_id": 1, "summary": 1}):
-            summary = notice.get("summary") or ""
-            if written in summary:
-                await db[in_app_notices.COLLECTION].update_one(
-                    {"_id": notice["_id"]}, {"$set": {"summary": summary.replace(written, without)}})
-                changed += 1
+        if rewrite:
+            changed += await _rewrite_notices(db, row["id"], *rewrite)
+    return changed
+
+
+async def _rewrite_notices(db, request_id: str, written: str, without: str) -> int:
+    """In the delivered notices of one request, the warning as written gives way to the one without the typed label."""
+    from core import in_app_notices
+    changed = 0
+    async for notice in db[in_app_notices.COLLECTION].find(
+            {"event_id": request_id, "event_type": SHARE_ASKED_EVENT}, {"_id": 1, "summary": 1}):
+        summary = notice.get("summary") or ""
+        if written in summary:
+            await db[in_app_notices.COLLECTION].update_one(
+                {"_id": notice["_id"]}, {"$set": {"summary": summary.replace(written, without)}})
+            changed += 1
     return changed
 
 
@@ -411,13 +423,13 @@ async def _ask_owner_side(db, row: Dict[str, Any], horses: List[Dict[str, Any]],
             if uid and uid != sender.get("id"):
                 people.setdefault(uid, []).append(horse)
     warning = _warning_text(row.get("credential_warning") or [])
+    rewrite = _label_rewrite(row)   # (as written with the typed label, the same naming the kind), or None
     now = _now().isoformat()
     for uid, theirs in sorted(people.items()):
         names = ", ".join(h.get("name") or "a horse" for h in theirs)
-        rewrite = _label_rewrite(row)
-        if rewrite and await pc.provider_account_deleted(db, row.get("provider_user_id")):
-            # The provider's account was deleted while this request was being sent: read as each notice is written,
-            # so a notice that lands after the deletion names the credential by its kind (forget_credential_labels).
+        if rewrite and warning != rewrite[1] and await pc.provider_account_deleted(db, row.get("provider_user_id")):
+            # The provider's account was deleted while this request was being sent: a deleted provider's credential
+            # is named by its kind (forget_credential_labels).
             warning = rewrite[1]
         await in_app_notices.insert_one(db, {
             "id": str(uuid.uuid4()), "user_id": uid, "event_id": row["id"],
@@ -427,6 +439,12 @@ async def _ask_owner_side(db, row: Dict[str, Any], horses: List[Dict[str, Any]],
                                              f"share the care records.", warning) if x),
             "link": f"/booking-requests/{row['id']}", "link_label": "Open", "task_id": None,
             "subject_horse_ids": [h["id"] for h in theirs], "occurred_at": now, "read_at": None, "created_at": now})
+        if rewrite and warning != rewrite[1] and await pc.provider_account_deleted(db, row.get("provider_user_id")):
+            # Read again AFTER the write. The deletion marks the account before its closing step rewrites notices,
+            # so whichever comes last sees the other: a notice written before that step is rewritten by it, and one
+            # that lands after it is rewritten here, from the warning this request was sent with.
+            await _rewrite_notices(db, row["id"], *rewrite)
+            warning = rewrite[1]
     return len(people)
 
 
