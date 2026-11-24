@@ -253,6 +253,30 @@ async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
     return True
 
 
+async def lease_start_unfinished(db, request_id: str) -> bool:
+    """FF-30-R006 (CodeRabbit on #1690; lead, 24 Nov 2026): true while the lease this request's agreement put in
+    effect is active but its lessee is not on the horse: a start of it is between its two writes, or stopped there.
+    A retried start finishes it (the "started by this agreement already" branch above, whose conditions these are).
+    Reads only. A guardian's copy is looked up through its request, as start_linked_lease does."""
+    from core import guardian_envelopes
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+    stored = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    if stored and stored.get(guardian_envelopes.PARENT_FIELD):
+        stored = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"id": stored[guardian_envelopes.PARENT_FIELD], "barn_id": stored.get("barn_id")}, {"_id": 0})
+    if not stored or not stored.get("leasee_grant_id"):
+        return False
+    row = await db[grants.COLLECTION].find_one({"id": stored["leasee_grant_id"], "grant_type": grants.GRANT_TYPE,
+                                                "barn_id": stored.get("barn_id")}, {"_id": 0})
+    agreement = (row or {}).get("agreement") or {}
+    if not row or agreement.get("kind") != "docusign" or agreement.get("request_id") != stored.get("id"):
+        return False
+    if row.get("status") != grants.STATUS_ACTIVE:
+        return False        # revoked or ended since, or its lessee has no account yet: nothing left for this start
+    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0, grants.HORSE_FIELD: 1})
+    return row.get("grantee_user_id") not in ((horse or {}).get(grants.HORSE_FIELD) or [])
+
+
 async def linked_copy(db, grant_row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The uploaded signed copy the agreement points at, or None."""
     document_id = (grant_row.get("agreement") or {}).get("document_id")
