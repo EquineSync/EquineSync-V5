@@ -307,6 +307,11 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
         session = await db.client.start_session()
     except PyMongoError as exc:
         _log_database_error(doc, "not stored", exc)
+        stop.nothing_stored = True  # read by a request cancelled after this try ended
+        if stop.is_set() and doc.get("send_command_key"):
+            # The request was cancelled while the session was being started: no transaction began and nothing was
+            # stored, so its send command is declined as such.
+            await _decline_unsent(db, doc)
         raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
     left_to_the_server, nothing_stored = False, True  # nothing is stored until the commit is asked for
     try:
