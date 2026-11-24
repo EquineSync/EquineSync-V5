@@ -137,6 +137,19 @@ def test_a_provider_with_no_credentials_is_deleted_as_before(client, db, step_up
     assert "provider_credentials" not in (db.users.find_one({"id": tpc.VET}).get("deletion_cleanup_incomplete") or [])
 
 
+def test_the_records_are_closed_and_exported_whether_or_not_the_switch_is_on(client, db, step_ups, monkeypatch):
+    """The rows exist whatever the switch says today, so neither the deletion step nor the export asks it."""
+    verified, waiting, answered = _three(client, db)
+    monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    assert client.get("/api/service-provider/credentials", headers=tpc.VET_H()).status_code == 404
+    exported = client.get("/api/account/export", headers=tpc.VET_H()).json()
+    assert {r["id"] for r in exported["provider_credentials"]} == {verified, waiting, answered}
+    deleted_at = _delete_the_vet(client, db)
+    assert {_row(db, cid)["provider_deleted_at"] for cid in (verified, waiting, answered)} == {deleted_at}
+    assert _row(db, waiting)["status"] == pc.WITHDRAWN
+    assert db[pc.ANSWERS].count_documents({"provider_user_id": tpc.VET}) == 0
+
+
 def test_another_providers_rows_are_untouched(client, db, step_ups):
     other = tpc.claim(client, h=tpc.headers(tpc.VET2, "farrier")).json()["id"]
     before = _row(db, other)

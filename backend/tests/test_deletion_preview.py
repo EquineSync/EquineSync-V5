@@ -204,9 +204,14 @@ def test_the_periods_said_are_the_periods_the_code_keeps():
     for collection in ("horses", "users", "owners", "riders", "student_profiles", "invoices", "payments",
                        "subscriptions", "messages", "incidents"):
         assert collection not in removable, collection
+    # A deleted provider's licence checks are a legal record too (board #1708): kept seven years from the deletion,
+    # which core/provider_credentials stamps as retention_from.
+    checks = _line("kept", "If you are a provider, the record of each licence check")
+    assert checks.endswith("kept for at least seven years.")
+    assert retention.LEGAL_RECORD_COLLECTIONS["provider_credentials"] == "retention_from"
     for section in DELETION_PREVIEW:
         for line in section["items"]:
-            if line != audit:
+            if line not in (audit, checks):
                 assert not any(word in line for word in ("days", "year", "month")), line
     # The legal page's unbuilt promises never appear here (lead, 12 Nov 2026).
     text = " ".join(item for s in DELETION_PREVIEW for item in s["items"])
