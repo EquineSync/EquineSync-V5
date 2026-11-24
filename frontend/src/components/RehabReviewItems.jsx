@@ -46,11 +46,14 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
       toast.success("Review item resolved"); setOpen(null); setNote(""); load();
     } catch (err) {
       const detail = err?.response?.data?.detail;
-      // FF-01-R006 (R006-1c), the lead (24 Nov 2026): a 401 is said by the card's sign-in line, never by a toast.
-      if (err?.response?.status !== 401) toast.error(detail?.message || (typeof detail === "string" ? detail : "Could not resolve it"));
-      // The resolve's own answer feeds the read: a 401 is the sign-in line at once; a 403 removes the rows and reads
-      // again; a 404 drops this row and reads again. Anything else reads again, as before.
-      if (!hear(err, id)) load();
+      // FF-01-R006 (R006-1c), the lead (24 Nov 2026): the resolve's own answer feeds the read. A 401 is the sign-in
+      // line at once; a 403 removes the rows and reads again; a 404 drops this row and reads again.
+      const heard = hear(err, id);
+      // A 401 the card shows as its sign-in line is never also toasted. Every other answer is toasted, and so is a
+      // 401 the card did not take up (a resolve made on the last horse), which no sign-in line says.
+      if (!(heard && err?.response?.status === 401)) toast.error(detail?.message || (typeof detail === "string" ? detail : "Could not resolve it"));
+      // An answer the read did not take up reads again, as before.
+      if (!heard) load();
     } finally { setBusy(false); }
   };
 
