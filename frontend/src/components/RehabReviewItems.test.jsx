@@ -1,6 +1,6 @@
 // FF-10-R007 slice 2: review items for rehab steps over their limits; nothing where the lane is off.
 import React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDateTime: () => "3 Nov 09:00" }));
@@ -195,4 +195,36 @@ test("a resolve that fails keeps its item, with its error", async () => {
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This item was already resolved."));
   expect(screen.getByTestId("rehab-review-item-crf_1")).toBeInTheDocument();
   expect(screen.getByTestId("rehab-review-item-crf_2")).toBeInTheDocument();
+});
+
+// FF-01-R006 (R006-1c), the lead (24 Nov 2026, 02:31Z): a refusal's hiding stays through a later plain failure. The
+// refusal stays as it was, so its 403 still reads as "the lane is on" to the parent.
+test("an older read's 403 stays through a newer read's failure: the card stays hidden and the lane still reads as on", async () => {
+  const second = { ...item, id: "crf_2", task_title: "Trot Comet" };
+  const third = { ...item, id: "crf_3", task_title: "Hand-graze Comet" };
+  // The read after the first resolve and the read after the second, each ended by hand.
+  let endOlder;
+  let endNewer;
+  api.get.mockResolvedValueOnce({ data: { items: [item, second, third] } })
+    .mockReturnValueOnce(new Promise((_resolve, reject) => { endOlder = reject; }))
+    .mockReturnValueOnce(new Promise((_resolve, reject) => { endNewer = reject; }));
+  api.post.mockResolvedValue({ data: { ...item, status: "resolved" } });
+  const onAvailable = jest.fn();
+  const { container } = render(<RehabReviewItems onAvailable={onAvailable} />);
+  await resolveFirst();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await userEvent.click(screen.getByTestId("rehab-review-open-crf_2"));
+  await userEvent.type(screen.getByTestId("rehab-review-note-crf_2"), "Spoke to Gus");
+  await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_2"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  // Both reads are out, and the item never resolved is still shown.
+  expect(screen.getByTestId("rehab-review-item-crf_3")).toBeInTheDocument();
+
+  await act(async () => { endOlder({ response: { status: 403 } }); });
+  expect(container).toBeEmptyDOMElement();
+  expect(onAvailable).toHaveBeenLastCalledWith(true);
+
+  await act(async () => { endNewer({ response: { status: 500 } }); });
+  expect(container).toBeEmptyDOMElement();
+  expect(onAvailable).toHaveBeenLastCalledWith(true);
 });
