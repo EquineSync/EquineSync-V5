@@ -1094,6 +1094,57 @@ def test_a_commit_whose_first_ask_used_up_its_time_is_not_asked_again_or_read_ba
     assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
 
 
+@pytest.mark.parametrize("step", ["ask_again", "read_back"])
+def test_a_commit_asked_again_or_read_back_runs_within_the_commits_remaining_time(client, replica_set, monkeypatch, step):
+    """After a fast failure, the commit asked again, or the store read back, runs under what is left of the commit's
+    time (pymongo.timeout, server selection included), so one started just before the time is spent can't wait out
+    server selection past it. The first ask is unchanged: it has no such limit."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from core import provider_messaging
+    from pymongo import _csot
+    watch = {"lsid": None, "events": [], "asks": []}
+    original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+    original_find_one = motor.motor_asyncio.AsyncIOMotorCollection.find_one
+
+    async def fast_failure(self, *args, **kwargs):
+        watch["asks"].append(_csot.get_timeout())
+        if step == "read_back":
+            await original_commit(self, *args, **kwargs)  # applied; only its answer is lost
+        elif len(watch["asks"]) > 1:
+            return await original_commit(self, *args, **kwargs)
+        error = ConnectionFailure("connection closed during commit")
+        error._add_error_label("UnknownTransactionCommitResult")
+        raise error
+
+    def find_one(self, *args, **kwargs):
+        if self.name == "messages" and self.read_concern.level == "majority":
+            watch["read"] = _csot.get_timeout()
+        return original_find_one(self, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", fast_failure)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "find_one", find_one)
+    _hold_in_the_driver(monkeypatch, watch, "commit", lambda session: watch.update(in_the_driver=_csot.get_timeout()))
+    try:
+        sent = _send(client, admin, [att], subject="Within time")
+    finally:
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original_commit)
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "find_one", original_find_one)
+
+    assert sent.status_code == 200, sent.text
+    assert watch["asks"][0] is None, watch  # the first ask has no limit
+    limit = provider_messaging.COMMIT_SECONDS
+    if step == "ask_again":
+        assert len(watch["asks"]) == 2 and watch["asks"][1] is not None and 0 < watch["asks"][1] <= limit, watch
+        # and the limit reaches pymongo's own commit, on Motor's worker thread
+        assert watch.get("in_the_driver") is not None and 0 < watch["in_the_driver"] <= limit, watch
+    else:
+        assert watch.get("read") is not None and 0 < watch["read"] <= limit, watch
+
+
 def test_a_session_that_cannot_be_started_is_answered_not_sent(client, replica_set, monkeypatch):
     db = replica_set
     _seed(db)

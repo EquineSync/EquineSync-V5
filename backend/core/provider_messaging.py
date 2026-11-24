@@ -261,14 +261,25 @@ def _now() -> float:
     return time.monotonic()
 
 
+def _within(deadline: float):
+    """What is left of the commit's time, for one driver operation (server selection included). Motor carries it to
+    its worker thread; an operation that runs out fails as the database's error, so the outcome stays unknown."""
+    import pymongo
+    return pymongo.timeout(max(deadline - _now(), 0.001))
+
+
 async def _commit(session, deadline: float) -> None:
     """Commit, asking again while the answer is lost (pymongo allows a commit to be retried; it is applied once), but
     not when no server could be reached to ask, nor once the commit's time (``deadline``) is spent: each such ask would
-    wait out server selection (30 s by default) again."""
+    wait out server selection (30 s by default) again. An ask again runs within what is left of that time."""
     from pymongo.errors import PyMongoError, ServerSelectionTimeoutError
     for attempt in range(COMMIT_ATTEMPTS):
         try:
-            await session.commit_transaction()
+            if attempt == 0:
+                await session.commit_transaction()
+            else:
+                with _within(deadline):
+                    await session.commit_transaction()
             return
         except PyMongoError as exc:
             if (attempt + 1 < COMMIT_ATTEMPTS and exc.has_error_label("UnknownTransactionCommitResult")
@@ -316,11 +327,14 @@ async def _end_session(session, limit: Optional[float] = None) -> None:
     session.delegate.end_session()  # no transaction is left by now, so this only returns the session to the pool
 
 
-async def _stored(db, doc: Dict[str, Any]) -> bool:
+async def _stored(db, doc: Dict[str, Any], deadline: float) -> bool:
+    """Whether the message is in the store, read at majority within what is left of the commit's time; a read that
+    fails or runs out proves nothing (False)."""
     from pymongo.errors import PyMongoError
     from pymongo.read_concern import ReadConcern
     try:
-        found = await db.messages.with_options(read_concern=ReadConcern("majority")).find_one({"id": doc["id"]}, {"_id": 1})
+        with _within(deadline):
+            found = await db.messages.with_options(read_concern=ReadConcern("majority")).find_one({"id": doc["id"]}, {"_id": 1})
     except PyMongoError:
         return False
     return found is not None
@@ -401,7 +415,7 @@ async def _transaction(db, user: Dict[str, Any], doc: Dict[str, Any], attachment
                 raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
             # The commit's answer was lost: the message itself says whether it applied, unless no server could be
             # reached or the commit's time is spent (the read would wait out server selection again).
-            if not isinstance(exc, ServerSelectionTimeoutError) and _now() < deadline and await _stored(db, doc):
+            if not isinstance(exc, ServerSelectionTimeoutError) and _now() < deadline and await _stored(db, doc, deadline):
                 return _note_stored(stop, doc)
             _log_database_error(doc, "not confirmed", exc)
             raise HTTPException(503, dict(MESSAGE_SEND_UNKNOWN)) from None
