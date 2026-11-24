@@ -196,7 +196,7 @@ export default function ProviderCredentialsCard() {
                 <div className="mt-2" data-testid={`provider-credential-answerable-${row.id}`}>
                   <div className="text-[12.5px] text-equine-inkMuted">Declined. You can answer this once with new evidence.</div>
                   {answering !== row.id && (
-                    <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-1" onClick={() => openAnswer(row.id)} data-testid={`provider-credential-answer-open-${row.id}`}>
+                    <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-1" disabled={answerBusy} onClick={() => openAnswer(row.id)} data-testid={`provider-credential-answer-open-${row.id}`}>
                       Answer with new evidence
                     </button>
                   )}

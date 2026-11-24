@@ -22,6 +22,7 @@ OWN_DECLINE = "Another platform admin decides an answer to your own decision."
 DECLINED = "This credential was declined. You can answer that decision once from your credentials."
 FINAL = "This credential was declined after your answer, so it can't be claimed again."
 ON_FILE = "Another record of this credential is on file, so this decline can't be answered."
+BEING_SAVED = "An answer to this decline is being saved. Reload in a few minutes to see it."
 
 
 @pytest.fixture
@@ -443,8 +444,26 @@ def test_a_fresh_marker_refuses_a_second_answer_sent_with_the_first(client, db, 
     cid = _declined(client, db)
     _marker(db, cid, age_seconds=5)
     out = _answer(client, cid)
-    assert out.status_code == 409 and out.json()["detail"] == ALREADY
+    assert out.status_code == 409 and out.json()["detail"] == BEING_SAVED    # no answer is recorded yet
     assert _row(db, cid)["status"] == pc.REJECTED and db[pc.ANSWERS].count_documents({}) == 1
+    db[pc.ANSWERS].update_many({}, {"$set": {"created_at": pc.iso(
+        datetime.now(timezone.utc) - timedelta(seconds=pc.STALE_MARKER_SECONDS - 30))}})
+    assert _answer(client, cid).json()["detail"] == BEING_SAVED               # still inside the stale window
+
+
+def test_a_used_answer_is_refused_from_the_history_whatever_became_of_the_marker(client, db, step_ups):
+    """The record of "once" is the rows' own history: with the marker gone, or old enough to be taken over, a second
+    answer in the same epoch is still refused, and nothing is written."""
+    cid = _final(client, db)
+    before = _row(db, cid)
+    db[pc.ANSWERS].update_many({}, {"$set": {"created_at": pc.iso(
+        datetime.now(timezone.utc) - timedelta(seconds=pc.STALE_MARKER_SECONDS + 60))}})
+    out = _answer(client, cid)
+    assert out.status_code == 409 and out.json()["detail"] == ALREADY
+    db[pc.ANSWERS].delete_many({})
+    out = _answer(client, cid)
+    assert out.status_code == 409 and out.json()["detail"] == ALREADY
+    assert _row(db, cid) == before and db[pc.ANSWERS].count_documents({}) == 0
 
 
 @pytest.mark.parametrize("lands", [True, False])

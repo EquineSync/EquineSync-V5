@@ -271,6 +271,7 @@ test("while an answer is sending, Cancel and the other rows' answer buttons do n
   fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));
   await waitFor(() => expect(screen.getByTestId("provider-credential-answer-send-cred-1")).toHaveTextContent("Sending..."));
   expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  expect(screen.getByTestId("provider-credential-answer-open-cred-2")).toBeDisabled();
   fireEvent.click(screen.getByTestId("provider-credential-answer-open-cred-2"));
   expect(screen.queryByTestId("provider-credential-answer-form-cred-2")).toBeNull();
   expect(screen.getByTestId("provider-credential-answer-form-cred-1")).toBeInTheDocument();
