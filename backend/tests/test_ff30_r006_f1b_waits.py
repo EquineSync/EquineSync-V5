@@ -569,7 +569,8 @@ UNFINISHED = [("awaiting", False), ("started", False), ("stopped-half-way", True
               ("lessee-has-no-account-yet", False), ("an-uploaded-copy-stopped-half-way", False),
               ("a-signed-copy-agreement-naming-this-request", False), ("another-request-stopped-half-way", False),
               ("another-barn", False), ("asked-by-a-guardian-copy", True),
-              ("asked-by-a-guardian-copy-of-another-barn", False)]
+              ("asked-by-a-guardian-copy-of-another-barn", False), ("asked-by-a-request-with-no-lease", False),
+              ("asked-by-an-unknown-request", False)]
 
 
 @pytest.mark.parametrize("state, unfinished", UNFINISHED, ids=[name for name, _ in UNFINISHED])
@@ -608,6 +609,11 @@ def test_a_lease_start_is_unfinished_only_while_this_agreements_lessee_is_missin
             barn = "barn-2" if state.endswith("another-barn") else "barn-1"
             await db[REQUESTS].insert_one({"id": "copy-1", "barn_id": barn, fanout.PARENT_FIELD: "doc_req_lease"})
             ask = "copy-1"
+        elif state == "asked-by-a-request-with-no-lease":                 # any other document: nothing to finish
+            await db[REQUESTS].insert_one({"id": "req-plain", "barn_id": "barn-1"})
+            ask = "req-plain"
+        elif state == "asked-by-an-unknown-request":
+            ask = "req-none"
         assert await lease_agreements.lease_start_unfinished(db, ask) is unfinished
     run_db(check)
 
