@@ -395,7 +395,10 @@ AMOUNTS = [
     'Give the horse 5 mL of bute', 'Give the horse 2 tablets', 'Each horse 1 scoop', 'After turnout 2 flakes of hay',
     'In the field 2 flakes', 'Give 2000 IU vitamin E', 'Give 2000 mg', 'Give 1999 mL', 'Give a gram of bute',
     'Give her a tablet', 'Give a pill', 'Give her a capsule', 'Give .5 mL', '.5 cc', '2 puffs', '10 U', '2 boluses',
-    'Lower the dose?']
+    'Lower the dose?', 'Is she given a scoop at night?', 'Does she get a flake at noon?',
+    'Should she get a tablet with breakfast?', 'Does she need an extra scoop?', 'Should she get another flake at night?',
+    'Should she receive a second flake?', 'Hang 2 hay nets at night', 'Feed 2 hay flakes', 'Feed her 2 flakes',
+    'Give a double dose of bute', 'Give double the dose']
 ORDINARY = [
     'Confirm the 07:00 feed', 'Stall 4 or stall 5?', 'Turn out with 2 horses', 'Which of the two sources is current?',
     'Which of the two sections is current?', 'Stall 4 L-wing', 'Is she in stall 4L?', 'No dose is recorded here.',
@@ -409,7 +412,13 @@ ORDINARY = [
     'Is the vet due on May 3?', 'Is the next one on 3 March?', 'How much does a scoop hold?',
     'Is hay fed as a flake or loose?', 'Is only a portion of the hay soaked?', 'Is a pound the right unit here?',
     'Lower the hay net?', 'Raise the feed bucket?', 'Reduce the hay waste?', 'Offer water first. Which of the 2 buckets is hers?',
-    'Is the gate at stall 4 closed?', 'Is the 3rd scoop from the bin current?']
+    'Is the gate at stall 4 closed?', 'Is the 3rd scoop from the bin current?',
+    'For the 8am feed, is a dose recorded?', 'For the evening feed, which of the 2 buckets is hers?',
+    'Feed room: is a measure posted?', 'Is the feed chart showing a dose?', 'Is the evening feed stored in 2 bins?',
+    'Which rug applies below 5°C: the 100g or the 200g?', 'Should she wear her 150 g rug in rain?',
+    'Is the rug a lightweight (0g) or medium (200g)?', 'Is a single dose recorded?', 'Is the hay 100% timothy?',
+    'Is it a 5 gallon bucket?', 'Are the 50 lb bags in the feed room?', 'Use the 20 L bucket?',
+    'Is the 1 lb scoop in the bin?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS] + [(t, False) for t in ORDINARY])

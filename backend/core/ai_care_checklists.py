@@ -39,10 +39,12 @@ def _words(*names):
 
 
 # A line is read as sentences, then as words, once each: no pattern backtracks, so a long line costs little more than
-# its length. A number is a quantity only when a unit follows it (with at most a few filler words between), or a
-# container and then "of", or a container after a giving verb in the same sentence. "A"/"an" before a measuring unit
-# counts with a giving verb in the sentence, or "of", "per" or "each" right after. A number that names a place, a
-# year, a date, a time or an order is not a quantity unless a unit follows it all the same.
+# its length. A number is a quantity only when a unit follows it (after at most a few filler words, or one more word
+# after a giving verb), or a container and then "of", or a container after a giving verb in the same sentence. A unit
+# followed by a container or another unit is a size ("a 5 gallon bucket"), and grams in a sentence about a rug are its
+# fill weight. "A"/"an"/"another" before a measuring unit counts with a giving verb earlier in the sentence, or "of",
+# "per" or "each" right after. A percentage counts only "of" something. So the number of a place, a year, a date or a
+# time ("stall 4", "2024", "24 November", "8am") is never read as a quantity unless a unit follows it all the same.
 _UNITS = _words(
     'ml mls millilitre millilitres milliliter milliliters cc ccs mg mgs milligram milligrams mcg mcgs microgram '
     'micrograms µg ug gm gms gram grams g kg kgs kilo kilos kilogram kilograms lb lbs pound pounds oz ounce ounces '
@@ -59,29 +61,31 @@ _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet s
                   'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
                   'dose scoops')
 _FILLERS = _words('full level heaping heaped rounded large small big extra more half quarter of single double triple '
-                  'generous good whole international coffee a an')
+                  'generous good whole international coffee a an second')
 _NUMBER_WORDS = _words('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
                        'seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred '
-                       'thousand million half quarter third dozen couple few single double triple')
-_GIVING = _words('give gives giving feed feeds add adds offer offers soak soaks fill fills put puts use uses hang hangs '
-                 'administer administers mix mixes top')
+                       'thousand million half quarter third dozen couple few')
+_GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills put puts use '
+                 'uses hang hangs administer administers administered mix mixes top get gets getting receive receives '
+                 'receiving need needs')
+_FEED = _words('feed feeds')   # giving only as a verb: "feed her 2 flakes", never "the 8am feed"
+_FEED_OBJECTS = _words('a an another her him them each every the this that his')
+_APPAREL = _words('rug rugs blanket blankets sheet sheets fill cooler coolers lightweight mediumweight heavyweight')
+_GRAMS = _words('g gm gms gram grams')
 _PLACES = _words('stall stalls paddock paddocks pasture pastures barn barns field fields box aisle shelf row wing group '
                  'block room bay pen lot area zone run turnout section gate trailer door')
-_MONTHS = _words('jan january feb february mar march apr april may jun june jul july aug august sep sept september oct '
-                 'october nov november dec december')
 _CHANGES = _words('double doubled halve halved triple tripled increase increased decrease decreased reduce reduced cut '
                   'raise raised lower lowered')
 _CHANGED = _words('dose doses ration rations amount feed grain hay portion')
 _AFTER_CHANGE = _words('by to for at in on of from and or per each a')
 _OF = _words('of per each')
-_TIME_OR_ORDER = _words('am pm st nd rd th')
 _CLOCK = re.compile(r'\b\d{1,2}:\d{2}(?::\d{2})?\b')
 _SENTENCE = re.compile(r'[?!;\n]|\.(?=\s|$)')
 _TOKEN = re.compile(r'(\d+(?:[.,/]\d+)*[½¼¾⅓⅔⅛]?|\.\d+|[½¼¾⅓⅔⅛])([a-zµ%]*)|([a-zµ]+)|(%)')
 
 
 def _sentence_has_amount(sentence):
-    tokens = []   # (kind, word, suffix, joined_after)
+    tokens = []   # (kind, word, suffix, joined to the next word by a hyphen)
     for match in _TOKEN.finditer(sentence):
         joined = match.end() < len(sentence) and sentence[match.end()] == '-'
         if match.group(1):
@@ -91,48 +95,66 @@ def _sentence_has_amount(sentence):
             tokens.append(('number' if word in _NUMBER_WORDS else 'word', word, '', joined))
         else:
             tokens.append(('word', '%', '', joined))
+    words = [token[1] for token in tokens]
+    apparel = any(word in _APPAREL for word in words)
+    at = lambda k: words[k] if 0 <= k < len(words) else ''
+
+    def counts_as_unit(unit, k, joined=False, before=''):
+        if unit not in _UNITS:
+            return False
+        if unit in _SINGLE_LETTERS and (joined or before in _PLACES):
+            return False                                    # "4 L-wing", "stall 4L"
+        if unit in _GRAMS and apparel:
+            return False                                    # a rug's fill weight
+        if at(k + 1) in _CONTAINERS:
+            return False                                    # a size: "a 5 gallon bucket"
+        if at(k + 1) in _UNITS:
+            return before in ('a', 'an')                    # one of that size, "a 1-gram sachet"; not "the 1 lb scoop"
+        return True
+
     giving = False
     for i, (kind, word, suffix, joined) in enumerate(tokens):
-        giving = giving or word in _GIVING
-        before = tokens[i - 1][1] if i else ''
+        if word in _GIVING or (word in _FEED and (at(i + 1) in _FEED_OBJECTS or (i + 1 < len(tokens) and tokens[i + 1][0] == 'number'))):
+            giving = True
+        before = at(i - 1)
         if word in _CHANGES:
-            j = i + 1
-            if j < len(tokens) and tokens[j][1] == 'the':
-                j += 1
-            for step in (0, 1):                                 # "double the ration", "reduce the hay ration"
-                k = j + step
-                if k < len(tokens) and tokens[k][1] in _CHANGED:
-                    after = tokens[k + 1][1] if k + 1 < len(tokens) else ''
-                    if not after or after in _AFTER_CHANGE or after in _CHANGED:
-                        return True
+            j = i + 1 + (at(i + 1) == 'the')
+            for k in (j, j + 1):                            # "double the ration", "reduce the hay ration"
+                if at(k) in _CHANGED and (not at(k + 1) or at(k + 1) in _AFTER_CHANGE or at(k + 1) in _CHANGED):
+                    return True
         if kind == 'number':
-            if suffix in ('%',) or (suffix and suffix in _UNITS and not (suffix in _SINGLE_LETTERS and before in _PLACES)):
-                return True                                     # 5mL, 2g, 10U, 2%
-            if suffix:                                          # 2nd, 5pm, 4L after a place word
+            if suffix == '%':
+                if at(i + 1) == 'of':
+                    return True                             # 2% of body weight
+                continue
+            if suffix:                                      # 5mL, 2g, 10U; 2nd, 8am and stall 4L are not
+                if counts_as_unit(suffix, i, before=before):
+                    return True
                 continue
             j = i + 1
-            while j < len(tokens) and j <= i + 3 and tokens[j][1] in _FILLERS:
+            while j < len(tokens) and j <= i + 3 and words[j] in _FILLERS:
                 j += 1
-            following = tokens[j] if j < len(tokens) else None
-            nxt = following[1] if following else ''
-            if nxt == '%':
-                return True
-            if nxt in _UNITS and not (nxt in _SINGLE_LETTERS and (following[3] or before in _PLACES)):
-                return True                                     # 5 mL, two full scoops, 2000 IU, 2 L of water
-            if nxt in _CONTAINERS and ((j + 1 < len(tokens) and tokens[j + 1][1] == 'of') or giving):
-                return True                                     # 2 bags of grain; hang 1 net
+            candidates = (j, j + 1) if giving else (j,)     # after a giving verb, one more word: "hang 2 hay nets"
+            for k in candidates:
+                if k >= len(tokens):
+                    break
+                if words[k] == '%' and at(k + 1) == 'of':
+                    return True
+                if counts_as_unit(words[k], k, tokens[k][3], before):
+                    return True
+                if words[k] in _CONTAINERS and (at(k + 1) == 'of' or giving):
+                    return True                             # 2 bags of grain; hang 1 net
+                if words[k] in _UNITS:
+                    break                                   # a size, or a unit that doesn't count: look no further
             continue
-        if word in ('a', 'an'):
+        if word in ('a', 'an', 'another'):
             j = i + 1
-            while j < len(tokens) and j <= i + 3 and tokens[j][1] in _FILLERS:
+            while j < len(tokens) and j <= i + 3 and words[j] in _FILLERS:
                 j += 1
-            nxt = tokens[j][1] if j < len(tokens) else ''
-            after = tokens[j + 1][1] if j + 1 < len(tokens) else ''
-            if nxt in _A_UNITS and (giving or after in _OF):
-                return True                                     # give a scoop; a pound of beet pulp
-            if nxt in _CONTAINERS and after == 'of':
-                return True                                     # a packet of electrolytes
-            continue
+            if at(j) in _A_UNITS and (giving or at(j + 1) in _OF):
+                return True                                 # give a scoop; a pound of beet pulp
+            if at(j) in _CONTAINERS and at(j + 1) == 'of':
+                return True                                 # a packet of electrolytes
     return False
 
 
