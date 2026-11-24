@@ -1102,9 +1102,10 @@ def test_a_commit_whose_first_ask_used_up_its_time_is_not_asked_again_or_read_ba
 
 @pytest.mark.parametrize("step", ["ask_again", "read_back"])
 def test_a_commit_asked_again_or_read_back_runs_within_the_commits_remaining_time(client, replica_set, monkeypatch, step):
-    """After a fast failure, the commit asked again, or the store read back, runs under what is left of the commit's
-    time (pymongo.timeout, server selection included), so one started just before the time is spent can't wait out
-    server selection past it. The first ask is unchanged: it has no such limit."""
+    """After a failure that used 10 s of the commit's time, the commit asked again, or the store read back, runs under
+    what is left of it (pymongo.timeout, server selection included), never the whole budget again, so one started just
+    before the time is spent can't wait out server selection past it. The first ask is unchanged: it has no such limit.
+    The clock is simulated."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -1112,12 +1113,16 @@ def test_a_commit_asked_again_or_read_back_runs_within_the_commits_remaining_tim
     monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import provider_messaging
     from pymongo import _csot
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(provider_messaging, "_now", lambda: clock["now"])
     watch = {"lsid": None, "events": [], "asks": []}
     original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     original_find_one = motor.motor_asyncio.AsyncIOMotorCollection.find_one
 
     async def fast_failure(self, *args, **kwargs):
         watch["asks"].append(_csot.get_timeout())
+        if len(watch["asks"]) == 1:
+            clock["now"] += 10  # the first ask used 10 s of the commit's time
         if step == "read_back":
             await original_commit(self, *args, **kwargs)  # applied; only its answer is lost
         elif len(watch["asks"]) > 1:
@@ -1142,13 +1147,71 @@ def test_a_commit_asked_again_or_read_back_runs_within_the_commits_remaining_tim
 
     assert sent.status_code == 200, sent.text
     assert watch["asks"][0] is None, watch  # the first ask has no limit
-    limit = provider_messaging.COMMIT_SECONDS
+    limit = provider_messaging.COMMIT_SECONDS - 10  # only what is left
     if step == "ask_again":
         assert len(watch["asks"]) == 2 and watch["asks"][1] is not None and 0 < watch["asks"][1] <= limit, watch
         # and the limit reaches pymongo's own commit, on Motor's worker thread
         assert watch.get("in_the_driver") is not None and 0 < watch["in_the_driver"] <= limit, watch
     else:
         assert watch.get("read") is not None and 0 < watch["read"] <= limit, watch
+
+
+@pytest.mark.parametrize("step", ["ask_again", "read_back"])
+def test_a_commit_asked_again_or_read_back_that_runs_out_of_time_stays_unknown(client, replica_set, monkeypatch, step):
+    """A fast failure leaves little of the commit's time; then the ask again (or the read back) really runs out of it:
+    pymongo's own time limit stops it before it reaches the server. The commit never applied, but nothing proves that,
+    so the answer is unknown and the command stays pending. The clock is simulated up to the last 0.3 s, which pass for
+    real."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from core import provider_messaging
+    from pymongo import _csot
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(provider_messaging, "_now", lambda: clock["now"])
+    watch = {"lsid": None, "events": [], "asks": 0}
+    original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
+    original_find = pymongo.collection.Collection.find
+
+    async def fast_failure(self, *args, **kwargs):
+        watch["asks"] += 1
+        watch["lsid"] = _session_id(self)
+        if watch["asks"] == 1 or step == "read_back":
+            if watch["asks"] == 1:
+                clock["now"] += provider_messaging.COMMIT_SECONDS - 0.3  # all but 0.3 s spent on the first ask
+            error = ConnectionFailure("connection closed during commit")  # not applied
+            error._add_error_label("UnknownTransactionCommitResult")
+            raise error
+        return await original_commit(self, *args, **kwargs)
+
+    def past_the_limit(session):
+        time.sleep(_csot.remaining() + 0.2)  # in pymongo's own commit, on Motor's thread: the limit runs out
+
+    def find(self, *args, **kwargs):
+        if self.name == "messages" and self.read_concern.level == "majority" and _csot.get_timeout() is not None:
+            watch["events"].append("read ran out")
+            time.sleep(_csot.remaining() + 0.2)  # in pymongo's own read, on Motor's thread
+        return original_find(self, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", fast_failure)
+    if step == "ask_again":
+        _hold_in_the_driver(monkeypatch, watch, "commit", past_the_limit)
+    else:
+        monkeypatch.setattr(pymongo.collection.Collection, "find", find)
+    try:
+        answered = _send(client, admin, [att], subject="Ran out", request_id=f"r2a-ran-out-{step.replace('_', '-')}")
+    finally:
+        monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original_commit)
+        monkeypatch.setattr(pymongo.collection.Collection, "find", original_find)
+        _end_dead_session(db, watch.get("lsid"))
+
+    assert {"ask_again": "commit finished", "read_back": "read ran out"}[step] in watch["events"], watch
+    assert answered.status_code == 503 and answered.json()["detail"] == UNKNOWN
+    receipt = client.get(f"/api/messages/send-receipts/r2a-ran-out-{step.replace('_', '-')}", headers=admin).json()
+    assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
+    assert db.messages.count_documents({"subject": "Ran out"}) == 0
 
 
 def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, monkeypatch, caplog):
@@ -1195,6 +1258,44 @@ def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, m
     receipt = client.get("/api/messages/send-receipts/r2a-row-held", headers=admin).json()
     assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
     assert db.messages.count_documents({"subject": "Row held"}) == 0
+    assert db.message_attachments.find_one({"id": att})["message_id"] is None
+
+
+def test_a_not_sent_answer_is_not_held_up_by_a_decline_that_waits_for_the_driver(client, replica_set, monkeypatch,
+                                                                                 caplog):
+    """The decline of a send known to have stored nothing waits for Motor's worker (all its threads busy, say), past
+    its own 2 s: the request's wait is bounded as well, so the sender hears "not sent" at once. A decline that lands
+    later can only move a command that is still pending."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    from pymongo.errors import ServerSelectionTimeoutError
+    original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
+
+    async def no_server(self, *args, **kwargs):
+        raise ServerSelectionTimeoutError("no primary at private-host-17:27017")
+
+    def queued(self, filter, update, *args, **kwargs):
+        if self.name == "message_send_commands" and kwargs.get("session") is None and filter.get("state") == "pending":
+            async def behind_busy_workers():
+                await asyncio.sleep(6)  # the driver call waits for a free worker thread
+                return await original_update_one(self, filter, update, *args, **kwargs)
+            return behind_busy_workers()
+        return original_update_one(self, filter, update, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClient, "start_session", no_server)
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", queued)
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
+        answered = _send(client, admin, [att], subject="Queued", request_id="r2a-queued-decline")
+    took = time.monotonic() - started
+    monkeypatch.undo()
+
+    assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
+    assert took < 5, f"the answer waited {took:.1f} s on the decline"
+    assert any("not declined" in r.getMessage() for r in caplog.records), [r.getMessage() for r in caplog.records]
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
 
 

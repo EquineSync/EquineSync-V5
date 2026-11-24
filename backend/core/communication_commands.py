@@ -86,15 +86,20 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
 
 async def _decline_not_stored(db, key, rejected):
     """FF-31-R002 PR A: decline a send known to have stored nothing, within NOT_STORED_WRITE_SECONDS and only while it
-    is still pending. The refusal is answered either way; a decline that can't land leaves the command pending (never
-    shown as sent), and the failure is logged by class only."""
+    is still pending. Both the driver's call and the request's wait for it are bounded (the call can also wait for a
+    free Motor worker thread). The refusal is answered either way; a decline that can't land in time leaves the command
+    pending (never shown as sent), one that lands later can only move a command still pending, and the failure is
+    logged by class only."""
+    import asyncio
     import logging
     import pymongo
     from pymongo.errors import PyMongoError
     try:
         with pymongo.timeout(NOT_STORED_WRITE_SECONDS):
-            await db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected})
-    except PyMongoError as exc:
+            await asyncio.wait_for(
+                db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected}),
+                NOT_STORED_WRITE_SECONDS)
+    except (PyMongoError, asyncio.TimeoutError) as exc:
         logging.getLogger(__name__).warning("send command %s not declined as not stored: %s", key[:12], type(exc).__name__)
 
 
