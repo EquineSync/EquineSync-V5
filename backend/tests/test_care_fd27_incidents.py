@@ -304,3 +304,21 @@ def test_the_reporters_own_export_shows_only_what_they_sent_about_that_horse(cli
     assert fenced["title"] == "Limping" and fenced["horse_id"] == "h_fenced" and fenced["horse_name"] is None
     assert "status" not in fenced and "updated_at" not in fenced  # what others did since stays with the barn
     assert rows["i_mine_open"]["horse_name"] == "Open" and rows["i_mine_open"]["status"] == "resolved"  # as before
+
+
+def test_the_fence_covers_every_horse_the_person_was_removed_from_past_a_thousand(client, db):
+    """The shared fence (core/horse_scope.fenced_horse_ids) reads every such horse: a cap would leave the rest open."""
+    from core.db import db as app_db
+    from core.horse_scope import fenced_horse_ids
+    db.horses.insert_many([{"id": f"h_many_{i:04d}", "barn_id": BARN, "name": f"Many {i}",
+                            "removed_custodian_user_ids": ["groom_removed"]} for i in range(1001)])
+    db.incidents.insert_one({"id": "i_last", "barn_id": BARN, "horse_id": "h_many_1000", "type": "injury",
+                             "title": "The last one", "description": "Last", "status": "open",
+                             "occurred_at": datetime.now(timezone.utc).isoformat(), "escalations": []})
+
+    async def run():
+        return await fenced_horse_ids(app_db, {"id": "groom_removed", "role": "groom", "barn_id": BARN})
+    fenced = client.portal.call(run)
+    assert len(fenced) == 1002 and "h_many_1000" in fenced and "h_fenced" in fenced  # 1001 here, plus the fixture's
+    assert client.get("/api/incidents/i_last", headers=h("groom_removed")).status_code == 404
+    assert "i_last" not in ids(client.get("/api/incidents", headers=h("groom_removed")).json())
