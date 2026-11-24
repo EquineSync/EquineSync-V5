@@ -399,9 +399,10 @@ async def _save(db, user: Dict[str, Any], row: Dict[str, Any], attachment_ids: A
         await _store(db, row, session=session)
         # A merge of this profile writes the horse's serial in its own transaction too (routes/horses.merge_horse), so
         # the two can't commit past each other: a merge that is the later one starts again. Where a merge moves
-        # records (merge_moves_records on), it then reads this request, which holds it; a request saved after the
-        # merge is closed when next read, once the merge's run has moved its entry (``_repaired``). Where it moves
-        # none, it reads no hold, and the request stays where it was asked, to be decided there.
+        # records (merge_moves_records on), it then reads a waiting request, which holds it; a waiting request saved
+        # after the merge is closed when next read, once the merge's run has moved its entry (``_repaired``). Where
+        # it moves none, it reads no hold, and a waiting request stays where it was asked, to be decided there. A
+        # request kept unresolved from the start holds no merge and is never closed: it stays as a record.
         await identity.bump_serial(db, row["horse_id"], session)
 
     try:
