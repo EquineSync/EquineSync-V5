@@ -1247,13 +1247,15 @@ def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_f
     db = isolated_app_database
     _seed(db)
     rid, att = _injury(client), _upload(client)
-    real, late, release = ccr._transact, [], threading.Event()
+    real, late = ccr._transact, []
+    release, abandon = threading.Event(), threading.Event()
 
     async def its_answer_is_lost_and_it_commits_late(db_, apply):
         async def lands_late():
             while not release.is_set():   # held until the test has seen that nothing is there yet
                 await asyncio.sleep(0.01)
-            await real(db_, apply)
+            if not abandon.is_set():      # a test that has already failed never starts it
+                await real(db_, apply)
         late.append(asyncio.ensure_future(lands_late()))
         raise RuntimeError("the commit's answer was lost")
     monkeypatch.setattr(ccr, "_transact", its_answer_is_lost_and_it_commits_late)
@@ -1262,19 +1264,22 @@ def test_a_commit_that_lands_after_its_answer_was_lost_and_the_request_was_not_f
             _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
         assert db[ccr.COLLECTION].count_documents({}) == 0   # not there when it was looked for
         assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
+    except BaseException:
+        abandon.set()   # failed before the commit was let go: it never starts, so nothing is left uncertain
+        raise
     finally:
         monkeypatch.setattr(ccr, "_transact", real)
-        release.set()   # the commit lands now
+        release.set()   # the commit lands now (or, abandoned, ends without starting)
+        # The task is never cancelled: that would end it while the driver's commit still ran in its own thread. Left
+        # alone it ends only once the transaction has returned or failed, so a finished task is a settled commit. The
+        # wait is longer than a transaction can run (the driver retries one for up to 120 s).
         task = late[0] if late else None
-        deadline = time.monotonic() + 30   # and is waited for, whatever happened above
+        deadline = time.monotonic() + 150
         while task is not None and not task.done() and time.monotonic() < deadline:
             time.sleep(0.05)
-        if task is not None and not task.done():   # cancelled on its own loop and waited for again; the test then fails
-            task.get_loop().call_soon_threadsafe(task.cancel)
-            deadline = time.monotonic() + 10
-            while not task.done() and time.monotonic() < deadline:
-                time.sleep(0.05)
-    assert task is not None and task.done() and not task.cancelled(), "the late commit never finished"
+        if task is not None and not task.done():   # said whatever failed above: a later test could see it land
+            raise AssertionError("the late commit had not settled when the test ended, so it may land in a later test")
+    assert task is not None and task.exception() is None, "the late commit never ran, or failed"
     (stored,) = db[ccr.COLLECTION].find({})
     assert db.message_attachments.find_one({"id": att})["correction_request_id"] == stored["id"]
     again = _ask(client, **_typed(rid, attachment_ids=[att], operation_id="ask-0000-0099"))
