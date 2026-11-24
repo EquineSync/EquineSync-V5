@@ -199,13 +199,31 @@ def _warning_text(warning: List[Dict[str, Any]]) -> str:
 SHARE_ASKED_EVENT = "provider_booking_request.share_asked"   # the owner side's notice (_ask_owner_side)
 
 
+def _label_rewrite(row: Dict[str, Any]) -> Optional[tuple]:
+    """(the warning as a notice of this request carries it, the same warning with each credential named by its kind),
+    or None when the two read the same: no label was typed, or nothing was warned."""
+    warning = [w for w in row.get("credential_warning") or [] if isinstance(w, dict)]
+    written = _warning_text(warning)
+    without = _warning_text([{**w, "credential_label": None} for w in warning])
+    return (written, without) if written and written != without else None
+
+
+async def _warned_requests(db, provider_user_id: str) -> List[Dict[str, Any]]:
+    return await db[COLLECTION].find(
+        {"provider_user_id": provider_user_id, "credential_warning.0": {"$exists": True}},
+        {"_id": 0, "id": 1, "credential_warning": 1}).to_list(None)
+
+
 async def notices_a_deletion_rewrites(db, provider_user_id: str) -> Optional[Dict[str, Any]]:
-    """A filter for the delivered notices ``forget_credential_labels`` would rewrite for this provider, or None when
-    there are none: the legal-hold check reads it, so a hold covering such a notice stops the deletion (21f)."""
-    from core import in_app_notices   # noqa: F401  (the collection the filter is for)
-    warned = [r["id"] async for r in db[COLLECTION].find(
-        {"provider_user_id": provider_user_id, "credential_warning.0": {"$exists": True}}, {"_id": 0, "id": 1})]
-    return {"event_type": SHARE_ASKED_EVENT, "event_id": {"$in": warned}} if warned else None
+    """A filter for the delivered notices ``forget_credential_labels`` would still change for this provider, or None
+    when there are none: the legal-hold check reads it, so a hold covering such a notice stops the deletion (21f).
+    A notice already rewritten is not among them, so a hold on it keeps nothing waiting."""
+    clauses = []
+    for row in await _warned_requests(db, provider_user_id):
+        rewrite = _label_rewrite(row)
+        if rewrite:
+            clauses.append({"event_id": row["id"], "summary": {"$regex": re.escape(rewrite[0])}})
+    return {"event_type": SHARE_ASKED_EVENT, "$or": clauses} if clauses else None
 
 
 async def forget_credential_labels(db, provider_user_id: str) -> int:
@@ -217,13 +235,11 @@ async def forget_credential_labels(db, provider_user_id: str) -> int:
     changed."""
     from core import in_app_notices
     changed = 0
-    async for row in db[COLLECTION].find({"provider_user_id": provider_user_id, "credential_warning.0": {"$exists": True}},
-                                         {"_id": 0, "id": 1, "credential_warning": 1}):
-        warning = [w for w in row.get("credential_warning") or [] if isinstance(w, dict)]
-        written = _warning_text(warning)
-        without = _warning_text([{**w, "credential_label": None} for w in warning])
-        if not written or written == without:
+    for row in await _warned_requests(db, provider_user_id):
+        rewrite = _label_rewrite(row)
+        if not rewrite:
             continue
+        written, without = rewrite
         async for notice in db[in_app_notices.COLLECTION].find(
                 {"event_id": row["id"], "event_type": SHARE_ASKED_EVENT}, {"_id": 1, "summary": 1}):
             summary = notice.get("summary") or ""
@@ -232,6 +248,17 @@ async def forget_credential_labels(db, provider_user_id: str) -> int:
                     {"_id": notice["_id"]}, {"$set": {"summary": summary.replace(written, without)}})
                 changed += 1
     return changed
+
+
+async def _to_reader(db, row: Dict[str, Any], view: Dict[str, Any], *, gone: Optional[set] = None) -> Dict[str, Any]:
+    """A request's view as an owner or barn reads it. Once the provider's account is deleted, the copy of their
+    credential summary and the warning made from it are left out, whether or not the deletion's own step has emptied
+    the stored copy yet (board #1708): the account is read here, so a step that failed shows nothing."""
+    provider = row.get("provider_user_id")
+    deleted = (provider in gone) if gone is not None else await pc.provider_account_deleted(db, provider)
+    if deleted:
+        view["credentials_at_request"], view["credential_warning"] = pc.summary([]), []
+    return view
 
 
 def requester_view(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -387,6 +414,11 @@ async def _ask_owner_side(db, row: Dict[str, Any], horses: List[Dict[str, Any]],
     now = _now().isoformat()
     for uid, theirs in sorted(people.items()):
         names = ", ".join(h.get("name") or "a horse" for h in theirs)
+        rewrite = _label_rewrite(row)
+        if rewrite and await pc.provider_account_deleted(db, row.get("provider_user_id")):
+            # The provider's account was deleted while this request was being sent: read as each notice is written,
+            # so a notice that lands after the deletion names the credential by its kind (forget_credential_labels).
+            warning = rewrite[1]
         await in_app_notices.insert_one(db, {
             "id": str(uuid.uuid4()), "user_id": uid, "event_id": row["id"],
             "event_type": SHARE_ASKED_EVENT, "category": "providers",
@@ -458,7 +490,8 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
     async def replay(earlier: Dict[str, Any]) -> Dict[str, Any]:
         if not _same(earlier, listing_id, ids, asked):
             raise HTTPException(409, "That operation_id names another booking request.")
-        return {**requester_view(await _settle(db, earlier)), "replayed": True}
+        earlier = await _settle(db, earlier)
+        return {**await _to_reader(db, earlier, requester_view(earlier)), "replayed": True}
 
     if operation_id:   # a retry returns what was made, without re-checking a deadline that has since moved on
         earlier = await db[COLLECTION].find_one({"requester_user_id": uid, "operation_id": operation_id}, {"_id": 0})
@@ -542,7 +575,7 @@ async def create(db, user, listing_id: str, body: Dict[str, Any]) -> Dict[str, A
     elif requested_as != OWNER_SIDE:
         await _ask_owner_side(db, row, horses, user)
     stored = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
-    return {**requester_view(stored), "replayed": False}
+    return {**await _to_reader(db, stored, requester_view(stored)), "replayed": False}
 
 
 # ---- standing and lapse (FF-27-AC013) -------------------------------------------------------------------------------
@@ -677,14 +710,17 @@ async def for_provider(db, user) -> List[Dict[str, Any]]:
 async def mine(db, user) -> List[Dict[str, Any]]:
     rows = await db[COLLECTION].find({"requester_user_id": user.get("id")}, {"_id": 0}) \
         .sort("created_at", -1).to_list(500)
-    return [requester_view(await _settle(db, r)) for r in rows]
+    rows = [await _settle(db, r) for r in rows]
+    gone = await pc.deleted_provider_ids(db, (r.get("provider_user_id") for r in rows))
+    return [await _to_reader(db, r, requester_view(r), gone=gone) for r in rows]
 
 
 async def get_mine(db, user, request_id: str) -> Dict[str, Any]:
     row = await db[COLLECTION].find_one({"id": request_id, "requester_user_id": user.get("id")}, {"_id": 0})
     if not row:
         raise HTTPException(404, "Booking request not found")
-    return requester_view(await _settle(db, row))
+    row = await _settle(db, row)
+    return await _to_reader(db, row, requester_view(row))
 
 
 async def _theirs(db, user, row: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -707,11 +743,13 @@ async def get_for_owner_side(db, user, request_id: str) -> Dict[str, Any]:
     """The requester reads their own request; the owner side of a horse on it reads its own horses' part."""
     row = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
     if row and row.get("requester_user_id") == user.get("id"):
-        return requester_view(await _settle(db, row))
+        row = await _settle(db, row)
+        return await _to_reader(db, row, requester_view(row))
     theirs = await _theirs(db, user, row) if row else []
     if not theirs:
         raise HTTPException(404, "Booking request not found")
-    return _owner_side_view(await _settle(db, row), theirs)
+    row = await _settle(db, row)
+    return await _to_reader(db, row, _owner_side_view(row, theirs))
 
 
 async def share(db, user, request_id: str) -> Dict[str, Any]:
@@ -736,7 +774,7 @@ async def share(db, user, request_id: str) -> Dict[str, Any]:
                       "Care records shared: you can plan the visit", f"{_label(fresh)} for "
                       f"{', '.join(n for n in fresh.get('horse_names') or [] if n)}.", "/service-provider/booking-requests",
                       [])
-    return _owner_side_view(fresh, theirs)
+    return await _to_reader(db, fresh, _owner_side_view(fresh, theirs))
 
 
 async def decline(db, user, request_id: str, *, reason: Any) -> Dict[str, Any]:
@@ -771,7 +809,8 @@ async def withdraw(db, user, request_id: str) -> Dict[str, Any]:
         raise HTTPException(409, "Only your own waiting request can be withdrawn.")
     if row:   # a visit an interrupted plan left behind goes with the request (a no-op without one)
         await _cancel_unfinished(db, row)
-    return requester_view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
+    saved = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    return await _to_reader(db, saved, requester_view(saved))
 
 
 # ---- the hand-off: accept, share, plan (B2) ----------------------------------------------------------------------

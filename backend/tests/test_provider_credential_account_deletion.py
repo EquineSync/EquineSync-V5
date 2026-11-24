@@ -376,6 +376,57 @@ def test_a_support_admin_does_not_read_a_deleted_accounts_row_that_is_not_closed
     assert client.get(f"/api/admin/provider-credentials/{waiting}", headers=_h(ADMIN2)).json()["account_deleted"] is True
 
 
+def test_a_support_admins_list_is_not_crowded_out_by_kept_records(client, db, step_ups):
+    """Kept records stay seven years. The list shows 500 rows, oldest first, so the kept ones are left out in the
+    query, before that limit, and a living provider's record is still reached (CodeRabbit on #1711)."""
+    living = _claim(client, "SYN-1012")
+    _verify(client, db, living)
+    shape = _row(db, living)
+    stamp = "2026-01-05T10:00:00+00:00"
+    db.provider_credentials.insert_many([
+        {**shape, "id": f"pcred_kept_{n:04d}", "provider_user_id": f"gone-{n}", "license_key": f"KEPT{n}",
+         "created_at": f"2025-06-01T00:{n // 60:02d}:{n % 60:02d}+00:00", "provider_deleted_at": stamp,
+         "retention_from": stamp} for n in range(501)])
+    mine, count = _listed(client, SUPPORT_ADMIN, "verified")
+    assert mine == {living: False} and count == 1
+    theirs, count = _listed(client, ADMIN2, "verified")              # a decider's list still starts with the oldest
+    assert count == 500 and living not in theirs and set(theirs.values()) == {True}
+
+
+@pytest.mark.parametrize("action", ["decide", "reopen", "answer"])
+def test_a_write_under_way_is_refused_when_the_account_is_deleted_before_it_lands(client, db, step_ups,
+                                                                                    monkeypatch, action):
+    """Each write reads the account again in its own write path, so one that passed its first check while the
+    account lived doesn't land after the deletion, whether or not the closing step has stamped the row."""
+    if action == "decide":
+        cid = _claim(client, "SYN-1013")
+    else:
+        cid = _claim(client, "SYN-1014")
+        _reject(client, db, cid)
+        if action == "reopen":
+            assert _answer(client, cid).status_code == 200
+            _reject(client, db, cid, by=ADMIN2)
+    before = _row(db, cid)
+    real, calls = pc.provider_account_deleted, []
+
+    async def deleted_after_the_first_check(handle, provider_user_id):
+        calls.append(provider_user_id)
+        return len(calls) > 1 if action != "answer" else True
+    monkeypatch.setattr(pc, "provider_account_deleted", deleted_after_the_first_check)
+    if action == "decide":
+        out = client.post(f"/api/admin/provider-credentials/{cid}/decision", headers=_h(ADMIN2),
+                          json={"action": "verify", "expected_revision": before["revision"], **tpc.VERIFY,
+                                "expires_at": tpc.future()})
+        refusal = GONE
+    elif action == "reopen":
+        out, refusal = _reopen(client, db, cid), GONE
+    else:
+        out, refusal = _answer(client, cid), CLOSED_TO_ANSWERS
+    assert out.status_code == 409 and out.json()["detail"] == refusal, out.text
+    assert calls and _row(db, cid) == before
+    monkeypatch.setattr(pc, "provider_account_deleted", real)
+
+
 def test_a_living_accounts_record_is_not_marked(client, db, step_ups):
     cid = _claim(client, "SYN-1005")
     view = client.get(f"/api/admin/provider-credentials/{cid}", headers=_h(ADMIN2)).json()
@@ -656,6 +707,85 @@ def test_a_delivered_notice_keeps_its_warning_without_the_label_the_provider_typ
         assert await db.notifications.find_one({"id": "n-plain"}) == plain     # and so is any other kind of notice
         await pc.close_for_deleted_account(db, "vet-gone", at="2026-11-20T10:00:00+00:00")
         assert await db.notifications.find_one({"id": "n-mine"}) == kept       # run again: nothing more changes
+    run_db(check)
+
+
+def test_a_copy_not_yet_emptied_is_withheld_from_the_owner_once_the_account_is_deleted():
+    """The closing step can fail while the deletion completes. Until the hourly pass empties the stored copy, the
+    owner's views of the request leave it out anyway, because they read the provider's account (CodeRabbit)."""
+    from core import provider_booking_requests as pbr
+
+    async def check(db):
+        await db.users.insert_many([
+            {"id": "vet-gone", "role": "veterinarian", "account_status": "deleted", "barn_id": None},
+            {"id": "vet-alive", "role": "veterinarian", "account_status": "active", "barn_id": None}])
+        await db[pbr.COLLECTION].insert_many([_booking("br-gone", "vet-gone", "suspended"),
+                                              _booking("br-alive", "vet-alive", "suspended")])
+        stored = await db[pbr.COLLECTION].find_one({"id": "br-gone"})
+        assert stored["credentials_at_request"]["on_record"] and stored["credential_warning"]   # not emptied yet
+        nothing = {"credentials": [], "on_record": False, "adverse": False}
+        listed = {r["id"]: r for r in await pbr.mine(db, {"id": "owner-1"})}
+        one = await pbr.get_mine(db, {"id": "owner-1"}, "br-gone")
+        for shown in (listed["br-gone"], one):
+            assert shown["credentials_at_request"] == nothing and shown["credential_warning"] == []
+        alive = await pbr.get_mine(db, {"id": "owner-1"}, "br-alive")
+        assert alive["credentials_at_request"]["credentials"][0]["status"] == "suspended"
+        assert alive["credential_warning"] and listed["br-alive"] == alive
+        assert await db[pbr.COLLECTION].find_one({"id": "br-gone"}) == stored    # a read changes nothing stored
+    run_db(check)
+
+
+def test_a_notice_written_while_the_provider_is_deleted_names_the_kind_not_the_label(monkeypatch):
+    """A request can be stored just before the deletion and its notices written just after: each notice reads the
+    provider's account as it is written, and a deleted provider's credential is named by its kind (CodeRabbit)."""
+    from core import provider_booking_requests as pbr
+    from core import provider_dormancy
+
+    async def owners(db, horse):
+        return ["owner-1"]
+    monkeypatch.setattr(provider_dormancy, "deciders", owners)
+
+    async def check(db):
+        await db.users.insert_many([
+            {"id": "vet-gone", "role": "veterinarian", "account_status": "deleted", "barn_id": None},
+            {"id": "vet-alive", "role": "veterinarian", "account_status": "active", "barn_id": None}])
+        horses, sender = [{"id": "h1", "name": "Comet"}], {"id": "manager-1"}
+        for rid, provider in (("br-gone", "vet-gone"), ("br-alive", "vet-alive")):
+            request = _booking(rid, provider, "suspended")
+            request["credential_warning"][0]["credential_label"] = "Dr S, DVM"
+            request["requester_name"] = "Pat Manager"
+            assert await pbr._ask_owner_side(db, request, horses, sender) == 1
+        gone = await db.notifications.find_one({"event_id": "br-gone"})
+        alive = await db.notifications.find_one({"event_id": "br-alive"})
+        assert gone["summary"].endswith("Warning: veterinary_license (US-KY) reads suspended.")
+        assert "Dr S, DVM" not in gone["summary"]
+        assert alive["summary"].endswith("Warning: Dr S, DVM (US-KY) reads suspended.")   # a living provider's: as before
+    run_db(check)
+
+
+def test_a_notice_already_rewritten_no_longer_holds_the_account():
+    """A hold counts only a notice the close would still change. One already rewritten (the close stopped after
+    it) is not a row this deletion changes, so a hold on it doesn't keep the hourly pass away (CodeRabbit)."""
+    from core import provider_booking_requests as pbr
+
+    async def check(db):
+        await db.users.insert_one({"id": "vet-gone", "role": "veterinarian", "account_status": "deleted",
+                                   "barn_id": None, "email": "deleted-vet-gone@example.test",
+                                   "full_name": "Deleted User", "deleted_at": "2026-11-20T10:00:00+00:00"})
+        request = _booking("br-warned", "vet-gone", "suspended")
+        request["credential_warning"][0]["credential_label"] = "Dr S, DVM"
+        await db[pbr.COLLECTION].insert_one(dict(request))
+        rewritten = ("Nothing is shared with Dr Synthetic unless you choose to share the care records. "
+                     "Warning: veterinary_license (US-KY) reads suspended.")
+        await db.notifications.insert_one({"id": "n-done", "user_id": "owner-1", "event_id": "br-warned",
+                                           "event_type": pbr.SHARE_ASKED_EVENT, "summary": rewritten})
+        await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                         scope={"collection": "notifications", "record_id": "n-done"},
+                                         placed_by=SUPPORT)
+        counts = await al.finish_removals_of_deleted_accounts(db)
+        assert "credentials_held" not in counts and counts["failed"] == 0
+        assert (await db.notifications.find_one({"id": "n-done"}))["summary"] == rewritten
+        assert not (await db[pbr.COLLECTION].find_one({"id": "br-warned"}))["credentials_at_request"]["on_record"]
     run_db(check)
 
 

@@ -306,8 +306,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not row:
                 raise HTTPException(404, "Credential not found")
             now = pc.now_utc()
-            if pc.account_deleted(row):
-                # The account was deleted while this request was under way: the record is closed.
+            if pc.account_deleted(row) or await pc.provider_account_deleted(db, user["id"]):
+                # The account was deleted while this request was under way, whether or not its record is closed yet.
                 raise HTTPException(409, pc.ACCOUNT_DELETED_ANSWER_REFUSAL)
             if row.get("status") != pc.REJECTED:
                 raise not_declined(row, now)
@@ -346,6 +346,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_reviewer(user)
         if status not in pc.STORED_STATUSES:
             raise HTTPException(422, f"status must be one of: {', '.join(pc.STORED_STATUSES)}")
+        # A support admin's list leaves a deleted account's closed records out in the query itself, before the 500
+        # shown are taken: kept records stay seven years and would crowd the living ones out (CodeRabbit on #1711).
+        reads_kept = _reads_kept_records(user)
+        shown = {"status": status} if reads_kept else {"status": status, pc.DELETED_AT: None}
         if status == pc.PENDING_REVIEW:
             # Q24-2: oldest waiting first, by when each went (back) to waiting, as pc.waiting_instant reads it, and the
             # 500 shown are the 500 longest waits however many wait. The database can order only the times it reads
@@ -360,7 +364,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # tying with the 500th of those is fetched too, so such a tie is settled on the parsed instant as well. A
             # value the database reads later than that 500th but Python reads earlier would be missed; no shape the
             # two patterns accept does that (whole-minute offsets, at most six fraction digits, truncation).
-            fields = [{"$match": {"status": status}}, *_WAITING_AT]
+            fields = [{"$match": shown}, *_WAITING_AT]
             readable = fields + [{"$match": {"_waiting_ms": {"$ne": None}}}]
             earliest, agreeing = [], []
             while True:
@@ -387,9 +391,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             rows = sorted(merged.values(),
                           key=lambda r: (lambda at: (at is None, at or far))(pc.waiting_instant(r)))[:500]
         else:
-            rows = await db[pc.COLLECTION].find({"status": status}, {"_id": 0}).sort("created_at", 1).to_list(500)
-        if not _reads_kept_records(user):
-            # A support admin's queue leaves out a deleted account's records, closed or not yet.
+            rows = await db[pc.COLLECTION].find(shown, {"_id": 0}).sort("created_at", 1).to_list(500)
+        if not reads_kept:
+            # And a deleted account's records that aren't closed yet (a closing step that failed).
             deleted = await pc.deleted_provider_ids(db, (r.get("provider_user_id") for r in rows))
             rows = [r for r in rows if not pc.account_deleted(r) and r.get("provider_user_id") not in deleted]
         ids = sorted({r.get("provider_user_id") for r in rows if r.get("provider_user_id")})
@@ -492,6 +496,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "A reason is required.")
         entry = pc.history_entry(body.action, user["id"], now, before=row["status"], after=target,
                                  reason=reason, **extra)
+        if await _account_gone(row):
+            # Read again just before the write: the account may have been deleted since the check above.
+            raise HTTPException(409, pc.ACCOUNT_DELETED_REFUSAL)
         result = await db[pc.COLLECTION].update_one(
             {"id": credential_id, "status": row["status"], "revision": row.get("revision", 0)},
             {"$set": changes, "$inc": {"revision": 1},
@@ -530,7 +537,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             current = next((r for r in same if r.get("id") == credential_id), None)
             if not current:
                 raise HTTPException(404, "Credential not found")
-            if pc.account_deleted(current):
+            if await _account_gone(current):   # read again here: the account may have been deleted since the check above
                 raise HTTPException(409, pc.ACCOUNT_DELETED_REFUSAL)
             if current.get("status") != pc.REJECTED:
                 raise HTTPException(409, f"This credential is {current.get('status')}; only a final decline can be "
