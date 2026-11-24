@@ -1252,7 +1252,10 @@ def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, m
         monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", original_update_one)
         assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
         assert took < 6, f"the answer waited {took:.1f} s on recording the decline"
-        assert any("not declined" in r.getMessage() for r in caplog.records), [r.getMessage() for r in caplog.records]
+        noted = [r.getMessage() for r in caplog.records if "not declined" in r.getMessage()]
+        assert noted, [r.getMessage() for r in caplog.records]
+        # The driver's own limit ended that write on the server (freeing Motor's thread), not only the request's wait.
+        assert ": TimeoutError;" not in noted[0], noted
         receipt = client.get("/api/messages/send-receipts/r2a-row-held", headers=admin).json()
         assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}  # still held
     finally:

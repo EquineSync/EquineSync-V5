@@ -17,6 +17,9 @@ NOT_STORED_RECEIPT = "This send didn't go through and nothing was stored. Start 
 # Time for recording such a decline: the send's own transaction may still be open on the server, holding the
 # command's row (the commit was never reached and the abort couldn't reach the server), or the database be gone.
 NOT_STORED_WRITE_SECONDS = 2.0
+# The request's own wait for that write: a little longer, so the driver's limit ends the write on the server (freeing
+# Motor's worker thread) and this one only covers a call still waiting for a free thread.
+NOT_STORED_WAIT_SECONDS = NOT_STORED_WRITE_SECONDS + 1.0
 
 
 def require_active(user):
@@ -99,7 +102,7 @@ async def _decline_not_stored(db, key, rejected):
         with pymongo.timeout(NOT_STORED_WRITE_SECONDS):
             await asyncio.wait_for(
                 db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected}),
-                NOT_STORED_WRITE_SECONDS)
+                NOT_STORED_WAIT_SECONDS)
     except (PyMongoError, asyncio.TimeoutError) as exc:
         logging.getLogger(__name__).warning("send command %s not declined as not stored yet: %s; declining it in the "
                                             "background", key[:12], type(exc).__name__)
