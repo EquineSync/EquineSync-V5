@@ -118,8 +118,11 @@ EXPLANATION_REQUIRED = "Say why it isn't being changed: the owner reads it."
 NOT_AN_ANSWER = "Link the newer result you recorded that answers this request."
 STALE_FOR_THE_DECIDER = ("This entry changed since the owner asked, so their request can't be applied. They've been "
                          "told, and may ask again.")
-MERGED_FOR_THE_DECIDER = ("The owner asked this on the profile that was merged into this one, so their request can't be "
-                          "applied. They've been told, and may ask again here.")
+# It names the profiles and never points ("this one", "here"): it can be read on either profile's page, or on a list
+# of many horses.
+MERGED_FOR_THE_DECIDER = ("The owner asked this on a profile that was merged into another, and this entry is now on the "
+                          "profile that was kept, so their request can't be applied. They've been told, and may ask "
+                          "again on the profile that was kept.")
 NOT_SAVED = "The request wasn't answered. Reload it and try again."
 FILE_UNREADABLE = "This file can't be opened right now. Try again later."
 NOT_FOUND = "Request not found"
@@ -395,10 +398,10 @@ async def _save(db, user: Dict[str, Any], row: Dict[str, Any], attachment_ids: A
         row.update(attachment_ids=[f["id"] for f in files], attachments=files)
         await _store(db, row, session=session)
         # A merge of this profile writes the horse's serial in its own transaction too (routes/horses.merge_horse), so
-        # the two can't commit past each other: a merge that is the later one starts again and reads this request.
-        # Where a merge moves records (merge_moves_records on), a request that committed first then holds it, and one
-        # saved after it is closed when next read, once the merge's run has moved its entry (``_repaired``). Where it
-        # moves none, it reads no hold, and the request stays where it was asked, to be decided there.
+        # the two can't commit past each other: a merge that is the later one starts again. Where a merge moves
+        # records (merge_moves_records on), it then reads this request, which holds it; a request saved after the
+        # merge is closed when next read, once the merge's run has moved its entry (``_repaired``). Where it moves
+        # none, it reads no hold, and the request stays where it was asked, to be decided there.
         await identity.bump_serial(db, row["horse_id"], session)
 
     try:
@@ -660,10 +663,10 @@ async def _repaired(db, row: Dict[str, Any]) -> Dict[str, Any]:
     """14a's recovery, when a waiting barn request is read by someone who may read it. It is made stale here, and its
     requester told, when it can never be applied as asked (``_cant_apply``): its entry was merged onto another profile
     (whose staff correct it there, on a request asked there), its horse left the barn that entered the entry (R008-A
-    lets nobody correct it then), or its entry has changed and the change's own follow-up missed it. The words say
-    which, and where to ask again. So it never stays stored as waiting, holding a merge or refusing a new ask.
-    Returns the request as stored now. A failure leaves it as it was: it still reads as merged, moved or changed
-    (``_blocked``) and can never be applied (``to_apply``)."""
+    lets nobody correct it then), or its entry has changed and the change's own follow-up missed it. For the first
+    two the words say which, and where to ask again. So it never stays stored as waiting, holding a merge or refusing
+    a new ask. Returns the request as stored now. A failure leaves it as it was: it still reads as merged, moved or
+    changed (``_blocked``) and can never be applied (``to_apply``)."""
     if row.get("status") != PENDING or row.get("route") != BARN:
         return row
     try:
