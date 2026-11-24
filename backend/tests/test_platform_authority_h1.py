@@ -209,6 +209,8 @@ def _client(monkeypatch, who: _Who, seen: Dict[str, list]) -> TestClient:
         cursor.rows = cursor.rows[n:]
         return cursor
 
+    assert "skip" not in vars(_RichCursor), "the fake cursor has its own skip now: drop this one"
+
     monkeypatch.setattr("core.audit.record", record)
     monkeypatch.setattr("core.audit.record_required", record_required)
     monkeypatch.setattr("core.audit.record_denial", record_denial)
@@ -247,9 +249,26 @@ def _call(client: TestClient, key: str, *, body: Any = "default", auth: bool = T
     return client.request(method, path, json=body, headers={"Authorization": "Bearer test"} if auth else {})
 
 
-def _ran(response) -> bool:
-    """The route ran: it answered, or found nothing at the made-up id. A refusal or a server error is not a run."""
-    return response.status_code in (200, 404)
+def _detail(response):
+    try:
+        return response.json().get("detail")
+    except ValueError:
+        return None
+
+
+GATE_WORDS = ("Platform role required: ", "Platform admin access required", "Platform billing authority required",
+              "Admin only", "Admin access required", "Super admin access required", "Not authenticated")
+
+
+def _ran(key: str, response, founder) -> bool:
+    """The route ran for this caller. A route without an id answers 200. A route with one finds nothing at the made-up
+    id, so it answers 404, with the same words it gives the founder, and those words aren't a gate's. A refusal or a
+    server error is not a run."""
+    if "{" not in key:
+        return response.status_code == 200
+    detail = _detail(response)
+    return (response.status_code == 404 and detail is not None and detail == founder
+            and not (isinstance(detail, str) and detail.startswith(GATE_WORDS)))
 
 
 def _cases(rows, key, on: bool):
@@ -283,6 +302,9 @@ def test_each_h1_route_runs_for_exactly_its_roles(rows, monkeypatch, key, on):
         monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
     who, seen = _Who(), {"records": [], "denials": []}
     client = _client(monkeypatch, who, seen)
+    today = _today(rows[key])
+    who.user = _user("super_admin", barn_admin=bool(today["barn_admin"]) and not on)
+    founder = _detail(_call(client, key))  # what the founder is told at the made-up id (every H1 route serves them)
     wrong = []
     for user, should_run in _cases(rows, key, on):
         who.user = user
@@ -292,7 +314,7 @@ def test_each_h1_route_runs_for_exactly_its_roles(rows, monkeypatch, key, on):
         if user and user["role"] == "admin" and user.get("platform_role"):
             label += " + barn admin"
         if should_run:
-            if not _ran(r):
+            if not _ran(key, r, founder):
                 wrong.append((label, "should run", r.status_code, r.text[:160]))
             continue
         want = _refusal(key, on, user)

@@ -272,7 +272,11 @@ def barn_role_double_gate(get_current_user):
     """The legacy routes' router dependency (``routes/admin_billing.py``,
     ``routes/subscription_emails.py``): the barn role ``admin:access`` while the
     switch is off, as ``require_capability`` checks it; nothing while it is on,
-    when the route's platform gate alone decides (D-02 rule 2, F-06-3)."""
+    when the route's platform gate alone decides (D-02 rule 2, F-06-3).
+
+    This dependency and the route's own gate each read the switch. Nothing in
+    the app changes ``IDENTITY_FEATURES`` while it runs (a service restarts when
+    its environment changes), so one request sees one setting."""
 
     async def _barn_role_double_gate(user=Depends(get_current_user)):
         if barn_role_gate_applies():
