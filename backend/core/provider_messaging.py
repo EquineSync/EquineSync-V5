@@ -210,7 +210,7 @@ MESSAGE_NOT_SENT = {"code": OUTCOME_NOT_SENT,
 # Another unfinished transaction holds one of the files (a send in progress, or a process that died holding it, which
 # the server ends after the transaction's lifetime, 60 s by default). Nothing was stored.
 ATTACHMENT_BUSY = {"code": OUTCOME_BUSY,
-                   "message": "One of these files is being sent by another request. Try again in a minute."}
+                   "message": "One of these files is still held by a send that hasn't finished. Try again in a minute."}
 # Tries of the claim-and-insert transaction while another transaction holds a file (a write conflict), and the pauses
 # between them: about 0.6 s in all, so a file held by a dead process is answered as busy, never retried in a tight
 # loop. Only a write conflict is retried: the driver also labels a network error inside a transaction as transient.
@@ -222,10 +222,12 @@ COMMIT_ATTEMPTS = 3
 # Time, from a commit's first ask, for asking it again and for reading the store. Past it the outcome stays unknown:
 # an ask that waited out server selection (pymongo's own retry can, then raises the first connection error, about
 # 30 s later) is not followed by another such wait. Longer than the commit's own limit (max_commit_time_ms, 10 s), so
-# a commit refused for running out of time (code 50) is still read back.
+# a commit refused for running out of time (code 50) is still read back. The first ask itself, like the operations
+# before it, has only the driver's own limits (server selection; no socket timeout is set for the app's client).
 COMMIT_SECONDS = 15.0
 # Time for the abort after a lost connection before the server is left to end the transaction (after its lifetime):
 # without it, the abort would wait out server selection (30 s by default) again before the sender hears "not sent".
+# It bounds the driver's call, not a wait for a free Motor worker thread.
 ABORT_SECONDS = 2.0
 _MAX_TIME_EXPIRED = 50
 _LOGGED_LABELS = ("TransientTransactionError", "UnknownTransactionCommitResult", "RetryableWriteError")

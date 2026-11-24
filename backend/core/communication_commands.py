@@ -87,9 +87,10 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
 async def _decline_not_stored(db, key, rejected):
     """FF-31-R002 PR A: decline a send known to have stored nothing, within NOT_STORED_WRITE_SECONDS and only while it
     is still pending. Both the driver's call and the request's wait for it are bounded (the call can also wait for a
-    free Motor worker thread). The refusal is answered either way; a decline that can't land in time leaves the command
-    pending (never shown as sent), one that lands later can only move a command still pending, and the failure is
-    logged by class only."""
+    free Motor worker thread), so the refusal is answered at once. A decline that can't land in time (the send's own
+    transaction may still be open on the server, holding the command's row) is made again in the background, without
+    a time limit, as after a cancelled request: it lands once the server has ended that transaction. Either write can
+    only move a command still pending, and a failure is logged by class only."""
     import asyncio
     import logging
     import pymongo
@@ -100,6 +101,19 @@ async def _decline_not_stored(db, key, rejected):
                 db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected}),
                 NOT_STORED_WRITE_SECONDS)
     except (PyMongoError, asyncio.TimeoutError) as exc:
+        logging.getLogger(__name__).warning("send command %s not declined as not stored yet: %s; declining it in the "
+                                            "background", key[:12], type(exc).__name__)
+        from core import provider_messaging  # call time: provider_messaging imports this module
+        provider_messaging._hold(asyncio.ensure_future(_decline_later(db, key, rejected)))
+
+
+async def _decline_later(db, key, rejected):
+    """The decline that couldn't land at once, held (and drained at shutdown) until it ends."""
+    import logging
+    from pymongo.errors import PyMongoError
+    try:
+        await db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected})
+    except PyMongoError as exc:
         logging.getLogger(__name__).warning("send command %s not declined as not stored: %s", key[:12], type(exc).__name__)
 
 

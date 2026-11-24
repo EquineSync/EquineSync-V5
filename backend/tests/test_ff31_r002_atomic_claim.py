@@ -43,7 +43,7 @@ SWITCH = "attachment_atomic_claim"
 UNKNOWN = {"code": "message_send_unknown",
            "message": "We couldn't confirm this message was sent. Check Messages before sending it again."}
 BUSY = {"code": "attachment_busy",
-        "message": "One of these files is being sent by another request. Try again in a minute."}
+        "message": "One of these files is still held by a send that hasn't finished. Try again in a minute."}
 NOT_SENT = {"code": "message_not_sent",
             "message": "This message wasn't sent: it couldn't be stored just now. Try again in a moment."}
 ATTEMPTS, PAUSES = 4, (0.05, 0.15, 0.4)
@@ -1218,8 +1218,8 @@ def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, m
     """The connection is lost after the transaction has written the send command's row, before the commit, and the
     abort can't reach the server either: the transaction stays open there, holding that row until its lifetime ends.
     Recording the decline would wait that long (or, with the database gone, wait out server selection and fail), so it
-    is bounded: the sender hears "not sent" at once, and a decline that can't land leaves the command pending, never
-    shown as sent."""
+    is bounded: the sender hears "not sent" at once. The decline that couldn't land is then made in the background,
+    as after a cancelled request, and lands once the server has ended the transaction (ended here by the test)."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -1251,12 +1251,14 @@ def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, m
         took = time.monotonic() - started
         monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", original_update_one)
         assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
-        assert took < 15, f"the answer waited {took:.1f} s on recording the decline"
+        assert took < 6, f"the answer waited {took:.1f} s on recording the decline"
         assert any("not declined" in r.getMessage() for r in caplog.records), [r.getMessage() for r in caplog.records]
+        receipt = client.get("/api/messages/send-receipts/r2a-row-held", headers=admin).json()
+        assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}  # still held
     finally:
         _end_dead_session(db, watch.get("lsid"))
-    receipt = client.get("/api/messages/send-receipts/r2a-row-held", headers=admin).json()
-    assert receipt == {"state": "pending", "message": "The send outcome is not yet confirmed."}
+    assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-row-held", headers=admin).json()
+                     == NOT_STORED_RECEIPT, 20)
     assert db.messages.count_documents({"subject": "Row held"}) == 0
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
 
@@ -1296,6 +1298,9 @@ def test_a_not_sent_answer_is_not_held_up_by_a_decline_that_waits_for_the_driver
     assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
     assert took < 5, f"the answer waited {took:.1f} s on the decline"
     assert any("not declined" in r.getMessage() for r in caplog.records), [r.getMessage() for r in caplog.records]
+    # The decline is made again in the background, and lands once the driver gets to it.
+    assert _wait_for(lambda: client.get("/api/messages/send-receipts/r2a-queued-decline", headers=admin).json()
+                     == NOT_STORED_RECEIPT, 20)
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
 
 
