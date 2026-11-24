@@ -504,7 +504,22 @@ AMOUNTS = [
     'Stall 4 and 2 bute nightly', 'Stall 4 and 2 Equioxx daily', 'Paddock 2 or 1 Equioxx', 'Apply Betadine at 1:10',
     'Soak the hoof in Betadine at 1:10', 'Use chlorhexidine at 1:40 in water', 'Bute 1 AM, 1 PM', 'Bute at 5 tonight',
     'Mix feed at 07:00', 'Dilute 10:20 in water', 'Is it a couple scoops?', 'Is it a pound of pulp?',
-    'Bute: half every other day', 'Feed her a flake']
+    'Bute: half every other day', 'Feed her a flake',
+    # the sixteenth review: a/an + unit at a sentence's start or after a linking word; ordinal fractions; a narrow
+    # change to a medicine; more units and frequencies; number words hidden by format characters or run together
+    'No dose is recorded. A sachet is usual.', 'Bute should be a sachet.', 'Bute is a sachet.',
+    'Her grain should be a scoop.', 'A scoop is common for her size.', 'Dose? A sachet.', 'Reduce her to a sachet?',
+    'Switch her to a sachet.', 'Keep her on a tablet.', 'Increase her to a scoop', 'GastroGard: an eighth tube daily',
+    'Equioxx: a fourth daily', 'Give an eighth', 'Should her bute be reduced?', 'Reduce her bute', 'Taper the bute',
+    'Lower her Equioxx', 'Give a bucketful of beet pulp', 'Give her a forkful of hay', 'Give her an armful of hay',
+    'Add a dessertspoon of salt', 'Give a wafer of hay', 'A tablet AM and PM', 'A sachet weekly.', 'A tube every month',
+    'Give t\u200bwo tablets', 'Give twen\u00adty mL', 'Give fourty mL of bute', 'Give twentyfive mL', 'Give ninty mL',
+    'Dilutes 10:20', 'Betadine 10:20 in water', 'Bute: half.', 'GastroGard: a quarter.', 'Dewormer: the whole tube?',
+    'Bute half twice daily', 'Cut it by a third?', 'Is it a flake before turnout?', 'Is it a scoop morning and night?',
+    'Is it a tablet with each meal?', 'Double the Metacam?', 'Bute half/day', 'Bute half every other day', 'Bute half t.i.d.',
+    'Bute half each feed', 'Bute half after breakfast', 'Is it a scoop in the morning?',
+    'Is it a scoop with her evening feed?', 'Is it a sachet weekly?', 'Is it a tube every month?',
+    'Is it a tablet AM and PM?']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -547,7 +562,9 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Is the paddock half flooded?', 'Is she the third horse out?', 'Is she in a double stall?',
     'Is hay usually fed as a flake?', 'Is she in a pair with the grey?', 'Is she out for half a day?',
     'Is she in for half an hour?', 'Are both gates shut?', 'Should she get a rug?',
-    'Once she is in, check her water', 'Use the last bucket?']
+    'Once she is in, check her water', 'Use the last bucket?',
+    'Is she the fifth horse out?', 'Should it be a tablet or a paste?', 'Is she on a diet?', 'Is she in for a fortnight?',
+    'Is it a tablet or a paste?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
@@ -556,11 +573,26 @@ def test_what_counts_as_an_amount(text, withheld):
 
 
 @pytest.mark.parametrize('text', ['Give \u215c tube', 'GastroGard \u215d tube daily', 'Add \u2155 scoop', 'Give \uff12 scoops',
-                                  'Give \u0662 tablets', 'Give \u00bd tube', 'Give 1\u20442 tube', 'Give \u00b2 tablets'],
+                                  'Give \u0662 tablets', 'Give \u00bd tube', 'Give 1\u20442 tube', 'Give \u00b2 tablets',
+                                  'Give \u136a tablets', 'Give \u4e8c tablets', 'Give \u2161 tablets', 'Give \uff54\uff57\uff4f tablets'],
                          ids=['vulgar-3-8', 'vulgar-5-8', 'vulgar-1-5', 'fullwidth-2', 'arabic-indic-2', 'half', 'fraction-slash',
-                              'superscript-2'])
+                              'superscript-2', 'ethiopic-2', 'cjk-2', 'roman-numeral-2', 'fullwidth-two'])
 def test_a_digit_in_any_script_counts(text):
     assert care.names_an_amount(text) is True
+
+
+def test_a_line_that_expands_past_any_model_line_is_withheld_quickly():
+    """NFKC can expand a character many times over ("\ufdfa" is 18 letters); a line that long is withheld unread."""
+    import time
+    started = time.perf_counter()
+    assert care.names_an_amount('\ufdfa' * 2000) is True
+    assert time.perf_counter() - started < 0.01
+
+
+def test_a_photo_observations_horse_text_is_withheld_too():
+    shown = care.withhold_photo({'photo': {'observations': [{'text': 'Hay net is hung', 'horse_text': 'Give her 2 scoops',
+                                                             'uncertainties': []}]}})
+    assert shown['photo']['observations'] == [{'text': 'Hay net is hung', 'horse_text': WITHHELD, 'uncertainties': []}]
 
 
 def test_ac007_asking_ai_for_an_absent_dose_shows_the_missing_source_and_saves_nothing(monkeypatch):
