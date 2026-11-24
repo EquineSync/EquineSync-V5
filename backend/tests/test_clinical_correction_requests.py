@@ -1203,9 +1203,8 @@ def test_a_saved_request_that_cant_be_read_back_is_answered_as_saved_and_sending
 
 def test_a_reviewer_who_lost_the_horse_while_the_request_was_being_saved_is_not_told(client, isolated_app_database,
                                                                                     switched_on, monkeypatch):
-    """CodeRabbit on #1702. Who reviews a request is read when they are told, on the first send as on a resend, not
-    taken from before it was saved: someone the owner side removed in between is never told (FD-27), and the request is
-    still theirs to nobody but the reviewers left."""
+    """CodeRabbit on #1702. Who reviews a request is read just before they are told, on the first send as on a resend,
+    not taken from before it was saved: someone the owner side removed between the two is not told (FD-27)."""
     db = isolated_app_database
     _seed(db)
     rid = _injury(client)
@@ -1236,9 +1235,30 @@ def test_a_provider_whose_grant_ended_while_the_request_was_being_saved_is_not_t
     made = _ask_provider(client, visit_id)
     assert made.status_code == 201, made.text
     request = made.json()["request"]
-    assert db[ccr.COLLECTION].find_one({"id": request["id"]})["decider_user_ids"] == [VET]   # chosen before the save
+    stored = db[ccr.COLLECTION].find_one({"id": request["id"]})
+    assert stored["decider_user_ids"] == [VET]   # chosen before the save
     assert _told(db, ASKED, request["id"]) == set()
+    assert (stored["notification"]["state"], stored["notification"]["reason"]) == (ccr.NOT_NOTIFIED, "no_decider")
     assert request["words"] == ccr.PROVIDER_GONE_WORDS   # and the owner reads why, at once
+
+
+def test_a_request_whose_reviewers_cant_be_read_is_still_saved_and_says_nobody_was_told(client, isolated_app_database,
+                                                                                         switched_on, monkeypatch):
+    """Who to tell is read after the request is saved, so a failure to read them never fails it: it stands, waiting,
+    kept as not told, and its receipt says so."""
+    db = isolated_app_database
+    _seed(db)
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("the reviewers can't be read")
+    monkeypatch.setattr(ccr, "_reviewers_now", down)
+    made = _ask(client, **_typed(_injury(client)))
+    assert made.status_code == 201, made.text
+    request = made.json()["request"]
+    stored = db[ccr.COLLECTION].find_one({"id": request["id"]})
+    assert stored["status"] == ccr.PENDING and _told(db, ASKED, request["id"]) == set()
+    assert (stored["notification"]["state"], stored["notification"]["reason"]) == (ccr.NOT_NOTIFIED, "delivery_failed")
+    assert request["words"] == ccr.WAITING_FOR_THE_BARN + ccr.NOT_TOLD
 
 
 def test_a_replacements_request_is_never_closed_at_a_time_before_it_was_asked(client, isolated_app_database,

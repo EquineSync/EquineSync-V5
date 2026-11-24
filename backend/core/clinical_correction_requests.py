@@ -541,10 +541,12 @@ async def _reviewers_now(db, row: Dict[str, Any]) -> List[str]:
 
 
 async def _notify_deciders(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
-    """Saving and notifying are separate (14b): the request stands whatever happens here. Who is told is read here, as
-    they are told, on the first send and on a resend alike, never taken from when the request was asked
-    (``decider_user_ids``): someone the owner side removed since, or a provider whose grant ended, is not told (FD-27;
-    CodeRabbit on #1702). A notice already written is not taken back when its reader loses the horse later."""
+    """Saving and notifying are separate (14b): the request stands whatever happens here, a failed read of its
+    reviewers included (it is kept as not told). Who is told is read here, once, just before the first notice, on the
+    first send and on a resend alike (FD-27; CodeRabbit on #1702): for a barn entry whoever may correct it now, not the
+    list kept when it was asked (``decider_user_ids``); for a provider's result the provider kept there, only while
+    their grant stands. Someone removed before that read is not told. Someone removed after it still is (each notice's
+    transaction checks only that the request waits), and a notice already written is not taken back."""
     who = "A guardian of the owner" if row.get("requested_as") == "guardian" else "The owner"
     provider = row.get("route") == PROVIDER
     try:
