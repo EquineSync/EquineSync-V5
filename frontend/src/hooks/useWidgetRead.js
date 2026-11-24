@@ -19,8 +19,12 @@ import { readFailure } from "../lib/readFailure";
 // - Anything else says nothing about the read: `hear` returns false and changes nothing, and the card does as before.
 // A 401 or 403 is numbered as the newest word on the rows, so a read already out never brings them back. Like `load`,
 // a `hear` kept from before (a decision on the last horse) neither reads nor writes.
-const failedFrom = (previous, at) => ({
-  status: "failed", at, rows: previous.rows || null,
+
+// FF-01-R006 (R006-1c), the lead (24 Nov 2026, 02:31Z): a failed read (a 5xx, no response, an answer `pick` cannot
+// read) never replaces an ended sign-in or a refusal. The sign-in line, or the hiding, stays exactly as it was, the
+// refusal's code included, until a newer read answers or is refused.
+const failedFrom = (previous, at, code) => (previous.status === "signedOut" || previous.status === "refused" ? previous : {
+  status: "failed", at, code, rows: previous.rows || null,
   since: previous.status === "answered" ? previous.at : previous.since || null,
 });
 
@@ -69,7 +73,7 @@ export default function useWidgetRead(path, pick, config) {
           const at = new Date().toISOString();
           setRead((previous) => (kind === "signedOut" ? { status: "signedOut" }
             : kind === "refused" ? { status: "refused", code: error?.response?.status }
-            : { ...failedFrom(previous, at), code: error?.response?.status }));
+            : failedFrom(previous, at, error?.response?.status)));
         });
     };
     run.token = token;
