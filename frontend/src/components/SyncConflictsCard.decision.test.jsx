@@ -29,11 +29,15 @@ const held = () => {
   return request;
 };
 
+// A read no test expects stays out for ever, so a read too many fails a test on its count of reads, never on a crash.
+const NEVER = new Promise(() => {});
+
 // Two rows shown and a decision on the first sent, not yet answered. `next` is the read that follows it, if one starts.
 const showTwoAndDecide = async () => {
   useAuth.mockReturnValue({ user: { role: "barn_manager" } });
   const decision = held();
   const next = held();
+  api.get.mockReturnValue(NEVER);
   api.get.mockResolvedValueOnce({ data: { items: [first, second], count: 2 } }).mockReturnValueOnce(next.promise);
   api.post.mockReturnValueOnce(decision.promise);
   const view = render(<SyncConflictsCard timezone={BARN_ZONE} />);
@@ -79,6 +83,7 @@ test.each([
   useAuth.mockReturnValue({ user: { role: "barn_manager" } });
   const older = held();
   const decision = held();
+  api.get.mockReturnValue(NEVER);
   api.get.mockResolvedValueOnce({ data: { items: [first, second, third], count: 3 } }).mockReturnValueOnce(older.promise);
   api.post.mockResolvedValueOnce({ data: { status: "resolved" } }).mockReturnValueOnce(decision.promise);
   render(<SyncConflictsCard />);
@@ -156,6 +161,7 @@ test("a decision that answers 403, then a read that answers 401: the sign-in lin
   await act(async () => { decision.fail(refusal); });
   noRows();
   expect(screen.queryByTestId("sync-conflicts-read-signed-out")).not.toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledTimes(2);
 
   await act(async () => { next.fail({ response: { status: 401 } }); });
   expect(screen.getByTestId("sync-conflicts-read-signed-out")).toHaveTextContent("Sign in again to see this.");
@@ -169,6 +175,7 @@ test("after a decision's 403, an older read's 401 is not what shows: the card wa
   const older = held();
   const decision = held();
   const next = held();
+  api.get.mockReturnValue(NEVER);
   api.get.mockResolvedValueOnce({ data: { items: [first, second, third], count: 3 } })
     .mockReturnValueOnce(older.promise).mockReturnValueOnce(next.promise);
   api.post.mockResolvedValueOnce({ data: { status: "resolved" } }).mockReturnValueOnce(decision.promise);

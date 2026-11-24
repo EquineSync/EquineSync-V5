@@ -30,10 +30,14 @@ const held = () => {
   return request;
 };
 
+// A read no test expects stays out for ever, so a read too many fails a test on its count of reads, never on a crash.
+const NEVER = new Promise(() => {});
+
 // Two rows shown and a resolve of the first sent, not yet answered. `next` is the read that follows it, if one starts.
 const showTwoAndResolve = async (props = {}) => {
   const decision = held();
   const next = held();
+  api.get.mockReturnValue(NEVER);
   api.get.mockResolvedValueOnce({ data: { items: [first, second] } }).mockReturnValueOnce(next.promise);
   api.post.mockReturnValueOnce(decision.promise);
   const view = render(<RehabReviewItems timezone={BARN_ZONE} {...props} />);
@@ -129,6 +133,7 @@ test("a resolve that answers 403, then a read that answers 401: the sign-in line
   await act(async () => { decision.fail(refusal); });
   noRows();
   expect(screen.queryByTestId("rehab-review-items-read-signed-out")).not.toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledTimes(2);
 
   await act(async () => { next.fail({ response: { status: 401 } }); });
   expect(screen.getByTestId("rehab-review-items-read-signed-out")).toHaveTextContent("Sign in again to see this.");
