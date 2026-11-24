@@ -23,18 +23,33 @@ hold's own release authority, a case reason, a dry run with no apply authority.
 It covers every route P01-H gates. P01-H's product routes, which it doesn't
 gate, the retired route and rows other packets own are not in it.
 
-H0 records only: no route decides a request from this table yet. H1 to H3 replace
-each route's own role set with it, group by group. Until then each route keeps
-the gate it has, and ``backend/tests/test_platform_authority_records.py`` holds this
-table, the matrix and its companion document to one another.
+``backend/tests/test_platform_authority_records.py`` holds this table, the matrix
+and its companion document to one another.
+
+Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
+
+- H1 (``ENFORCED``): the 25 read and double-gate rows. Each of those routes asks
+  ``roles(key, today)`` for the roles its own gate checks. With the switch on,
+  that is the entry's ``execute`` set; with it off, it is ``today``, the route's
+  own set, unchanged. With the switch on, the legacy routes' barn-role gate
+  (``admin:access``) no longer applies (``barn_role_gate_applies``), so the
+  platform role alone decides.
+- Every other route keeps the gate it has until H2 and H3.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Sequence, Tuple
+
+from fastapi import Depends
 
 from core.permissions import PLATFORM_ROLES as _PLATFORM_ROLES
+from core.permissions import require
+
+ENV_VAR = "IDENTITY_FEATURES"
+FEATURE = "platform_role_matrix"
 
 PLATFORM_ROLES = frozenset(_PLATFORM_ROLES)
 
@@ -199,3 +214,74 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     "POST /api/notifications/drain": _a("SA PA"),
     "POST /api/notifications/sms/proof-send": _a("SA PA"),
 })
+
+# H1: the rows the design note's first enforcement PR decides (the section reads, the reads the auditor gains, and
+# the barn-role double gate), listed in the companion document's change table under those three groups.
+ENFORCED = frozenset({
+    # Section reads (rule 1)
+    "GET /api/admin/portal/users", "GET /api/admin/portal/users/{user_id}", "GET /api/admin/portal/approvals",
+    "GET /api/admin/portal/facilities", "GET /api/admin/portal/facilities/{barn_id}",
+    "GET /api/admin/retention/runs", "GET /api/admin/retention/legal-holds",
+    # Reads the auditor gains (rule 9)
+    "GET /api/admin/billing/provider-invoices", "GET /api/admin/billing/fee-tiers",
+    "GET /api/admin/billing/providers/{user_id}/fee-tier", "GET /api/admin/billing/practices/{practice_id}/fee-tier",
+    "GET /api/admin/billing/kyc/accounts", "GET /api/admin/billing/kyc/accounts/{kind}/{account_id}",
+    "GET /api/admin/billing/barn-platform-fee", "GET /api/admin/billing/barn-platform-fee/revenue",
+    "GET /api/admin/billing/barns/{barn_id}/platform-fee", "GET /api/admin/billing/operations/{operation_id}",
+    # The barn-role double gate (rule 2)
+    "GET /api/admin/billing/overview", "GET /api/admin/billing/subscriptions",
+    "GET /api/admin/billing/subscriptions/{subscription_id}", "GET /api/admin/billing/stuck-events",
+    "GET /api/admin/billing/stuck-emails", "GET /api/admin/barns", "POST /api/admin/subscriptions/email-pass",
+    "POST /api/seed",
+})
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether ``IDENTITY_FEATURES`` names ``platform_role_matrix``."""
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def target(key: str) -> Tuple[str, ...]:
+    """The matrix's ``execute`` roles for a route H1 enforces, whatever the
+    switch says: for a caller that has already read it. Any other key raises
+    ``KeyError``."""
+    if key not in ENFORCED:
+        raise KeyError(key)
+    return tuple(sorted(AUTHORITY[key].execute))
+
+
+def roles(key: str, today: Sequence[str] = ()) -> Tuple[str, ...]:
+    """The platform roles the route ``key``'s own gate checks.
+
+    With the switch on, the matrix's ``execute`` set; with it off, ``today``, the
+    route's own set, exactly as it passed it (empty means any platform role, as
+    ``require_platform_role`` reads it). Only a route H1 enforces may ask: any
+    other key raises ``KeyError``, so a route can't be wired to the table by
+    mistake."""
+    matrix = target(key)
+    return matrix if enabled() else tuple(today)
+
+
+def barn_role_gate_applies() -> bool:
+    """Whether the legacy routes still require the barn role ``admin:access`` as
+    well as a platform role: only while the switch is off."""
+    return not enabled()
+
+
+def barn_role_double_gate(get_current_user):
+    """The legacy routes' router dependency (``routes/admin_billing.py``,
+    ``routes/subscription_emails.py``): the barn role ``admin:access`` while the
+    switch is off, as ``require_capability`` checks it; nothing while it is on,
+    when the route's platform gate alone decides (D-02 rule 2, F-06-3).
+
+    This dependency and the route's own gate each read the switch. Nothing in
+    the app changes ``IDENTITY_FEATURES`` while it runs (a service restarts when
+    its environment changes), so one request sees one setting."""
+
+    async def _barn_role_double_gate(user=Depends(get_current_user)):
+        if barn_role_gate_applies():
+            require(user, "admin:access")
+        return user
+
+    return _barn_role_double_gate
