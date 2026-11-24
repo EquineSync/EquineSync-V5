@@ -271,8 +271,10 @@ def declined_by(row: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _epoch_at(rows: Iterable[Dict[str, Any]]) -> str:
-    """When this licence number was last checked or reopened, as a pc.iso string ("" before the first)."""
+def epoch_start(rows: Iterable[Dict[str, Any]]) -> str:
+    """When this licence number's current answer epoch began: its latest check (verify or reinstate) or reopen on any
+    row, as a pc.iso string ("" before the first). The answer is once per epoch, so a renewal declined after a check,
+    or a claim declined after a reopen, gets its own."""
     latest = ""
     for row in rows:
         for entry in row.get("history") or []:
@@ -281,18 +283,11 @@ def _epoch_at(rows: Iterable[Dict[str, Any]]) -> str:
     return latest
 
 
-def answer_epoch(rows: Iterable[Dict[str, Any]]) -> str:
-    """The epoch an answer belongs to: the latest check (verify or reinstate) or reopen on any row of one licence
-    number ("none" before the first). The answer is once per epoch, so a renewal declined after a check, or a claim
-    declined after a reopen, gets its own."""
-    return _epoch_at(rows) or "none"
-
-
 def answer_used(rows: Iterable[Dict[str, Any]]) -> bool:
     """Whether this licence number's one answer is used in its current epoch: read from the rows' own histories, so
     it is true exactly when an answer was recorded since the latest check or reopen."""
     rows = list(rows)
-    since = _epoch_at(rows)
+    since = epoch_start(rows)
     return any(entry.get("event") == EVENT_ANSWERED and (entry.get("at") or "") > since
                for row in rows for entry in row.get("history") or [])
 

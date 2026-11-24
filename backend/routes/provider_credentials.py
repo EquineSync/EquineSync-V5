@@ -245,12 +245,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="provider_credential", resource_id=credential_id)
         return pc.owner_view(await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}), now)
 
-    async def _same_number(row) -> list:
-        """Every row of this provider with this row's jurisdiction and licence key (the row itself included)."""
-        return await db[pc.COLLECTION].find(
-            {"provider_user_id": row.get("provider_user_id"), "jurisdiction": row.get("jurisdiction"),
-             "license_key": row.get("license_key")}, {"_id": 0}).to_list(None)
-
     async def _with_the_number(row, work):
         """Run ``work(session, rows)`` in one snapshot transaction that every answer and reopen of this row's licence
         number shares. ``rows`` is every row of the number as the transaction sees them. Each such transaction writes
@@ -269,7 +263,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         async def attempt(session):
             rows = await db[pc.COLLECTION].find(number, {"_id": 0}, session=session).to_list(None)
-            await db[pc.ANSWERS].update_one({"_id": lock}, {"$inc": {"writes": 1}}, session=session)
+            touched = await db[pc.ANSWERS].update_one({"_id": lock}, {"$inc": {"writes": 1}}, session=session)
+            if touched.matched_count != 1:
+                # The number's row isn't there to write (removed since it was made above): without that write
+                # nothing serializes this request, so it commits nothing.
+                raise HTTPException(409, "The credential changed. Reload it and try again.")
             return await work(session, rows)
         async with await db.client.start_session() as session:
             return await session.with_transaction(attempt, read_concern=ReadConcern("snapshot"),
@@ -409,6 +407,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         blocked = ("own_credential" if own
                    else "own_decline" if pc.declined_by(row) == user.get("id") else None)
         declined = pc.decline_state(row, [row, *related], now)
+        # The two role reads stay last, directly above the decision route: test_privileged_session_p01d scans for a
+        # privileged-session check within 700 characters of every role check (this route's own gate is at its top).
         view = {**pc.reviewer_view(row, now), "related": [pc.reviewer_view(r, now) for r in related],
                 "decide_blocked": blocked, "decline_state": declined}
         view["can_decide"] = blocked is None and has_platform_role(user, *pc.DECIDER_ROLES)

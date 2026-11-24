@@ -502,6 +502,53 @@ def test_two_reopens_sent_together_on_two_rows_of_one_number_land_once(client, d
     assert _row(db, first) == before and _row(db, twin)["status"] == pc.PENDING_REVIEW
 
 
+def test_an_answer_run_again_after_a_conflict_lands_exactly_once(client, db, step_ups, monkeypatch):
+    """Another request of the same number commits while this one is under way, without changing what it may do: this
+    one is run again and its answer lands once."""
+    cid = _declined(client, db)
+    ran = _meanwhile(monkeypatch, db, cid, lambda: None)
+    out = _answer(client, cid)
+    assert ran == [True] and out.status_code == 200, out.text
+    assert [h["event"] for h in _row(db, cid)["history"]] == ["claimed", "reject", "answered"]
+
+
+def test_two_answers_sent_together_on_one_row_land_once(client, db, step_ups, monkeypatch):
+    """The same declined claim answered twice at the same moment: the second finds the first one's answer waiting."""
+    cid = _declined(client, db)
+
+    def the_other_answer_commits():
+        at = _stamp()
+        db.provider_credentials.update_one({"id": cid}, {
+            "$set": {"status": pc.PENDING_REVIEW, "waiting_since": at, "answer": {"at": at, "evidence": "Theirs"}},
+            "$inc": {"revision": 1},
+            "$push": {"history": {"event": "answered", "at": at, "from": pc.REJECTED, "to": pc.PENDING_REVIEW,
+                                  "actor_user_id": tpc.VET}}})
+    ran = _meanwhile(monkeypatch, db, cid, the_other_answer_commits)
+    out = _answer(client, cid)
+    assert ran == [True]
+    assert out.status_code == 409 and out.json()["detail"] == ALREADY
+    row = _row(db, cid)
+    assert row["answer"]["evidence"] == "Theirs" and [h["event"] for h in row["history"]].count("answered") == 1
+
+
+def test_an_answer_commits_nothing_when_its_numbers_row_is_gone(client, db, step_ups, monkeypatch):
+    """The write that serializes a number's answers must land: if the number's row has been removed since it was made,
+    the answer commits nothing rather than going ahead unserialized."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    cid = _declined(client, db)
+    before = _row(db, cid)
+    real = AsyncIOMotorCollection.update_one
+
+    async def row_removed_before_the_write(self, filt, update, *a, **k):
+        if self.name == pc.ANSWERS and k.get("session") is not None:
+            filt = {**filt, "_id": "no-such-number"}
+        return await real(self, filt, update, *a, **k)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", row_removed_before_the_write)
+    out = _answer(client, cid)
+    assert out.status_code == 409 and out.json()["detail"] == CHANGED
+    assert _row(db, cid) == before
+
+
 def test_an_answer_whose_write_raises_commits_nothing(client, db, step_ups, monkeypatch):
     """The row write and the number's own row commit together or not at all: a write that raises, even after the
     database took it, leaves the claim declined and still answerable."""
@@ -570,12 +617,12 @@ def _entry(event, at):
 
 def test_an_epoch_starts_at_each_check_or_reopen_and_an_answer_is_used_only_within_it():
     t = ["2026-11-01T10:00:00+00:00", "2026-11-02T10:00:00+00:00", "2026-11-03T10:00:00+00:00"]
-    assert pc.answer_epoch([{"history": [_entry("claimed", t[0]), _entry("reject", t[1])]}]) == "none"
+    assert pc.epoch_start([{"history": [_entry("claimed", t[0]), _entry("reject", t[1])]}]) == ""
     for event in ("verify", "reinstate", "reopened"):
         rows = [{"history": [_entry("answered", t[0])]}, {"history": [_entry(event, t[1])]}]
-        assert pc.answer_epoch(rows) == t[1] and pc.answer_used(rows) is False       # the answer came before it
+        assert pc.epoch_start(rows) == t[1] and pc.answer_used(rows) is False        # the answer came before it
         assert pc.answer_used(rows + [{"history": [_entry("answered", t[2])]}]) is True
     for event in ("suspend", "revoke", "restrict", "reject", "withdrawn"):
-        assert pc.answer_epoch([{"history": [_entry(event, t[1])]}]) == "none"
+        assert pc.epoch_start([{"history": [_entry(event, t[1])]}]) == ""
     assert pc.answer_used([{"history": [_entry("answered", t[0])]}]) is True
 
