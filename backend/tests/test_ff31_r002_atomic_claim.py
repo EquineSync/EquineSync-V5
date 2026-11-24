@@ -1637,7 +1637,7 @@ def test_a_background_decline_that_never_lands_gives_up_and_leaves_the_send_pend
                                                                                     caplog):
     """A database that stays out: the background decline is tried again after growing pauses (the last one repeated),
     each try within what is left of its time, and gives up once one more pause would pass that time, so it ends. The
-    command stays pending, never shown as sent, and that is logged by class only. The clock is simulated: each try
+    command may stay pending, never shown as sent, and that is logged by class only. The clock is simulated: each try
     takes 0.1 s of it, and each pause its own length; the pauses and the time are shortened."""
     db = replica_set
     _seed(db)
@@ -1685,7 +1685,7 @@ def test_a_background_decline_that_never_lands_gives_up_and_leaves_the_send_pend
     assert limits[0] == 2.0, limits  # the request's own decline
     assert [round(limit, 6) for limit in limits[1:]] == [1.5, 1.3, 0.9, 0.5, 0.1], limits
     assert pauses == [0.1, 0.3, 0.3, 0.3], pauses
-    gave_up = [r.getMessage() for r in caplog.records if "stays pending" in r.getMessage()]
+    gave_up = [r.getMessage() for r in caplog.records if "wasn't confirmed after" in r.getMessage()]
     assert gave_up and "ServerSelectionTimeoutError" in gave_up[0], [r.getMessage() for r in caplog.records]
     assert "private-host-17" not in " ".join(r.getMessage() for r in caplog.records)
     receipt = client.get("/api/messages/send-receipts/r2a-out-for-good", headers=admin).json()
@@ -1757,9 +1757,10 @@ def test_a_background_decline_whose_try_waits_for_a_worker_ends_with_its_time(mo
     with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
         took = asyncio.run(bounded())
     assert took is not None and took < 2.0, took  # 0.3 s, and the 1 s the wait has past the driver's limit
-    logged = [r.getMessage() for r in caplog.records if "stays pending" in r.getMessage()]
-    assert logged == ["send command r2a-queued-0 not declined as not stored after 1 tries: TimeoutError; it stays "
-                      "pending"], logged
+    # The try that ran out may still land (only while the command is pending): the log doesn't say it stays pending.
+    logged = [r.getMessage() for r in caplog.records if "wasn't confirmed after" in r.getMessage()]
+    assert logged == ["send command r2a-queued-0: its decline as not stored wasn't confirmed after 1 tries: "
+                      "TimeoutError; it may stay pending"], logged
 
 
 def test_a_background_decline_whose_pause_overran_its_time_tries_no_more(monkeypatch, caplog):
@@ -1791,9 +1792,9 @@ def test_a_background_decline_whose_pause_overran_its_time_tries_no_more(monkeyp
     with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
         asyncio.run(communication_commands._decline_later(Database(), "r2a-overran-" + "0" * 50, {"state": "rejected"}))
     assert limits == [0.5], limits
-    logged = [r.getMessage() for r in caplog.records if "stays pending" in r.getMessage()]
-    assert logged == ["send command r2a-overran- not declined as not stored after 1 tries: "
-                      "ServerSelectionTimeoutError; it stays pending"], logged
+    logged = [r.getMessage() for r in caplog.records if "wasn't confirmed after" in r.getMessage()]
+    assert logged == ["send command r2a-overran-: its decline as not stored wasn't confirmed after 1 tries: "
+                      "ServerSelectionTimeoutError; it may stay pending"], logged
 
 
 def test_a_background_decline_never_moves_a_command_that_is_no_longer_pending(replica_set):

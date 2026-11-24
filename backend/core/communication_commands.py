@@ -144,8 +144,8 @@ async def _decline_later(db, key, rejected):
     that couldn't land at once, or the decline after a cancelled request. Each try runs within DECLINE_TRY_SECONDS, or
     what is left of DECLINE_LATER_SECONDS if less (the driver's limit, and the wait 1 s past it), and a try that fails
     is made again after a pause, until one lands (or finds the command no longer pending), or DECLINE_LATER_SECONDS
-    are spent or one more pause would pass them. The command then stays pending, never shown as sent; that is logged
-    by class only."""
+    are spent or one more pause would pass them. The command may then stay pending, never shown as sent; that is
+    logged by class only."""
     import asyncio
     import logging
     import pymongo
@@ -171,8 +171,9 @@ async def _decline_later(db, key, rejected):
             await _pause(pause)
             if _now() >= give_up_at:  # the pause itself overran the decline's time
                 break
-        log.warning("send command %s not declined as not stored after %d tries: %s; it stays pending", key[:12], tries,
-                    failed)
+        # The last try may still land (one that ran out in flight, or whose answer was lost), only while pending.
+        log.warning("send command %s: its decline as not stored wasn't confirmed after %d tries: %s; it may stay "
+                    "pending", key[:12], tries, failed)
     except asyncio.CancelledError:
         # Shutdown's drain: a try in flight may still land (only while the command is pending), so this isn't known.
         log.warning("send command %s: its decline as not stored was cancelled, not confirmed; it may stay pending",
