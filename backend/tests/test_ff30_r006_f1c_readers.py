@@ -21,6 +21,7 @@ from core import trainer_authority
 from core import trainer_clients
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
 from test_docusign_sending import BARN, ds, minor_setup, on_mongo, request_row, send, user  # noqa: F401 - fixtures
+from test_ff30_r006_f1b_waits import ON as COPIES_ON
 from test_ff30_r006_f1b_waits import child_envelope, copies_on, mark
 from test_ff30_r006_signed_copies import CERT, NOW, PDF, FakeDocuSign
 from test_guardian_envelopes import children, voids  # noqa: F401 - voids is a fixture
@@ -143,7 +144,9 @@ def test_every_read_writes_an_audit_row_with_ids_only_and_a_refusal_writes_none(
         await adult_kept(db, api, monkeypatch)
         assert (await as_person(db, "owner", path=owner_side(part="certificate"))).status_code == 200
         assert nothing_named(await as_person(db, "mom", path=owner_side()))             # refused: no row
-        (row,) = await reads(db)
+        rows = await reads(db)
+        assert len(rows) == 1, rows
+        row = rows[0]
         assert (row["actor_user_id"], row["barn_id"], row["resource_type"], row["resource_id"]) == (
             "owner", BARN, "document_request", "req-1")
         assert row["metadata"] == {"part": "certificate", "reader": "signer", "copy_request_id": "req-1",
@@ -183,6 +186,53 @@ def test_a_signer_with_a_staff_role_opens_their_own_copy_on_the_staff_route(on_m
         assert nothing_named(await as_person(db, "trina", path=owner_side()))            # not an owner, parent or rider
         assert nothing_named(await as_person(db, "mgr", path=owner_side()))
         assert nothing_named(await as_person(db, "tom", path=staff_side()))              # another trainer here
+    on_mongo(scenario)
+
+
+def test_the_staff_route_reads_only_the_signed_in_barns_requests(on_mongo, ds, monkeypatch):
+    # The staff route loads the requests of the barn the person is signed in to and no others, whoever they are to
+    # the agreement: a signer whose account is in another barn now gets the answer an unknown request gets.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await trainers(db)
+        await adult_kept(db, api, monkeypatch, subject_user_id="trina", required_signer_user_ids=["trina"])
+        assert (await as_person(db, "trina", path=staff_side())).status_code == 200
+        await db.users.update_one({"id": "trina"}, {"$set": {"barn_id": "barn-2"}})
+        unknown = await as_person(db, "trina", path=staff_side("req-none"))
+        refused = await as_person(db, "trina", path=staff_side())
+        assert nothing_named(refused) and refused.content == unknown.content
+        assert [r["actor_user_id"] for r in await reads(db)] == ["trina"]                # the one read, before the move
+    on_mongo(scenario)
+
+
+def test_a_card_from_another_barn_opens_its_signed_copy_by_naming_that_barn(on_mongo, ds, monkeypatch):
+    # FF-30-R004 (owner_document_contexts): My Documents shows a person the requests of each barn where they are an
+    # owner, parent or rider, and each card names its barn. The signed copy opens the same way: the card's barn is
+    # named, and core/owner_document_contexts.read_barn decides whether this person may read there. Leaving the barn
+    # out reads the active barn only.
+    from test_owner_document_contexts import call, other_barns
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await adult_kept(db, api, monkeypatch)
+        monkeypatch.setenv("COMMS_FEATURES", COPIES_ON + ",owner_document_contexts")
+        await other_barns(db)                                       # the owner also rides at West Stables
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"barn_id": "west"}})    # West Stables issued it
+        card = next(d for d in (await call(db, "owner")).json()["documents"] if d["id"] == "req-1")
+        assert (card["barn_id"],) + standing(card) == ("west", "kept", True, True)
+        opened = await call(db, "owner", path=owner_side() + "?barn_id=west")
+        assert opened.status_code == 200 and opened.content == PDF
+        # Not named; the home barn; a barn where they are a groom; a membership not yet active; no such barn.
+        for barn in (None, BARN, "east", "north", "nowhere"):
+            path = owner_side() + (f"?barn_id={barn}" if barn else "")
+            assert nothing_named(await call(db, "owner", path=path)), barn
+        # Issued by a barn where they are a groom, or not active yet: naming that barn opens nothing.
+        for barn in ("east", "north"):
+            await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"barn_id": barn}})
+            assert nothing_named(await call(db, "owner", path=owner_side() + f"?barn_id={barn}")), barn
+        assert [(r["actor_user_id"], r["barn_id"], r["metadata"]["reader"]) for r in await reads(db)] == [
+            ("owner", "west", "signer")]
     on_mongo(scenario)
 
 
@@ -253,6 +303,24 @@ def test_the_issuing_barns_management_opens_it_and_another_barns_does_not(on_mon
         assert nothing_named(await as_person(db, "far-mgr", path=staff_side()))
         (row,) = await reads(db)
         assert (row["actor_user_id"], row["metadata"]["reader"]) == ("mgr", "management")
+    on_mongo(scenario)
+
+
+def test_the_reader_itself_refuses_another_barns_management(on_mongo, ds, monkeypatch):
+    # "The issuing barn's management" is the reader's own rule, whoever calls it and however the request was loaded:
+    # a management role in another barn is nothing to this agreement.
+    from core import signed_copy_readers
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        row = await adult_kept(db, api, monkeypatch)
+        here = await db.users.find_one({"id": "mgr"}, {"_id": 0})
+        data, name = await signed_copy_readers.open_part(db, request=row, user=here, part="certificate")
+        assert data == CERT and name == "signing-certificate-req-1.pdf"
+        elsewhere = {**user("far-mgr", role=here["role"]), "barn_id": "barn-2"}
+        with pytest.raises(signed_copy_readers.NotFound):
+            await signed_copy_readers.open_part(db, request=row, user=elsewhere, part="certificate")
+        assert [(r["actor_user_id"], r["metadata"]["reader"]) for r in await reads(db)] == [("mgr", "management")]
     on_mongo(scenario)
 
 
@@ -387,6 +455,28 @@ def test_that_riders_own_trainer_opens_the_riders_agreement(on_mongo, ds, monkey
     on_mongo(scenario)
 
 
+def test_the_rider_ground_is_only_for_a_trainer_who_is_a_member_of_this_barn_now(on_mongo, ds, monkeypatch):
+    # C72 counts a client link only for a trainer who is a current member of the barn: trainer_authority.roster
+    # checks that before any ground. The rider ground makes the same check itself. Offboarding ends a leaving
+    # trainer's links; the rule does not rest on that having run.
+    from core import signed_copy_readers
+    switched_on(monkeypatch)
+    a_roster(monkeypatch, set())
+
+    async def scenario(db, api):
+        await trainers(db)
+        row = await adult_kept(db, api, monkeypatch)
+        await a_client_link(db)
+        trina = await db.users.find_one({"id": "trina"}, {"_id": 0})
+        data, _ = await signed_copy_readers.open_part(db, request=row, user=trina, part="document")
+        assert data == PDF
+        await db.users.update_one({"id": "trina"}, {"$set": {"barn_id": "barn-2"}})      # gone, the link left live
+        with pytest.raises(signed_copy_readers.NotFound):
+            await signed_copy_readers.open_part(db, request=row, user=trina, part="document")
+        assert [(r["actor_user_id"], r["metadata"]["reader"]) for r in await reads(db)] == [("trina", "trainer")]
+    on_mongo(scenario)
+
+
 def test_a_trainer_in_the_same_barn_who_is_neither_gets_a_404_that_names_nothing(on_mongo, ds, monkeypatch):
     switched_on(monkeypatch)
     a_roster(monkeypatch, {"h-1"})                                  # trina's roster, not tom's
@@ -448,7 +538,8 @@ def test_a_trainer_whose_client_is_the_minors_parent_does_not_open_the_minors_ag
 
 
 def test_the_plain_assignment_on_the_horse_record_counts_only_when_the_c72_flag_says_so(on_mongo, ds, monkeypatch):
-    # core/trainer_authority.ASSIGNMENT_COUNTS is the founder's open C72 Q2. This rule follows that one flag.
+    # C72 Q2 (founder, 3 Nov 2026): the plain assignment does not count, and core/trainer_authority.ASSIGNMENT_COUNTS
+    # says so. This rule reads that one flag, so it follows it.
     switched_on(monkeypatch)
     a_roster(monkeypatch, set())
 
