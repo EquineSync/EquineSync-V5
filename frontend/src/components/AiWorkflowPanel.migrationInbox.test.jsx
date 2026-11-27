@@ -343,3 +343,22 @@ test("closing the search by hand puts focus back on the button that opened it, a
   fireEvent.click(picker.getByRole("button", { name: "Close Gmail search for Feed board" }));
   expect(screen.getByRole("button", { name: "Search Gmail for Feed board" })).toHaveFocus();
 });
+
+test("a Gmail choice replaces a file selected earlier: that file is never uploaded", async () => {
+  serve(CONNECTED);
+  render(<AiWorkflowPanel guidedMigration />);
+  await screen.findByTestId("migration-inbox");
+  await openWorkflow();
+  fireEvent.change(screen.getByLabelText("File for Feed board"), { target: { files: [new File(["a,b"], "old-sheet.csv", { type: "text/csv" })] } });
+  expect(screen.getByText(/old-sheet\.csv: selected\./)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Search Gmail for Feed board" }));
+  const picker = within(screen.getByRole("group", { name: "Search Gmail for Feed board" }));
+  fireEvent.click(picker.getByRole("button", { name: "Search Gmail" }));
+  fireEvent.click(await picker.findByRole("button", { name: USE }));
+  expect(await screen.findByText(/feed-board\.jpg: confirmed\./)).toBeInTheDocument();
+  expect(screen.queryByText(/old-sheet\.csv/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Request extraction" }));
+  await waitFor(() => expect(posts("/ai/workflows/w1/commands")).toHaveLength(1));
+  expect(posts("/ai/workflows/w1/commands")[0][1].payload).toMatchObject({ source_id: "ai_src_1" });
+  expect(api.post.mock.calls.map((call) => call[0]).filter((path) => path.startsWith("/ai/draft-jobs"))).toEqual([]);
+});
