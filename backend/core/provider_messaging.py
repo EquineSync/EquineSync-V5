@@ -23,7 +23,6 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, Request
 
 from core import audit
-from core import comms_features
 from core import minor_block_notice as block_notice
 from core.communication_commands import OUTCOME_BUSY, OUTCOME_NOT_SENT, OUTCOME_UNKNOWN
 from core.minor_communication import (
@@ -531,8 +530,9 @@ async def _try_to_store(db, user: Dict[str, Any], doc: Dict[str, Any], attachmen
 
 
 async def _store_with_attachments(db, user: Dict[str, Any], doc: Dict[str, Any], attachment_ids: List[str]) -> None:
-    """COMMS_FEATURES=attachment_atomic_claim: the claim (with the barn stamp) and the message insert commit together
-    or not at all, so a process that dies between them leaves the files free and no message stored.
+    """FF-31-R002 PR A, for every send with files: the claim (with the barn stamp) and the message insert commit
+    together or not at all, so a process that dies between them leaves the files free and no message stored.
+    Transactions need a replica set; a server without them answers "not sent" (503) and stores nothing.
 
     Motor's ``with_transaction`` is not used: it retries any transient error immediately for up to two minutes
     (a dead process's held file, or a database that can't be reached, alike) and commits outside its own retry loop.
@@ -638,26 +638,10 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         doc["barn_id"] = barn_id
     else:
         stamp_barn(user, doc)
-    if attachment_ids and comms_features.enabled(comms_features.ATTACHMENT_ATOMIC_CLAIM):
+    if attachment_ids:
+        # FF-31-R002 PR A: the claim of the sender's own confirmed, unsent files (with the barn stamp) and the message
+        # commit together or not at all, so a process that dies between them leaves the files free and no message.
         await _store_with_attachments(db, user, doc, attachment_ids)
-    elif attachment_ids:
-        # FF-31-R002: claim the attachments for this message before it is
-        # stored, and only those still unsent, so two sends racing for one
-        # file cannot both list it; the loser releases what it claimed.
-        claimable = {"id": {"$in": attachment_ids}, "uploader_user_id": user["id"], "status": "uploaded"}
-        # FF-06-R008-B: nor a file a clinical correction request holds as its evidence.
-        claimed = await db.message_attachments.update_many({**claimable, "message_id": None, "inbox_root_id": None,
-                                                            "correction_request_id": None},
-                                                           {"$set": {"message_id": doc["id"]}})
-        if getattr(claimed, "modified_count", 0) != len(set(attachment_ids)):
-            await db.message_attachments.update_many({**claimable, "message_id": doc["id"]}, {"$set": {"message_id": None}})
-            raise HTTPException(422, "An attachment was not found, not finished uploading, or already sent")
-        try:
-            await db.messages.insert_one(doc)
-        except Exception:
-            await db.message_attachments.update_many({**claimable, "message_id": doc["id"]}, {"$set": {"message_id": None}})
-            raise
-        await db.message_attachments.update_many({**claimable, "message_id": doc["id"]}, {"$set": {"barn_id": doc.get("barn_id")}})
     else:
         await db.messages.insert_one(doc)
     # FF-28-R001 / FF-28-R009: who can read it, what happened for each person

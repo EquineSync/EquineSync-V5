@@ -6,9 +6,9 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 from core.tenancy import resolve_barn_id
 
-# FF-31-R002 PR A (only with COMMS_FEATURES=attachment_atomic_claim; core.provider_messaging): the refusal code of a
-# send whose outcome could not be confirmed, which leaves its command pending, and the codes of a send known to have
-# stored nothing (not sent, or a file busy), whose command is declined with that reason so its receipt says so.
+# FF-31-R002 PR A (a send with files; core.provider_messaging): the refusal code of a send whose outcome could not be
+# confirmed, which leaves its command pending, and the codes of a send known to have stored nothing (not sent, or a
+# file busy), whose command is declined with that reason so its receipt says so.
 OUTCOME_UNKNOWN = 'message_send_unknown'
 OUTCOME_NOT_SENT = 'message_not_sent'
 OUTCOME_BUSY = 'attachment_busy'
@@ -102,7 +102,7 @@ async def _decline_not_stored(db, key, rejected):
     free Motor worker thread), so the refusal is answered at once. A decline that can't land in time (the send's own
     transaction may still be open on the server, holding the command's row) is made again in the background, as after
     a cancelled request (``_decline_later``: tried again for up to DECLINE_LATER_SECONDS, after which the command
-    stays pending), so it lands once the server has ended that transaction. So is one whose request is cancelled while
+    may stay pending), so it lands once the server has ended that transaction. So is one whose request is cancelled while
     it waits (a call still queued for a worker thread never runs once cancelled), and the cancellation then goes on.
     Either write can only move a command still pending, and a failure is logged by class only."""
     import asyncio

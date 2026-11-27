@@ -5,15 +5,20 @@ stamped the files with the message's barn, as three separate writes. A process t
 insert left the files bound to a message that was never stored: every resend refused them as already sent, the
 composer showed them as consumed, and nothing ever freed them (lead's follow-up, 11 Nov 2026).
 
-With COMMS_FEATURES=attachment_atomic_claim the claim and the insert commit together or not at all. A file another
-unfinished transaction holds is retried a few times, briefly, then answered as busy. With the switch off, the path is
-exactly today's, crash window included; the tests named ``test_switch_off_...`` pin that.
+Now, for every send with files, the claim and the insert commit together or not at all (the lead's Q32 ruling: a fix
+to behaviour that is live today goes in unswitched). A file another unfinished transaction holds is retried a few
+times, briefly, then answered as busy. The tests that fail on the old path are the transaction's counterparts of the
+crash window: ``test_the_claim_insert_and_barn_stamp_run_in_one_transaction``,
+``test_a_process_that_dies_between_claim_and_insert_leaves_the_file_free_and_no_message`` and
+``test_a_request_cancelled_between_claim_and_insert_leaves_the_file_free``.
 
 A real process death is simulated in a child process that exits (``os._exit``) between the claim and the insert; the
 parent then reads what was committed. The dead child's open transaction is ended with ``killSessions``, which is what
 the server does by itself once the transaction's lifetime (60 s by default) runs out.
 
 Transactions need a replica set. CI starts one; on a standalone server these tests are skipped locally and fail in CI.
+A server without transactions fails closed:
+``test_where_transactions_are_unavailable_the_send_answers_not_sent_and_stores_nothing``.
 """
 from __future__ import annotations
 
@@ -39,7 +44,6 @@ from core.auth import create_token
 BACKEND = Path(__file__).resolve().parents[1]
 BARN = "barn_r002a"
 PDF = {"filename": "schedule.pdf", "mime_type": "application/pdf", "byte_size": 1234}
-SWITCH = "attachment_atomic_claim"
 UNKNOWN = {"code": "message_send_unknown",
            "message": "We couldn't confirm this message was sent. Check Messages before sending it again."}
 BUSY = {"code": "attachment_busy",
@@ -209,12 +213,8 @@ asyncio.run(main())
 """
 
 
-def _die_between_claim_and_insert(attachment_id, switch_on):
+def _die_between_claim_and_insert(attachment_id):
     env = dict(os.environ)
-    if switch_on:
-        env["COMMS_FEATURES"] = SWITCH
-    else:
-        env.pop("COMMS_FEATURES", None)
     done = subprocess.run([sys.executable, "-c", _CRASH, str(BACKEND), attachment_id], env=env, cwd=str(BACKEND),
                           capture_output=True, text=True, timeout=300)
     assert done.returncode == 17, (done.returncode, done.stdout[-2000:], done.stderr[-4000:])
@@ -227,16 +227,15 @@ def _end_dead_session(db, lsid):
 
 
 def _watch_the_request(monkeypatch):
-    """Record the request's own task: compose_message, which runs in it, reads the switch."""
-    from core import comms_features
-    request, original = {}, comms_features.enabled
+    """Record the request's own task: compose_message awaits _store_with_attachments in it."""
+    from core import provider_messaging
+    request, original = {}, provider_messaging._store_with_attachments
 
-    def enabled(feature, env=None):
-        if feature == comms_features.ATTACHMENT_ATOMIC_CLAIM:
-            request["task"] = asyncio.current_task()
-        return original(feature, env)
+    async def recorded(*args, **kwargs):
+        request["task"] = asyncio.current_task()
+        return await original(*args, **kwargs)
 
-    monkeypatch.setattr(comms_features, "enabled", enabled)
+    monkeypatch.setattr(provider_messaging, "_store_with_attachments", recorded)
     return request
 
 
@@ -423,7 +422,7 @@ def _watch_the_transaction_task(monkeypatch, watch):
     monkeypatch.setattr(provider_messaging, "_transaction", recorded)
 
 
-# --- switch on ---------------------------------------------------------------------------------------------------
+# --- every send with files -----------------------------------------------------------------------------------------
 
 
 def test_a_process_that_dies_between_claim_and_insert_leaves_the_file_free_and_no_message(
@@ -435,7 +434,7 @@ def test_a_process_that_dies_between_claim_and_insert_leaves_the_file_free_and_n
 
     died = {}
     try:
-        died = _die_between_claim_and_insert(att, switch_on=True)
+        died = _die_between_claim_and_insert(att)
         assert died["lsid"], "the claim and the insert ran in one session"
         assert db.message_attachments.find_one({"id": att})["message_id"] is None
         assert db.messages.count_documents({"id": "msg-never-stored"}) == 0
@@ -443,7 +442,6 @@ def test_a_process_that_dies_between_claim_and_insert_leaves_the_file_free_and_n
         # The server ends the dead transaction by itself after its lifetime; this ends it now.
         _end_dead_session(db, died.get("lsid"))
 
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     again = _send(client, admin, [att])
     assert again.status_code == 200, again.text
     assert db.message_attachments.find_one({"id": att})["message_id"] == again.json()["id"]
@@ -454,7 +452,6 @@ def test_a_request_cancelled_between_claim_and_insert_leaves_the_file_free(clien
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     request = _watch_the_request(monkeypatch)
     watch = {"lsid": None, "events": []}
     _record_writes(monkeypatch, watch)
@@ -494,7 +491,6 @@ def test_a_request_cancelled_while_its_claim_is_in_flight_never_touches_the_sess
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     request = _watch_the_request(monkeypatch)
     watch = {"lsid": None, "events": []}
     release = threading.Event()  # the claim stays in the driver until the test has seen the request end
@@ -545,7 +541,6 @@ def test_the_claim_insert_and_barn_stamp_run_in_one_transaction(client, replica_
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     calls = _record_writes(monkeypatch)
 
     sent = _send(client, admin, [att])
@@ -581,7 +576,6 @@ def test_a_failed_message_write_inside_the_transaction_leaves_the_files_free(
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     calls = _record_writes(monkeypatch)
     original = motor.motor_asyncio.AsyncIOMotorCollection.insert_one
 
@@ -634,7 +628,6 @@ def test_a_file_a_correction_request_holds_is_never_claimed_by_a_send(client, re
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     db.message_attachments.update_one({"id": att}, {"$set": {"correction_request_id": "ccr_held"}})
     sent = _send(client, admin, [att], subject="Held as evidence")
     assert sent.status_code == 422, sent.text
@@ -651,7 +644,6 @@ def test_a_send_that_loses_a_file_during_the_send_stores_nothing_and_frees_what_
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     won, lost = _confirmed(client, admin), _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     calls = _record_writes(monkeypatch)
     original = motor.motor_asyncio.AsyncIOMotorCollection.update_many
 
@@ -684,7 +676,6 @@ def test_a_file_held_by_another_unfinished_transaction_is_answered_busy_after_a_
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     calls = _record_writes(monkeypatch)
 
     with db.client.start_session() as holder:
@@ -717,7 +708,6 @@ def test_a_database_that_cannot_be_reached_is_answered_not_sent_at_once_without_
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     calls = _record_writes(monkeypatch)
     original = motor.motor_asyncio.AsyncIOMotorCollection.insert_one
 
@@ -749,7 +739,6 @@ def test_a_commit_the_server_aborts_on_a_write_conflict_is_tried_again_and_the_m
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     calls = _record_writes(monkeypatch)
     original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     failures = []
@@ -781,7 +770,6 @@ def test_a_commit_the_server_aborts_for_another_reason_is_answered_not_sent(clie
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     asked = []
 
@@ -810,7 +798,6 @@ def test_a_commit_whose_answer_is_lost_but_applied_is_confirmed_from_the_store_a
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     asked = []
 
@@ -842,7 +829,6 @@ def test_a_commit_whose_answer_is_lost_and_not_applied_answers_unknown_and_leave
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     lost = set()
 
@@ -879,7 +865,6 @@ def test_a_lost_commit_answer_with_a_store_that_cannot_be_read_stays_unknown(cli
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     original_find_one = motor.motor_asyncio.AsyncIOMotorCollection.find_one
     unread = []
@@ -917,14 +902,14 @@ def test_a_commit_that_finds_no_server_is_not_asked_again_or_read_back(client, r
     """A commit ask finds no server. Asking again, or reading the store, would each wait out server selection (30 s by
     default) once more, so neither happens. On the first ask no commit was sent (pymongo raises a selection timeout
     only when a call's first selection fails), so nothing can have been stored: the send is answered not sent, and its
-    decline lands once the server has ended the transaction still open there, which holds the command's row (ended
-    here by the test). On an ask again, the earlier ask (its connection lost) may have applied: the answer is unknown
-    at once and the command stays pending."""
+    decline lands once the transaction still open there, which holds the command's row, has ended: when its session is
+    next used (often by the decline itself; pymongo returns a session to its pool after a selection timeout) or after
+    its lifetime. The test also ends it, in case the session isn't used again first. On an ask again, the earlier ask
+    (its connection lost) may have applied: the answer is unknown at once and the command stays pending."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from pymongo.errors import ServerSelectionTimeoutError
     original_commit = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     original_find_one = motor.motor_asyncio.AsyncIOMotorCollection.find_one
@@ -977,7 +962,6 @@ def test_a_request_cancelled_while_its_commit_runs_leaves_the_session_alone_unti
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     request = _watch_the_request(monkeypatch)
     watch = {"lsid": None, "events": []}
     release = threading.Event()  # the commit stays in the driver until the test has seen the request end
@@ -1024,7 +1008,6 @@ def test_where_transactions_are_unavailable_the_send_answers_not_sent_and_stores
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     original = motor.motor_asyncio.AsyncIOMotorCollection.update_many
 
     def standalone(self, filter, update, *args, **kwargs):
@@ -1076,7 +1059,6 @@ def test_a_commit_lost_on_the_wire_leaves_the_file_held_until_the_server_ends_th
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     lost = {}
     original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
 
@@ -1117,7 +1099,6 @@ def test_a_commit_whose_answer_is_lost_and_whose_driver_retry_cannot_pick_a_serv
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from pymongo.errors import AutoReconnect, ConfigurationError
 
     def sends(n, call):
@@ -1167,7 +1148,6 @@ def test_a_commit_whose_driver_retry_finds_no_server_is_asked_again(client, repl
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from pymongo.errors import AutoReconnect, ServerSelectionTimeoutError
 
     def sends(n, call):
@@ -1193,13 +1173,14 @@ def test_a_commit_whose_driver_retry_finds_no_server_is_asked_again(client, repl
 def test_a_commit_whose_first_ask_finds_no_server_in_the_driver_is_answered_not_sent(client, replica_set, monkeypatch):
     """The commit's first server selection, in pymongo's own retry loop, times out, so no commit was sent. pymongo
     raises the selection timeout (labelled an unknown commit result, as any commit's connection failure), and the send
-    is answered not sent. It is declined once the transaction still open on the server has ended (the test ends it, as
-    the server does after its lifetime or when its session is next used)."""
+    is answered not sent. It is declined once the transaction still open on the server has ended: when its session is
+    next used (pymongo returns it to its pool, and the decline often takes it) or after its lifetime. The test also
+    ends it, in case the session isn't used again first. The decline waiting behind a session pymongo discards (after
+    a network error) is ``test_a_not_sent_answer_is_not_held_up_by_recording_it``."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from pymongo.errors import ServerSelectionTimeoutError
 
     def selections(n):
@@ -1226,7 +1207,6 @@ def test_a_commit_that_ran_out_of_time_is_not_asked_again(client, replica_set, m
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     original = motor.motor_asyncio.AsyncIOMotorClientSession.commit_transaction
     asked = []
 
@@ -1275,7 +1255,6 @@ def test_a_commit_whose_first_ask_used_up_its_time_is_not_asked_again_or_read_ba
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import provider_messaging
     clock = {"now": 1000.0}
     monkeypatch.setattr(provider_messaging, "_now", lambda: clock["now"], raising=False)
@@ -1323,7 +1302,6 @@ def test_a_commit_asked_again_or_read_back_runs_within_the_commits_remaining_tim
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import provider_messaging
     from pymongo import _csot
     clock = {"now": 1000.0}
@@ -1381,7 +1359,6 @@ def test_a_commit_asked_again_or_read_back_that_runs_out_of_time_stays_unknown(c
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import provider_messaging
     from pymongo import _csot
     clock = {"now": 1000.0}
@@ -1465,7 +1442,6 @@ def test_a_not_sent_answer_is_not_held_up_by_recording_it(client, replica_set, m
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     watch = {"lsid": None, "events": [], "decline errors": []}
     original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
 
@@ -1524,7 +1500,6 @@ def test_a_not_sent_answer_is_not_held_up_by_a_decline_that_waits_for_the_driver
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from pymongo.errors import ServerSelectionTimeoutError
     original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
 
@@ -1570,7 +1545,6 @@ def test_a_request_cancelled_while_its_not_sent_decline_waits_for_the_driver_is_
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     request = _watch_the_request(monkeypatch)
     from pymongo.errors import ServerSelectionTimeoutError
     original_update_one = motor.motor_asyncio.AsyncIOMotorCollection.update_one
@@ -1619,7 +1593,6 @@ def test_a_background_decline_is_tried_again_each_time_under_a_short_limit_until
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import communication_commands
     from pymongo import _csot
     from pymongo.errors import ServerSelectionTimeoutError
@@ -1660,7 +1633,6 @@ def test_a_background_decline_that_never_lands_gives_up_and_leaves_the_send_pend
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import communication_commands, provider_messaging
     from pymongo import _csot
     from pymongo.errors import ServerSelectionTimeoutError
@@ -1883,7 +1855,6 @@ def test_a_decline_after_a_cancelled_request_is_tried_again_until_it_lands(clien
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import communication_commands
     from pymongo import _csot
     from pymongo.errors import ServerSelectionTimeoutError
@@ -1924,7 +1895,6 @@ def test_a_session_that_cannot_be_started_is_answered_not_sent(client, replica_s
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from pymongo.errors import ServerSelectionTimeoutError
 
     async def no_server(self, *args, **kwargs):
@@ -1947,7 +1917,6 @@ def test_a_request_cancelled_while_its_session_is_being_started_is_declined_when
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     request = _watch_the_request(monkeypatch)
     from pymongo.errors import ServerSelectionTimeoutError
 
@@ -1976,7 +1945,6 @@ def test_a_request_cancelled_just_after_its_session_failed_to_start_is_declined(
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import provider_messaging
     from pymongo.errors import ServerSelectionTimeoutError
     request = _watch_the_request(monkeypatch)
@@ -2063,7 +2031,6 @@ def test_a_transaction_cancelled_by_the_event_loop_leaves_its_session_to_the_ser
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     watch = {"lsid": None, "events": []}
     _cancel_the_transaction_task_in_flight(monkeypatch, watch, during=during)
     _watch_the_transaction_session(monkeypatch, watch)
@@ -2099,7 +2066,6 @@ def test_a_transaction_that_fails_after_its_request_was_cancelled_logs_its_error
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     request = _watch_the_request(monkeypatch)
     watch = {"lsid": None, "events": []}
 
@@ -2124,18 +2090,13 @@ def test_a_transaction_that_fails_after_its_request_was_cancelled_logs_its_error
                      == NOT_STORED_RECEIPT)
 
 
-@pytest.mark.parametrize("switch_on", [False, True])
 def test_a_send_refused_before_any_file_is_touched_is_declined_with_the_usual_receipt(
-        client, isolated_app_database, monkeypatch, switch_on):
+        client, isolated_app_database, monkeypatch):
     """A refusal whose detail is a structured answer (the addressee can't receive it) records its command as declined
-    with no reason, and its receipt keeps today's wording, whichever way the switch is set."""
+    with no reason, and its receipt keeps today's wording."""
     db = isolated_app_database
     _seed(db)
     admin = _headers("r2a_admin", "admin")
-    if switch_on:
-        monkeypatch.setenv("COMMS_FEATURES", SWITCH)
-    else:
-        monkeypatch.delenv("COMMS_FEATURES", raising=False)
     refused = client.post("/api/messages", headers=admin, json={
         "subject": "Nobody", "body": "x", "to_user_id": "r2a_nobody", "attachment_ids": ["att-not-reached"],
         "request_id": "r2a-nobody"})
@@ -2154,7 +2115,6 @@ def test_a_request_cancelled_between_tries_is_declined_as_nothing_stored(client,
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import provider_messaging
     request = _watch_the_request(monkeypatch)
     calls = _record_writes(monkeypatch)
@@ -2236,7 +2196,6 @@ def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     request = _watch_the_request(monkeypatch)
     lost = set()
 
@@ -2270,8 +2229,9 @@ def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_
                 _send(client, admin, [att], subject="Commit failed", request_id="r2a-commit-failed")
             assert "CancelledError" in type(raised.value).__name__
             if commit_outcome == "no_server_at_first_ask":
-                # The decline waits behind the transaction still open on the server, until the server ends it (after
-                # its lifetime, or when its session is next used); here the test ends it.
+                # The transaction is still open on the server: the decline lands once it has ended, when its session
+                # is next used (often by the decline itself) or after its lifetime. The test also ends it, in case the
+                # session isn't used again first.
                 for lsid in lost:
                     _end_dead_session(db, lsid)
             from core import provider_messaging
@@ -2299,7 +2259,6 @@ def test_a_request_cancelled_just_after_its_try_ended_with_nothing_stored_is_dec
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import provider_messaging
     request = _watch_the_request(monkeypatch)
     original_ended = provider_messaging._ended
@@ -2333,7 +2292,6 @@ def test_every_abort_runs_under_a_short_time_limit(client, replica_set, monkeypa
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from pymongo import _csot
     watch = {"lsid": None, "events": []}
     original_insert = motor.motor_asyncio.AsyncIOMotorCollection.insert_one
@@ -2373,7 +2331,6 @@ def test_a_request_cancelled_just_after_its_try_stored_the_message_is_logged_as_
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import provider_messaging
     request = _watch_the_request(monkeypatch)
     original_ended = provider_messaging._ended
@@ -2403,15 +2360,13 @@ def test_every_safeguarding_gate_runs_before_the_transaction_stores_the_message(
         assert source.index(gate) < store, gate
 
 
-def test_switch_on_a_message_stored_with_its_files_still_records_its_outcomes_and_notice(client, replica_set,
-                                                                                          monkeypatch):
-    """With the switch on, a message stored with its files in the transaction still has its outcomes recorded and its
-    readers' notice queued afterwards, as today."""
+def test_a_message_stored_with_its_files_still_records_its_outcomes_and_notice(client, replica_set, monkeypatch):
+    """A message stored with its files in the transaction still has its outcomes recorded and its readers' notice
+    queued afterwards, as today."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     from core import message_notices, message_outcomes
     calls = []
     original_record, original_emit = message_outcomes.record_send, message_notices.emit
@@ -2433,82 +2388,26 @@ def test_switch_on_a_message_stored_with_its_files_still_records_its_outcomes_an
     assert calls == [("outcomes", stored["id"]), ("notice", stored["id"])], calls
 
 
-def test_switch_on_leaves_a_message_without_attachments_as_before(client, replica_set, monkeypatch):
-    """A pin of unchanged behaviour: no files, no transaction, one plain insert, with the switch on."""
+def test_a_message_without_attachments_is_stored_as_before(client, replica_set, monkeypatch):
+    """A pin of unchanged behaviour: no files, no transaction, one plain insert."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
-    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
     calls = _record_writes(monkeypatch)
     sent = _send(client, admin, [], subject="No files")
     assert sent.status_code == 200, sent.text
     assert _shape(calls) == [("insert", sent.json()["id"], False)]
 
 
-# --- switch off: today's path, unchanged ---------------------------------------------------------------------------
+# --- refusals keep today's receipt -------------------------------------------------------------------------------
 
 
-def test_switch_off_path_is_unchanged_claim_insert_and_stamp_are_three_writes_outside_a_transaction(
-        client, isolated_app_database, monkeypatch):
+def test_a_refused_send_is_declined_with_the_usual_receipt(client, isolated_app_database, monkeypatch):
+    """A send refused because a file can't be claimed records its command as declined with no reason, and its receipt
+    keeps today's wording."""
     db = isolated_app_database
     _seed(db)
     admin = _headers("r2a_admin", "admin")
-    att = _confirmed(client, admin)
-    monkeypatch.delenv("COMMS_FEATURES", raising=False)
-    calls = _record_writes(monkeypatch)
-
-    sent = _send(client, admin, [att])
-    assert sent.status_code == 200, sent.text
-    message_id = sent.json()["id"]
-    assert _shape(calls) == [("claim_or_stamp", {"message_id": message_id}, False),
-                             ("insert", message_id, False),
-                             ("claim_or_stamp", {"barn_id": BARN}, False)]
-
-
-def test_switch_off_path_is_unchanged_a_process_that_dies_between_claim_and_insert_strands_the_file(
-        client, isolated_app_database):
-    """Pins today's crash window on purpose: with the switch off nothing changes. A later fix to the switch-off path
-    must change this test with it."""
-    db = isolated_app_database
-    _seed(db)
-    admin = _headers("r2a_admin", "admin")
-    att = _confirmed(client, admin)
-
-    died = _die_between_claim_and_insert(att, switch_on=False)
-
-    assert died["lsid"] is None  # no session: the claim had already been written
-    assert db.message_attachments.find_one({"id": att})["message_id"] == "msg-never-stored"
-    assert db.messages.count_documents({"id": "msg-never-stored"}) == 0
-
-
-def test_switch_off_path_is_unchanged_a_request_cancelled_between_claim_and_insert_strands_the_file(
-        client, isolated_app_database, monkeypatch):
-    """Pins today's behaviour on purpose: the release runs only for an ``Exception``, and a cancellation is not one, so
-    the file stays bound. A later fix to the switch-off path must change this test with it."""
-    db = isolated_app_database
-    _seed(db)
-    admin = _headers("r2a_admin", "admin")
-    att = _confirmed(client, admin)
-    monkeypatch.delenv("COMMS_FEATURES", raising=False)
-    original = _cancel_inserts(monkeypatch)
-    with pytest.raises(BaseException) as raised:
-        _send(client, admin, [att], subject="Cancelled")
-    assert "CancelledError" in type(raised.value).__name__
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "insert_one", original)
-
-    stranded = db.message_attachments.find_one({"id": att})["message_id"]
-    assert stranded is not None
-    assert db.messages.count_documents({"id": stranded}) == 0
-
-
-def test_switch_off_path_is_unchanged_a_refused_send_is_declined_with_the_usual_receipt(
-        client, isolated_app_database, monkeypatch):
-    """A send refused on today's path records its command as declined with no reason, and its receipt keeps today's
-    wording."""
-    db = isolated_app_database
-    _seed(db)
-    admin = _headers("r2a_admin", "admin")
-    monkeypatch.delenv("COMMS_FEATURES", raising=False)
     refused = _send(client, admin, ["att-that-does-not-exist"], subject="Refused", request_id="r2a-refused-off")
     assert refused.status_code == 422
     command = db.message_send_commands.find_one({"actor_id": "r2a_admin"}, {"_id": 0})

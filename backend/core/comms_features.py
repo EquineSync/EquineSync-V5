@@ -36,10 +36,6 @@ REPORT_RELEASE_INTEGRITY = "report_release_integrity"
 # FF-37-R002 / R014: report periods (barn time zone), Summary and Detail views, column choice and group-by, named
 # settings and an authorized preview for the report family downloads. See core/report_settings.py.
 REPORT_SETTINGS = "report_settings"
-# FF-31-R002 PR A: a message's attachment claim, the message insert and the files' barn stamp commit in one
-# transaction, so a process that dies between them leaves the files free and no message. Transactions need a replica
-# set; without one the send answers 503 and stores nothing. See core/provider_messaging.py.
-ATTACHMENT_ATOMIC_CLAIM = "attachment_atomic_claim"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
