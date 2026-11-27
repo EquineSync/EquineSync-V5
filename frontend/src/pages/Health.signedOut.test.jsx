@@ -139,7 +139,50 @@ test("a 401 on the horse names read clears the names and says to sign in again w
   expect(reads("/horses")).toBe(asked);
 });
 
-test("a first load where every read answers 401 says to sign in again in each place, with nothing to try again and no pill", async () => {
+// The lead (27 Nov 2026): "When the visits read's sign-in line is shown, the horse-names read does not say it again in
+// the same card. Keep the two reads' states separate underneath; only the drawing changes."
+test("when the visits read and the horse names read both answer 401, the Upcoming visits card says to sign in again once, for the visits", async () => {
+  // The injuries fail plainly, so there is a Try again that reads everything again.
+  const visits = held();
+  const names = held();
+  const namesAgain = held();
+  let phase = 1;
+  serve({ ...answers, "/injuries": status(500), "/tasks": (path) => (phase === 2 ? visits.promise : answers["/tasks"](path)),
+    "/horses": () => (phase === 1 ? answers["/horses"]() : phase === 2 ? names.promise : namesAgain.promise) });
+  await mount();
+  const card = screen.getByTestId("upcoming-visits-card");
+  const linesInCard = () => [...card.querySelectorAll("[data-testid$='-read-signed-out']")].map((line) => line.dataset.testid);
+  phase = 2;
+  await tryAgainIn("health-failed-injuries");
+  // Just before the 401s: the visit and the names from the last answers are still shown, and the card says no line.
+  expect(screen.getByTestId("upcoming-t1")).toBeInTheDocument();
+  expect(screen.getByText(/Comet — Coggins/)).toBeInTheDocument();
+  expect(linesInCard()).toEqual([]);
+
+  await act(async () => { names.fail({ response: { status: 401 } }); });
+  // Only the horse names read is signed out: its own line shows.
+  expect(linesInCard()).toEqual(["health-horses-read-signed-out"]);
+
+  await act(async () => { visits.fail({ response: { status: 401 } }); });
+  // Both are signed out: the card says it once, and it is the visits read's line.
+  expect(linesInCard()).toEqual(["health-visits-read-signed-out"]);
+  expect(screen.queryByTestId("health-horses-read-signed-out")).toBeNull();
+  // Each read still cleared what it had shown: the visit and its count, and the names on the other cards' rows.
+  expect(screen.queryByTestId("upcoming-t1")).toBeNull();
+  expect(card.querySelector("[data-tone]")).toBeNull();
+  expect(screen.queryByText(/Comet/)).toBeNull();
+  expect(screen.getByText(/Horse — Coggins/)).toBeInTheDocument();
+
+  // The two states are still their own: when the visits answer again and the names are still signed out, the names'
+  // line is drawn again.
+  phase = 3;
+  await tryAgainIn("health-failed-injuries");
+  await act(async () => { namesAgain.fail({ response: { status: 401 } }); });
+  expect(screen.getByTestId("upcoming-t1")).toBeInTheDocument();
+  expect(linesInCard()).toEqual(["health-horses-read-signed-out"]);
+});
+
+test("a first load where every read answers 401 says to sign in again once in each card, with nothing to try again and no pill", async () => {
   const first = held();
   serve({ "/tasks": () => first.promise, "/vet-records": () => first.promise, "/farrier-history": () => first.promise,
     "/injuries": () => first.promise, "/horses": () => first.promise });
@@ -148,9 +191,12 @@ test("a first load where every read answers 401 says to sign in again in each pl
 
   await act(async () => { first.fail({ response: { status: 401 } }); });
 
-  for (const what of ["visits", "vet-records", "farrier-visits", "injuries", "horses"]) {
+  for (const what of ["visits", "vet-records", "farrier-visits", "injuries"]) {
     expect(screen.getByTestId(`health-${what}-read-signed-out`)).toHaveTextContent(/^Sign in again to see this\.$/);
   }
+  // One line in each of the four cards: the horse names read does not say it again beside the visits read's line.
+  expect(screen.queryByTestId("health-horses-read-signed-out")).toBeNull();
+  expect(signedOutLines()).toHaveLength(4);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(screen.queryByText(/could not be loaded/)).toBeNull();
