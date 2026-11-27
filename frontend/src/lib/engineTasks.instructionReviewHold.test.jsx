@@ -130,3 +130,19 @@ test("turnout: a retained move opened from recovery is held too, before anything
   expect(await screen.findByTestId("turnout-held-out")).toHaveTextContent(
     "An urgent care change you have not reviewed yet covers this task. Review it before you mark the task done. An exception can still be saved.");
 });
+
+// FF-01-R006 (R006-1b), the reviewer's check of 406844c2 (a regression against main, under the lead's freeze of 24 Nov
+// 2026): an engine task page cannot say the check could not run, so a later answer it cannot read shows no hold there,
+// as on main. Today, which does say it, keeps the hold. The server enforces the hold whatever the page shows.
+test("a later answer that cannot be read shows no hold on a page that cannot say so, as on main", async () => {
+  let calls = 0;
+  mine = () => (++calls === 1 ? urgent(true)() : Promise.resolve({ data: {} }));
+  await rehab();
+  expect(await screen.findByTestId("task-instruction-review-comet")).toHaveTextContent("Urgent");
+  await act(async () => { window.dispatchEvent(new Event("focus")); });   // the page reads the reviews again
+  await waitFor(() => expect(reads()).toBe(2));
+  await waitFor(() => expect(screen.queryByTestId("task-instruction-review-comet")).not.toBeInTheDocument());
+  fireEvent.click(screen.getByTestId("rehab-complete-walk"));
+  await waitFor(() => expect(enqueueComplete).toHaveBeenCalledTimes(1));
+  expect(toast.error).not.toHaveBeenCalled();
+});

@@ -223,6 +223,7 @@ def evaluate_seed_access(
     authenticated: bool,
     role: Optional[str],
     confirm_ok: bool,
+    platform_ok: Optional[bool] = None,
 ):
     """Pure decision function for the POST /api/seed route.
 
@@ -236,6 +237,11 @@ def evaluate_seed_access(
     - Authenticated non-admin: 403.
     - Admin without the explicit confirmation token: 400.
     - Admin + confirmation: allowed.
+
+    "Admin" is the barn role ``admin`` unless the route passes ``platform_ok``
+    (FF-42-R001 H1, ``IDENTITY_FEATURES=platform_role_matrix``): then it is
+    whether the caller holds the APG-01 matrix's platform role (super_admin),
+    and the barn role plays no part.
     """
     if is_prod:
         return (False, 404, "Not found")
@@ -243,8 +249,10 @@ def evaluate_seed_access(
         return (False, 404, "Not found")
     if not authenticated:
         return (False, 401, "Not authenticated")
-    if role != "admin":
+    if platform_ok is None and role != "admin":
         return (False, 403, "Admin access required")
+    if platform_ok is not None and not platform_ok:
+        return (False, 403, "Super admin access required")
     if not confirm_ok:
         return (False, 400, f'Confirmation required (send confirm="{SEED_CONFIRM_TOKEN}")')
     return (True, None, "")

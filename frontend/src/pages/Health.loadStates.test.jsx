@@ -127,3 +127,18 @@ test("FF-06-R008-A: an entry the server sends as removed reads as one line, with
   expect(screen.getAllByText("An entry was removed: recorded on the wrong horse.")).toHaveLength(2);
   expect(screen.queryByTestId("correction-label-w1")).toBeNull();
 });
+
+test("FF-06-R008-B: an entry's open correction request shows beside it, for staff the server sends it to", async () => {
+  serve({
+    "/vet-records": () => Promise.resolve({ data: [{ id: "v1", horse_id: "h1", title: "Lameness exam", date: "2026-11-02", can_correct: true }] }),
+    "/injuries": () => Promise.resolve({ data: [{ id: "i1", horse_id: "h1", title: "Heel cut", status: "active", can_correct: true }] }),
+    "/clinical-correction-requests": () => Promise.resolve({ data: { requests: [
+      { id: "ccr_1", collection: "vet_records", record_id: "v1", kind: "typed_wrong", changes: { title: "Lameness re-check" }, reason: "The invoice",
+        status: "pending", can_decide: true, requested_by_name: "Owner O", requested_as: "owner", attachments: [] },
+      { id: "ccr_2", collection: "injuries", record_id: "i1", kind: "marking", state: "duplicate", reason: "Entered twice",
+        status: "pending", can_decide: true, requested_by_name: "Owner O", requested_as: "owner", attachments: [] }] } }),
+  });
+  await mount();
+  expect(await screen.findByTestId("correction-requests-v1")).toHaveTextContent("Title: Lameness re-check");
+  expect(screen.getByTestId("correction-requests-i1")).toHaveTextContent("Mark it as duplicate");
+});

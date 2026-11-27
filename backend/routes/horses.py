@@ -1184,6 +1184,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             await identity_requests.bump_serial(db, source["id"], session)
             if await _identity_request_waiting(source, session=session):
                 raise _identity_request_holds_the_merge()
+            # FF-06-R008-B (the lead, 24 Nov 2026): a correction request waiting on the profile going away holds a
+            # merge that moves records. That hold was read before this transaction, so it is read again here, under
+            # the same condition. A request's save writes the serial above too (clinical_correction_requests._save),
+            # so one committed first is found here, however late, and refuses the merge with the hold's own words.
+            if moving:
+                still = await horse_merge_preview.hold_now(db, "clinical_correction_requests", target=target,
+                                                           source=source, session=session)
+                if still:
+                    raise HTTPException(409, {"code": "horse_merge_refused", "message": still["message"], "refused": [still]})
             applied = {**merge, **({"owner_copied": copied} if copied else {}), **({"ownership_stamp_carried": stamp} if stamp else {}), **fence}
             await db.horse_merges.insert_one(dict(applied), session=session)
             await db.horse_lifecycle_events.insert_one({**event, "payload": applied}, session=session)

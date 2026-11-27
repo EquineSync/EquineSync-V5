@@ -52,7 +52,7 @@ from core.minor_safety import (
     student_workflow_scope,
 )
 from core.permissions import require, require_capability
-from core.horse_scope import fenced_horse_ids, horse_read_filter
+from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
 from core.leasee_grants import asks_from_an_owner_record, is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
@@ -3040,12 +3040,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     async def _incident_reader_clause(user: Dict[str, Any]) -> Dict[str, Any]:
         """Audit finding 5 (2 Oct 2026): staff read the barn's incidents; anyone
-        else reads the ones they reported or that concern their own horse."""
+        else reads the ones they reported or that concern their own horse.
+        FD-27 (FF-41-R001, #1700): never an incident about a horse whose owner
+        removed the reader, for the list and every route that reads one first."""
+        fence = await fence_clause(db, user, "horse_id")
         if barn_scope.is_barn_staff(user):
-            return {}
+            return fence
         uid = user.get("id")
         own = await barn_scope.own_horse_ids(db, user, resolve_barn_id(user))
-        return {"$or": [{"reported_by_user_id": uid}, {"horse_id": {"$in": own}}]}
+        return {"$or": [{"reported_by_user_id": uid}, {"horse_id": {"$in": own}}], **fence}
 
     async def _incident_or_404(incident_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         row = await db.incidents.find_one(barn_filter(user, {"id": incident_id, **(await _incident_reader_clause(user))}), {"_id": 0})
@@ -3095,6 +3098,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         reads that row isn't someone who reads this care. ``stands`` is false once the task's record has moved on."""
         rows = await db.incident_care_exceptions.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort(
             "at", 1).to_list(200)
+        fenced = await fenced_horse_ids(db, user)
+        if fenced and rows:  # FD-27: an incident with no horse can stop a fenced horse's care; that row isn't shown
+            hidden = await db.tasks.find(barn_filter(user, {"id": {"$in": [row["task_id"] for row in rows]},
+                                                            "linked_horse_ids": {"$in": fenced}}),
+                                         {"_id": 0, "id": 1}).to_list(200)
+            rows = [row for row in rows if row["task_id"] not in {task["id"] for task in hidden}]
         live = await db.task_completions.find(barn_filter(user, {
             "id": {"$in": [row["completion_id"] for row in rows]}, "voided": {"$ne": True},
             "outcome": {"$in": ["skipped", "refused"]}}), {"_id": 0, "id": 1}).to_list(200)
@@ -3199,6 +3208,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         })
         from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts
         managers = await member_ids(db, resolve_barn_id(user), ["admin", "barn_manager"])
+        if row.get("horse_id"):  # FD-27: never a notice about a horse whose owner removed the reader
+            from core.horse_ledger_grants import FENCE_FIELDS, is_removed_custodian
+            horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, **FENCE_FIELDS}) or {}
+            managers = [uid for uid in managers if not is_removed_custodian({"id": uid}, horse)]
         from core.community_help import notify_users
         told = await notify_users(
             db, [uid for uid in managers if uid != user["id"]],
@@ -3287,6 +3300,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         repeat = await _fr.find_repeat(db, "incidents", barn_id, body.client_write_id)
         if repeat:
             _fr.require_replay_author(repeat, "reported_by_user_id", user)
+            if repeat.get("horse_id") and repeat["horse_id"] in await fenced_horse_ids(db, user):
+                # FD-27: the horse's owner removed the reporter since, so the replay is their own receipt (what they
+                # sent), never what others have added to the incident.
+                sent = {key: repeat.get(key) for key in IncidentIn.model_fields if key in repeat}
+                return {**sent, "id": repeat["id"], "horse_name": None, "reported_by": repeat.get("reported_by"),
+                        "reported_by_user_id": repeat.get("reported_by_user_id"),
+                        "created_at": repeat.get("created_at"), "duplicate": True}
             return {**clean(repeat), "duplicate": True}
         doc = body.model_dump()
         queued = _fr.is_queued_write(doc)
@@ -3306,6 +3326,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             doc["horse_name"] = horse["name"] if horse else None
         else:
             doc["horse_name"] = None
+        fenced = bool(body.horse_id) and body.horse_id in await fenced_horse_ids(db, user)
         doc.update({"id": new_id(),
                     "status": "open",
                     "reported_by": user["full_name"],
@@ -3332,7 +3353,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 queued_at=body.queued_at, user=user, compare_keys=("type", "title", "severity", "description"),
                 incoming_written_id=doc["id"], item_label=body.type,
             )
-            out["possible_duplicate_conflict_id"] = held["id"]
+            if not fenced:  # FD-27: held for staff review, but never tells a removed custodian of another incident
+                out["possible_duplicate_conflict_id"] = held["id"]
         return out
 
     from core.finance_editor_commands import register as register_finance_editors
