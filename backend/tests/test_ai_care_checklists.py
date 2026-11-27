@@ -357,6 +357,9 @@ def test_the_switch_reads_only_an_explicit_on(value, on):
 
 def test_a_checklist_names_the_sources_it_never_reads(monkeypatch):
     monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = setup()   # this model names no amount, so nothing is left out
+    job, view, body = prepare(c)
+    assert view['withheld_lines'] == 0 and 'withheld_text' in view
     db, actor, extractor, c = amount_setup()
     job, view, body = prepare(c)
     assert [row['id'] for row in view['not_sources']] == ['medication', 'supplements', 'rehabilitation']
@@ -591,7 +594,16 @@ AMOUNTS = [
     'Add a glug of oil to her feed.', 'Give an inch of paste.', 'Apply a pea-sized amount of ointment.',
     'Give her a small to medium scoop of grain.', 'Give a level or heaped scoop of grain.',
     'Give her a large, slightly heaped scoop of grain.', 'Give her a nice big heaped scoop of grain.', 'Equioxx: tablet.',
-    'Dewormer: tube.', 'Give scoop of grain.', 'Give tabs ii', 'Is the tab daily?', 'Is it 10:00 mL?']
+    'Dewormer: tube.', 'Give scoop of grain.', 'Give tabs ii', 'Is the tab daily?', 'Is it 10:00 mL?',
+    # the twentieth review: "or so" isn't a choice of form; more medicines; a describing word after a colon; more
+    # changes and giving verbs
+    'No dose is recorded. A sachet or so is usual.', 'Typically a scoop or so.', 'Bute: a sachet or so',
+    'Is a scoop or so enough?', 'A scoop or more is typical.', 'Reduce the phenylbutazone',
+    'Should her Metacam be increased?', 'Half the Metacam might be enough.', 'Taper the prednisolone',
+    'Give her extra Metacam', 'Give double the Metacam', 'Reduce her Regumate', 'Dewormer: whole tube',
+    'Bute: full sachet.', 'Grain: heaped scoop', 'Dewormer: full syringe', 'Treble the dose', 'Treble her feed',
+    'Quadruple the dose', 'Deworm with the whole tube', 'Squeeze out the whole tube',
+    'Give the remainder of the tube tomorrow']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).

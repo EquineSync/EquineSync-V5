@@ -50,12 +50,13 @@ def _words(*names):
 #   and every recorded source is shown exactly. A number the model put outside a string is withheld too;
 # - "a"/"an"/"another" before a measuring unit, within five words ("a small to medium scoop"), whatever the verb
 #   ("toss her a flake", "is a scoop appropriate?"), unless the line asks which form ("a tablet or a paste", "as a
-#   flake"), what a measure holds ("how much does a scoop hold?") or which unit is right ("is a pound the right
-#   unit?");
+#   flake"; "a scoop or so" is an amount), what a measure holds ("how much does a scoop hold?") or which unit is
+#   right ("is a pound the right unit?");
 # - "a"/"an" before a dose unit (mL, tab, bolus, packet) at the start of a sentence, after a linking word or a change,
 #   in a question about enough, or with a giving or recommending verb ("should it be a mL?", "we recommend a bolus");
 #   and before anything with a giving verb and a frequency ("give her a bute tonight");
-# - a dose unit with a frequency, after a colon or after a giving verb ("Equioxx: tablet daily", "Dewormer: tube.",
+# - a dose unit with a frequency, after a colon or after a giving verb, describing words between allowed
+#   ("Equioxx: tablet daily", "Dewormer: tube.", "Dewormer: whole tube",
 #   "give scoop of grain"); "the whole", "the remaining", "all of" before a dose unit with a giving verb or a
 #   frequency ("give her the whole syringe");
 # - "half", "a few", "a couple", "both", "once", "a second", "an eighth" and the like: a fraction with a medicine or a
@@ -107,12 +108,14 @@ _GIVING = _words('give gives giving given gave add adds added offer offers offer
                  'supplies supplied apply applies applied pour pours poured sprinkle sprinkles sprinkled taking took '
                  'taken having had got received needed used using mixed mixing hung hanging adding offering eat eats '
                  'eating ate prescribe prescribes prescribed prescribing dispense dispenses dispensed dispensing inject '
-                 'injects injected injecting administering')
+                 'injects injected injecting administering deworm deworms dewormed deworming squeeze squeezes squeezed '
+                 'squeezing')
 _FEED = _words('feed feeds fed')    # giving only as a verb: "feed her 2 flakes", never "the 8am feed" or "fed as a flake"
 _FEED_OBJECTS = _words('a an another her him them each every the this that his')
 # Doubling, halving, tripling, increasing or decreasing changes any of the broad things; the narrow changes
 # change only a dose, ration or grain ("raise the feed bucket", "reduce the hay waste" aren't changes to either).
 _CHANGES_BROAD = _words('double doubles doubled doubling halve halves halved halving triple triples tripled tripling '
+                        'treble trebles trebled trebling quadruple quadruples quadrupled quadrupling '
                         'increase increases increased increasing decrease decreases decreased decreasing')
 _CHANGES_NARROW = _words('reduce reduces reduced reducing raise raises raised raising lower lowers lowered lowering '
                          'cut cuts cutting taper tapers tapered tapering drop drops dropped dropping up ups upped bump '
@@ -121,7 +124,9 @@ _CHANGES_NARROW = _words('reduce reduces reduced reducing raise raises raised ra
                          'lessens lessened lessening step steps scale scales')
 _MEDICINES = _words('bute banamine equioxx previcox omeprazole gastrogard ulcergard dex dexamethasone pergolide prascend '
                      'medication medications meds medicine medicines supplement supplements dewormer dewormers wormer '
-                     'wormers')   # "reduce her bute", "lower her Equioxx"
+                     'wormers phenylbutazone meloxicam metacam prednisolone prednisone pred firocoxib flunixin '
+                     'altrenogest regumate ace acepromazine steroid steroids thyroxine levothyroxine thyro')   # "reduce
+# her bute", "lower her Equioxx"
 _CHANGED = _words('dose doses dosage dosages ration rations amount portion grain') | _MEDICINES
 _CHANGED_BROAD = _CHANGED | _words('feed hay')
 _OF = _words('of per each')
@@ -143,10 +148,11 @@ _DURATIONS = _words('hour hours minute minutes second seconds day days night nig
                     'mile miles moment')
 _WEAK_LEADS = _words('in by to on into')   # "cut in half", "on half a bute": a weak number here is a dose
 _CUTS = _words('split splits splitting drop drops dropped dropping bring brings bringing cut cuts cutting')
-_MULTIPLIED = _words('halve halves halved halving doubled doubling tripled tripling')   # a change to anything
+_MULTIPLIED = _words('halve halves halved halving doubled doubling tripled tripling trebled trebling quadrupled '
+                     'quadrupling')   # a change to anything
 _DETERMINERS = _words('the her his their this that its')   # "double the Equioxx": "double" as a verb
 _MODALS = _words('should to we please can could would will i')
-_WHOLE = _words('whole full entire remaining last rest other')   # "give her the whole syringe"
+_WHOLE = _words('whole full entire remaining last rest other remainder leftover')   # "give her the whole syringe"
 _RATIO_WORDS = re.compile(r'\b(?:dilut\w*|mix(?:es|ed|ing)?|ratios?|solutions?|(?:in|with) (?:water|saline))\b')
 # Number words run together, alone or before a unit ("twentyfive", "fivehundred", "twoml"), longest first.
 _SPELLED = sorted(_words('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
@@ -157,6 +163,7 @@ _QUESTION_LEADS = _words('is was are were would could should will can')   # "is 
 _ENOUGH = _words('enough sufficient plenty too ok okay fine safe')   # "is a gram enough?" names one
 _RECOMMEND = _words('suggest suggests suggested recommend recommends recommended try tries trying start starts starting '
                     'begin begins aim limit limits consider considering')   # "we recommend a tablet"
+_ROUGHLY = _words('so more less fewer thereabouts')   # "a scoop or so" is an amount, not a choice of form
 _PHRASE_BREAKS = _words('or and of the a an to in on with for at by from is are was were be')
 _LONGEST = 8000   # longer than any model line, even after NFKC: withheld unread
 _A_GIVEN = _A_UNITS | (_UNITS - _VAGUE - _words('dose doses unit units measure measures cent percent bag bags bucket '
@@ -227,12 +234,23 @@ def _sentence_has_amount(sentence):
     if any(word in _MORE for word in words) and any(word in _CHANGED_BROAD for word in words):
         return True                                                               # more grain at night?; less bute
     if any(word in _MULTIPLIED for word in changes) or any(
-            word in ('double', 'triple') and (i == 0 or at(i - 1) in _MODALS) and at(i + 1) in _DETERMINERS
+            word in ('double', 'triple', 'treble', 'quadruple') and (i == 0 or at(i - 1) in _MODALS)
+            and at(i + 1) in _DETERMINERS
             and not tokens[i][2] for i, word in enumerate(words)):
         return True                                                               # halve the Equioxx; double the Equioxx
     changing = any(word in _CHANGES_BROAD or word in _CHANGES_NARROW or word in _CUTS for word in changes)
     recommending = any(word in _RECOMMEND for word in words)
     medicine_or_ration = any(word in _MEDICINES or word in _CHANGED for word in words)
+
+    def after_fillers(k):
+        """Where the describing words before k start ("whole tube", "full sachet"), at most three back."""
+        start = k
+        while k > 0 and start - k < 3 and words[k - 1] in _FILLERS:
+            k -= 1
+        return k
+
+    def after_fillers_apart(k):
+        return after_fillers(k) in apart   # "Dewormer: whole tube", "Bute: full sachet"
 
     def unit_ahead(k):
         """The unit "a"/"an" names: the first within five words ("a medium scoop", "a small to medium scoop", "a
@@ -268,20 +286,21 @@ def _sentence_has_amount(sentence):
             return True                                                           # give her the whole syringe
         if word == 'all' and at(i + 1) == 'of' and (giving or frequency) and at(past_fillers(i + 1)) in _A_GIVEN:
             return True                                                           # give all of the tube
-        if word in _A_GIVEN and (frequency or i in apart or at(i - 1) in _GIVING):
+        if word in _A_GIVEN and (frequency or after_fillers_apart(i) or at(after_fillers(i) - 1) in _GIVING):
             return True                                                           # Equioxx: tablet daily; Dewormer: tube.
         if word in ('a', 'an', 'another'):
             j = unit_ahead(i + 1)
             # A measuring unit after "a" is an amount, whatever the verb ("toss her a flake", "is a scoop appropriate?"),
             # except where the line asks which form or what a measure holds.
-            form = (at(j + 1) == 'or' or at(i - 1) == 'as' or at(j + 1) in ('hold', 'holds')
+            choice = at(j + 1) == 'or' and at(j + 2) not in _ROUGHLY   # "a tablet or a paste", not "a scoop or so"
+            form = (choice or at(i - 1) == 'as' or at(j + 1) in ('hold', 'holds')
                     or (at(j + 1) == 'the' and at(j + 2) in ('right', 'correct') and at(j + 3) == 'unit'))
             if at(j) in _A_UNITS and not form:
                 return True                                                       # toss her a flake; measure out a scoop
             question = at(i - 1) in _QUESTION_LEADS and (i == 1 or i - 1 in apart)
             linked = (any(at(j + d) in _ENOUGH for d in (1, 2, 3)) if question
                       else i == 0 or at(i - 1) in _LINKS or at(i - 1) in _CHANGES_NARROW or at(i - 1) in _CUTS)
-            if (at(j) in _A_UNITS or at(j) in _A_GIVEN) and at(j + 1) != 'or' and linked:
+            if (at(j) in _A_UNITS or at(j) in _A_GIVEN) and not choice and linked:
                 return True                                                       # a sachet is usual; bute is a sachet; is a gram enough?
             if at(j) in _A_GIVEN and (giving or recommending):
                 return True                                                       # give a scoop; give a bolus; we recommend a tablet
