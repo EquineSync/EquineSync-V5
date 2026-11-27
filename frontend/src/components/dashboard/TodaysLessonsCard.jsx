@@ -84,8 +84,9 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
   if (today.status === "refused" || read.status === "refused") return null;
   const failed = dayMissing || (day && read.status === "failed");
   const loading = today.status === "loading" || (day && read.status === "loading");
-  // The sign-in has ended (a 401 on this day's lessons read): the card says so in place of its failure line.
-  const signedOut = day && read.status === "signedOut";
+  // The sign-in has ended (a 401 on the barn's day read, or on this day's lessons read): the card says so in place of
+  // its failure line.
+  const signedOut = today.status === "signedOut" || (day && read.status === "signedOut");
   const rows = day && read.status === "answered" ? read.rows : null;
   // When it was read, or tried: the barn's day read when that is what failed; a failed read keeps it while retried.
   const checkedAt = dayMissing ? today.at : rows || failed ? read.at : null;
