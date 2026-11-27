@@ -11,6 +11,7 @@ jest.mock("../../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: 
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "me", role: "barn_manager", barn_id: "synthetic-barn" } }) }));
 import { api } from "../../lib/api";
 import TodayForYou from "./TodayForYou";
+import TodaysLessonsCard from "./TodaysLessonsCard";
 
 const DAY = { timezone: "America/Denver", local_date: "2026-11-23", groups: {} };
 const settle = async () => { await act(async () => {}); };
@@ -74,6 +75,26 @@ test("a first lessons read that answers 401 says to sign in again in place of 'C
   expect(card()).not.toHaveTextContent("No lessons today");
   expect(within(card()).queryByRole("alert")).toBeNull();
   expect(screen.queryByTestId("todays-lessons-as-of")).toBeNull();
+  expect(lessonsReads()).toBe(1);
+});
+
+// The sign-in line belongs to a day's lessons read. Without the barn's day, the day read's own state stands for the
+// card, as it does for a failed lessons read: a plain failure of the day read is said exactly as before.
+test("after a lessons 401, a barn's day read that then fails says the day's failure line alone, never both lines", async () => {
+  lessonsAnswer = () => Promise.reject({ response: { status: 401 } });
+  const answered = { status: "answered", data: DAY, at: "2026-11-23T15:00:00Z" };
+  const at = (today) => <MemoryRouter><TodaysLessonsCard today={today} onRetryDay={() => {}} /></MemoryRouter>;
+  const view = render(at(answered));
+  await settle();
+  expect(screen.getByTestId("todays-lessons-read-signed-out")).toBeInTheDocument();
+  expect(within(card()).queryByRole("alert")).toBeNull();
+
+  view.rerender(at({ status: "failed", at: "2026-11-23T15:05:00Z" }));   // the barn's day is read again and fails plainly
+  await settle();
+  expect(within(card()).getByRole("alert")).toHaveTextContent("Today's lessons could not be loaded.");
+  expect(within(card()).getByRole("button", { name: "Try again" })).toBeEnabled();
+  expect(screen.queryByTestId("todays-lessons-read-signed-out")).toBeNull();
+  // Without a day no lessons are asked for.
   expect(lessonsReads()).toBe(1);
 });
 
