@@ -379,8 +379,9 @@ def test_ad12_email_pass_and_dunning_tick_are_refused_before_their_pass_runs(sto
 
     monkeypatch.setattr(emails, "run_subscription_email_pass", email_pass)
     monkeypatch.setattr(billing, "run_dunning_tick", tick)
-    monkeypatch.setattr(emails, "require_capability", lambda cap, dep: (lambda: None))
-    c = _app(_db(), PA)
+    # The email pass also needs the barn role admin:access while IDENTITY_FEATURES=platform_role_matrix is off
+    # (FF-42-R001 H1), so this platform admin holds it rather than the test lifting the gate.
+    c = _app(_db(), {**PA, "role": "admin"})
     store.fail = True
     assert c.post("/api/admin/subscriptions/email-pass").status_code == 503
     assert c.post("/api/admin/billing/dunning/tick").status_code == 503
