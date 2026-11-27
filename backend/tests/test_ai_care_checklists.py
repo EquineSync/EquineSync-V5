@@ -603,7 +603,7 @@ AMOUNTS = [
     'Give her extra Metacam', 'Give double the Metacam', 'Reduce her Regumate', 'Dewormer: whole tube',
     'Bute: full sachet.', 'Grain: heaped scoop', 'Dewormer: full syringe', 'Treble the dose', 'Treble her feed',
     'Quadruple the dose', 'Deworm with the whole tube', 'Squeeze out the whole tube',
-    'Give the remainder of the tube tomorrow']
+    'Give the remainder of the tube tomorrow', 'Double the Zylkene?', 'The whole tube?', 'Treble feed?']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
