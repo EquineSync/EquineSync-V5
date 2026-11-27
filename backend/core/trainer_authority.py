@@ -249,6 +249,12 @@ async def _active_link(db, **match) -> Dict[str, Any] | None:
     return await db[trainer_clients.LINKS].find_one({**match, "live": True, "state": trainer_clients.ACTIVE}, {"_id": 0})
 
 
+async def active_link(db, **match) -> Dict[str, Any] | None:
+    """``_active_link`` by a public name: the live, active client link matching these fields, or None (FF-30-R006
+    F1c reads it to tell a rider's own trainer)."""
+    return await _active_link(db, **match)
+
+
 async def _review_link(db, barn_id: str, user: Dict[str, Any], horse: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:
     """The client link a direct review authorization is given under: the giver's own, so a co-owner who is not this
     trainer's client cannot give it, and given by the health grant's rule for who acts."""
