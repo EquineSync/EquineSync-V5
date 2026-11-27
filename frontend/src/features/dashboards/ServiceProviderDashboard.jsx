@@ -22,8 +22,9 @@ import {openProtectedFile} from "../../lib/openProtectedFile";
 import HorseDocumentsSection from "../../components/HorseDocumentsSection";
 import DocumentRemovalConfirm from "../../components/DocumentRemovalConfirm";
 import { removedToast } from "../../lib/documentRemoval";
-import { failureKind } from "../../lib/readFailure";
+import { readFailure } from "../../lib/readFailure";
 import ReadProblem, { ReadRows } from "../../components/ReadProblem";
+import SignInAgain from "../../components/SignInAgain";
 import { CorrectionLabel } from "../../components/ClinicalCorrection";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
@@ -280,6 +281,8 @@ export const ProviderReportsCard = ({ state }) => {
   const [endDate, setEndDate] = useState("");
   const granted = state === "granted";
   // FF-01-R006: "loading", "answered", or why the read didn't answer; a failure is never shown as loading for ever.
+  // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 is "signedOut", the sign-in has ended. The card then says to
+  // sign in again, with no families, no "could not be loaded" and no Try again.
   const [familiesRead, setFamiliesRead] = useState("loading");
   const [familiesAttempt, setFamiliesAttempt] = useState(0);
   const {capture,requestConfig}=useOperationalContext(()=>{setFamilies([]);setFamiliesRead("loading");});
@@ -290,7 +293,7 @@ export const ProviderReportsCard = ({ state }) => {
     setFamiliesRead("loading");
     api.get("/service-provider/reports",requestConfig)
       .then((r) => {if(live&&current()){setFamilies(r.data?.items || []);setFamiliesRead("answered");}})
-      .catch((err) => {if(live&&current()){setFamilies([]);setFamiliesRead(failureKind(err));}});
+      .catch((err) => {if(live&&current()){setFamilies([]);setFamiliesRead(readFailure(err));}});
     return () => { live=false; };
   }, [capture,requestConfig,familiesAttempt]);
 
@@ -358,6 +361,7 @@ export const ProviderReportsCard = ({ state }) => {
           ))}
           {familiesRead === "loading" && <div className="text-[13px] text-equine-inkMuted">Loading report families...</div>}
           {(familiesRead === "failed" || familiesRead === "refused") && <ReadProblem kind={familiesRead} what="Report families" testid="provider-reports" onRetry={() => setFamiliesAttempt((n) => n + 1)} />}
+          {familiesRead === "signedOut" && <SignInAgain testid="provider-reports" />}
           {familiesRead === "answered" && families.length === 0 && <div className="text-[13px] text-equine-inkMuted" data-testid="provider-reports-empty">No report families are available to you yet.</div>}
         </div>
       )}
@@ -406,11 +410,14 @@ const REQUEST_TONE = { pending: "warning", approved: "success", declined: "neutr
 // stands in for a failed or pending read. A failed refresh keeps the last rows (marked stale); a refusal takes them away.
 // Only the latest read counts (`latest`), so an older answer can't undo a newer refusal. Losing the capability, or a
 // context lock, forgets everything shown.
+// FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended (`failed` is "signedOut"). Like a
+// refusal it takes the rows away; each card then says to sign in again where its list is, with no "could not be loaded"
+// and no Try again.
 function useProviderRows(granted,url,select=value=>value){
  const [items,setItems]=useState([]),[answered,setAnswered]=useState(false),[failed,setFailed]=useState(null),[pending,setPending]=useState(false);const latest=useRef(0);
  const forget=useCallback(()=>{latest.current+=1;setItems([]);setAnswered(false);setFailed(null);setPending(false);},[]);
  const scope=useOperationalContext(forget);const {capture,requestConfig}=scope;const selector=useRef(select);selector.current=select;
- const load=useCallback(async()=>{if(!granted){forget();return;}const seq=++latest.current;const current=capture();const mine=()=>current()&&seq===latest.current;setPending(true);try{const {data}=await api.get(url,requestConfig);if(mine()){setItems(selector.current(data));setAnswered(true);setFailed(null);setPending(false);}}catch(err){if(!mine())return;const kind=failureKind(err);setFailed(kind);setPending(false);if(kind==="refused"){setItems([]);setAnswered(false);}}},[granted,url,capture,requestConfig,forget]);
+ const load=useCallback(async()=>{if(!granted){forget();return;}const seq=++latest.current;const current=capture();const mine=()=>current()&&seq===latest.current;setPending(true);try{const {data}=await api.get(url,requestConfig);if(mine()){setItems(selector.current(data));setAnswered(true);setFailed(null);setPending(false);}}catch(err){if(!mine())return;const kind=readFailure(err);setFailed(kind);setPending(false);if(kind==="refused"||kind==="signedOut"){setItems([]);setAnswered(false);}}},[granted,url,capture,requestConfig,forget]);
  useEffect(()=>{load();},[load]);return {items,answered,failed,pending,load,scope};
 }
 const ProviderClientsCard = ({ state }) => {
@@ -459,6 +466,7 @@ const ProviderClientsCard = ({ state }) => {
             <div><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-client-request-send">{busy ? "Sending" : "Send request"}</button></div>
           </form></fieldset></>}
           {notice && <div className="text-[12.5px] text-equine-clay mb-3" role="status" data-testid="provider-client-request-notice">{notice}</div>}
+          {rows.failed === "signedOut" ? <SignInAgain testid="provider-clients-list" /> : (
           <ReadRows answered={rows.answered} failed={rows.failed} pending={rows.pending} what="Client requests" testid="provider-clients-list" onRetry={load} isEmpty={items.length === 0}
             empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-clients-empty">No client requests yet.</div>}>
             <div className="space-y-2" data-testid="provider-client-requests">
@@ -478,6 +486,7 @@ const ProviderClientsCard = ({ state }) => {
               ))}
             </div>
           </ReadRows>
+          )}
         </>
       )}
     </Card>
@@ -550,6 +559,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
             <input type="date" value={lastDate} onChange={(e) => setLastDate(e.target.value)} className="input-luxe" aria-label="Last service date" data-testid="provider-care-schedule-last" />
             <div className="md:col-span-4"><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-care-schedule-save">{busy ? "Saving" : "Save schedule"}</button></div>
           </form></fieldset></>}
+          {rows.failed === "signedOut" ? <SignInAgain testid="provider-care-schedules-list" /> : (
           <ReadRows answered={rows.answered} failed={rows.failed} pending={rows.pending} what="Care schedules" testid="provider-care-schedules-list" onRetry={load} isEmpty={active.length === 0}
             empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-care-schedules-empty">No schedules yet.</div>}>
             <div className="space-y-2" data-testid="provider-care-schedules">
@@ -567,6 +577,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
               ))}
             </div>
           </ReadRows>
+          )}
         </>
       )}
     </Card>
@@ -579,6 +590,9 @@ const ProviderMessagesCard = ({ state, horses }) => {
   const [horseId, setHorseId] = useState("");
   const [recipients, setRecipients] = useState([]);
   // FF-01-R006: "idle" (no horse chosen), "loading", "answered", or why the read didn't answer ("failed"/"refused").
+  // FF-01-R006 (R006-1c-2): not ruled yet for this one read: what the picker's own line says on a 401 (an option cannot
+  // hold the sign-in link, and today it says "Recipients could not be loaded"). Until it is, a 401 here is said as
+  // before, as a failed read, on purpose: it is never left to the picker's last line, "Nobody can receive messages…".
   const [recipientRead, setRecipientRead] = useState("idle");
   const [recipientAttempt, setRecipientAttempt] = useState(0);
   const [toUserId, setToUserId] = useState("");
@@ -588,7 +602,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
   const busy=editor.busy;
   const {capture,requestConfig}=scope;
   useEffect(()=>{if(!granted||!horseId){setRecipients([]);setRecipientRead("idle");return;}let live=true;const current=capture();setRecipients([]);setRecipientRead("loading");
-    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setRecipientRead("answered");setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(err=>{if(live&&current()){setRecipients([]);setRecipientRead(failureKind(err));}});
+    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setRecipientRead("answered");setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(err=>{if(live&&current()){setRecipients([]);setRecipientRead(readFailure(err)==="refused"?"refused":"failed");}});
     // On a failure the chosen recipient stays: Send waits for an answer that lists them. A late answer for the
     // previous horse is dropped by this cleanup.
     return()=>{live=false;};
@@ -631,6 +645,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
             <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message" rows={3} className="input-luxe md:col-span-2" data-testid="provider-message-body" />
             <div><button type="submit" disabled={editor.disabled||recipientRead!=="answered"||!recipients.some(p=>p.user_id===toUserId)} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
           </form></fieldset></>}
+          {rows.failed === "signedOut" ? <SignInAgain testid="provider-messages-list" /> : (
           <ReadRows answered={rows.answered} failed={rows.failed} pending={rows.pending} what="Messages" testid="provider-messages-list" onRetry={load} isEmpty={items.length === 0}
             empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-messages-empty">No messages yet.</div>}>
             <ul className="space-y-2" data-testid="provider-messages-list">
@@ -643,6 +658,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
               ))}
             </ul>
           </ReadRows>
+          )}
         </>
       )}
     </Card>
@@ -752,6 +768,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
             <p id="provider-document-file-hint" className="md:col-span-4 text-[11px] text-equine-inkMuted" data-testid="provider-document-file-hint">{documentUploadHint}</p>
           </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}</>}
           <div ref={documentsRef} tabIndex={-1} role="group" aria-label="Your documents" data-testid="provider-document-card-list">
+          {rows.failed === "signedOut" ? <SignInAgain testid="provider-documents-list" /> : (
           <ReadRows answered={rows.answered} failed={rows.failed} pending={rows.pending} what="Provider documents" testid="provider-documents-list" onRetry={load} isEmpty={items.length === 0}
             empty={<div className="text-[13px] text-equine-inkMuted">No documents yet. {documentUploadHint}, on the horses you hold grants for.</div>}>
             <div className="space-y-2">
@@ -774,6 +791,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
               )}
             </div>
           </ReadRows>
+          )}
           </div>
         </>
       )}
