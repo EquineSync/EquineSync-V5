@@ -603,7 +603,19 @@ AMOUNTS = [
     'Give her extra Metacam', 'Give double the Metacam', 'Reduce her Regumate', 'Dewormer: whole tube',
     'Bute: full sachet.', 'Grain: heaped scoop', 'Dewormer: full syringe', 'Treble the dose', 'Treble her feed',
     'Quadruple the dose', 'Deworm with the whole tube', 'Squeeze out the whole tube',
-    'Give the remainder of the tube tomorrow', 'Double the Zylkene?', 'The whole tube?', 'Treble feed?']
+    'Give the remainder of the tube tomorrow', 'Double the Zylkene?', 'The whole tube?', 'Treble feed?',
+    # the twenty-first review: more number words; a clock time only in a quiet line; accents merged into letters;
+    # more fractions; doubling a pronoun; "a dozen"; a fraction or count of hay or a medicine; more measures
+    'A billion CFU is typical.', 'Is a billion CFU enough?', 'Split the tablet into quarters.',
+    'Divide the sachet into thirds.', 'Is it nought?', 'Give a twofold dose', 'Give fiveish mL', 'Is it trillion?',
+    'Is it hundredths?', 'Is it thousandths?', 'Is it thirtieth?', 'Is it fiftieth?', 'Is it millionth?',
+    'Betadine 10:20 in warm water', 'Chlorhexidine 10:20 in sterile saline', 'Make a 10:20 mixture of Betadine and water',
+    'Give 10:00 g of bute', 'Insulin 10:00 u', 'Banamine 10:00 c.c.', 'Give 10:00 \u00b5g', 'Equioxx 10:00 small tablets',
+    'Give 10:00\nmL', 'Give her tw\u00f3 daily', 'Give her thre\u00e8 daily', 'Give her F\u0130VE daily',
+    'Is a fourth Equioxx enough?', 'Perhaps a fifth bute?', 'Double it?', 'Should we double it?', 'Triple it?',
+    'Give her double tonight.', 'Is a dozen carrots too many?', 'The usual is a dozen.', 'Half the hay?',
+    'Half as much hay?', 'Is a second bute OK?', 'Add a sprinkle of salt to her feed.', 'Give her a smidgen of salt.',
+    'Add a drizzle of oil.', 'Give a squeeze of paste.', 'Give her a blob of paste.']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -668,11 +680,12 @@ def test_what_counts_as_an_amount(text, withheld):
                                   'Give \u0662 tablets', 'Give \u00bd tube', 'Give 1\u20442 tube', 'Give \u00b2 tablets',
                                   'Give \u136a tablets', 'Give \u4e8c tablets', 'Give \u2161 tablets', 'Give \uff54\uff57\uff4f tablets',
                                   'Give \u2f06 tablets', 'Give \u4e24 tablets', '\u7ed9\u5979\u4e24\u7247',
-                                  'Is it \uff54\uff57\uff4f?', 'Is it \u2f06?', 'Is it \u4e24?'],
+                                  'Is it \uff54\uff57\uff4f?', 'Is it \u2f06?', 'Is it \u4e24?', 'Is it \u5006?',
+                                  '\u7ed9\u5979\u5006', 'Is it \u534a?'],
                          ids=['vulgar-3-8', 'vulgar-5-8', 'vulgar-1-5', 'fullwidth-2', 'arabic-indic-2', 'half', 'fraction-slash',
                               'superscript-2', 'ethiopic-2', 'cjk-2', 'roman-numeral-2', 'fullwidth-two', 'kangxi-two',
                               'cjk-liang', 'cjk-give-her-two', 'fullwidth-two-alone', 'kangxi-two-alone',
-                              'cjk-liang-alone'])
+                              'cjk-liang-alone', 'cjk-lia-traditional', 'cjk-give-her-lia', 'cjk-half'])
 def test_a_digit_in_any_script_counts(text):
     assert care.names_an_amount(text) is True
 

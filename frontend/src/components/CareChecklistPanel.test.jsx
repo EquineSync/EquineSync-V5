@@ -177,6 +177,11 @@ test("a withheld AI line reads as withheld, never as an AI question or concern",
   expect(screen.getByText("2 AI lines were left out because they name a number or an amount.")).toBeInTheDocument();
 });
 
+test("with the switch on and nothing withheld, no count is shown", async () => {
+  await openWith({ withheld_text: WITHHELD, withheld_lines: 0 });
+  expect(screen.queryByText(/left out because/)).toBeNull();
+});
+
 test("one withheld AI line is counted in the singular", async () => {
   await openWith({ withheld_text: WITHHELD, withheld_lines: 1,
                    proposal: { ...copy(view.proposal), conflicts: [WITHHELD] } });
