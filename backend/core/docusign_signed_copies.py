@@ -72,6 +72,11 @@ class Mismatch(Exception):
     """What DocuSign holds does not match what EquineSync sent. ``args[0]`` is an error code."""
 
 
+class LeaseStartUnfinished(Exception):
+    """The lease this agreement put in effect is not finished yet (its lessee is not on the horse): another start of
+    it is still running, or stopped half way. The copy is not followed up until a retried start finishes it."""
+
+
 def _whole_check() -> float:
     """The longest a check can take, in seconds: its sign-in and three reads, each to its deadline and margin, and its
     two writes, each to theirs. A claim must cover it (CodeRabbit on #1668)."""
@@ -565,8 +570,11 @@ async def _follow_up(db, row: Dict[str, Any], report: Optional[Dict[str, bool]] 
     settled (a copy that failed or mismatched lets the next in order count, or sends the request to staff) and its
     lease is started (only on a verified copy), as the webhook does. Both change nothing when repeated. The copy is
     marked followed up only once both have run, so if either fails, or the process stops in between, the hourly retry
-    runs them again, with backoff, and the pass is reported failed (reviews at c74c9382 and 75e707f3). The settlement
-    is called directly: its wrapper for the webhook never raises. Never raises itself: the copy is recorded."""
+    runs them again, with backoff, and the pass is reported failed (reviews at c74c9382 and 75e707f3). The same
+    holds when another start of the lease won while this one ran and has not finished it: a follow-up that lost the
+    start does not mark the copy while the lessee is still missing from the horse (CodeRabbit on #1690; lead, 24 Nov
+    2026). The settlement is called directly: its wrapper for the webhook never raises. Never raises itself: the copy
+    is recorded."""
     from core import guardian_envelopes, lease_agreements
     requests_ = db[DOCUMENT_REQUESTS_COLLECTION]
     final = {"id": row["id"], "barn_id": row.get("barn_id"), f"{FIELD}.state": {"$in": list(FINAL)},
@@ -577,6 +585,8 @@ async def _follow_up(db, row: Dict[str, Any], report: Optional[Dict[str, bool]] 
             if child:
                 await guardian_envelopes.settle(db, collection=DOCUMENT_REQUESTS_COLLECTION, child=child, background=True)
         await lease_agreements.start_linked_lease(db, row["id"])
+        if await lease_agreements.lease_start_unfinished(db, row["id"]):
+            raise LeaseStartUnfinished()
         marked = await requests_.update_one(final, {"$set": {f"{FIELD}.{FOLLOWED_UP}": _now().isoformat()}})
         if report is not None and getattr(marked, "modified_count", 0):
             report["followed_up"] = True

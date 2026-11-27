@@ -14,7 +14,7 @@ export const CORRECTION_LABELS = {
   wrong_horse: "Recorded on the wrong horse",
 };
 export const REMOVED_LINE = "An entry was removed: recorded on the wrong horse.";
-const MARKS = ["entered_in_error", "duplicate", "wrong_horse"];
+export const MARKS = ["entered_in_error", "duplicate", "wrong_horse"];
 export const VET_FIELDS = [
   ["title", "Title"], ["date", "Date", "date"], ["type", "Type"], ["vet_name", "Vet"], ["notes", "Notes", "textarea"],
   ["cost", "Cost", "number"], ["document_url", "Document link"],
@@ -91,12 +91,20 @@ const inputType = (type, value) => (type === "date" && value && !/^\d{4}-\d{2}-\
 
 // A form works from the row as it was when it opened: a list refresh meanwhile never becomes part of what it sends, and
 // its version is the one the person saw, so the server refuses a save made over a newer one.
-function CorrectForm({ row: current, kind, fields, onDone, onCancel }) {
+// FF-06-R008-B: opened from the owner side's request (``request``), it starts from what they asked, cites their file, and
+// answers the request as it saves.
+const asked = (request, k, fallback) => (request?.changes && k in request.changes ? request.changes[k] ?? "" : fallback);
+// The file's route as the api client reads it (its base is already /api), and as an app path R008-A keeps as evidence.
+export const requestFileRoute = (request, file) =>
+  `/clinical-correction-requests/${encodeURIComponent(request.id)}/evidence/${encodeURIComponent(file.id)}`;
+export const requestFilePath = (request, file) => `/api${requestFileRoute(request, file)}`;
+
+export function CorrectForm({ row: current, kind, fields, onDone, onCancel, request }) {
   const [row] = useState(() => current);
-  const [values, setValues] = useState(() => Object.fromEntries(fields.map(([k]) => [k, row[k] ?? ""])));
+  const [values, setValues] = useState(() => Object.fromEntries(fields.map(([k]) => [k, asked(request, k, row[k] ?? "")])));
   const [reason, setReason] = useState("");
   const [onFile, setOnFile] = useState(false);
-  const [evidence, setEvidence] = useState("");
+  const [evidence, setEvidence] = useState(() => (request?.attachments?.[0] ? requestFilePath(request, request.attachments[0]) : ""));
   const [busy, setBusy] = useState(false);
   const vet = kind === "vet-records";
   const submit = async (e) => {
@@ -113,8 +121,10 @@ function CorrectForm({ row: current, kind, fields, onDone, onCancel }) {
       await api.post(`/${kind}/${encodeURIComponent(row.id)}/correction`, {
         version: row.correction_version || 0, changes, reason,
         ...(vet ? { evidence_on_file: onFile, evidence_url: evidence || null } : {}),
+        ...(request ? { request_id: request.id } : {}),
       });
-      toast.success("Corrected. The earlier version is kept in its history.");
+      toast.success(request ? "Corrected. The owner is told, and the earlier version is kept in its history."
+        : "Corrected. The earlier version is kept in its history.");
       onDone?.();
     } catch (err) {
       toast.error(detail(err, "The correction wasn't saved."));
@@ -156,9 +166,9 @@ function CorrectForm({ row: current, kind, fields, onDone, onCancel }) {
   );
 }
 
-function MarkForm({ row: current, kind, replacements, onDone, onCancel }) {
+export function MarkForm({ row: current, kind, replacements, onDone, onCancel, request }) {
   const [row] = useState(() => current);
-  const [state, setState] = useState("entered_in_error");
+  const [state, setState] = useState(() => (MARKS.includes(request?.state) ? request.state : "entered_in_error"));
   const [reason, setReason] = useState("");
   const [replacedBy, setReplacedBy] = useState("");
   const [busy, setBusy] = useState(false);
@@ -176,6 +186,7 @@ function MarkForm({ row: current, kind, replacements, onDone, onCancel }) {
     try {
       await api.post(`/${kind}/${encodeURIComponent(row.id)}/marking`, {
         version: row.correction_version || 0, state, reason, replaced_by: replacedBy || null,
+        ...(request ? { request_id: request.id } : {}),
       });
       toast.success(`Marked as ${CORRECTION_LABELS[state].toLowerCase()}. It stays in the record, labelled.`);
       onDone?.();
