@@ -167,15 +167,39 @@ def test_someone_the_agreement_was_not_sent_to_gets_a_404_that_names_nothing(on_
     on_mongo(scenario)
 
 
-def test_each_side_serves_only_its_own_readers(on_mongo, ds, monkeypatch):
-    # My Documents' route is for signers and guardians; the staff route is for management and the agreement's
-    # trainers. A signer is not served on the staff route, nor management on My Documents' route.
+def test_a_signer_with_a_staff_role_opens_their_own_copy_on_the_staff_route(on_mongo, ds, monkeypatch):
+    # One reader rule, two routes. My Documents' route loads only what My Documents shows an owner, parent or rider;
+    # the staff route loads the signed-in barn's requests. A trainer signs a service agreement and has no My
+    # Documents, so their own signed copy opens on the staff route.
     switched_on(monkeypatch)
 
     async def scenario(db, api):
-        await adult_kept(db, api, monkeypatch)
-        assert nothing_named(await as_person(db, "owner", path=staff_side()))
+        await trainers(db)
+        await adult_kept(db, api, monkeypatch, subject_user_id="trina", required_signer_user_ids=["trina"])
+        opened = await as_person(db, "trina", path=staff_side())
+        assert opened.status_code == 200 and opened.content == PDF
+        (row,) = await reads(db)
+        assert (row["actor_user_id"], row["metadata"]["reader"]) == ("trina", "signer")
+        assert nothing_named(await as_person(db, "trina", path=owner_side()))            # not an owner, parent or rider
         assert nothing_named(await as_person(db, "mgr", path=owner_side()))
+        assert nothing_named(await as_person(db, "tom", path=staff_side()))              # another trainer here
+    on_mongo(scenario)
+
+
+def test_the_reader_itself_refuses_with_the_switch_off(on_mongo, ds, monkeypatch):
+    # The rule is the reader's own, whoever calls it: with the switch off it opens nothing, for a reader it would
+    # serve with the switch on.
+    from core import signed_copy_readers
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        row = await adult_kept(db, api, monkeypatch)
+        owner = await db.users.find_one({"id": "owner"}, {"_id": 0})
+        data, name = await signed_copy_readers.open_part(db, request=row, user=owner, part="document")
+        assert data == PDF and name == "signed-agreement-req-1.pdf"
+        monkeypatch.setenv("COMMS_FEATURES", OFF)
+        with pytest.raises(signed_copy_readers.NotFound):
+            await signed_copy_readers.open_part(db, request=row, user=owner, part="document")
     on_mongo(scenario)
 
 
@@ -249,6 +273,9 @@ def test_a_verified_guardian_opens_the_counted_copy_of_a_minors_agreement(on_mon
         assert {(r["resource_id"], r["metadata"]["copy_request_id"]) for r in rows} == {("req-1", mom["id"])}
         assert nothing_named(await as_person(db, "owner", path=owner_side()))            # no guardian of this minor
         assert nothing_named(await as_person(db, "teen", path=owner_side()))             # the minor's own account
+        # The agreement is opened by its request's id. The kept copy's own id opens nothing, on either route.
+        assert nothing_named(await as_person(db, "mom", path=owner_side(mom["id"])))
+        assert nothing_named(await as_person(db, "mgr", path=staff_side(mom["id"])))
     on_mongo(scenario)
 
 
@@ -376,7 +403,7 @@ def test_a_trainer_in_the_same_barn_who_is_neither_gets_a_404_that_names_nothing
 
 
 @pytest.mark.parametrize("case", ["a-link-in-another-barn", "a-link-that-is-only-invited", "a-link-held-by-barn-staff",
-                                  "the-horse-on-another-trainers-roster"])
+                                  "a-link-to-another-client", "the-horse-on-another-trainers-roster"])
 def test_a_ground_that_is_not_this_trainers_in_this_barn_does_not_count(on_mongo, ds, monkeypatch, case):
     switched_on(monkeypatch)
     a_roster(monkeypatch, {"h-1"})                                  # trina's roster only
@@ -393,6 +420,9 @@ def test_a_ground_that_is_not_this_trainers_in_this_barn_does_not_count(on_mongo
             await a_client_link(db)
             await db[trainer_clients.LINKS].update_one({"id": "link-trina-owner"},
                                                        {"$set": {"state": trainer_clients.INVITED}})
+        elif case == "a-link-to-another-client":                    # trina's client, but not this agreement's person
+            await db[REQUESTS].update_one({"id": "req-1"}, {"$unset": {"horse_id": ""}})
+            await a_client_link(db, client="mom")
         elif case == "a-link-held-by-barn-staff":                   # only a trainer uses the trainer grounds
             await a_client_link(db, trainer="groom")
             who = "groom"
