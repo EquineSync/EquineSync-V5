@@ -15,9 +15,11 @@ carries an envelope). Each kind of reader is re-checked at every read:
 * **the issuing barn's management** (core/barn_scope.BARN_MANAGEMENT_ROLES, in the request's barn);
 * **that horse's or rider's own trainers** (``own_trainer`` below), on the facts C72 already counts and no others.
 
-Both routes apply this one rule. They differ only in which requests they will load: My Documents' route, the
-requests My Documents shows an owner, parent or rider; the staff route, the requests of the signed-in barn. So a
-signer with a staff role (a trainer signs a service agreement) opens their own copy on the staff route. Everyone else
+Both routes apply this one rule, and the rule checks every ground itself, whoever calls it. The routes differ only in
+which requests they will load: My Documents' route, the requests My Documents shows an owner, parent or rider, in
+the barn core/owner_document_contexts.read_barn scopes the read to; the staff route, the requests of the signed-in
+barn. So a signer with a staff role (a trainer signs a service agreement) opens their own copy on the staff route,
+while their account is in that barn. Everyone else
 gets ``NotFound``, which the routes turn into one 404 that names nothing: the same answer for a request that does
 not exist, a copy that is not verified, a part that is not one, and the switch being off.
 
@@ -71,12 +73,13 @@ async def own_trainer(db, *, request: Dict[str, Any], copy: Dict[str, Any], user
     * the horse: the agreement's ``horse_id`` is on this trainer's roster (trainer_authority.roster: the owner side's
       grant, a client link, a training enrollment that covers today, or the trainer owning the horse);
     * the rider: an active, live client link between this trainer and the agreement's ``subject_user_id`` in this
-      barn (trainer_authority.active_link over core/trainer_clients).
+      barn (trainer_authority.active_link over core/trainer_clients), for a trainer who is a current member of the
+      barn (trainer_authority.current_here, the check ``roster`` makes before any of its grounds counts).
 
     The barn's plain trainer assignment on the horse record counts only when trainer_authority.ASSIGNMENT_COUNTS
-    does (C72 Q2, open with the founder), so this rule follows that one flag. A minor's agreement has no rider
-    ground: a client link to the minor's parent does not say which child, and no stored fact ties a trainer to that
-    rider yet."""
+    does (C72 Q2; the founder's answer of 3 Nov 2026 is that it does not), so this rule reads that one flag and
+    follows it. A minor's agreement has no rider ground: a client link to the minor's parent does not say which
+    child, and no stored fact ties a trainer to that rider yet."""
     from core import guardian_envelopes, leasee_grants, trainer_authority
     uid, barn_id = user.get("id"), request.get("barn_id")
     if (user.get("role") or "").strip().lower() != "trainer" or not isinstance(uid, str) or not uid:
@@ -92,21 +95,23 @@ async def own_trainer(db, *, request: Dict[str, Any], copy: Dict[str, Any], user
     if copy.get(guardian_envelopes.PARENT_FIELD):
         return False
     subject = request.get("subject_user_id")
-    if not subject:
+    if not subject or not await trainer_authority.current_here(db, barn_id, uid):
         return False
     return await trainer_authority.active_link(db, barn_id=barn_id, trainer_user_id=uid, client_user_id=subject) is not None
 
 
 async def reader(db, *, request: Dict[str, Any], copy: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
-    """What this person is to this agreement's kept copy, or None: the issuing barn's management, a signer (an
-    adult's agreement), a guardian verified now (a minor's agreement), or that horse's or rider's own trainer.
-    ``request`` is one the route has already loaded within the person's own reach: their documents, or their barn."""
+    """What this person is to this agreement's kept copy, or None: the issuing barn's management (a management role
+    whose barn, by the resolver the barn filter uses, is the request's), a signer (an adult's agreement), a guardian
+    verified now (a minor's agreement), or that horse's or rider's own trainer. Each ground is checked here, against
+    the request itself: none rests on how the caller loaded ``request``."""
     from core import guardian_envelopes, signer_copies
     from core.barn_scope import BARN_MANAGEMENT_ROLES
+    from core.tenancy import resolve_barn_id
     uid = str(user.get("id") or "")
     if not uid:
         return None
-    if (user.get("role") or "") in BARN_MANAGEMENT_ROLES:
+    if (user.get("role") or "") in BARN_MANAGEMENT_ROLES and resolve_barn_id(user) == request.get("barn_id"):
         return MANAGEMENT
     if copy.get(guardian_envelopes.PARENT_FIELD):
         if await guardian_envelopes.still_verified(db, request, uid):
