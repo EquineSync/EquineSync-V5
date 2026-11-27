@@ -78,9 +78,9 @@ test("in the Android app Connect Gmail points to the website and starts nothing"
 
 // The app as it is mounted: the return listener beside the routes, Setup's guide on its own route.
 function Where() { const l = useLocation(); return <p data-testid="where">{l.pathname}{l.search}</p>; }
-const CONNECTED = { ...CAPS, connection: { id: "inbox_1", account_email: "office@gmail.example", status: "active" } };
 const STATE = "s".repeat(20);
-const app = (guide = true) => render(
+const DONE = { data: { connection: { id: "inbox_1", account_email: "office@gmail.example", status: "active", scope: "https://www.googleapis.com/auth/gmail.readonly" } } };
+const tree = (guide) => (
   <MemoryRouter initialEntries={["/setup/facility"]}>
     <NativeGmailReturn />
     <Routes>
@@ -90,32 +90,37 @@ const app = (guide = true) => render(
   </MemoryRouter>);
 // Setup with the sheet open: Connect Gmail was pressed and Google is showing.
 const sheetOpen = async () => {
-  let caps = CAPS;
-  api.get.mockImplementation(async () => ({ data: caps }));
-  app();
+  api.get.mockResolvedValue({ data: CAPS });
+  render(tree(true));
   const note = await screen.findByTestId("migration-inbox");
   await act(async () => { fireEvent.click(within(note).getByRole("button", { name: "Connect Gmail" })); });
   expect(window.sessionStorage.getItem(KEY)).toBe("migration");
   await waitFor(() => expect(mockReturn).toBeTruthy());
   api.post.mockClear();
-  return { connect: () => { caps = CONNECTED; } };
+  return note;
 };
 
 test("Google's return to the iOS app is finished on Setup itself: one completion, no route change, and the guide then says Gmail is connected", async () => {
-  const server = await sheetOpen();
-  api.post.mockImplementation(async () => { server.connect(); return { data: { connection: { id: "inbox_1", status: "active" } } }; });
+  const note = await sheetOpen();
+  let finish;
+  api.post.mockImplementation(() => new Promise((resolve) => { finish = () => resolve(DONE); }));
   await act(async () => { mockReturn({ code: "abc", state: STATE, error: null }); });
-  expect(await screen.findByText(/Gmail is connected/)).toHaveTextContent("Gmail is connected (read-only) as office@gmail.example");
+  expect(within(note).getByRole("status")).toHaveTextContent("Finishing Gmail sign-in…");
+  expect(within(note).getByRole("button", { name: "Connect Gmail" })).toBeDisabled();   // not started twice while finishing
+  await act(async () => { finish(); });
+  expect(note).toHaveTextContent("Gmail is connected (read-only) as office@gmail.example");
+  expect(within(note).getByRole("status")).toHaveTextContent("Gmail is connected (read-only).");
+  expect(within(note).getByRole("status")).toHaveFocus();                      // the button that held focus is gone
+  expect(within(note).queryByRole("button", { name: "Connect Gmail" })).not.toBeInTheDocument();
   expect(api.post.mock.calls).toEqual([["/inbox/gmail/connect/complete", { code: "abc", state: STATE }]]);
+  expect(api.get).toHaveBeenCalledTimes(1);                                    // the answer names the connection: nothing is read again
   expect(screen.getByTestId("where")).toHaveTextContent(/^\/setup\/facility$/);   // never left Setup, so its unsaved input is untouched
   expect(window.sessionStorage.getItem(KEY)).toBeNull();
-  expect(screen.queryByRole("button", { name: "Connect Gmail" })).not.toBeInTheDocument();
 });
 
 test("a sign-in refused in the iOS sheet says so on Setup and completes nothing", async () => {
-  await sheetOpen();
+  const note = await sheetOpen();
   await act(async () => { mockReturn({ code: null, state: null, error: "access_denied" }); });
-  const note = screen.getByTestId("migration-inbox");
   expect(within(note).getByRole("alert")).toHaveTextContent("You didn't allow access, so nothing was connected.");
   expect(api.post).not.toHaveBeenCalled();
   expect(screen.getByTestId("where")).toHaveTextContent(/^\/setup\/facility$/);
@@ -124,25 +129,25 @@ test("a sign-in refused in the iOS sheet says so on Setup and completes nothing"
 });
 
 test("a return without a code says the sign-in didn't finish", async () => {
-  await sheetOpen();
+  const note = await sheetOpen();
   await act(async () => { mockReturn({ code: null, state: STATE, error: null }); });
-  expect(within(screen.getByTestId("migration-inbox")).getByRole("alert")).toHaveTextContent("Gmail sign-in didn't finish, so nothing was connected.");
+  expect(within(note).getByRole("alert")).toHaveTextContent("Gmail sign-in didn't finish, so nothing was connected.");
   expect(api.post).not.toHaveBeenCalled();
 });
 
 test("a sign-in the server can't confirm says so on Setup, which still offers Connect Gmail", async () => {
-  await sheetOpen();
+  const note = await sheetOpen();
   api.post.mockRejectedValue({ response: { data: { detail: "That sign-in has expired; start again." } } });
   await act(async () => { mockReturn({ code: "abc", state: STATE, error: null }); });
-  const note = screen.getByTestId("migration-inbox");
   expect(await within(note).findByRole("alert")).toHaveTextContent("That sign-in has expired; start again.");
+  expect(within(note).getByRole("status")).toBeEmptyDOMElement();
   expect(within(note).getByRole("button", { name: "Connect Gmail" })).toBeEnabled();
   expect(screen.getByTestId("where")).toHaveTextContent(/^\/setup\/facility$/);
 });
 
 test("a return from a sign-in that didn't start on Setup goes to the callback page, though the guide is on screen", async () => {
   api.get.mockResolvedValue({ data: CAPS });
-  app();
+  render(tree(true));
   await screen.findByTestId("migration-inbox");
   await waitFor(() => expect(mockReturn).toBeTruthy());
   await act(async () => { mockReturn({ code: "abc", state: STATE, error: null }); });   // nothing remembered: started on the Gmail import page
@@ -151,9 +156,13 @@ test("a return from a sign-in that didn't start on Setup goes to the callback pa
 });
 
 test("with Setup's guide no longer on screen, the return goes to the callback page and the place is left for it to follow", async () => {
-  window.sessionStorage.setItem(KEY, "migration");
-  app(false);
+  api.get.mockResolvedValue({ data: CAPS });
+  const view = render(tree(true));
+  await screen.findByTestId("migration-inbox");
   await waitFor(() => expect(mockReturn).toBeTruthy());
+  window.sessionStorage.setItem(KEY, "migration");                             // a sign-in started here…
+  view.rerender(tree(false));                                                  // …and the guide then left the screen
+  expect(screen.queryByTestId("migration-inbox")).not.toBeInTheDocument();
   await act(async () => { mockReturn({ code: "abc", state: STATE, error: null }); });
   expect(screen.getByTestId("where")).toHaveTextContent(`/settings/inbox/gmail/callback?code=abc&state=${STATE}`);
   expect(window.sessionStorage.getItem(KEY)).toBe("migration");

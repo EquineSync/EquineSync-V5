@@ -62,7 +62,7 @@ const finishers = new Map();
 export function finishGmailReturnAt(place, finish) {
   if (!knownPlace(place)) return () => {};
   finishers.set(place, finish);
-  return () => { if (finishers.get(place) === finish) finishers.delete(place); };
+  return () => { finishers.delete(place); };
 }
 
 // For the native return listener: the finisher of the place this sign-in started from, while that page is still
@@ -83,8 +83,13 @@ export function takeGmailFinisher() {
 export const gmailReturnProblem = (denied) => (denied === "access_denied"
   ? "You didn't allow access, so nothing was connected." : "Gmail sign-in didn't finish, so nothing was connected.");
 export const GMAIL_NOT_CONFIRMED = "Gmail sign-in could not be confirmed, so nothing was connected.";
-// Google no longer accepts the stored connection (core/inbox_gmail.py _reconnect): the person must connect again.
-export const needsReconnect = (error) => error?.response?.data?.detail?.code === "inbox_reconnect_required";
+// What a refused search or import says about the connection itself (core/inbox_gmail.py): it has to be made
+// again ("reconnect": Google refused it, or its stored token can't be read here), or there is none any more
+// ("gone": it was disconnected elsewhere). null for every other failure.
+export const connectionProblem = (error) => {
+  const code = error?.response?.data?.detail?.code;
+  return code === "inbox_reconnect_required" ? "reconnect" : code === "inbox_not_connected" ? "gone" : null;
+};
 
 // Never throws: an unknown answer means the feature is not offered.
 export async function inboxCapabilities() {

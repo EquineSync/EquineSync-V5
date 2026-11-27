@@ -26,10 +26,8 @@ const source = (extra = {}) => ({ id: "source1", client_id: "client1", label: "F
   attempt_count: 0, capabilities: { can_generate: true, can_cancel: true }, ...extra });
 const workflow = (extra = {}) => ({ id: "w1", title: "Supplied migration", revision: 1, sources: [source()], units: [], capabilities: {}, ...extra });
 let current;
-// `capsNow` is what the server answers from now on; a test changes it to stand for Google refusing the connection.
-let capsNow;
-const serve = (caps) => { capsNow = caps; api.get.mockImplementation(async (path) => {
-  if (path === "/inbox/gmail/capabilities") { if (capsNow instanceof Error) throw capsNow; return { data: capsNow }; }
+const serve = (caps) => { api.get.mockImplementation(async (path) => {
+  if (path === "/inbox/gmail/capabilities") { if (caps instanceof Error) throw caps; return { data: caps }; }
   return { data: path === "/ai/workflows" ? { workflows: [current] } : { workflow: current } };
 }); };
 const posts = (path) => api.post.mock.calls.filter((call) => call[0] === path);
@@ -326,21 +324,35 @@ test("a fast double click on a file imports it once", async () => {
   expect(posts("/inbox/gmail/import")).toHaveLength(1);
 });
 
-test("an import answer the guide doesn't understand attaches nothing", async () => {
+test("Use and Request extraction pressed together: the extraction isn't sent while the part is importing", async () => {
   serve(CONNECTED);
-  api.post.mockImplementation(async (path) => (path === "/inbox/gmail/search" ? { data: { messages: [MESSAGE] } } : { data: {} }));
+  const held = deferImport();
   const picker = await openPicker();
-  fireEvent.click(await picker.findByRole("button", { name: USE }));
-  expect(await picker.findByRole("alert")).toHaveTextContent("The import could not be confirmed. Nothing was attached.");
-  expect(screen.queryByText(/: confirmed\./)).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Source text for Feed board"), { target: { value: "Valencia, grain, 1" } });
+  const use = await picker.findByRole("button", { name: USE });
+  act(() => { fireEvent.click(use); fireEvent.click(screen.getByRole("button", { name: "Request extraction" })); });   // before any redraw
+  await waitFor(() => expect(posts("/inbox/gmail/import")).toHaveLength(1));
+  expect(posts("/ai/workflows/w1/commands")).toHaveLength(0);
+  await act(async () => { held.land(); });
+  expect(await screen.findByText(/feed-board\.jpg: confirmed\./)).toBeInTheDocument();
+  expect(posts("/ai/workflows/w1/commands")).toHaveLength(0);
 });
 
-test.each(["search", "import"])("when Google refuses the connection on a %s, the guide reads it again, offers the sign-in and takes the search away", async (step) => {
+// What the server answers when the connection itself is the problem (core/inbox_gmail.py). One refusal, a stored
+// token that can't be opened, leaves the stored status "active", so the guide goes by the refusal, not by a re-read.
+const refused = (status, code, message) => ({ response: { status, data: { detail: { code, message } } } });
+const RECONNECT = refused(409, "inbox_reconnect_required", "This Gmail connection can't be read here. Connect Gmail again.");
+const GONE = refused(404, "inbox_not_connected", "Gmail is not connected.");
+
+test.each([
+  ["a search", "search", RECONNECT, "needs reconnecting before it can be searched", "Connect Gmail again"],
+  ["an import", "import", RECONNECT, "needs reconnecting before it can be searched", "Connect Gmail again"],
+  ["a search after Gmail was disconnected elsewhere", "search", GONE, "Inbox search needs your own permission", "Connect Gmail"],
+  ["an import after Gmail was disconnected elsewhere", "import", GONE, "Inbox search needs your own permission", "Connect Gmail"],
+])("when the connection is refused on %s, the guide offers the sign-in, takes the search away and says why, without reading again", async (_when, step, refusal, says, offers) => {
   serve(CONNECTED);
-  const refusal = { response: { status: 409, data: { detail: { code: "inbox_reconnect_required", message: "Google no longer accepts this connection. Connect Gmail again." } } } };
   api.post.mockImplementation(async (path) => {
     if (path === "/inbox/gmail/search" && step === "import") return { data: { messages: [MESSAGE] } };
-    capsNow = { ...ON, connection: { id: "inbox_1", account_email: "office@gmail.example", status: "needs_reconnect" } };   // the server marked it
     throw refusal;
   });
   render(<AiWorkflowPanel guidedMigration />);
@@ -350,13 +362,30 @@ test.each(["search", "import"])("when Google refuses the connection on a %s, the
   const picker = within(screen.getByRole("group", { name: "Search Gmail for Feed board" }));
   fireEvent.click(picker.getByRole("button", { name: "Search Gmail" }));
   if (step === "import") fireEvent.click(await picker.findByRole("button", { name: USE }));
-  expect(await within(screen.getByTestId("migration-inbox")).findByRole("button", { name: "Connect Gmail again" })).toBeInTheDocument();
-  expect(screen.getByTestId("migration-inbox")).toHaveTextContent("needs reconnecting before it can be searched");
-  await waitFor(() => expect(screen.queryByRole("group", { name: "Search Gmail for Feed board" })).not.toBeInTheDocument());
+  const note = screen.getByTestId("migration-inbox");
+  expect(await within(note).findByRole("button", { name: offers })).toBeInTheDocument();
+  expect(note).toHaveTextContent(says);
+  expect(note).not.toHaveTextContent("Gmail is connected");
+  expect(screen.queryByRole("group", { name: "Search Gmail for Feed board" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Search Gmail/ })).not.toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "AI workflows" })).toHaveTextContent("Google no longer accepts this connection. Connect Gmail again.");   // the editor's outcome line
-  expect(api.get.mock.calls.filter(([path]) => path === "/inbox/gmail/capabilities")).toHaveLength(2);
+  expect(screen.getByText(refusal.response.data.detail.message).closest("p")).toHaveAttribute("role", "status");   // the editor's outcome line
+  expect(api.get.mock.calls.filter(([path]) => path === "/inbox/gmail/capabilities")).toHaveLength(1);
   expect(screen.queryByText(/: confirmed\./)).not.toBeInTheDocument();
+});
+
+test("a refused search sent with Enter from a field leaves focus on the outcome line, not on the page body", async () => {
+  serve(CONNECTED);
+  api.post.mockImplementation(async () => { throw RECONNECT; });
+  render(<AiWorkflowPanel guidedMigration />);
+  await screen.findByTestId("migration-inbox");
+  await openWorkflow();
+  fireEvent.click(screen.getByRole("button", { name: "Search Gmail for Feed board" }));
+  const senders = screen.getByLabelText("Senders for Feed board");
+  expect(senders).toHaveFocus();
+  fireEvent.submit(senders.closest("form"));                                   // Enter in the field: focus stays in it
+  const line = (await screen.findByText(RECONNECT.response.data.detail.message)).closest("p");
+  await waitFor(() => expect(line).toHaveFocus());
+  expect(senders).not.toBeInTheDocument();
 });
 
 test.each([
@@ -379,24 +408,37 @@ test("if the page is still here a few seconds after leaving for Google, Connect 
   serve(ON);
   const assign = jest.fn(); const original = window.location;
   delete window.location; window.location = { ...original, assign };
-  let timers;
+  let timers; let cleared;
   try {
     api.post.mockResolvedValue({ data: { authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?x=1" } });
-    render(<AiWorkflowPanel guidedMigration />);
+    const view = render(<AiWorkflowPanel guidedMigration />);
     const connect = within(await screen.findByTestId("migration-inbox")).getByRole("button", { name: "Connect Gmail" });
-    timers = jest.spyOn(window, "setTimeout");                                 // watched only from here: no waiting query runs under it
+    timers = jest.spyOn(window, "setTimeout"); cleared = jest.spyOn(window, "clearTimeout");   // watched only from here: no waiting query runs under them
+    const armed = () => timers.mock.calls.map(([, wait], index) => (wait === 5000 ? index : -1)).filter((index) => index >= 0);
     await act(async () => { fireEvent.click(connect); });
     expect(assign).toHaveBeenCalledTimes(1);
     expect(connect).toBeDisabled();
     // The browser's "Leave site?" prompt was declined, so the page never left: five seconds on, the latch lets go.
-    const stillHere = timers.mock.calls.filter(([, wait]) => wait === 5000);
-    expect(stillHere).toHaveLength(1);
-    act(() => { stillHere[0][0](); });
+    expect(armed()).toHaveLength(1);
+    act(() => { timers.mock.calls[armed()[0]][0](); });
     expect(connect).toBeEnabled();
     expect(window.sessionStorage.getItem("equinesync.inbox_gmail.return")).toBe("migration");   // a slow departure still comes back here
+    // Pressed again, then Back from Google shows the page as it was left: that release also stops the pending wait,
+    // so it can't let go in the middle of a later start.
     await act(async () => { fireEvent.click(connect); });
-    expect(assign).toHaveBeenCalledTimes(2);
-  } finally { timers?.mockRestore(); window.location = original; }
+    expect(assign).toHaveBeenCalledTimes(2); expect(armed()).toHaveLength(2);
+    const second = timers.mock.results[armed()[1]].value;
+    expect(cleared).not.toHaveBeenCalledWith(second);
+    fireEvent(window, Object.assign(new Event("pageshow"), { persisted: true }));
+    expect(cleared).toHaveBeenCalledWith(second);
+    expect(connect).toBeEnabled();
+    // Leaving the page (the guide goes away) stops a wait that is still pending.
+    await act(async () => { fireEvent.click(connect); });
+    expect(armed()).toHaveLength(3);
+    const third = timers.mock.results[armed()[2]].value;
+    view.unmount();
+    expect(cleared).toHaveBeenCalledWith(third);
+  } finally { timers?.mockRestore(); cleared?.mockRestore(); window.location = original; }
 });
 
 test("the search and one choice work under StrictMode: one import, one file", async () => {
