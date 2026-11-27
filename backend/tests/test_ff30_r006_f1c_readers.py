@@ -278,6 +278,31 @@ def test_a_minors_agreement_serves_nothing_until_a_guardians_copy_counts(on_mong
     on_mongo(scenario)
 
 
+@pytest.mark.parametrize("case", ["its-copy-is-no-longer-verified", "it-is-another-requests-copy",
+                                  "it-is-another-barns-row", "the-consent-names-a-copy-that-is-not-verified"])
+def test_only_this_requests_own_counted_and_verified_copy_is_its_signed_copy(on_mongo, ds, voids, monkeypatch, case):
+    # The agreement's signed copy is the counted guardian copy: this request's, in this barn, and verified. Each case
+    # breaks one of those, and nothing is served or said to be kept.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        mom = await minor_kept(db, api, monkeypatch)
+        dad, _ = await children(db)
+        assert (await as_person(db, "mgr", path=staff_side())).status_code == 200
+        if case == "its-copy-is-no-longer-verified":
+            await db[REQUESTS].update_one({"id": mom["id"]}, {"$set": {"signed_copy.state": "mismatch"}})
+        elif case == "it-is-another-requests-copy":
+            await db[REQUESTS].update_one({"id": mom["id"]}, {"$set": {fanout.PARENT_FIELD: "someone-elses-request"}})
+        elif case == "it-is-another-barns-row":
+            await db[REQUESTS].update_one({"id": mom["id"]}, {"$set": {"barn_id": "barn-2"}})
+        else:
+            await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {f"{fanout.CONSENT_FIELD}.row_id": dad["id"]}})
+        for uid, path in (("mgr", staff_side()), ("mom", owner_side()), ("dad", owner_side())):
+            assert nothing_named(await as_person(db, uid, path=path)), (case, uid)
+        assert standing(await listed(db, "mgr"))[0] != "kept"
+    on_mongo(scenario)
+
+
 # ---------- that horse's or rider's own trainers ----------
 
 def a_roster(monkeypatch, horses):
