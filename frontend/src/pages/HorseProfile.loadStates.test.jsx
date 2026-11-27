@@ -326,3 +326,22 @@ test("FF-06-R008-A: the Health and Injuries tabs show each entry's label, histor
   expect(screen.getByTestId("correct-i1")).toBeInTheDocument();
   expect(screen.getByTestId("correction-history-toggle-i1")).toBeInTheDocument();
 });
+
+test("FF-06-R008-B: the Health and Injuries tabs show each entry's open correction request beside it", async () => {
+  serve({
+    "/horses/h-1": () => Promise.resolve({ data: HORSE }),
+    "/vet-records": () => Promise.resolve({ data: [{ id: "v1", horse_id: "h-1", title: "Lameness exam", date: "2026-11-02", vet_name: "Dr Ames", can_correct: true }] }),
+    "/injuries": () => Promise.resolve({ data: [{ id: "i1", horse_id: "h-1", title: "Heel cut", status: "active", can_correct: true }] }),
+    "/clinical-correction-requests": () => Promise.resolve({ data: { requests: [
+      { id: "ccr_1", collection: "vet_records", record_id: "v1", kind: "typed_wrong", changes: { title: "Lameness re-check" }, reason: "The invoice",
+        status: "pending", can_decide: true, requested_by_name: "Owner O", requested_as: "owner", attachments: [] },
+      { id: "ccr_2", collection: "injuries", record_id: "i1", kind: "marking", state: "duplicate", reason: "Entered twice",
+        status: "pending", can_decide: true, requested_by_name: "Owner O", requested_as: "owner", attachments: [] }] } }),
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-health"));
+  expect(await screen.findByTestId("correction-requests-v1")).toHaveTextContent("Title: Lameness re-check");
+  fireEvent.click(screen.getByTestId("tab-injuries"));
+  expect(await screen.findByTestId("correction-requests-i1")).toHaveTextContent("Mark it as duplicate");
+});

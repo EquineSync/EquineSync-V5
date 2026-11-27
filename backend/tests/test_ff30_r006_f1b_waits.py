@@ -480,6 +480,264 @@ def test_a_follow_ups_backoff_runs_from_when_it_failed(_require_mongo, monkeypat
     run_db(check)
 
 
+# ---------- two follow-ups at once (CodeRabbit's summary on #1690 at f27ce75b; lead's ruling, 24 Nov 2026) ----------
+
+async def stopped_half_way(monkeypatch, start):
+    """A lease start that puts the lease in effect and stops before its lessee is on the horse."""
+    real = lg._add_to_horse
+
+    async def stop(db, horse_id, user_id):
+        raise RuntimeError("stopped between the two writes")
+    monkeypatch.setattr(lg, "_add_to_horse", stop)
+    with pytest.raises(RuntimeError):
+        await start()
+    monkeypatch.setattr(lg, "_add_to_horse", real)
+
+
+async def lessees_on_the_horse(db):
+    return ((await db.horses.find_one({"id": "h-bella"})) or {}).get(lg.HORSE_FIELD) or []
+
+
+def test_a_follow_up_that_lost_the_lease_start_leaves_the_copy_for_the_retry(_require_mongo, monkeypatch, leases):
+    # Two follow-ups overlap on one final copy. The other one wins the lease start and stops between putting the
+    # lease in effect and adding the lessee to the horse. This one lost: it must not mark the copy followed up, or
+    # the retry would never finish the start (only a later DocuSign event would, as before F1b).
+    copies_on(monkeypatch)
+    wire(monkeypatch)
+    real = lg.mark_agreement_in_effect
+
+    async def lost(db, **kwargs):
+        await stopped_half_way(monkeypatch, lambda: real(db, **kwargs))      # the other start wins here, then stops
+        return await real(db, **kwargs)                                      # this one lost: AgreementConflict
+    monkeypatch.setattr(lg, "mark_agreement_in_effect", lost)
+
+    async def check(db):
+        gid, _ = await lease_request(db, signed_copy={"state": "verified"})
+        counts = await copies.retry_due(db, now=NOW)
+        assert (counts["selected"], counts["followed_up"], counts["follow_up_failed"]) == (1, 0, 1)
+        assert copies.pass_failed(counts)
+        signed = (await db[REQUESTS].find_one({"id": "doc_req_lease"}))["signed_copy"]
+        assert "followed_up_at" not in signed and signed["follow_up_next_at"] == (NOW + copies.BACKOFF[0]).isoformat()
+        assert await lease_status(db, gid) == "active" and "lessee-1" not in await lessees_on_the_horse(db)
+        monkeypatch.setattr(lg, "mark_agreement_in_effect", real)
+        counts = await copies.retry_due(db, now=NOW + copies.BACKOFF[0])               # the retry finishes the start
+        assert (counts["selected"], counts["followed_up"], counts["follow_up_failed"]) == (1, 1, 0)
+        assert "lessee-1" in await lessees_on_the_horse(db)
+        assert "followed_up_at" in (await db[REQUESTS].find_one({"id": "doc_req_lease"}))["signed_copy"]
+        assert (await copies.retry_due(db, now=NOW + copies.BACKOFF[0]))["selected"] == 0   # done: not picked again
+    run_db(check)
+
+
+def test_a_guardian_copys_follow_up_that_lost_the_lease_start_is_left_for_the_retry(
+        _require_mongo, monkeypatch, leases):
+    # A minor's request is never sent itself, so a minor's follow-up always runs on the counted guardian copy's row:
+    # its settlement first, then the lease start through its request. The same overlap there (review of #1713).
+    copies_on(monkeypatch)
+    wire(monkeypatch)
+    real = lg.mark_agreement_in_effect
+
+    async def lost(db, **kwargs):
+        await stopped_half_way(monkeypatch, lambda: real(db, **kwargs))      # the other start wins here, then stops
+        return await real(db, **kwargs)                                      # this one lost: AgreementConflict
+    monkeypatch.setattr(lg, "mark_agreement_in_effect", lost)
+
+    async def check(db):
+        gid = await _seed(db, envelope=None)
+        # The FF-07 minor and their verified guardian (test_a_guardian_signed_copy_starts_the_minors_lease).
+        await db.student_profiles.insert_one({"id": "sp-lee", "barn_id": "barn-1", "user_id": "lessee-1",
+                                              "minor_status": "minor_13_to_17"})
+        await db.guardian_links.insert_one({"id": "gl-1", "barn_id": "barn-1", "student_profile_id": "sp-lee",
+                                            "guardian_user_id": "guardian-1", "status": "active", "version": 1,
+                                            "authority_scopes": ["DOCUMENT_SIGNATURE"]})
+        await db.guardian_workflow_consents.insert_one({
+            "id": "c-1", "barn_id": "barn-1", "student_profile_id": "sp-lee", "guardian_user_id": "guardian-1",
+            "workflow": "document_signature", "scope_reference": "document_template:tpl-lease:v1",
+            "policy_version": "lease_agreement-v1", "status": "granted", "version": 1})
+        await db[REQUESTS].update_one({"id": "doc_req_lease"}, {"$set": {
+            "subject_student_profile_id": "sp-lee", "minor_status": "minor_13_to_17",
+            "guardian_guard_workflow": "document_signature",
+            "guardian_guard_scope_reference": "document_template:tpl-lease:v1",
+            "guardian_guard_policy_version": "lease_agreement-v1"}})
+        parent = await db[REQUESTS].find_one({"id": "doc_req_lease"}, {"_id": 0})
+        copy = fanout.child_row(parent, "guardian-1", ["guardian-1"])
+        copy.update(provider_envelope_id="env-guardian", status="completed", local_status="completed",
+                    provider_status="completed", provider_status_changed_at="2026-10-28T10:00:00Z",
+                    docusign_send={"state": "sent", "sent": {"mode": "sandbox", "signers": [
+                        {"role": "guardian", "user_id": "guardian-1", "routing_order": 1}]}},
+                    signed_copy={"state": "verified"})        # sent by EquineSync, signed, and its copy verified
+        await db[REQUESTS].insert_one(dict(copy))
+        counts = await copies.retry_due(db, now=NOW)
+        assert (counts["selected"], counts["followed_up"], counts["follow_up_failed"]) == (1, 0, 1)
+        parent = await db[REQUESTS].find_one({"id": "doc_req_lease"})
+        assert parent[fanout.CONSENT_FIELD]["row_id"] == copy["id"]           # the settlement ran, then the start
+        assert await lease_status(db, gid) == "active" and "lessee-1" not in await lessees_on_the_horse(db)
+        signed = (await db[REQUESTS].find_one({"id": copy["id"]}))["signed_copy"]
+        assert "followed_up_at" not in signed and signed["follow_up_next_at"] == (NOW + copies.BACKOFF[0]).isoformat()
+        monkeypatch.setattr(lg, "mark_agreement_in_effect", real)
+        counts = await copies.retry_due(db, now=NOW + copies.BACKOFF[0])               # the retry finishes the start
+        assert (counts["selected"], counts["followed_up"], counts["follow_up_failed"]) == (1, 1, 0)
+        assert "lessee-1" in await lessees_on_the_horse(db)
+        assert "followed_up_at" in (await db[REQUESTS].find_one({"id": copy["id"]}))["signed_copy"]
+    run_db(check)
+
+
+def test_a_follow_up_that_lost_to_a_lease_start_that_finished_marks_the_copy(_require_mongo, monkeypatch, leases):
+    # Losing the start is not itself a reason to wait: the other start finished, so nothing is left to do.
+    copies_on(monkeypatch)
+    wire(monkeypatch)
+    real = lg.mark_agreement_in_effect
+
+    async def lost(db, **kwargs):
+        await real(db, **kwargs)                                             # the other start wins and finishes
+        return await real(db, **kwargs)                                      # this one lost: AgreementConflict
+    monkeypatch.setattr(lg, "mark_agreement_in_effect", lost)
+
+    async def check(db):
+        gid, _ = await lease_request(db, signed_copy={"state": "verified"})
+        counts = await copies.retry_due(db, now=NOW)
+        assert (counts["selected"], counts["followed_up"], counts["follow_up_failed"]) == (1, 1, 0)
+        assert await lease_status(db, gid) == "active" and "lessee-1" in await lessees_on_the_horse(db)
+        assert "followed_up_at" in (await db[REQUESTS].find_one({"id": "doc_req_lease"}))["signed_copy"]
+    run_db(check)
+
+
+def test_a_lease_that_cannot_start_is_still_followed_up(_require_mongo, monkeypatch, leases):
+    # A signed agreement whose lease cannot start (its end date passed meanwhile) is recorded and done: nothing is
+    # unfinished, so the copy is marked and not picked again.
+    copies_on(monkeypatch)
+    wire(monkeypatch)
+
+    async def check(db):
+        gid, _ = await lease_request(db, signed_copy={"state": "verified"})
+        await db[lg.COLLECTION].update_one({"id": gid}, {"$set": {"ends_at": "2026-01-01T00:00:00+00:00"}})
+        counts = await copies.retry_due(db, now=NOW)
+        assert (counts["selected"], counts["followed_up"], counts["follow_up_failed"]) == (1, 1, 0)
+        stored = await db[REQUESTS].find_one({"id": "doc_req_lease"})
+        assert "lease_not_started_at" in stored and "followed_up_at" in stored["signed_copy"]
+        assert await lease_status(db, gid) == "pending" and (await copies.retry_due(db, now=NOW))["selected"] == 0
+    run_db(check)
+
+
+UNFINISHED = [("awaiting", False), ("started", False), ("stopped-half-way", True), ("stopped-then-revoked", False),
+              ("lessee-has-no-account-yet", False), ("an-uploaded-copy-stopped-half-way", False),
+              ("a-signed-copy-agreement-naming-this-request", False), ("another-request-stopped-half-way", False),
+              ("another-barn", False), ("asked-by-a-guardian-copy", True),
+              ("asked-by-a-guardian-copy-of-another-barn", False), ("asked-by-a-request-with-no-lease", False),
+              ("asked-by-an-unknown-request", False), ("request-no-longer-completed", False),
+              ("request-of-another-document-type", False), ("signer-is-not-the-lessee", False), ("horse-gone", False)]
+
+
+@pytest.mark.parametrize("state, unfinished", UNFINISHED, ids=[name for name, _ in UNFINISHED])
+def test_a_lease_start_is_unfinished_only_while_this_agreements_lessee_is_missing_from_the_horse(
+        _require_mongo, monkeypatch, leases, state, unfinished):
+    # The states a lease start leaves, each reached through the real start. The check is true only where a retried
+    # start would finish the lease (HLC's module-owner read, 24 Nov 2026), so some states pin it to that start's own
+    # conditions and are not ones the product writes: a signed-copy agreement that names this request, the two
+    # other-barn cases, and a request changed after it started its lease (no longer completed, another document
+    # type, another signer).
+    monkeypatch.setenv("COMMS_FEATURES", "docusign_send")       # signed copies off: the lease start itself is under test
+
+    async def check(db):
+        gid, row = await lease_request(db)
+        grant = await db[lg.COLLECTION].find_one({"id": gid}, {"_id": 0})
+        ask = "doc_req_lease"
+
+        def by(agreement):
+            return lambda: lg.mark_agreement_in_effect(db, grant_row=grant, actor=None, agreement=agreement)
+        if state == "started":
+            assert await lease_agreements.start_from_signed_request(db, row) is True
+        elif state == "lessee-has-no-account-yet":                        # in effect; starts when they join
+            await db[lg.COLLECTION].update_one({"id": gid}, {"$set": {"grantee_user_id": None}})
+            grant["grantee_user_id"] = None
+            await by({"kind": "docusign", "request_id": "doc_req_lease"})()
+        elif state == "an-uploaded-copy-stopped-half-way":
+            await stopped_half_way(monkeypatch, by({"kind": "signed_copy", "document_id": "doc-1"}))
+        elif state == "a-signed-copy-agreement-naming-this-request":
+            await stopped_half_way(monkeypatch, by({"kind": "signed_copy", "document_id": "doc-1",
+                                                    "request_id": "doc_req_lease"}))
+        elif state == "another-request-stopped-half-way":
+            await stopped_half_way(monkeypatch, by({"kind": "docusign", "request_id": "doc_req_other"}))
+        elif state != "awaiting":
+            await stopped_half_way(monkeypatch, lambda: lease_agreements.start_from_signed_request(db, row))
+        if state == "stopped-then-revoked":                               # revoked after the interrupted start
+            await db[lg.COLLECTION].update_one({"id": gid}, {"$set": {"status": lg.STATUS_REVOKED}})
+        elif state == "another-barn":
+            await db[REQUESTS].update_one({"id": "doc_req_lease"}, {"$set": {"barn_id": "barn-2"}})
+        elif state.startswith("asked-by-a-guardian-copy"):
+            barn = "barn-2" if state.endswith("another-barn") else "barn-1"
+            await db[REQUESTS].insert_one({"id": "copy-1", "barn_id": barn, fanout.PARENT_FIELD: "doc_req_lease"})
+            ask = "copy-1"
+        elif state == "asked-by-a-request-with-no-lease":                 # a lease agreement linked to no lease
+            await db[REQUESTS].insert_one({"id": "req-plain", "barn_id": "barn-1", "document_type": "lease_agreement",
+                                           "status": "completed", "local_status": "completed",
+                                           "subject_user_id": "lessee-1"})
+            ask = "req-plain"
+        elif state == "asked-by-an-unknown-request":
+            ask = "req-none"
+        elif state == "request-no-longer-completed":
+            await db[REQUESTS].update_one({"id": "doc_req_lease"}, {"$set": {"status": "sent", "local_status": "sent"}})
+        elif state == "request-of-another-document-type":
+            await db[REQUESTS].update_one({"id": "doc_req_lease"}, {"$set": {"document_type": "general_liability_waiver"}})
+        elif state == "signer-is-not-the-lessee":
+            await db[REQUESTS].update_one({"id": "doc_req_lease"}, {"$set": {"subject_user_id": "someone-else"}})
+        elif state == "horse-gone":
+            await db.horses.delete_one({"id": "h-bella"})
+        assert await lease_agreements.lease_start_unfinished(db, ask) is unfinished
+        if state != "awaiting":                                           # there, a start would be the first one
+            # The check is true only where a retried start would finish the lease (HLC, 24 Nov 2026): that start
+            # changes the horse's lessees exactly when the check said unfinished. This pins the request-side
+            # conditions, which the check repeats, to the start's own.
+            before = await lessees_on_the_horse(db)
+            await lease_agreements.start_linked_lease(db, ask)
+            assert (await lessees_on_the_horse(db) != before) is unfinished
+    run_db(check)
+
+
+def test_a_retried_start_finishes_a_lease_stopped_half_way(_require_mongo, monkeypatch, leases):
+    monkeypatch.setenv("COMMS_FEATURES", "docusign_send")       # signed copies off: the lease start itself is under test
+
+    async def check(db):
+        _, row = await lease_request(db)
+        await stopped_half_way(monkeypatch, lambda: lease_agreements.start_from_signed_request(db, row))
+        assert await lease_agreements.lease_start_unfinished(db, "doc_req_lease") is True
+        await lease_agreements.start_linked_lease(db, "doc_req_lease")          # the retried start
+        assert await lease_agreements.lease_start_unfinished(db, "doc_req_lease") is False
+        assert "lessee-1" in await lessees_on_the_horse(db)
+    run_db(check)
+
+
+MISSING = [("active-and-not-on-the-horse", True), ("active-and-on-the-horse", False),
+           ("active-on-a-horse-with-another-lessee", True), ("revoked", False), ("pending", False),
+           ("active-with-no-lessee", False), ("horse-gone", False)]
+
+
+@pytest.mark.parametrize("state, missing", MISSING, ids=[name for name, _ in MISSING])
+def test_a_lessee_is_missing_from_the_horse_exactly_when_a_retried_start_would_add_them(
+        _require_mongo, leases, state, missing):
+    # leasee_grants.lessee_missing_from_horse sits beside ensure_lessee_on_horse and is true exactly when that would
+    # put someone on a horse that exists (HLC's module-owner read, 24 Nov 2026).
+    async def check(db):
+        gid = await _seed(db)                                      # the FF-07 horse and its lease
+        grant = {**(await db[lg.COLLECTION].find_one({"id": gid}, {"_id": 0})), "status": lg.STATUS_ACTIVE}
+        if state == "active-and-on-the-horse":
+            await db.horses.update_one({"id": "h-bella"}, {"$set": {lg.HORSE_FIELD: ["lessee-1"]}})
+        elif state == "active-on-a-horse-with-another-lessee":
+            await db.horses.update_one({"id": "h-bella"}, {"$set": {lg.HORSE_FIELD: ["someone-else"]}})
+        elif state in ("revoked", "pending"):
+            grant["status"] = state
+        elif state == "active-with-no-lessee":
+            grant["grantee_user_id"] = None
+        elif state == "horse-gone":
+            await db.horses.delete_one({"id": "h-bella"})
+        assert await lg.lessee_missing_from_horse(db, grant) is missing
+        if state == "horse-gone":
+            return
+        await lg.ensure_lessee_on_horse(db, grant)                 # adds the lessee exactly when they were missing
+        assert ("lessee-1" in await lessees_on_the_horse(db)) is (missing or state == "active-and-on-the-horse")
+        assert await lg.lessee_missing_from_horse(db, grant) is False
+    run_db(check)
+
+
 def test_a_consent_counted_before_switch_on_gets_verified_evidence_once_its_copy_is(on_mongo, ds, voids, monkeypatch):
     # CodeRabbit on #1690: the same winner verified later carries signed_copy_verified, not callback_only; the consent
     # itself is unchanged.

@@ -253,6 +253,34 @@ async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
     return True
 
 
+async def lease_start_unfinished(db, request_id: str) -> bool:
+    """FF-30-R006 (CodeRabbit on #1690; lead, 24 Nov 2026): true while the lease this request's agreement put in
+    effect still has its lessee missing from the horse: a start of it is between its two writes, or stopped there.
+    True only where a retried start would finish it (HLC's read, 24 Nov 2026): the request and the lease are checked
+    as start_from_signed_request checks them, up to its "started by this agreement already" branch, and the horse as
+    leasee_grants.ensure_lessee_on_horse, which that branch calls, would act. Reads only. A guardian's copy is looked
+    up through its request, as start_linked_lease does."""
+    from core import guardian_envelopes
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+    stored = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    if stored and stored.get(guardian_envelopes.PARENT_FIELD):
+        stored = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"id": stored[guardian_envelopes.PARENT_FIELD], "barn_id": stored.get("barn_id")}, {"_id": 0})
+    if not stored or not stored.get("leasee_grant_id"):
+        return False
+    status = stored.get("local_status") or stored.get("status")
+    if stored.get("document_type") != LEASE_DOCUMENT_TYPE or status != "completed":
+        return False
+    row = await db[grants.COLLECTION].find_one({"id": stored["leasee_grant_id"], "grant_type": grants.GRANT_TYPE,
+                                                "barn_id": stored.get("barn_id")}, {"_id": 0})
+    if not row or row.get("grantee_user_id") != stored.get("subject_user_id"):
+        return False
+    agreement = row.get("agreement") or {}
+    if agreement.get("kind") != "docusign" or agreement.get("request_id") != stored.get("id"):
+        return False
+    return await grants.lessee_missing_from_horse(db, row)
+
+
 async def linked_copy(db, grant_row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The uploaded signed copy the agreement points at, or None."""
     document_id = (grant_row.get("agreement") or {}).get("document_id")

@@ -38,6 +38,7 @@ import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
+import { ClinicalAskProvider } from "../components/ClinicalCorrectionRequests";
 import CuratedTimeline from "../components/CuratedTimeline";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
 import LifeEventsPanel from "../components/LifeEventsPanel";
@@ -185,7 +186,7 @@ export default function OwnerCareLedger({ purpose = null }) {
   const { user } = useAuth();
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
   const selectedPurpose = ownerHorsePurpose(purpose);
-  return <main className="min-h-screen bg-equine-black text-equine-ink"><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role, selectedPurpose?.key])} horseId={horseId} purpose={selectedPurpose} /></main>;
+  return <main className="min-h-screen bg-equine-black text-equine-ink"><ClinicalAskProvider key={JSON.stringify([horseId, user?.id, barn])} horseId={horseId}><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role, selectedPurpose?.key])} horseId={horseId} purpose={selectedPurpose} /></ClinicalAskProvider></main>;
 }
 
 function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {

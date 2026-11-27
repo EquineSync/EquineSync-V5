@@ -27,7 +27,7 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const config = useMemo(() => (horseId ? { params: { horse_id: horseId } } : undefined), [horseId]);
-  const [read, load, drop] = useWidgetRead("/care/rehab-flags", pick, config);
+  const [read, load, drop, hear] = useWidgetRead("/care/rehab-flags", pick, config);
   // The lane is on when the server answered, or refused a reader who may not review (403); off on a 404 or any failed
   // read, a dropped connection or an answer this cannot read included, as before.
   useEffect(() => {
@@ -46,8 +46,14 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
       toast.success("Review item resolved"); setOpen(null); setNote(""); load();
     } catch (err) {
       const detail = err?.response?.data?.detail;
-      toast.error(detail?.message || (typeof detail === "string" ? detail : "Could not resolve it"));
-      load();
+      // FF-01-R006 (R006-1c), the lead (24 Nov 2026): the resolve's own answer feeds the read. A 401 is the sign-in
+      // line at once; a 403 removes the rows and reads again; a 404 drops this row and reads again.
+      const heard = hear(err, id);
+      // A 401 the card shows as its sign-in line is never also toasted. Every other answer is toasted, and so is a
+      // 401 the card did not take up (a resolve made on the last horse), which no sign-in line says.
+      if (!(heard && err?.response?.status === 401)) toast.error(detail?.message || (typeof detail === "string" ? detail : "Could not resolve it"));
+      // An answer the read did not take up reads again, as before.
+      if (!heard) load();
     } finally { setBusy(false); }
   };
 
