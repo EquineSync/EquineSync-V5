@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import "@testing-library/jest-dom";
 import AiWorkflowPanel from "./AiWorkflowPanel";
 import { api } from "../lib/api";
+import { takeGmailFinisher } from "../lib/inboxGmail";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 const mockPreserve = jest.fn(); const mockComplete = jest.fn(); let mockRecovery;
@@ -368,7 +369,9 @@ test.each([
   expect(note).not.toHaveTextContent("Gmail is connected");
   expect(screen.queryByRole("group", { name: "Search Gmail for Feed board" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Search Gmail/ })).not.toBeInTheDocument();
-  expect(screen.getByText(refusal.response.data.detail.message).closest("p")).toHaveAttribute("role", "status");   // the editor's outcome line
+  const line = screen.getByText(refusal.response.data.detail.message).closest("p");
+  expect(line).toHaveAttribute("role", "status");                              // the editor's outcome line
+  await waitFor(() => expect(line).toHaveFocus());                             // the control that was pressed is gone
   expect(api.get.mock.calls.filter(([path]) => path === "/inbox/gmail/capabilities")).toHaveLength(1);
   expect(screen.queryByText(/: confirmed\./)).not.toBeInTheDocument();
 });
@@ -512,4 +515,38 @@ test("a Gmail choice replaces a file selected earlier: that file is never upload
   await waitFor(() => expect(posts("/ai/workflows/w1/commands")).toHaveLength(1));
   expect(posts("/ai/workflows/w1/commands")[0][1].payload).toMatchObject({ source_id: "ai_src_1" });
   expect(api.post.mock.calls.map((call) => call[0]).filter((path) => path.startsWith("/ai/draft-jobs"))).toEqual([]);
+});
+
+test("an import answer that doesn't name the source it made is a failed import: nothing is attached", async () => {
+  serve(CONNECTED);
+  api.post.mockImplementation(async (path, body) => (path === "/inbox/gmail/search" ? { data: { messages: [MESSAGE] } }
+    : { data: { source: { source_type: body.source_type, status: "uploaded" }, already_imported: false } }));   // no id
+  const picker = await openPicker();
+  fireEvent.change(screen.getByLabelText("Source text for Feed board"), { target: { value: "Valencia, grain, 1" } });
+  fireEvent.click(await picker.findByRole("button", { name: USE }));
+  expect(await picker.findByRole("alert")).toHaveTextContent("That part could not be imported from Gmail. Nothing was attached.");
+  expect(screen.queryByText(/: confirmed\./)).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Source text for Feed board")).toHaveValue("Valencia, grain, 1");   // what was typed stays
+});
+
+test("a sign-in finished on Setup and later refused no longer reads as connected", async () => {
+  serve(ON);
+  api.post.mockImplementation(async (path) => {
+    if (path === "/inbox/gmail/connect/complete") return { data: { connection: { id: "inbox_1", account_email: "office@gmail.example", status: "active" } } };
+    throw GONE;                                                                // then Gmail was disconnected elsewhere
+  });
+  render(<AiWorkflowPanel guidedMigration />);
+  const note = await screen.findByTestId("migration-inbox");
+  // Google's return in the iOS app, as components/NativeGmailReturn.jsx hands it over: the sign-in started here.
+  window.sessionStorage.setItem("equinesync.inbox_gmail.return", "migration");
+  const finishHere = takeGmailFinisher();
+  await act(async () => { await finishHere({ code: "abc", state: "s".repeat(20), error: null }); });
+  expect(within(note).getByRole("status")).toHaveTextContent("Gmail is connected (read-only).");
+  await openWorkflow();
+  fireEvent.click(screen.getByRole("button", { name: "Search Gmail for Feed board" }));
+  fireEvent.click(within(screen.getByRole("group", { name: "Search Gmail for Feed board" })).getByRole("button", { name: "Search Gmail" }));
+  expect(await within(note).findByRole("button", { name: "Connect Gmail" })).toBeInTheDocument();
+  expect(note).toHaveTextContent("Inbox search needs your own permission");
+  expect(note).not.toHaveTextContent("Gmail is connected");
+  expect(within(note).getByRole("status")).toBeEmptyDOMElement();
 });

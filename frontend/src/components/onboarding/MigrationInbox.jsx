@@ -89,7 +89,6 @@ export function MigrationInboxNote({ caps, onConnection }) {
     // browser's "Leave site?" prompt for unsaved Setup input was declined, or the page never left), the sign-in
     // can be started again. The place stays remembered: a slow departure must still come back here, and any later
     // start replaces it.
-    window.clearTimeout(leaveTimer.current);
     leaveTimer.current = window.setTimeout(release, STILL_HERE_MS);
   };
   useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
@@ -111,13 +110,19 @@ export function MigrationInboxNote({ caps, onConnection }) {
     } catch (e) { setStatus(""); setError(errorText(e, GMAIL_NOT_CONFIRMED)); }
     finally { release(); }
   }), [onConnection, release]);
-  // The button that held focus goes away once connected, so focus moves to the line that says so.
-  useEffect(() => { if (status === CONNECTED_HERE) statusRef.current?.focus(); }, [status]);
+  // The button that held focus goes away once connected, so focus moves to the line that says so. Only then:
+  // focus is never taken from a field the person moved to while the sign-in was finishing.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (status === CONNECTED_HERE && (active == null || active === document.body)) statusRef.current?.focus();
+  }, [status]);
   if (offer.state === "unavailable") {
     return offer.onFile === null ? <p>{INBOX_UNAVAILABLE}</p>
       : <p>Inbox search is unavailable here. The Gmail connection made earlier{offer.onFile ? ` (${offer.onFile})` : ""} can't be searched from this guide. You can supply selected email text or screenshots yourself.</p>;
   }
   const connected = offer.state === "connected";
+  // "Gmail is connected" is said only while it is: a later refusal changes the offer, and the line goes with it.
+  const said = status === CONNECTED_HERE && !connected ? "" : status;
   return <div data-testid="migration-inbox" className="space-y-2">
     {connected
       ? <p>Gmail is connected (read-only){offer.email ? ` as ${offer.email}` : ""}. Where a source offers Search Gmail, you can find one of your emails and use a file from it, or its text, as that source. The assistant never searches your inbox itself; it sees only what you choose. You can disconnect from Import from Gmail on the AI drafts page.</p>
@@ -125,7 +130,7 @@ export function MigrationInboxNote({ caps, onConnection }) {
         ? <p>Inbox search needs your own permission. Connect your Gmail account (read-only) to search it for a source's file; nothing in your mailbox is read until you do. You choose what to search and which file to use, and you can still supply selected email text or screenshots yourself.</p>
         : <p>Gmail{offer.email ? ` (${offer.email})` : ""} needs reconnecting before it can be searched, and nothing in your mailbox is read until you do. Connecting again gives read-only access. You can still supply selected email text or screenshots yourself.</p>}
     {!connected && <button type="button" className={button} disabled={busy} onClick={connect}>{offer.state === "connect" ? "Connect Gmail" : "Connect Gmail again"}</button>}
-    <p ref={statusRef} role="status" tabIndex={-1} className={status ? undefined : "sr-only"}>{status}</p>
+    <p ref={statusRef} role="status" tabIndex={-1} className={said ? undefined : "sr-only"}>{said}</p>
     {error && <p role="alert">{error}</p>}
   </div>;
 }

@@ -84,7 +84,7 @@ const tree = (guide) => (
   <MemoryRouter initialEntries={["/setup/facility"]}>
     <NativeGmailReturn />
     <Routes>
-      <Route path="/setup/facility" element={<>{guide && <AiWorkflowPanel guidedMigration />}<Where /></>} />
+      <Route path="/setup/facility" element={<>{guide && <AiWorkflowPanel guidedMigration />}<input aria-label="Barn name" /><Where /></>} />
       <Route path="*" element={<Where />} />
     </Routes>
   </MemoryRouter>);
@@ -167,4 +167,15 @@ test("with Setup's guide no longer on screen, the return goes to the callback pa
   expect(screen.getByTestId("where")).toHaveTextContent(`/settings/inbox/gmail/callback?code=abc&state=${STATE}`);
   expect(window.sessionStorage.getItem(KEY)).toBe("migration");
   expect(api.post).not.toHaveBeenCalled();
+});
+
+test("finishing a sign-in doesn't take focus from a field the person moved to meanwhile", async () => {
+  const note = await sheetOpen();
+  let finish;
+  api.post.mockImplementation(() => new Promise((resolve) => { finish = () => resolve(DONE); }));
+  await act(async () => { mockReturn({ code: "abc", state: STATE, error: null }); });
+  screen.getByLabelText("Barn name").focus();                                  // typing in Setup while it finishes
+  await act(async () => { finish(); });
+  expect(within(note).getByRole("status")).toHaveTextContent("Gmail is connected (read-only).");
+  expect(screen.getByLabelText("Barn name")).toHaveFocus();
 });

@@ -287,6 +287,8 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       const { data } = await api.post("/inbox/gmail/import", { request_id: importRequestId(mail.message_id, part.part_id), message_id: mail.message_id, part_id: part.part_id, source_type: source.source_type });
       if (epoch !== generation.current) return "This workflow changed, so nothing was attached.";
       const imported = data.source;
+      // Fail closed: an answer that doesn't name the source it made is a failed import, never an attached file.
+      if (!imported?.id || typeof imported.source_type !== "string") throw new Error("unreadable import answer");
       // A part is imported once, as the kind first chosen for it. Extraction refuses a source of another kind.
       if (imported.source_type !== source.source_type) return `${name} was already imported as ${typeLabel(imported.source_type)}, so it can't be the file for this source. Nothing was attached. To use it here, save it from Gmail and choose it as this source's file.`;
       // A backstop: the controls are off during the import, but private recovery can restore a pending
