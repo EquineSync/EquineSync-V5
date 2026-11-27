@@ -37,6 +37,16 @@ Each level needs its own action:
 
    Sources already imported stay, because they are the person's AI sources under their own retention.
 
+## Inside guided migration (FF-05-R005)
+
+Setup's migration guide (`/setup/facility`; `components/AiWorkflowPanel.jsx` with `guidedMigration`) offers the same connection and search on a source. It is front-end only (`components/onboarding/MigrationInbox.jsx`): no new route, collection or switch.
+
+- The guide reads `GET /capabilities` once when it opens, and nothing else about the inbox. With the switch off, an answer it can't read, or a role that may not import, it says what it said before this step existed and offers nothing.
+- **Available, not connected.** It says inbox search needs the person's own permission and offers Connect Gmail. This is the sign-in described above (`startGmailConnect` in `lib/inboxGmail.js`, shared with the Gmail import page: the same device rules and the same check that the address is Google's). The return goes back to Setup. The front end remembers the *name* of the place (`migration`) in `sessionStorage`, and the callback page looks that name up in a fixed table; a stored value is never used as an address.
+- **Connected.** A source whose kind Gmail import allows gets "Search Gmail for <source>". The person searches (senders, subject words, has-attachment) and chooses one part. That part is imported as in level 3 above, as the source's own kind, and becomes the source's file. Extraction is still a separate request by the person (the workflow's `generate` command with `source_id`).
+- A part already imported as another kind is not attached, because extraction refuses a source of another kind. The guide says so.
+- The assistant never searches the inbox. It receives only the source the person chose.
+
 ## Checks before every recurring run
 
 The run is paused, with the reason recorded, if any of these fails:

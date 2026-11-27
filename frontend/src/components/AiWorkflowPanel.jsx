@@ -11,6 +11,8 @@ import { RecoveryStatus } from "../context/InputRecoveryContext";
 import MigrationSourceReview from "./onboarding/MigrationSourceReview";
 import { asksVetName } from "./CertificateVetName";
 import BarnWalkCarePanel from "./BarnWalkCarePanel";
+import { MigrationInboxNote, MigrationInboxPicker, inboxBoundary, inboxOffer, inboxSearchable, useMigrationInbox } from "./onboarding/MigrationInbox";
+import { errorText, importRequestId, typeLabel } from "../lib/inboxGmail";
 
 const TYPES = [["care_evidence", "Care instructions — photo, CSV or text"], ["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
 const LANES = { inventory_supply: "Inventory", work_task_repair: "Work ticket" };
@@ -58,7 +60,7 @@ function Cleanup({ cleanup }) {
 
 // Workflow recovery is separate from the legacy whole-job atomic save. The
 // record binding is stable across revisions; command identities survive restore.
-function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guidedMigration, barnWalk }) {
+function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guidedMigration, barnWalk, inbox = null }) {
   // Barn walk notes (B2) only while switched on. A walk or a voice transcript is typed or dictated text, never a file,
   // so young riders' names are withheld before anything is kept.
   const types = barnWalk ? [...TYPES, ["barn_walk", "Barn walk notes"]] : TYPES;
@@ -269,6 +271,27 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       if (epoch === generation.current) { changeSource(source, { attachment: attachment ? { ...attachment, status: "upload_failed" } : { name: file?.name || "File", status: "upload_failed" } }); setMessage("The source upload did not finish with a verified confirmation. No generation was submitted. Retain or reattach the source; you can record this upload failure below."); }
     } finally { busyRef.current.delete(`upload:${source.id}`); if (epoch === generation.current) setBusy((old) => ({ ...old, [`upload:${source.id}`]: false })); }
   };
+  // FF-05-R005: the person chose one part of one of their own emails for this source. It is imported read-only the
+  // existing way, as this source's kind, and becomes the source's file just as an uploaded one does; nothing is
+  // extracted until they ask. Resolves null, or says what went wrong (nothing is attached then).
+  const attachInboxPart = async (source, mail, part) => {
+    const slot = `generate:${source.id}`; const epoch = generation.current;
+    const name = part.kind === "body" ? "Email text" : part.filename || "Attachment";
+    try {
+      const { data } = await api.post("/inbox/gmail/import", { request_id: importRequestId(mail.message_id, part.part_id), message_id: mail.message_id, part_id: part.part_id, source_type: source.source_type });
+      if (epoch !== generation.current) return "This workflow changed, so nothing was attached.";
+      const imported = data?.source;
+      if (!imported?.id) return "The import could not be confirmed. Nothing was attached.";
+      // A part is imported once, as the kind first chosen for it. Extraction refuses a source of another kind.
+      if (imported.source_type !== source.source_type) return `${name} was already imported as ${typeLabel(imported.source_type)}, so it can't be the file for this source. Nothing was attached. To use it here, save it from Gmail and choose it as this source's file.`;
+      if (imported.status !== "uploaded") return `${name} is no longer available as a private source. Nothing was attached.`;
+      if (attemptsRef.current[slot] || busyRef.current.has(slot) || busyRef.current.has(`upload:${source.id}`)) return "An extraction was requested for this source in the meantime, so nothing was attached.";
+      delete files.current[source.client_id];
+      changeSource(source, { source_text: "", attachment: { name, size: part.size, type: imported.mime_type || part.mime_type, source_id: imported.id, status: "confirmed", origin: "gmail" } });
+      setMessage(`${name} from your Gmail is now the file for ${source.label}. Nothing has been sent for extraction.`);
+      return null;
+    } catch (error) { return errorText(error, "That part could not be imported from Gmail. Nothing was attached."); }
+  };
   const pendingConfirmation = Boolean(attempts.confirm);
   const unitPending = (unit) => Object.values(attempts).some((entry) => {
     const payload = entry.body?.payload || {};
@@ -413,7 +436,8 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           <label className="block">Source text for {source.label}<textarea maxLength={16000} className={input} value={local.source_text || ""} onChange={(event) => { delete files.current[source.client_id]; changeSource(source, { source_text: event.target.value, attachment: null }); }} /></label>
           {["barn_walk", "voice_transcript"].includes(source.source_type) && <p className="text-sm">Young riders' names are withheld from this text. If this draft is restored later, they show as “the rider”.</p>}
           {!["barn_walk", "voice_transcript"].includes(source.source_type) && <label className="block">File for {source.label}<input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.json,.txt" onChange={(event) => { const file = event.target.files?.[0]; if (file) { files.current[source.client_id] = file; changeSource(source, { source_text: "", attachment: { name: file.name, size: file.size, type: file.type, status: "selected" } }); } }} /></label>}
-          {local.attachment && <p>{local.attachment.name}: {human(local.attachment.status)}. File bytes are not retained in private recovery.</p>}
+          {inboxSearchable(inbox, source.source_type) && <MigrationInboxPicker label={source.label} limit={inbox.limit} onUse={(mail, part) => attachInboxPart(source, mail, part)} />}
+          {local.attachment && <p>{local.attachment.name}: {human(local.attachment.status)}. {local.attachment.origin === "gmail" ? "Chosen from your Gmail. " : ""}File bytes are not retained in private recovery.</p>}
           <label className="block">{source.source_type === "care_evidence" ? "How can the assistant help with" : "Instructions for"} {source.label}<textarea maxLength={1200} className={input} value={local.prompt || ""} onChange={(event) => changeSource(source, { prompt: event.target.value })} /></label>
           <button className={button} onClick={() => generate(source)}>{source.attempt_count ? "Request another extraction" : "Request extraction"}</button>
           <p>Each explicit extraction may use AI allowance. No automatic retry occurs.</p>
@@ -421,7 +445,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         </fieldset>}
         {source.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || inIntake(source.id) || Boolean(attempts[`cancel_source:${source.id}`])} onClick={() => command("cancel", { sources: [{ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) }], units: [] }, `cancel_source:${source.id}`)}>Cancel remaining work for {source.label}</button>}
         {source.source_type === "care_evidence" && <>
-          <p>Only this supplied source is available to the assistant. Inbox searches require a separately authorized connection and are unavailable here.</p>
+          <p>{inboxBoundary(inbox)}</p>
           {(source.conversation || []).map((turn, index) => <details key={turn.job_id || index}><summary>Earlier response and clarification {index + 1}</summary>
             {turn.job ? <MigrationSourceReview job={turn.job} previous /> : <p>The earlier response is unavailable.</p>}
             <p>Your clarification: {turn.clarification}</p><details><summary>Context excerpt used for this follow-up</summary><p className="break-words">{turn.context_excerpt}</p></details>
@@ -500,6 +524,10 @@ export default function AiWorkflowPanel({ enabled = true, onRecordsChanged, guid
   const [error, setError] = useState("");
   const generation = useRef(0);
   useEffect(() => () => { generation.current += 1; }, []);
+  // FF-05-R005: only the guided-migration panel asks whether inbox search can be offered. Until the server says
+  // yes (and whenever it can't be read) the guide says, and offers, what it did before.
+  const inboxCaps = useMigrationInbox(enabled && guidedMigration);
+  const inbox = useMemo(() => inboxOffer(inboxCaps), [inboxCaps]);
   const refresh = async () => {
     const epoch = generation.current;
     try { const { data } = await api.get("/ai/workflows"); if (epoch === generation.current) { setRows(list(data?.workflows)); setError(""); } }
@@ -511,12 +539,12 @@ export default function AiWorkflowPanel({ enabled = true, onRecordsChanged, guid
     {guidedMigration && <div className="space-y-2 my-3">
       <p>Start with the records you have. Add a feed-board photo and a care spreadsheet, tell the assistant what needs clarification, then review its source-based response. You can ask a deliberate follow-up using the same source.</p>
       <p>Upload PNG, JPEG, WebP, PDF or CSV, or paste text. Export spreadsheets as CSV; native Excel, Numbers and OpenDocument files are not supported here.</p>
-      <p>Inbox search is unavailable here. No email account is connected through this guide. Inbox access requires a separately authorized connection; you can supply selected email text or screenshots yourself.</p>
+      <MigrationInboxNote caps={inboxCaps} />
       <p>Care instructions remain private review candidates. Only existing authorized inventory and work-ticket destinations offer separate official-save controls. Setup readiness changes only when owning records are actually saved.</p>
     </div>}
     <p>Keep source progress and item receipts together. Select and confirm only the individual inventory or work-ticket items you have reviewed.</p>
     {!open ? <button className={button} onClick={() => { setOpen(true); refresh(); }}>Open private workflows</button>
-      : selected !== null ? <WorkflowEditor key={selected} workflowId={selected === "new" ? null : selected} onCreated={setSelected} onBack={() => { setSelected(null); refresh(); }} onRecordsChanged={onRecordsChanged} guidedMigration={guidedMigration} barnWalk={barnWalk} />
+      : selected !== null ? <WorkflowEditor key={selected} workflowId={selected === "new" ? null : selected} onCreated={setSelected} onBack={() => { setSelected(null); refresh(); }} onRecordsChanged={onRecordsChanged} guidedMigration={guidedMigration} barnWalk={barnWalk} inbox={guidedMigration ? inbox : null} />
         : <div className="space-y-3 mt-3">{error && <p role="status">{error}</p>}<button className="btn-primary" onClick={() => setSelected("new")}>New workflow</button><button className={button} onClick={refresh}>Refresh workflows</button>{rows.map((row) => <button key={row.id} className={`${button} block`} onClick={() => setSelected(row.id)}>Open {row.title || "private workflow"} — {human(row.state)}</button>)}{!rows.length && !error && <p>No private workflows are listed.</p>}</div>}
   </section>;
 }
