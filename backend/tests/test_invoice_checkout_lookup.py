@@ -336,6 +336,8 @@ def test_an_event_answered_before_the_bind_is_named_and_applies_when_resent(monk
         assert "resend" in body["next_step"]
         assert "from its Dashboard for 15 days after the event was created" in body["next_step"]
         assert "`stripe events resend` for 30" in body["next_step"]
+        # Q33 on #1670: until the settle step exists, a paid bind says what happens if its event cannot be resent.
+        assert "stays pending until the settle step" in body["next_step"]
         async with _hooks(db) as hook:  # Stripe resends the event it was answered for
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=done)).status_code == 200
         paid = await db.invoices.find_one({"id": row["id"]})

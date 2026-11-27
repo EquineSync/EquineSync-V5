@@ -432,6 +432,9 @@ async def note_audit(db, lookup_id: str, recorded: Optional[bool], *, action: st
 RESEND_LIMIT = (" Stripe resends an event from its Dashboard for 15 days after the event was created, and with "
                 "`stripe events resend` for 30; an older event cannot be resent, and the invoice then stays held.")
 
+SETTLE_NOT_BUILT = (" If its payment event can no longer be resent, the invoice stays pending until the settle step for "
+                    "paid sessions exists (FF-33-R001, Q33 on #1670).")
+
 UNCONFIRMED = ("The lookup could not confirm whether it recorded the session; nothing is recorded unless all of its "
                "writes were. Run the lookup again: if the session was recorded, it answers with the earlier lookup "
                "and any deliveries to resend, and binds nothing; if not, it looks up again.")
@@ -500,6 +503,8 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
     if unread:
         text += (" The webhook record could not be read, so deliveries answered before the bind are not listed; "
                  "check this session's events in Stripe and resend any that failed.")
+    if session.get("payment_status") == "paid":  # Q33 on #1670: until the settle step exists
+        text += SETTLE_NOT_BUILT
     if resend or unread or status != "open":  # the text asks for a resend
         text += RESEND_LIMIT
     return text + resend_deadline(status, expires)

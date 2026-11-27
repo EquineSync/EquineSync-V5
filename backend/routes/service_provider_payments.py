@@ -38,6 +38,7 @@ blocked by a disabled/restricted facility.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import stripe
@@ -1122,6 +1123,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {'id': row['id'], **{key: row[key] if key in row else {'$exists': False} for key in
             ('status', 'financial_effect', 'stripe_checkout_session_id', 'stripe_payment_intent_id', 'amount_charged_cents', 'settlement_status')}}
 
+    async def _payment_destination(intent_id: str) -> Optional[str]:
+        """Where Stripe says a PaymentIntent's money went. Raises what Stripe raises, so the delivery fails and is
+        retried."""
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        intent = await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_id)
+        intent = intent if isinstance(intent, dict) else intent.to_dict()
+        return (intent.get("transfer_data") or {}).get("destination")
+
     async def _mark_provider_invoice_paid(invoice_id: str, obj: Dict[str, Any], *, settled: bool = False):
         existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
         if existing is None:
@@ -1132,6 +1141,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
         if existing.get('status') not in {'open', 'overdue'}:
             return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
+        if existing.get("checkout_lookup_bind"):
+            # FF-33-R001 (Q34 on #1670, point 3): a session the checkout lookup bound settles only once Stripe's
+            # PaymentIntent shows the money went to the recorded account. Ordinary checkouts are not read again.
+            paid_to = await _payment_destination(obj["payment_intent"])
+            if paid_to != existing.get("payee_connect_account_id"):
+                logger.error("provider invoice %s: lookup-bound payment %s went to %s, not the recorded account %s; "
+                             "the invoice stays held for reconciliation", invoice_id, obj["payment_intent"], paid_to,
+                             existing.get("payee_connect_account_id"))
+                return ledger.STATUS_FAILED, f"invoice_destination_requires_reconciliation {invoice_id}", invoice_id
         ts = _iso(_now())
         update = {"status": "paid", "paid_at": ts, "stripe_payment_intent_id": obj["payment_intent"]}
         if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:

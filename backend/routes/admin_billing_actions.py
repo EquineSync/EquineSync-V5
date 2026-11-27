@@ -2079,7 +2079,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(502, lookup.UNREADABLE_EXPIRY)
         if too_old:
             verdict, session = lookup.EXPIRED_PAST_RESEND, None  # Q32: left held, for the release
-        record, projection = None, None
+        record, projection, basis = None, None, None
         if verdict == lookup.BOUND:
             projection = project_provider_invoice({**invoice, "financial_effect": None})
             if not projection.get("collectable") or not projection.get("quote"):
@@ -2100,15 +2100,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                        type(exc).__name__)
                         raise HTTPException(502, "Stripe could not show this session's payment; nothing was changed. "
                                                  "Try again.")
-                found = plookup.differs(session, charge=charge, account=account,
-                                        stored_account=invoice.get("payee_connect_account_id"), intent=intent)
+                # Where its money goes (Q34 on #1670): Stripe's record, the session's own metadata, or an inference
+                # from stored facts.
+                moved, recorded, basis = plookup.destination(
+                    session, account=account, stored_account=invoice.get("payee_connect_account_id"), intent=intent,
+                    account_since=await plookup.account_since(db, invoice, payee_kind),
+                    claimed_at=effect["started_at"])
+                found = plookup.differs(session, charge=charge, intent=intent) + moved
                 listed = [plookup.shown(session, found)]
                 if found:
-                    verdict, session = lookup.MISMATCH, None
+                    verdict, session, basis = lookup.MISMATCH, None, None
                 else:
                     record = provider_checkout_record(
                         session_id=session["id"], pricing=projection["quote"], charge=charge, rail=rail,
-                        payee_kind=payee_kind, connect_account_id=account,
+                        payee_kind=payee_kind, connect_account_id=recorded,
                         payer=plookup.checkout_payer(session, effect))
         now = lookup.now_iso()
         candidate = session["id"] if record is not None else None
@@ -2138,10 +2143,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             else:
                 try:
                     # The session's status and expiry go on the bind's row: a lookup again is answered from it.
+                    # How its destination is known goes on the row and the invoice (Q34 on #1670, point 3).
                     bound_row = {**row, "session_status": session.get("status"),
-                                 "session_expires_at": session.get("expires_at")}
+                                 "session_expires_at": session.get("expires_at"), "destination_basis": basis}
                     entry = await plookup.bind_and_record(db, invoice, session_id=candidate, record=record,
-                                                          row=bound_row, now_iso=now)
+                                                          row=bound_row, now_iso=now, basis=basis)
                 except Exception:
                     logger.exception("provider checkout lookup %s: the bind's transaction could not be confirmed",
                                      act.action_id)
@@ -2182,7 +2188,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "sessions": listed,
             "bound_session": plookup.shown(session, []) if bound else None,
             "events_to_resend": resend,
-            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc)) if bound
+            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc), basis=basis) if bound
                           else plookup.next_step(verdict, projection)),
             "action": entry,
         }
