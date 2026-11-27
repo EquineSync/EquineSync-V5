@@ -346,3 +346,79 @@ def test_reused_operation_and_cross_barn_and_provider_are_refused(_require_mongo
             "observed_at": "0001-01-01T00:00:00+05:00", "observation": "x", "affected_locations": ["Hay store"]})
         assert edge.status_code == 422
     _run(scenario)
+
+
+def test_a_custodian_the_owner_removed_reports_on_and_reads_no_incident_about_that_horse(_require_mongo):
+    """FD-27 (#1700): the incident lookups read the incident as the incident routes do."""
+    async def scenario(db, call):
+        await db.horses.insert_one({"id": "fenced", "barn_id": BARN, "removed_custodian_user_ids": ["jo"]})
+        await db.incidents.insert_one({"id": "inc-fenced", "barn_id": BARN, "horse_id": "fenced", "status": "open"})
+        await db[si.COLLECTION].insert_one({"id": "sir-existing", "barn_id": BARN, "incident_id": "inc-fenced",
+                                            "kind": "disease_biosecurity", "version": 1,
+                                            "observation": "Discharge noted", "created_at": _ago(5)})
+        body = {"operation_id": "op-fenced-1", "incident_id": "inc-fenced", "kind": "disease_biosecurity",
+                "observed_at": _ago(30), "observation": "A cough in the far barn",
+                "affected_horse_ids": ["juniper"], "affected_locations": ["Barn A stall 4"]}
+        refused = await call(JO, "POST", "/api/specialist-incidents", json=body)
+        assert refused.status_code == 404 and refused.json()["detail"] == "Incident not found", refused.text
+        assert await db[si.COLLECTION].count_documents({"incident_id": "inc-fenced"}) == 1
+        listed = await call(JO, "GET", "/api/incidents/inc-fenced/specialist-reports")
+        assert listed.status_code == 200 and listed.json() == [], listed.text
+        # Barn management, whom the owner did not remove, works as before.
+        assert len((await call(LEAD, "GET", "/api/incidents/inc-fenced/specialist-reports")).json()) == 1
+        assert (await call(LEAD, "POST", "/api/specialist-incidents",
+                           json={**body, "operation_id": "op-fenced-2"})).status_code == 200
+    _run(scenario)
+
+
+def test_a_report_made_before_the_removal_is_not_read_or_added_to_by_its_id_afterwards(_require_mongo):
+    """FD-27 (#1700): a report id the person already holds opens nothing about that horse's incident."""
+    async def scenario(db, call):
+        await db.horses.insert_one({"id": "fenced", "barn_id": BARN})
+        await db.incidents.insert_one({"id": "inc-fenced", "barn_id": BARN, "horse_id": "fenced", "status": "open"})
+        report = await _create(call, operation_id="op-before-removal", incident_id="inc-fenced")
+        await db.horses.update_one({"id": "fenced"}, {"$set": {"removed_custodian_user_ids": ["jo"]}})
+        read = await call(JO, "GET", f"/api/specialist-incidents/{report['id']}")
+        assert read.status_code == 404 and read.json()["detail"] == "Specialist report not found", read.text
+        added = await _post(call, JO, report, "observations", operation_id="op-after-removal", observed_at=_ago(1),
+                            observation="Still coughing")
+        assert added.status_code == 404 and "coughing" not in added.text, added.text
+        stored = await db[si.COLLECTION].find_one({"_id": report["id"]})
+        assert len(stored["observations"]) == 1 and stored["version"] == report["version"]
+        # Barn management, whom the owner did not remove, reads and adds as before.
+        assert (await call(LEAD, "GET", f"/api/specialist-incidents/{report['id']}")).status_code == 200
+        ok = await _post(call, LEAD, report, "observations", operation_id="op-lead-obs", observed_at=_ago(1),
+                         observation="Isolated")
+        assert ok.status_code == 200, ok.text
+    _run(scenario)
+
+
+def test_a_report_on_an_incident_with_no_horse_that_names_that_horse_is_not_shown_or_added_to(_require_mongo):
+    """FD-27 (#1700): every horse a report covers is in its affected horses, so those are what the fence reads."""
+    async def scenario(db, call):
+        await db.horses.insert_one({"id": "fenced", "barn_id": BARN, "removed_custodian_user_ids": ["jo"]})
+        base = {"kind": "disease_biosecurity", "incident_id": "inc-1", "observed_at": _ago(30),
+                "affected_locations": ["Barn A"]}
+        named = await call(LEAD, "POST", "/api/specialist-incidents", json={
+            **base, "operation_id": "op-lead-fenced", "observation": "Fenced horse coughing",
+            "affected_horse_ids": ["fenced", "juniper"]})
+        assert named.status_code == 200, named.text
+        other = await call(LEAD, "POST", "/api/specialist-incidents", json={
+            **base, "operation_id": "op-lead-juniper", "observation": "Juniper clear", "affected_horse_ids": ["juniper"]})
+        assert other.status_code == 200, other.text
+        report = named.json()["report"]
+        listed = await call(JO, "GET", "/api/incidents/inc-1/specialist-reports")
+        assert [row["id"] for row in listed.json()] == [other.json()["report"]["id"]], listed.text
+        assert "coughing" not in listed.text
+        read = await call(JO, "GET", f"/api/specialist-incidents/{report['id']}")
+        assert read.status_code == 404 and read.json()["detail"] == "Specialist report not found", read.text
+        added = await _post(call, JO, report, "observations", operation_id="op-jo-obs", observed_at=_ago(1),
+                            observation="Still coughing")
+        assert added.status_code == 404, added.text
+        made = await call(JO, "POST", "/api/specialist-incidents", json={
+            **base, "operation_id": "op-jo-fenced", "observation": "Coughing", "affected_horse_ids": ["fenced"]})
+        assert made.status_code == 404 and made.json()["detail"] == "An affected horse was not found in this barn"
+        assert await db[si.COLLECTION].count_documents({}) == 2
+        # Barn management, whom the owner did not remove, sees both reports as before.
+        assert len((await call(LEAD, "GET", "/api/incidents/inc-1/specialist-reports")).json()) == 2
+    _run(scenario)

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "../components/Logo";
@@ -15,6 +15,7 @@ import { PhoneFrame } from "../components/landing/DeviceFrame";
 import {
   HERO_CAPTURE, LandingDifferences, LandingFeatures, LandingPrinciples, LandingShowcase,
 } from "../components/landing/LandingSections";
+import { RoleSwitcher } from "../components/landing/RoleShowcase";
 import ownerJpg from "../assets/landing/owner.jpg";
 import ownerWebp from "../assets/landing/owner.webp";
 import barnJpg from "../assets/landing/barn.jpg";
@@ -210,10 +211,14 @@ export default function Landing() {
 
   // A link from another page can name a section (/#see-it-work). The router
   // changes the route without scrolling, so the section is found once the
-  // page has rendered.
-  useEffect(() => {
+  // page has rendered; with no section named, the page opens at its top
+  // rather than at the scroll position of the page the reader came from
+  // (a role page's Home link, for one). Before paint, so the old offset never
+  // shows for a frame.
+  useLayoutEffect(() => {
     const id = window.location.hash.slice(1);
     if (id) document.getElementById(id)?.scrollIntoView?.();
+    else window.scrollTo?.(0, 0);
   }, []);
 
   // Fetch the unauthenticated public plan catalog.
@@ -418,6 +423,7 @@ export default function Landing() {
 
       <LandingPrinciples />
       <LandingShowcase />
+      <RoleSwitcher />
       <LandingFeatures />
       <LandingDifferences />
 
@@ -459,7 +465,7 @@ export default function Landing() {
             Join as
           </div>
           <h2 className="es-hero text-4xl md:text-5xl text-white">
-            Four public paths. Invitation-only barn roles.
+            Public sign-up for every role. Barn staff join by invitation.
           </h2>
           <p className="mt-5 text-[15px] leading-relaxed text-white/65">
             Public signup supports owners, trainers, facility owners and managers, service providers,

@@ -380,8 +380,9 @@ def test_ad12_email_pass_and_dunning_tick_are_refused_before_their_pass_runs(sto
 
     monkeypatch.setattr(emails, "run_subscription_email_pass", email_pass)
     monkeypatch.setattr(billing, "run_dunning_tick", tick)
-    monkeypatch.setattr(emails, "require_capability", lambda cap, dep: (lambda: None))
-    c = _app(_db(), PA)
+    # The email pass also needs the barn role admin:access while IDENTITY_FEATURES=platform_role_matrix is off
+    # (FF-42-R001 H1), so this platform admin holds it rather than the test lifting the gate.
+    c = _app(_db(), {**PA, "role": "admin"})
     store.fail = True
     assert c.post("/api/admin/subscriptions/email-pass").status_code == 503
     assert c.post("/api/admin/billing/dunning/tick").status_code == 503
@@ -533,10 +534,11 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     assert policy.classify("POST", "/api/admin/billing/operations/{operation_id}/reconcile") == "fail_closed_action:critical"
     assert policy.classify("GET", "/api/admin/portal/users") == "fail_closed_read"
     assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"  # R-420-05, then D-08a
-    # only the two routes main added after D-08a, awaiting a Founder class
+    # only the routes main added after D-08a, awaiting a Founder class
     assert policy.UNRESOLVED == frozenset({
         ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),
         ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),
+        ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),
     })
 
 

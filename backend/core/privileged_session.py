@@ -144,7 +144,9 @@ _STEP_UP_ACCESS_CHANGE = {
     ("POST", "/api/admin/review-queue/{user_id}/approve"),
     ("POST", "/api/admin/review-queue/{user_id}/reject"),
     # Founder decision, 25 Oct 2026: a provider credential decision changes the
-    # provider's verified standing; access_change, SA PA SUP as the code allows.
+    # provider's verified standing; access_change. Founder Q24-1, 15 Nov 2026:
+    # SA PA decide (provider_credentials.DECIDER_ROLES); SUP reads the queue and a
+    # credential's detail but does not decide.
     ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),
 }
 _STEP_UP_FINANCIAL_POLICY = {
@@ -159,6 +161,7 @@ _STEP_UP_FINANCIAL_REPAIR = {
     ("POST", "/api/admin/billing/resync"),
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004 (Finance, 9 Nov 2026)
+    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),  # FF-33-R001 (Finance, 22 Nov 2026)
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05 (Finance, 9 Nov 2026)
     ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),
     ("POST", "/api/admin/billing/payouts/backfill"),

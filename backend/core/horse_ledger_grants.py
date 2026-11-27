@@ -848,9 +848,14 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     from core.tenancy import current_barn_rows
     here = {"horse_id": horse_id} if every_barn else current_barn_rows(horse)
     meds = without_account_ids(await capped("medications", db.medications.find(here, {"_id": 0, **_NOT_SHARED}), 200))
-    vet_records = without_account_ids(await capped("vet_records", db.vet_records.find(
-        here, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100))
-    injuries = without_account_ids(await capped("injuries", db.injuries.find(here, {"_id": 0, **_NOT_SHARED}), 200))
+    # FF-06-R008-A: a share carries a correction's label, kind, values and date, never its reason or any person, and
+    # nothing recorded on the wrong horse (the lead, 22 Nov 2026).
+    from core import clinical_corrections
+    elsewhere = clinical_corrections.NOT_ON_THE_WRONG_HORSE
+    vet_records = without_account_ids(clinical_corrections.for_a_share(await capped("vet_records", db.vet_records.find(
+        {**here, **elsewhere}, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100)))
+    injuries = without_account_ids(clinical_corrections.for_a_share(await capped("injuries", db.injuries.find(
+        {**here, **elsewhere}, {"_id": 0, **_NOT_SHARED}), 200)))
     wellness = without_account_ids(await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20))
     farrier = without_account_ids(await capped("farrier_history", db.farrier_history.find(
         here, {"_id": 0}).sort("date", -1), 100))

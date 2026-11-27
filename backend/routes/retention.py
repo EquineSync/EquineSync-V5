@@ -6,12 +6,15 @@ this is EquineSync operating its own retention policy, not a barn-scoped
 capability.
 
     GET  /admin/retention/policy               any platform role
-    GET  /admin/retention/runs                 any platform role
+    GET  /admin/retention/runs                 any platform role; SA PA AUD with the switch on (*)
     POST /admin/retention/run  {apply: false}  any platform role (dry run)
     POST /admin/retention/run  {apply: true}   super_admin, platform_admin
-    GET  /admin/retention/legal-holds          any platform role
-    POST /admin/retention/legal-holds          super_admin, platform_admin, support_admin
+    GET  /admin/retention/legal-holds          any platform role; SA PA SUP AUD with the switch on (*)
+    POST /admin/retention/legal-holds          super_admin only
     POST /admin/retention/legal-holds/{id}/lift  super_admin only
+
+(*) ``IDENTITY_FEATURES=platform_role_matrix`` (FF-42-R001 H1): the APG-01 matrix's
+roles, from ``core/platform_authority.py``.
 
 The register's SLA table says a legal hold is "lifted only by the founder";
 ``super_admin`` is the founder's platform role, so lifting is that role
@@ -26,7 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import admin_action_claims as claims
-from core import audit, privileged_session, retention
+from core import audit, platform_authority, privileged_session, retention
 from core.audit_route import AuditedRoute, remember_user
 from core.permissions import require_platform_role
 
@@ -86,7 +89,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/runs")
     async def list_runs(user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/retention/runs"))  # FF-42-R001 H1
         return {"runs": await retention.recent_runs(db)}
 
     @router.post("/run")
@@ -166,7 +169,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/legal-holds")
     async def list_holds(status: Optional[str] = None, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/retention/legal-holds"))  # FF-42-R001 H1
         if status not in (None, retention.HOLD_ACTIVE, retention.HOLD_LIFTED):
             raise HTTPException(400, "status must be active or lifted")
         return {"holds": await retention.list_legal_holds(db, status=status)}

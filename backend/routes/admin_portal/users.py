@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 
 from core import admin_action_claims as claims
 from core import audit
-from core import privileged_session
+from core import platform_authority, privileged_session
 from core.permissions import (
     PLATFORM_ROLES,
     platform_role,
@@ -342,7 +342,7 @@ def register(router, ctx) -> None:
         cursor: int = Query(default=0, ge=0),
         user=Depends(get_current_user),
     ):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/users"))  # FF-42-R001 H1
         # Build the Mongo query from optional filters.
         mongo_q: Dict[str, Any] = {}
         if role:
@@ -388,7 +388,7 @@ def register(router, ctx) -> None:
 
     @router.get("/admin/portal/users/{user_id}")
     async def get_user_detail(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/users/{user_id}"))  # FF-42-R001 H1
         target = await _fetch_target_user(user_id)
         if platform_role(user) in _RIDER_HEALTH_PURGE_ROLES:
             target.update(await db.users.find_one({"id": user_id}, _RIDER_HEALTH_PURGE_FIELDS) or {})
@@ -447,7 +447,7 @@ def register(router, ctx) -> None:
     async def list_approvals(request: Request,
                              limit: int = Query(default=50, ge=1, le=200),
                              user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/approvals"))  # FF-42-R001 H1
         items = await db.users.find(
             {"role_status": "pending_review"}, _USER_SAFE_FIELDS,
         ).sort("created_at", -1).limit(limit).to_list(length=limit)

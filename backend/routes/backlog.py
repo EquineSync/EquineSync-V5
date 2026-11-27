@@ -2179,6 +2179,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 as_of=datetime.now(timezone.utc).date(), truncated=len(records) > 500)
             if _expense_corrections_on():
                 result["corrections_enabled"] = True  # FF-36-R005: the screen offers Correct; off, the response is unchanged
+        from core import clinical_corrections
+        if module_key in clinical_corrections.MODULES and clinical_corrections.enabled():
+            # FF-06-R008-A (lead ruling L4): a change is a correction, with a reason, by whoever may make it.
+            result["corrections_enabled"] = True
+            horses = await clinical_corrections.live_horses(db, user.get("barn_id") or DEFAULT_BARN_ID) \
+                if barn_scope.role_of(user) == "trainer" else []
+            result["records"] = [{**r, "can_correct": await clinical_corrections.module_refusal(db, user, r, horses=horses)
+                                  is None} for r in result["records"]]
         return result
 
     @router.post("/feature-modules/{module_key}/records")
@@ -2302,11 +2310,27 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             expense_fields = expense_corrections.correction_fields(existing, data, user, body.reason, now=now)
             if not expense_fields:
                 return existing  # nothing changed: nothing written, nothing to explain
+        clinical_fields = None
+        from core import clinical_corrections
+        if module_key in clinical_corrections.MODULES and clinical_corrections.enabled():
+            # FF-06-R008-A (lead ruling L4): an Injury & lameness case or a health document is no longer overwritten in
+            # place by any health:write holder. A change is a correction by whoever recorded it or manages its care,
+            # with a reason, made from the version they saw, and the version it replaces is kept. Off: as before.
+            horses = await clinical_corrections.live_horses(db, existing["barn_id"])
+            refused = await clinical_corrections.module_refusal(db, user, existing, horses=horses)
+            if refused:
+                raise HTTPException(403, refused)
+            clinical_corrections.require_seen(existing, body.seen_updated_at)
+            clinical_fields = clinical_corrections.module_correction_fields(existing, data, user, body.reason, now=now,
+                                                                            horses=horses)
+            if not clinical_fields:
+                return existing  # nothing changed: nothing written, nothing to explain
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
         fields = {"data": data, "updated_at": now, "updated_by": user["id"], **(dose_fields or {}), **(expense_fields or {}),
+                  **(clinical_fields or {}),
                   **({"financial_context": True} if financial_automation else {})}
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
@@ -2373,6 +2397,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                    if dose_fields and dose_fields.get("corrections") else {}),
                 **({"correction_reason": expense_fields["corrections"][-1]["reason"]}
                    if expense_fields and expense_fields.get("corrections") else {}),
+                **({"correction_reason": clinical_fields["corrections"][-1]["reason"]}
+                   if clinical_fields and clinical_fields.get("corrections") else {}),
             },
         )
         return updated
@@ -2420,6 +2446,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         expected = _expected_record_version(module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
+        from core import clinical_corrections
+        if module_key in clinical_corrections.MODULES and clinical_corrections.enabled():
+            # FF-06-R008-A: archiving takes a case or a document out of use, so the same people as a correction.
+            refused = await clinical_corrections.module_refusal(db, user, existing)
+            if refused:
+                raise HTTPException(403, refused)
         expense_reason = None
         if module_key == "expenses":
             # FF-36-R005 (founder 12 Nov 2026): a reason for removing an expense is optional but recommended; a reason
@@ -3276,6 +3308,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if role not in ("horse_owner", "parent"):
             q = await health_fence.scoped(db, user, "health_documents", q, barn_id)
         rows = await db.health_documents.find(q, {"_id": 0}).sort("updated_at", -1).to_list(100)
+        if role in ("horse_owner", "parent"):   # FF-06-R008-A: a correction's values and date, never its reason or who
+            from core import clinical_corrections
+            rows = clinical_corrections.for_a_module_reader(rows)
         return rows
 
     @router.get("/owner-portal/health-summary")

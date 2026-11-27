@@ -88,8 +88,9 @@ TRANSITIONS = {
 # credential, so no suspension, revocation or expiry can be pre-empted.
 WITHDRAWABLE = (PENDING_REVIEW,)
 # Effective states of an existing row with the same licence key that refuse a
-# new claim. An expired one may be renewed; a rejected or withdrawn claim
-# (never verified) may be claimed again.
+# new claim. An expired one may be renewed, and a withdrawn claim (never verified)
+# may be claimed again. A declined one is answered once, not claimed again (Q24-3:
+# the claim route refuses while a row of the number is stored rejected).
 DUPLICATE_BLOCKING = ("pending", "verified", "verified_restricted")
 ADVERSE_BLOCKING = ("suspended", "revoked")
 ADVERSE = ("suspended", "revoked", "expired")
@@ -97,6 +98,23 @@ ADVERSE = ("suspended", "revoked", "expired")
 MAX_PENDING_CLAIMS = 20
 # Rows an owner summary never shows, excluded in the query itself.
 HIDDEN_FROM_SUMMARY = (WITHDRAWN, REJECTED)
+
+# Founder Q24-3, 15 Nov 2026 ("accept"): a declined provider may answer once with new evidence, and a different
+# reviewer decides. "Once" is per licence number since its latest check, across rows. Whether it is used is read from
+# the rows' histories (answer_used). ANSWERS holds one small row per provider, jurisdiction and licence key: every
+# answer and reopen of that number writes it inside its own transaction, so two of them never commit side by side.
+ANSWERS = "provider_credential_answers"
+EVENT_ANSWERED = "answered"
+EVENT_REOPENED = "reopened"
+# What starts a new answer epoch: a recorded check against the authority, or a super admin's reopen.
+EPOCH_EVENTS = ("verify", "reinstate", EVENT_REOPENED)
+EVIDENCE_MAX = 2000
+REOPEN_REASON_MIN = 10
+# What a declined claim allows its provider (``decline_state``): one answer, nothing more once it is used, and
+# "answered" while that answer waits for a different decider.
+DECLINE_ANSWERABLE = "answerable"
+DECLINE_ANSWERED = "answered"
+DECLINE_FINAL = "final"
 
 
 def license_key(number: str) -> str:
@@ -221,6 +239,138 @@ def new_credential(*, provider: Dict[str, Any], kind: str, credential_label: str
     }
 
 
+def _went_to_waiting(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The history entry that last put the claim in the queue: its claim, an answer or a reopen."""
+    for entry in reversed(row.get("history") or []):
+        if entry.get("to") == PENDING_REVIEW:
+            return entry
+    return None
+
+
+def answered(row: Dict[str, Any]) -> bool:
+    """Whether the provider has ever answered a decline on this row (such a claim can't be withdrawn)."""
+    return any(entry.get("event") == EVENT_ANSWERED for entry in row.get("history") or [])
+
+
+def waits_on_answer(row: Dict[str, Any]) -> bool:
+    """Whether the claim is in the queue because its provider answered a decline."""
+    entry = _went_to_waiting(row) if row.get("status") == PENDING_REVIEW else None
+    return bool(entry) and entry.get("event") == EVENT_ANSWERED
+
+
+def declined_by(row: Dict[str, Any]) -> Optional[str]:
+    """Who made the decline a waiting answer answers: they don't decide it (Q24-3). None when no answer waits."""
+    if not waits_on_answer(row):
+        return None
+    seen_answer = False
+    for entry in reversed(row.get("history") or []):
+        if not seen_answer:
+            seen_answer = entry.get("event") == EVENT_ANSWERED
+        elif entry.get("event") == "reject":
+            return entry.get("actor_user_id")
+    return None
+
+
+def epoch_start(rows: Iterable[Dict[str, Any]]) -> str:
+    """When this licence number's current answer epoch began: its latest check (verify or reinstate) or reopen on any
+    row, as a pc.iso string ("" before the first). The answer is once per epoch, so a renewal declined after a check,
+    or a claim declined after a reopen, gets its own."""
+    latest = ""
+    for row in rows:
+        for entry in row.get("history") or []:
+            if entry.get("event") in EPOCH_EVENTS and (entry.get("at") or "") > latest:
+                latest = entry["at"]
+    return latest
+
+
+def answer_used(rows: Iterable[Dict[str, Any]]) -> bool:
+    """Whether this licence number's one answer is used in its current epoch: read from the rows' own histories, so
+    it is true exactly when an answer was recorded since the latest check or reopen."""
+    rows = list(rows)
+    since = epoch_start(rows)
+    return any(entry.get("event") == EVENT_ANSWERED and (entry.get("at") or "") > since
+               for row in rows for entry in row.get("history") or [])
+
+
+def number_lock_id(provider_user_id: Optional[str], jurisdiction: Optional[str], key: Optional[str]) -> str:
+    """The id of a licence number's row in ANSWERS: what every answer and reopen of that number writes inside its
+    transaction, so that of two sent together one commits and the other is run again against what it left."""
+    return f"{provider_user_id}:{jurisdiction}:{key}"
+
+
+def sibling_on_record(row: Dict[str, Any], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> bool:
+    """Whether another row of this licence number is waiting, verified, suspended or revoked: the states that refuse a
+    new claim (DUPLICATE_BLOCKING, ADVERSE_BLOCKING). A declined row beside one is neither answered nor reopened:
+    that other row is the record (rows main stored before a declined number stopped being claimable again)."""
+    blocking = set(DUPLICATE_BLOCKING) | set(ADVERSE_BLOCKING)
+    return any(other.get("id") != row.get("id") and effective_status(other, now) in blocking for other in rows)
+
+
+def renewal_fields(row_id: Optional[str], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None
+                   ) -> Dict[str, Any]:
+    """What a claim going (back) to review carries when another row of its licence number has expired: the rows it
+    renews, and their restrictions, which carry forward unless the reviewer explicitly clears them. Nothing when none
+    has expired. One calculation for a new claim, an answer and a reopen."""
+    expired = [r for r in rows if r.get("id") != row_id and effective_status(r, now) == "expired"]
+    if not expired:
+        return {}
+    return {"renewal_of": sorted(r["id"] for r in expired),
+            "prior_restrictions": sorted({x for r in expired for x in (r.get("restrictions") or [])})}
+
+
+def decline_state(row: Dict[str, Any], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None
+                  ) -> Optional[str]:
+    """What a declined claim allows its provider, given every row of its licence number: one answer, nothing more
+    once it is used (final), or "answered" while that answer waits. None for a claim that is neither declined nor
+    answered and waiting, and for a declined row beside another record of the number."""
+    rows = list(rows)
+    if row.get("status") == REJECTED:
+        if sibling_on_record(row, rows, now):
+            return None
+        return DECLINE_FINAL if answer_used(rows) else DECLINE_ANSWERABLE
+    return DECLINE_ANSWERED if waits_on_answer(row) else None
+
+
+def decline_states(rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> Dict[str, Optional[str]]:
+    """``decline_state`` by id, for all the rows of one or more providers (every row of each licence number)."""
+    groups: Dict[Any, List[Dict[str, Any]]] = {}
+    rows = list(rows)
+    for row in rows:
+        groups.setdefault((row.get("provider_user_id"), row.get("jurisdiction"), row.get("license_key")), []).append(row)
+    return {row.get("id"): decline_state(
+        row, groups[(row.get("provider_user_id"), row.get("jurisdiction"), row.get("license_key"))], now)
+        for row in rows}
+
+
+# Founder Q24-2, 15 Nov 2026 ("Q24-2 3"): a waiting check is overdue after 3 working days (core/working_days).
+OVERDUE_WORKING_DAYS = 3
+
+
+def waiting_instant(row: Dict[str, Any]) -> Optional[datetime]:
+    """When a claim went (back) to waiting, or None when the stored value can't be read: a bad value never breaks the
+    queue or the daily notice (as ``effective_status`` guards its own read)."""
+    value = row.get("waiting_since") or row.get("created_at")
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        return parse_instant(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def queue_age(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """How long a pending claim has waited for review: since ``waiting_since`` (set when it goes back to waiting) or its
+    ``created_at``, in working days. Nothing for a claim that isn't waiting."""
+    from core import working_days
+    if row.get("status") != PENDING_REVIEW:
+        return {"waiting_since": None, "working_days_waiting": None, "overdue": False}
+    since = row.get("waiting_since") or row.get("created_at")
+    start, current = waiting_instant(row), now or now_utc()
+    return {"waiting_since": iso(start) if start else since,
+            "working_days_waiting": working_days.working_days_between(start, current) if start else None,
+            "overdue": bool(start) and working_days.is_overdue(start, current, OVERDUE_WORKING_DAYS)}
+
+
 def owner_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     """The provider's own view: everything except reviewer identities."""
     verification = row.get("verification") or None
@@ -231,7 +381,9 @@ def owner_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str,
     out["verification_history"] = [{k: v.get(k) for k in ("reviewed_at", "source", "authority_status_seen",
                                                           "identity_match", "expires_at")}
                                    for v in row.get("verification_history") or []]
-    out["history"] = [{k: h.get(k) for k in ("at", "event", "from", "to", "reason")}
+    # A reopen's reason is the super admin's own note and stays with the reviewers.
+    out["history"] = [{k: (None if k == "reason" and h.get("event") == EVENT_REOPENED else h.get(k))
+                       for k in ("at", "event", "from", "to", "reason")}
                       for h in row.get("history") or []]
     return out
 

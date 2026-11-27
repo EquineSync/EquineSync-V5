@@ -55,7 +55,7 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
 from core import provider_features
-from core.account_memberships import principal_is_current, without_terminated_principals
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current, without_terminated_principals
 from core.provider_access import is_provider_user
 
 FEATURE = "directory"
@@ -407,6 +407,22 @@ async def lift(db, reviewer, listing_id: str, *, reason: Any) -> Dict[str, Any]:
     if result.matched_count != 1:
         raise HTTPException(409, "The listing changed. Reload it and try again.")
     return await db[LISTINGS].find_one({"id": listing_id}, {"_id": 0})
+
+
+async def shown_listing(db, listing_id: Any) -> Optional[Dict[str, Any]]:
+    """The listing if search shows it right now, else None: listed, with a published version, and its provider a
+    current provider account (the same rule as ``search``). Booking requests (core/provider_booking_requests.py)
+    name only such a listing."""
+    if not isinstance(listing_id, str):
+        return None
+    row = await db[LISTINGS].find_one({"id": listing_id, "state": "listed", "published_version_id": {"$ne": None}},
+                                      {"_id": 0})
+    if not row:
+        return None
+    provider = await db.users.find_one({"id": row.get("provider_user_id")}, {**_PRINCIPAL, **PRINCIPAL_STATUS_PROJECTION})
+    if not provider or not principal_is_current(provider) or not is_provider_user(provider):
+        return None
+    return row
 
 
 async def search(db, *, category: Optional[str] = None, state: Optional[str] = None,
