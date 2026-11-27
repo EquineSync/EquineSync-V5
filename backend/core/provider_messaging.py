@@ -252,13 +252,14 @@ async def claim_attachments(db, user: Dict[str, Any], attachment_ids: List[str],
     ``bind`` is what the files are stamped with: the message's id (required, since a file without one stays claimable
     by any later send) and optionally its barn; nothing else. ``session`` must be in a transaction. Raises 422 unless
     every file was claimed; the caller's transaction then aborts, so a partial claim is never committed and nothing has
-    to be released. A file bound to a protected participant reply (``inbox_root_id``) is never claimed here."""
+    to be released. A file bound to a protected participant reply (``inbox_root_id``), or held as a clinical correction
+    request's evidence (``correction_request_id``, FF-06-R008-B), is never claimed here."""
     if not bind.get("message_id") or set(bind) - _BIND_FIELDS:
         raise ValueError("claim_attachments binds files to a message: bind takes the message's id and its barn only")
     if session is None or not session.in_transaction:
         raise ValueError("claim_attachments runs inside the caller's transaction, which aborts a partial claim")
     claimable = {"id": {"$in": attachment_ids}, "uploader_user_id": user["id"], "status": "uploaded",
-                 "message_id": None, "inbox_root_id": None}
+                 "message_id": None, "inbox_root_id": None, "correction_request_id": None}
     claimed = await db.message_attachments.update_many(claimable, {"$set": dict(bind)}, session=session)
     if claimed.modified_count != len(set(attachment_ids)):
         raise HTTPException(422, ATTACHMENT_NOT_CLAIMABLE)

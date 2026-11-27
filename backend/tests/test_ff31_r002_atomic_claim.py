@@ -626,6 +626,23 @@ RIVALS = {
 }
 
 
+def test_a_file_a_correction_request_holds_is_never_claimed_by_a_send(client, replica_set, monkeypatch):
+    """A file a clinical correction request holds as its evidence (FF-06-R008-B, ``correction_request_id``) is one
+    request's, never also a message's: the send's claim refuses it (422), nothing is stored, and the file stays the
+    request's."""
+    db = replica_set
+    _seed(db)
+    admin = _headers("r2a_admin", "admin")
+    att = _confirmed(client, admin)
+    monkeypatch.setenv("COMMS_FEATURES", SWITCH)
+    db.message_attachments.update_one({"id": att}, {"$set": {"correction_request_id": "ccr_held"}})
+    sent = _send(client, admin, [att], subject="Held as evidence")
+    assert sent.status_code == 422, sent.text
+    held = db.message_attachments.find_one({"id": att})
+    assert held["message_id"] is None and held["correction_request_id"] == "ccr_held"
+    assert db.messages.count_documents({"subject": "Held as evidence"}) == 0
+
+
 @pytest.mark.parametrize("rival", sorted(RIVALS))
 def test_a_send_that_loses_a_file_during_the_send_stores_nothing_and_frees_what_it_claimed(
         client, replica_set, monkeypatch, rival):
