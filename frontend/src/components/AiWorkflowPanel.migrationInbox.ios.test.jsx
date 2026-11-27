@@ -1,10 +1,14 @@
 // FF-05-R005 (R005-A): Connect Gmail in guided migration follows the same device rules as the Gmail import page
 // (lib/inboxGmail.js startGmailConnect). In the iOS app Google opens in the system browser sheet and the page stays;
 // the place to come back to is remembered only once the sheet has opened. The Android app can't sign in here yet.
+// When Google returns to the app, Setup finishes the sign-in itself, with no route change: a route change would be
+// stopped by Setup's unsaved-input guard, and "Stay" there would drop Google's single-use code.
 import React from "react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import AiWorkflowPanel from "./AiWorkflowPanel";
+import NativeGmailReturn from "./NativeGmailReturn";
 import { api } from "../lib/api";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
@@ -17,7 +21,9 @@ jest.mock("../native/gmailSignIn", () => ({
   IOS_RETURN_SCHEME: "com.googleusercontent.apps.488320470089-v6a14mf2h2gnovra3677e6o305tnbc1b",
   gmailSignInClient: () => mockClient,
   openGoogleSignIn: (...args) => mockOpen(...args),
+  listenForGmailReturn: async (fn) => { mockReturn = fn; return () => { mockReturn = null; }; },
 }));
+let mockReturn = null;
 
 const KEY = "equinesync.inbox_gmail.return";
 const CAPS = { available: true, can_connect: true, connection: null, clients: { web: true, ios: true }, ios_return_scheme: SCHEME };
@@ -32,7 +38,7 @@ const start = async (caps = CAPS) => {
 };
 
 beforeEach(() => {
-  jest.clearAllMocks(); window.sessionStorage.clear(); mockClient = "ios"; mockOpen.mockResolvedValue(true);
+  jest.clearAllMocks(); window.sessionStorage.clear(); mockClient = "ios"; mockOpen.mockResolvedValue(true); mockReturn = null;
   api.post.mockResolvedValue({ data: { authorization_url: GOOGLE } });
   assign = jest.fn(); original = window.location; delete window.location; window.location = { ...original, assign };
 });
@@ -68,4 +74,88 @@ test("in the Android app Connect Gmail points to the website and starts nothing"
   const note = await start();
   expect(await within(note).findByRole("alert")).toHaveTextContent("On Android, connect Gmail from the EquineSync website for now.");
   expect(api.post).not.toHaveBeenCalled(); expect(mockOpen).not.toHaveBeenCalled(); expect(window.sessionStorage.getItem(KEY)).toBeNull();
+});
+
+// The app as it is mounted: the return listener beside the routes, Setup's guide on its own route.
+function Where() { const l = useLocation(); return <p data-testid="where">{l.pathname}{l.search}</p>; }
+const CONNECTED = { ...CAPS, connection: { id: "inbox_1", account_email: "office@gmail.example", status: "active" } };
+const STATE = "s".repeat(20);
+const app = (guide = true) => render(
+  <MemoryRouter initialEntries={["/setup/facility"]}>
+    <NativeGmailReturn />
+    <Routes>
+      <Route path="/setup/facility" element={<>{guide && <AiWorkflowPanel guidedMigration />}<Where /></>} />
+      <Route path="*" element={<Where />} />
+    </Routes>
+  </MemoryRouter>);
+// Setup with the sheet open: Connect Gmail was pressed and Google is showing.
+const sheetOpen = async () => {
+  let caps = CAPS;
+  api.get.mockImplementation(async () => ({ data: caps }));
+  app();
+  const note = await screen.findByTestId("migration-inbox");
+  await act(async () => { fireEvent.click(within(note).getByRole("button", { name: "Connect Gmail" })); });
+  expect(window.sessionStorage.getItem(KEY)).toBe("migration");
+  await waitFor(() => expect(mockReturn).toBeTruthy());
+  api.post.mockClear();
+  return { connect: () => { caps = CONNECTED; } };
+};
+
+test("Google's return to the iOS app is finished on Setup itself: one completion, no route change, and the guide then says Gmail is connected", async () => {
+  const server = await sheetOpen();
+  api.post.mockImplementation(async () => { server.connect(); return { data: { connection: { id: "inbox_1", status: "active" } } }; });
+  await act(async () => { mockReturn({ code: "abc", state: STATE, error: null }); });
+  expect(await screen.findByText(/Gmail is connected/)).toHaveTextContent("Gmail is connected (read-only) as office@gmail.example");
+  expect(api.post.mock.calls).toEqual([["/inbox/gmail/connect/complete", { code: "abc", state: STATE }]]);
+  expect(screen.getByTestId("where")).toHaveTextContent(/^\/setup\/facility$/);   // never left Setup, so its unsaved input is untouched
+  expect(window.sessionStorage.getItem(KEY)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Connect Gmail" })).not.toBeInTheDocument();
+});
+
+test("a sign-in refused in the iOS sheet says so on Setup and completes nothing", async () => {
+  await sheetOpen();
+  await act(async () => { mockReturn({ code: null, state: null, error: "access_denied" }); });
+  const note = screen.getByTestId("migration-inbox");
+  expect(within(note).getByRole("alert")).toHaveTextContent("You didn't allow access, so nothing was connected.");
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByTestId("where")).toHaveTextContent(/^\/setup\/facility$/);
+  expect(within(note).getByRole("button", { name: "Connect Gmail" })).toBeEnabled();
+  expect(window.sessionStorage.getItem(KEY)).toBeNull();
+});
+
+test("a return without a code says the sign-in didn't finish", async () => {
+  await sheetOpen();
+  await act(async () => { mockReturn({ code: null, state: STATE, error: null }); });
+  expect(within(screen.getByTestId("migration-inbox")).getByRole("alert")).toHaveTextContent("Gmail sign-in didn't finish, so nothing was connected.");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a sign-in the server can't confirm says so on Setup, which still offers Connect Gmail", async () => {
+  await sheetOpen();
+  api.post.mockRejectedValue({ response: { data: { detail: "That sign-in has expired; start again." } } });
+  await act(async () => { mockReturn({ code: "abc", state: STATE, error: null }); });
+  const note = screen.getByTestId("migration-inbox");
+  expect(await within(note).findByRole("alert")).toHaveTextContent("That sign-in has expired; start again.");
+  expect(within(note).getByRole("button", { name: "Connect Gmail" })).toBeEnabled();
+  expect(screen.getByTestId("where")).toHaveTextContent(/^\/setup\/facility$/);
+});
+
+test("a return from a sign-in that didn't start on Setup goes to the callback page, though the guide is on screen", async () => {
+  api.get.mockResolvedValue({ data: CAPS });
+  app();
+  await screen.findByTestId("migration-inbox");
+  await waitFor(() => expect(mockReturn).toBeTruthy());
+  await act(async () => { mockReturn({ code: "abc", state: STATE, error: null }); });   // nothing remembered: started on the Gmail import page
+  expect(screen.getByTestId("where")).toHaveTextContent(`/settings/inbox/gmail/callback?code=abc&state=${STATE}`);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("with Setup's guide no longer on screen, the return goes to the callback page and the place is left for it to follow", async () => {
+  window.sessionStorage.setItem(KEY, "migration");
+  app(false);
+  await waitFor(() => expect(mockReturn).toBeTruthy());
+  await act(async () => { mockReturn({ code: "abc", state: STATE, error: null }); });
+  expect(screen.getByTestId("where")).toHaveTextContent(`/settings/inbox/gmail/callback?code=abc&state=${STATE}`);
+  expect(window.sessionStorage.getItem(KEY)).toBe("migration");
+  expect(api.post).not.toHaveBeenCalled();
 });

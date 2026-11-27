@@ -3,9 +3,12 @@
 // whether they have connected; the guide never assumes any of the three. The person searches their own inbox and
 // chooses one email part; the assistant never searches. With the switch off the only thing that runs is the one
 // capabilities read, and the guide says what it said before this step existed.
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../../lib/api";
-import { IMPORT_TYPES, errorText, formatSize, inboxCapabilities, parseSenders, startGmailConnect } from "../../lib/inboxGmail";
+import {
+  GMAIL_NOT_CONFIRMED, IMPORT_TYPES, errorText, finishGmailReturnAt, formatSize, gmailReturnProblem, inboxCapabilities,
+  needsReconnect, parseSenders, startGmailConnect,
+} from "../../lib/inboxGmail";
 
 const button = "btn-secondary";
 const input = "input w-full border rounded p-2";
@@ -14,9 +17,14 @@ const input = "input w-full border rounded p-2";
 // be offered: the switch is off, the answer couldn't be read, or this role may not import.
 export const INBOX_UNAVAILABLE = "Inbox search is unavailable here. No email account is connected through this guide. Inbox access requires a separately authorized connection; you can supply selected email text or screenshots yourself.";
 
-// What the guide may offer, from the server's own answer. Anything but a clear yes is "unavailable".
+// How long after leaving for Google the page counts as still here (see MigrationInboxNote).
+export const STILL_HERE_MS = 5000;
+
+// What the guide may offer, from the server's own answer. Anything but a clear yes is "unavailable". A connection
+// can exist and still be unusable here (the switch is on but Gmail import isn't configured, or the person's role
+// changed); the guide then doesn't say that no account is connected. With the switch off the server reports none.
 export function inboxOffer(caps) {
-  if (!caps || caps.available !== true || caps.can_connect !== true) return { state: "unavailable" };
+  if (!caps || caps.available !== true || caps.can_connect !== true) return { state: "unavailable", onFile: caps?.connection ? caps.connection.account_email || "" : null };
   const conn = caps.connection;
   if (!conn) return { state: "connect" };
   if (conn.status !== "active") return { state: "reconnect", email: conn.account_email || "" };
@@ -33,41 +41,68 @@ export const inboxBoundary = (offer) => (offer?.state === "connected"
     ? "Only this supplied source is available to the assistant. Inbox search needs your own Gmail connection, and none is active."
     : "Only this supplied source is available to the assistant. Inbox searches require a separately authorized connection and are unavailable here.");
 
-// One read of the server's answer, and only for the guided-migration panel. null until it lands and whenever it
-// can't be read; the guide treats both as unavailable.
+// The server's answer, read once when the guided-migration panel opens and never for any other panel. null until
+// it lands and whenever it can't be read; the guide treats both as unavailable. `reload` reads it again after
+// something the person did changed it: a sign-in finished here, or Google refused the connection.
 export function useMigrationInbox(wanted) {
   const [caps, setCaps] = useState(null);
+  const live = useRef(false);
+  const reload = useCallback(async () => {
+    const data = await inboxCapabilities();
+    if (live.current) setCaps(data);
+  }, []);
   useEffect(() => {
     if (!wanted) { setCaps(null); return undefined; }
-    let live = true;
-    inboxCapabilities().then((data) => { if (live) setCaps(data); });
-    return () => { live = false; };
-  }, [wanted]);
-  return caps;
+    live.current = true;
+    reload();
+    return () => { live.current = false; };
+  }, [wanted, reload]);
+  return [caps, reload];
 }
 
 // The guide's inbox paragraph. Connecting is the existing Gmail sign-in (read-only); it returns to Setup.
-export function MigrationInboxNote({ caps }) {
+export function MigrationInboxNote({ caps, onChanged }) {
   const offer = inboxOffer(caps);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const starting = useRef(false);
+  const leaveTimer = useRef(null);
+  const release = useCallback(() => { starting.current = false; setBusy(false); }, []);
   const connect = async () => {
     if (starting.current) return;
     starting.current = true; setBusy(true); setError("");
     const outcome = await startGmailConnect(caps, "migration");
     if (outcome.error) setError(outcome.error);
-    // On the website the page is leaving for Google, so the button stays off until it does.
-    if (!outcome.leaving) { starting.current = false; setBusy(false); }
+    if (!outcome.leaving) { release(); return; }
+    // The website is leaving for Google, so the button stays off. If this page is still here a few seconds on (the
+    // browser's "Leave site?" prompt for unsaved Setup input was declined, or the page never left), the sign-in
+    // can be started again. The place stays remembered: a slow departure must still come back here, and any later
+    // start replaces it.
+    leaveTimer.current = window.setTimeout(release, STILL_HERE_MS);
   };
+  useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
   // Back from Google's page can bring this page back exactly as it was left (the browser's back/forward cache),
   // with the button still off. The sign-in was not finished, so it can be started again.
   useEffect(() => {
-    const shown = (event) => { if (event.persisted) { starting.current = false; setBusy(false); } };
+    const shown = (event) => { if (event.persisted) release(); };
     window.addEventListener("pageshow", shown);
     return () => window.removeEventListener("pageshow", shown);
-  }, []);
-  if (offer.state === "unavailable") return <p>{INBOX_UNAVAILABLE}</p>;
+  }, [release]);
+  // The iOS app: Google opened in a sheet over this page, so the sign-in is finished here, with no route change
+  // (lib/inboxGmail.js finishGmailReturnAt). The guide then reads the connection again and says what is true.
+  useEffect(() => finishGmailReturnAt("migration", async ({ code, state, error: denied } = {}) => {
+    if (denied || !code || !state) { release(); setError(gmailReturnProblem(denied)); return; }
+    starting.current = true; setBusy(true); setError("");
+    try {
+      await api.post("/inbox/gmail/connect/complete", { code, state });
+      await onChanged?.();
+    } catch (e) { setError(errorText(e, GMAIL_NOT_CONFIRMED)); }
+    finally { release(); }
+  }), [onChanged, release]);
+  if (offer.state === "unavailable") {
+    return offer.onFile === null ? <p>{INBOX_UNAVAILABLE}</p>
+      : <p>Inbox search is unavailable here. The Gmail connection made earlier{offer.onFile ? ` (${offer.onFile})` : ""} can't be searched from this guide. You can supply selected email text or screenshots yourself.</p>;
+  }
   if (offer.state === "connected") {
     return <div data-testid="migration-inbox">
       <p>Gmail is connected (read-only){offer.email ? ` as ${offer.email}` : ""}. Where a source offers Search Gmail, you can find one of your emails and use a file from it, or its text, as that source. The assistant never searches your inbox itself; it sees only what you choose. You can disconnect from Import from Gmail on the AI drafts page.</p>
@@ -86,8 +121,9 @@ const partName = (part) => (part.kind === "body" ? "email text" : part.filename 
 
 // One source's own inbox search. Found is not imported: a part is imported only when the person chooses it, and
 // `onUse` (the workflow editor) decides whether it may become the source's file. `onUse` resolves null, or says
-// what went wrong.
-export function MigrationInboxPicker({ label, limit = 25, onUse }) {
+// what went wrong. `onReconnect` is told Google's refusal of the connection: this search then goes away, because
+// the guide reads the connection again and offers the sign-in instead.
+export function MigrationInboxPicker({ label, limit = 25, onUse, onReconnect }) {
   const [open, setOpen] = useState(false);
   const [senders, setSenders] = useState("");
   const [subject, setSubject] = useState("");
@@ -122,7 +158,11 @@ export function MigrationInboxPicker({ label, limit = 25, onUse }) {
           senders: parseSenders(senders), after: null, before: null, has_attachment: attachments, subject_contains: subject.trim() || null,
         });
         if (live.current) setResults(Array.isArray(data?.messages) ? data.messages : []);
-      } catch (e) { if (live.current) setError(errorText(e, "The search could not be completed. Nothing was imported.")); }
+      } catch (e) {
+        const words = errorText(e, "The search could not be completed. Nothing was imported.");
+        if (needsReconnect(e)) onReconnect?.(words);
+        if (live.current) setError(words);
+      }
     });
   };
   const use = (mail, part) => once(async () => {

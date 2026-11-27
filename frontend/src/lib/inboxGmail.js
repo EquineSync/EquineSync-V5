@@ -54,6 +54,38 @@ export function parseSenders(text) {
   return (text || "").split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
 }
 
+// FF-05-R005: in the iOS app the page that started the sign-in is still on screen when Google returns (Google
+// opened in a sheet over it), so that page finishes the sign-in where it is. A route change to the callback page
+// would be stopped by the unsaved-input guard on a page with editors, and "Stay" there would drop Google's
+// single-use code. A page registers a finisher under its place name; the native return listener takes it.
+const finishers = new Map();
+export function finishGmailReturnAt(place, finish) {
+  if (!knownPlace(place)) return () => {};
+  finishers.set(place, finish);
+  return () => { if (finishers.get(place) === finish) finishers.delete(place); };
+}
+
+// For the native return listener: the finisher of the place this sign-in started from, while that page is still
+// on screen. Taking it forgets the place. null leaves the place for the callback page to follow.
+export function takeGmailFinisher() {
+  try {
+    const place = window.sessionStorage.getItem(RETURN_KEY);
+    const finish = knownPlace(place) ? finishers.get(place) : null;
+    if (!finish) return null;
+    window.sessionStorage.removeItem(RETURN_KEY);
+    return finish;
+  } catch (_) {
+    return null;
+  }
+}
+
+// What a person reads when a sign-in didn't finish, on the callback page and in guided migration alike.
+export const gmailReturnProblem = (denied) => (denied === "access_denied"
+  ? "You didn't allow access, so nothing was connected." : "Gmail sign-in didn't finish, so nothing was connected.");
+export const GMAIL_NOT_CONFIRMED = "Gmail sign-in could not be confirmed, so nothing was connected.";
+// Google no longer accepts the stored connection (core/inbox_gmail.py _reconnect): the person must connect again.
+export const needsReconnect = (error) => error?.response?.data?.detail?.code === "inbox_reconnect_required";
+
 // Never throws: an unknown answer means the feature is not offered.
 export async function inboxCapabilities() {
   try {

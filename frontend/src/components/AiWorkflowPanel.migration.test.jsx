@@ -22,7 +22,7 @@ beforeEach(() => { jest.clearAllMocks(); current = workflow(); mockPreserve.mock
   api.get.mockImplementation(async path => ({ data: path === "/ai/workflows" ? { workflows: [current] } : { workflow: current } }));
   api.post.mockImplementation(async (_path, body) => result(body, { ...current, revision: 2 })); });
 
-test("guided entry states formats and inbox boundary without requests, then creates only a private two-source workspace", async () => {
+test("guided entry states formats and inbox boundary with only the capabilities read, then creates only a private two-source workspace", async () => {
   render(<AiWorkflowPanel guidedMigration />);
   expect(screen.getByText(/Inbox search is unavailable here/)).toHaveTextContent("requires a separately authorized connection");
   expect(screen.queryByRole("button", { name: /connect.*inbox/i })).not.toBeInTheDocument();

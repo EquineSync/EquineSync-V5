@@ -3,8 +3,8 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import {
-  FAILED_DRAFT, INBOX_HOME, IMPORT_TYPES, PAUSE_REASONS, draftKey, errorText, formatSize, importRequestId,
-  inboxCapabilities, parseSenders, startGmailConnect, takeGmailReturn, typeLabel,
+  FAILED_DRAFT, GMAIL_NOT_CONFIRMED, INBOX_HOME, IMPORT_TYPES, PAUSE_REASONS, draftKey, errorText, formatSize, gmailReturnProblem,
+  importRequestId, inboxCapabilities, parseSenders, startGmailConnect, takeGmailReturn, typeLabel,
 } from "../lib/inboxGmail";
 
 const button = "btn-secondary";
@@ -283,13 +283,17 @@ export function InboxGmailCallback() {
     navigate(location.pathname, { replace: true });
     if (denied || !code || !state) {
       offerWayBack();
-      setMessage(denied === "access_denied" ? "You didn't allow access, so nothing was connected." : "Gmail sign-in didn't finish, so nothing was connected.");
+      setMessage(gmailReturnProblem(denied));
       return;
     }
     setMessage("Finishing Gmail sign-in…");
     api.post("/inbox/gmail/connect/complete", { code, state })
-      .then(() => navigate(takeGmailReturn() || INBOX_HOME, { replace: true, state: { notice: "Gmail is connected (read-only)." } }))
-      .catch((e) => { offerWayBack(); setMessage(errorText(e, "Gmail sign-in could not be confirmed, so nothing was connected.")); });
+      .then(() => {
+        // Setup's guide reads the connection itself and says so; only the Gmail import page shows this notice.
+        const place = takeGmailReturn();
+        navigate(place || INBOX_HOME, { replace: true, state: place ? null : { notice: "Gmail is connected (read-only)." } });
+      })
+      .catch((e) => { offerWayBack(); setMessage(errorText(e, GMAIL_NOT_CONFIRMED)); });
   }, [location.pathname, location.search, navigate]);
   return (
     <div>

@@ -3,14 +3,14 @@
 // off it says what it always said. Connected, a person searches their own inbox on a source and chooses one email
 // part, which is imported read-only the existing way and becomes that source's file. The assistant never searches.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import AiWorkflowPanel from "./AiWorkflowPanel";
 import { api } from "../lib/api";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
-const mockPreserve = jest.fn(); const mockComplete = jest.fn();
-jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ ready: true, preserve: mockPreserve, complete: mockComplete, guardLeave: (fn) => fn() }) }));
+const mockPreserve = jest.fn(); const mockComplete = jest.fn(); let mockRecovery;
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => { mockRecovery = options; return { ready: true, preserve: mockPreserve, complete: mockComplete, guardLeave: (fn) => fn() }; } }));
 jest.mock("../context/InputRecoveryContext", () => ({ RecoveryStatus: () => <p>Private recovery available</p> }));
 
 const UNAVAILABLE = "Inbox search is unavailable here. No email account is connected through this guide. Inbox access requires a separately authorized connection; you can supply selected email text or screenshots yourself.";
@@ -23,13 +23,15 @@ const MESSAGE = { message_id: "m1", sender: "office@hayco.example", subject: "Fe
     { part_id: "2", kind: "attachment", filename: "archive.zip", mime_type: "application/zip", size: 99, importable: false, reason: "This file type can't be imported." },
   ] };
 const source = (extra = {}) => ({ id: "source1", client_id: "client1", label: "Feed board", source_type: "care_evidence", version: "v1", state: "empty",
-  attempt_count: 0, capabilities: { can_generate: true, can_cancel: false }, ...extra });
+  attempt_count: 0, capabilities: { can_generate: true, can_cancel: true }, ...extra });
 const workflow = (extra = {}) => ({ id: "w1", title: "Supplied migration", revision: 1, sources: [source()], units: [], capabilities: {}, ...extra });
 let current;
-const serve = (caps) => api.get.mockImplementation(async (path) => {
-  if (path === "/inbox/gmail/capabilities") { if (caps instanceof Error) throw caps; return { data: caps }; }
+// `capsNow` is what the server answers from now on; a test changes it to stand for Google refusing the connection.
+let capsNow;
+const serve = (caps) => { capsNow = caps; api.get.mockImplementation(async (path) => {
+  if (path === "/inbox/gmail/capabilities") { if (capsNow instanceof Error) throw capsNow; return { data: capsNow }; }
   return { data: path === "/ai/workflows" ? { workflows: [current] } : { workflow: current } };
-});
+}); };
 const posts = (path) => api.post.mock.calls.filter((call) => call[0] === path);
 async function openWorkflow() {
   fireEvent.click(screen.getByText("Open private workflows"));
@@ -270,37 +272,144 @@ test("a failed import says so and attaches nothing", async () => {
   expect(screen.queryByText(/: confirmed\./)).not.toBeInTheDocument();
 });
 
-test("an imported file that is no longer an available private source isn't attached", async () => {
-  serve(CONNECTED);
+const deferImport = () => {
+  const held = {};
   api.post.mockImplementation(async (path, body) => {
     if (path === "/inbox/gmail/search") return { data: { messages: [MESSAGE] } };
-    return { data: { source: { id: "ai_src_3", source_type: body.source_type, status: "upload_pending" }, already_imported: true } };
+    if (path === "/inbox/gmail/import") return new Promise((resolve) => { held.land = () => resolve({ data: { source: { id: "ai_src_1", source_type: body.source_type, status: "uploaded" }, already_imported: false } }); });
+    return { data: { workflow: { ...current, revision: 2 }, command: { request_id: body.request_id, action: body.action, state: "completed" } } };
   });
-  const picker = await openPicker();
-  fireEvent.click(await picker.findByRole("button", { name: USE }));
-  expect(await picker.findByRole("alert")).toHaveTextContent("feed-board.jpg is no longer available as a private source. Nothing was attached.");
-  expect(screen.queryByText(/: confirmed\./)).not.toBeInTheDocument();
-});
+  return held;
+};
 
-test("a choice that lands after an extraction was requested for the source isn't attached", async () => {
+test("while a chosen part is importing, the source's controls are off: nothing can be typed over it or sent for extraction", async () => {
   serve(CONNECTED);
-  let land;
-  api.post.mockImplementation(async (path, body) => {
-    if (path === "/inbox/gmail/search") return { data: { messages: [MESSAGE] } };
-    if (path === "/inbox/gmail/import") return new Promise((resolve) => { land = () => resolve({ data: { source: { id: "ai_src_1", source_type: body.source_type, status: "uploaded" }, already_imported: false } }); });
-    return new Promise(() => {});                                              // the extraction request stays pending
-  });
+  const held = deferImport();
   const picker = await openPicker();
   fireEvent.change(screen.getByLabelText("Source text for Feed board"), { target: { value: "Valencia, grain, 1" } });
   fireEvent.click(await picker.findByRole("button", { name: USE }));
   await waitFor(() => expect(posts("/inbox/gmail/import")).toHaveLength(1));
+  expect(screen.getByLabelText("Source text for Feed board")).toBeDisabled();
+  expect(screen.getByLabelText("File for Feed board")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Request extraction" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Request extraction" }));
-  await waitFor(() => expect(posts("/ai/workflows/w1/commands")).toHaveLength(1));
-  expect(posts("/ai/workflows/w1/commands")[0][1].payload).toMatchObject({ source_text: "Valencia, grain, 1" });
-  land();
+  expect(posts("/ai/workflows/w1/commands")).toHaveLength(0);                  // the older text is not sent
+  await act(async () => { held.land(); });
+  expect(await screen.findByText(/feed-board\.jpg: confirmed\./)).toBeInTheDocument();
+  expect(screen.getByLabelText("Source text for Feed board")).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Request extraction" })).toBeEnabled();
+  expect(posts("/ai/workflows/w1/commands")).toHaveLength(0);
+});
+
+test("a choice that lands after private recovery restored a pending extraction for the source isn't attached", async () => {
+  serve(CONNECTED);
+  const held = deferImport();
+  const picker = await openPicker();
+  fireEvent.click(await picker.findByRole("button", { name: USE }));
+  await waitFor(() => expect(posts("/inbox/gmail/import")).toHaveLength(1));
+  act(() => mockRecovery.onRestore({ title: "", sources: [], edits: {}, selectedUnitIds: [], attempts: { "generate:source1":
+    { request_id: "r1", action: "generate", workflow_id: "w1", body: { request_id: "r1", action: "generate", payload: { source_slot_id: "source1", source_text: "Valencia, grain, 1" } } } } }));
+  await act(async () => { held.land(); });
   expect(await picker.findByRole("alert")).toHaveTextContent("An extraction was requested for this source in the meantime, so nothing was attached.");
   expect(screen.queryByText(/: confirmed\./)).not.toBeInTheDocument();
-  expect(screen.getByLabelText("Source text for Feed board")).toHaveValue("Valencia, grain, 1");
+});
+
+test("a fast double click on a file imports it once", async () => {
+  serve(CONNECTED);
+  const held = deferImport();
+  const picker = await openPicker();
+  const use = await picker.findByRole("button", { name: USE });
+  act(() => { fireEvent.click(use); fireEvent.click(use); });                  // both land before the button is redrawn
+  await waitFor(() => expect(posts("/inbox/gmail/import")).toHaveLength(1));
+  await act(async () => { held.land(); });
+  expect(await screen.findByText(/feed-board\.jpg: confirmed\./)).toBeInTheDocument();
+  expect(posts("/inbox/gmail/import")).toHaveLength(1);
+});
+
+test("an import answer the guide doesn't understand attaches nothing", async () => {
+  serve(CONNECTED);
+  api.post.mockImplementation(async (path) => (path === "/inbox/gmail/search" ? { data: { messages: [MESSAGE] } } : { data: {} }));
+  const picker = await openPicker();
+  fireEvent.click(await picker.findByRole("button", { name: USE }));
+  expect(await picker.findByRole("alert")).toHaveTextContent("The import could not be confirmed. Nothing was attached.");
+  expect(screen.queryByText(/: confirmed\./)).not.toBeInTheDocument();
+});
+
+test.each(["search", "import"])("when Google refuses the connection on a %s, the guide reads it again, offers the sign-in and takes the search away", async (step) => {
+  serve(CONNECTED);
+  const refusal = { response: { status: 409, data: { detail: { code: "inbox_reconnect_required", message: "Google no longer accepts this connection. Connect Gmail again." } } } };
+  api.post.mockImplementation(async (path) => {
+    if (path === "/inbox/gmail/search" && step === "import") return { data: { messages: [MESSAGE] } };
+    capsNow = { ...ON, connection: { id: "inbox_1", account_email: "office@gmail.example", status: "needs_reconnect" } };   // the server marked it
+    throw refusal;
+  });
+  render(<AiWorkflowPanel guidedMigration />);
+  expect(await screen.findByTestId("migration-inbox")).toHaveTextContent("Gmail is connected");
+  await openWorkflow();
+  fireEvent.click(screen.getByRole("button", { name: "Search Gmail for Feed board" }));
+  const picker = within(screen.getByRole("group", { name: "Search Gmail for Feed board" }));
+  fireEvent.click(picker.getByRole("button", { name: "Search Gmail" }));
+  if (step === "import") fireEvent.click(await picker.findByRole("button", { name: USE }));
+  expect(await within(screen.getByTestId("migration-inbox")).findByRole("button", { name: "Connect Gmail again" })).toBeInTheDocument();
+  expect(screen.getByTestId("migration-inbox")).toHaveTextContent("needs reconnecting before it can be searched");
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Search Gmail for Feed board" })).not.toBeInTheDocument());
+  expect(screen.queryByRole("button", { name: /Search Gmail/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "AI workflows" })).toHaveTextContent("Google no longer accepts this connection. Connect Gmail again.");   // the editor's outcome line
+  expect(api.get.mock.calls.filter(([path]) => path === "/inbox/gmail/capabilities")).toHaveLength(2);
+  expect(screen.queryByText(/: confirmed\./)).not.toBeInTheDocument();
+});
+
+test.each([
+  ["the switch is on but Gmail import isn't set up", { available: false, reason: "Gmail import is not configured.", can_connect: true, connection: { id: "inbox_1", account_email: "office@gmail.example", status: "active" } }],
+  ["the person's role may no longer import", { ...CONNECTED, can_connect: false }],
+])("when %s and a connection was made earlier, the guide doesn't say that no account is connected", async (_why, caps) => {
+  serve(caps);
+  render(<AiWorkflowPanel guidedMigration />);
+  expect(await screen.findByText(/The Gmail connection made earlier/)).toHaveTextContent(
+    "Inbox search is unavailable here. The Gmail connection made earlier (office@gmail.example) can't be searched from this guide. You can supply selected email text or screenshots yourself.");
+  expect(screen.queryByText(/No email account is connected/)).not.toBeInTheDocument();
+  expect(screen.queryByTestId("migration-inbox")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Connect Gmail/ })).not.toBeInTheDocument();
+  await openWorkflow();
+  expect(screen.queryByRole("button", { name: /Search Gmail/ })).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("if the page is still here a few seconds after leaving for Google, Connect Gmail can be pressed again and the place is kept", async () => {
+  serve(ON);
+  const assign = jest.fn(); const original = window.location;
+  delete window.location; window.location = { ...original, assign };
+  let timers;
+  try {
+    api.post.mockResolvedValue({ data: { authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?x=1" } });
+    render(<AiWorkflowPanel guidedMigration />);
+    const connect = within(await screen.findByTestId("migration-inbox")).getByRole("button", { name: "Connect Gmail" });
+    timers = jest.spyOn(window, "setTimeout");                                 // watched only from here: no waiting query runs under it
+    await act(async () => { fireEvent.click(connect); });
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(connect).toBeDisabled();
+    // The browser's "Leave site?" prompt was declined, so the page never left: five seconds on, the latch lets go.
+    const stillHere = timers.mock.calls.filter(([, wait]) => wait === 5000);
+    expect(stillHere).toHaveLength(1);
+    act(() => { stillHere[0][0](); });
+    expect(connect).toBeEnabled();
+    expect(window.sessionStorage.getItem("equinesync.inbox_gmail.return")).toBe("migration");   // a slow departure still comes back here
+    await act(async () => { fireEvent.click(connect); });
+    expect(assign).toHaveBeenCalledTimes(2);
+  } finally { timers?.mockRestore(); window.location = original; }
+});
+
+test("the search and one choice work under StrictMode: one import, one file", async () => {
+  serve(CONNECTED);
+  render(<React.StrictMode><AiWorkflowPanel guidedMigration /></React.StrictMode>);
+  await screen.findByTestId("migration-inbox");
+  await openWorkflow();
+  fireEvent.click(screen.getByRole("button", { name: "Search Gmail for Feed board" }));
+  const picker = within(screen.getByRole("group", { name: "Search Gmail for Feed board" }));
+  fireEvent.click(picker.getByRole("button", { name: "Search Gmail" }));
+  fireEvent.click(await picker.findByRole("button", { name: USE }));
+  expect(await screen.findByText(/feed-board\.jpg: confirmed\./)).toBeInTheDocument();
+  expect(posts("/inbox/gmail/search")).toHaveLength(1); expect(posts("/inbox/gmail/import")).toHaveLength(1);
 });
 
 test("an email's own text can be chosen, and a message with nothing to use says so", async () => {

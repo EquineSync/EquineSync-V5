@@ -26,7 +26,8 @@ beforeEach(() => { jest.clearAllMocks(); window.sessionStorage.clear(); api.post
 test("a sign-in started from guided migration returns to Setup, and the place is used once", async () => {
   rememberGmailReturn("migration");
   callback(CODE);
-  await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/setup/facility Gmail is connected (read-only)."));
+  // Setup's guide reads the connection itself and says so; the one-time notice is the Gmail import page's.
+  await waitFor(() => expect(screen.getByTestId("where").textContent.trim()).toBe("/setup/facility"));
   expect(api.post.mock.calls).toEqual([["/inbox/gmail/connect/complete", { code: "abc", state: "s".repeat(20) }]]);
   expect(window.sessionStorage.getItem(KEY)).toBeNull();
 });
