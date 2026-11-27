@@ -237,8 +237,10 @@ describe("reports", () => {
 });
 
 describe("message recipients", () => {
-  const pickHorse = async () => {
-    fireEvent.change(await screen.findByTestId("provider-message-horse", {}, { timeout: 5000 }), { target: { value: "h1" } });
+  // The pick is made inside act, so a recipients answer that is already there lands before the test looks.
+  const pickHorse = async (id = "h1") => {
+    const picker = await screen.findByTestId("provider-message-horse", {}, { timeout: 5000 });
+    await act(async () => { fireEvent.change(picker, { target: { value: id } }); });
   };
   const placeholder = () => within(screen.getByTestId("provider-message-to")).getAllByRole("option")[0];
 
@@ -268,17 +270,65 @@ describe("message recipients", () => {
     expect(screen.queryByTestId("provider-message-recipients-read-signed-out")).toBeNull();
   });
 
-  // Not ruled yet: what the picker's own line says on a 401 (it cannot hold the sign-in link, and today it says
-  // "Recipients could not be loaded"). Until it is, a 401 on this read is said exactly as before: a failed read. It is
-  // never left to the picker's last line, "Nobody can receive messages about this horse", which would not be true.
-  test("until it is ruled, a 401 on the recipients read is still said as a failed read, never 'Nobody can receive messages about this horse'", async () => {
-    answers["/service-provider/messages/recipients"] = [() => Promise.reject(signedOut)];
+  // The lead (27 Nov 2026): "The recipients are cleared, the line under the picker becomes the sign-in line with its
+  // link, and the placeholder says the same words, "Sign in again to see this." No new words. One test: a 401 on that
+  // read leaves no recipient selectable."
+  test("a 401 on the recipients read leaves no recipient selectable: the picker holds one line, the sign-in words, and Send waits", async () => {
+    const forPepper = held();
+    answers["/service-provider/operating-center"] = [{ ...center, shared_horses: [{ id: "h1", name: "Juniper" }, { id: "h2", name: "Pepper" }] }];
+    answers["/service-provider/messages/recipients"] = [{ recipients: [{ user_id: "o1", name: "Olive", relation: "owner" }] }, () => forPepper.promise];
     show();
     await pickHorse();
-    const problem = await screen.findByTestId("provider-message-recipients-read-failed");
-    expect(problem).toHaveTextContent("Recipients could not be loaded.");
-    expect(placeholder()).toHaveTextContent("Recipients could not be loaded");
-    expect(screen.queryByText("Nobody can receive messages about this horse")).toBeNull();
+    // A recipient is selectable for the first horse, and Send is ready once she is chosen.
+    expect(await screen.findByRole("option", { name: "Olive · owner" })).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("provider-message-to"), { target: { value: "o1" } });
+    expect(screen.getByTestId("provider-message-send")).toBeEnabled();
+    await pickHorse("h2");   // the next horse's read is held open
+    expect(screen.getByRole("option", { name: "Loading recipients…" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Olive · owner" })).toBeNull();
+    expect(screen.queryByTestId("provider-message-recipients-read-signed-out")).toBeNull();
+    expect(reads("/service-provider/messages/recipients")).toBe(2);
+
+    await act(async () => { forPepper.fail(signedOut); });
+
+    // No recipient is selectable: the picker holds its one line, and that line is the sign-in words.
+    const options = within(screen.getByTestId("provider-message-to")).getAllByRole("option");
+    expect(options).toHaveLength(1);
+    expect(options[0]).toHaveTextContent(/^Sign in again to see this\.$/);
+    expect(options[0]).toHaveValue("");
+    expect(screen.queryByRole("option", { name: "Olive · owner" })).toBeNull();
+    expect(screen.getByTestId("provider-message-to")).toBeDisabled();
     expect(screen.getByTestId("provider-message-send")).toBeDisabled();
+    // No further read is started.
+    expect(reads("/service-provider/messages/recipients")).toBe(2);
+  });
+
+  test("a 401 on the recipients read says to sign in again under the picker, with its link, and nothing to try again", async () => {
+    const first = held();
+    answers["/service-provider/messages/recipients"] = [() => first.promise];
+    show();
+    await pickHorse();
+    fireEvent.change(screen.getByTestId("provider-message-subject"), { target: { value: "Hoof check" } });
+    // Just before the 401: the picker says it is loading, and nothing is said under it.
+    expect(await screen.findByRole("option", { name: "Loading recipients…" })).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-message-recipients-read-signed-out")).toBeNull();
+
+    await act(async () => { first.fail(signedOut); });
+
+    const line = screen.getByTestId("provider-message-recipients-read-signed-out");
+    expect(line).toHaveTextContent(/^Sign in again to see this\.$/);
+    expect(within(line).getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
+    expect(screen.getByTestId("provider-message-form")).toContainElement(line);
+    expect(placeholder()).toHaveTextContent(/^Sign in again to see this\.$/);
+    expect(screen.queryByTestId("provider-message-recipients-read-failed")).toBeNull();
+    expect(screen.queryByTestId("provider-message-recipients-read-refused")).toBeNull();
+    expect(within(screen.getByTestId("provider-message-form")).queryByRole("button", { name: /Try/ })).toBeNull();
+    expect(screen.getByTestId("provider-messages")).not.toHaveTextContent("could not be loaded");
+    expect(screen.queryByText("Nobody can receive messages about this horse")).toBeNull();
+    expect(screen.queryByText("Not authenticated")).toBeNull();
+    // What the person typed stays, Send waits, and no further read is started.
+    expect(screen.getByTestId("provider-message-subject")).toHaveValue("Hoof check");
+    expect(screen.getByTestId("provider-message-send")).toBeDisabled();
+    expect(reads("/service-provider/messages/recipients")).toBe(1);
   });
 });
