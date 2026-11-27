@@ -591,7 +591,7 @@ AMOUNTS = [
     'Add a glug of oil to her feed.', 'Give an inch of paste.', 'Apply a pea-sized amount of ointment.',
     'Give her a small to medium scoop of grain.', 'Give a level or heaped scoop of grain.',
     'Give her a large, slightly heaped scoop of grain.', 'Give her a nice big heaped scoop of grain.', 'Equioxx: tablet.',
-    'Dewormer: tube.', 'Give scoop of grain.', 'Give tabs ii']
+    'Dewormer: tube.', 'Give scoop of grain.', 'Give tabs ii', 'Is the tab daily?', 'Is it 10:00 mL?']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -655,10 +655,12 @@ def test_what_counts_as_an_amount(text, withheld):
 @pytest.mark.parametrize('text', ['Give \u215c tube', 'GastroGard \u215d tube daily', 'Add \u2155 scoop', 'Give \uff12 scoops',
                                   'Give \u0662 tablets', 'Give \u00bd tube', 'Give 1\u20442 tube', 'Give \u00b2 tablets',
                                   'Give \u136a tablets', 'Give \u4e8c tablets', 'Give \u2161 tablets', 'Give \uff54\uff57\uff4f tablets',
-                                  'Give \u2f06 tablets', 'Give \u4e24 tablets', '\u7ed9\u5979\u4e24\u7247'],
+                                  'Give \u2f06 tablets', 'Give \u4e24 tablets', '\u7ed9\u5979\u4e24\u7247',
+                                  'Is it \uff54\uff57\uff4f?', 'Is it \u2f06?', 'Is it \u4e24?'],
                          ids=['vulgar-3-8', 'vulgar-5-8', 'vulgar-1-5', 'fullwidth-2', 'arabic-indic-2', 'half', 'fraction-slash',
                               'superscript-2', 'ethiopic-2', 'cjk-2', 'roman-numeral-2', 'fullwidth-two', 'kangxi-two',
-                              'cjk-liang', 'cjk-give-her-two'])
+                              'cjk-liang', 'cjk-give-her-two', 'fullwidth-two-alone', 'kangxi-two-alone',
+                              'cjk-liang-alone'])
 def test_a_digit_in_any_script_counts(text):
     assert care.names_an_amount(text) is True
 
