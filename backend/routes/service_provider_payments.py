@@ -1141,9 +1141,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
         if existing.get('status') not in {'open', 'overdue'}:
             return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
-        if existing.get("checkout_lookup_bind"):
-            # FF-33-R001 (Q34 on #1670, point 3): a session the checkout lookup bound settles only once Stripe's
-            # PaymentIntent shows the money went to the recorded account. Ordinary checkouts are not read again.
+        bound_by_lookup = existing.get("checkout_lookup_bind") or {}
+        if bound_by_lookup and bound_by_lookup.get("session_id") in (None, obj.get("id")):
+            # FF-33-R001 (Q34 on #1670, point 3): the session the checkout lookup bound settles only once Stripe's
+            # PaymentIntent shows the money went to the recorded account. Ordinary checkouts are not read again, a
+            # later one on the same invoice included (a marker that names no session is read, never passed over).
             paid_to = await _payment_destination(obj["payment_intent"])
             if paid_to != existing.get("payee_connect_account_id"):
                 logger.error("provider invoice %s: lookup-bound payment %s went to %s, not the recorded account %s; "

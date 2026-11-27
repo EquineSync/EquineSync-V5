@@ -1974,6 +1974,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     # The session's status and expiry go on the bind's row: a lookup again is answered from it
                     # and names when an expired session's 30 days to resend end.
                     bound_row = {**row, "session_status": session.get("status"),
+                                 "session_payment_status": session.get("payment_status"),
                                  "session_expires_at": session.get("expires_at")}
                     entry = await lookup.bind_and_record(db, invoice, session_id=candidate, record=record,
                                                          row=bound_row, now_iso=now)
@@ -2145,6 +2146,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     # The session's status and expiry go on the bind's row: a lookup again is answered from it.
                     # How its destination is known goes on the row and the invoice (Q34 on #1670, point 3).
                     bound_row = {**row, "session_status": session.get("status"),
+                                 "session_payment_status": session.get("payment_status"),
                                  "session_expires_at": session.get("expires_at"), "destination_basis": basis}
                     entry = await plookup.bind_and_record(db, invoice, session_id=candidate, record=record,
                                                           row=bound_row, now_iso=now, basis=basis)
