@@ -421,6 +421,11 @@ async def trainers(db):
     await db.users.insert_many([user("trina", role="trainer"), user("tom", role="trainer")])
 
 
+async def a_member_here(db, barn_id, trainer_id):
+    """trainer_authority.current_here answering yes, to show a check that stands without it."""
+    return True
+
+
 def test_that_horses_own_trainer_opens_its_lease_agreement(on_mongo, ds, monkeypatch):
     switched_on(monkeypatch)
     horses = {"h-1"}
@@ -513,8 +518,10 @@ def test_a_ground_that_is_not_this_trainers_in_this_barn_does_not_count(on_mongo
         elif case == "a-link-to-another-client":                    # trina's client, but not this agreement's person
             await db[REQUESTS].update_one({"id": "req-1"}, {"$unset": {"horse_id": ""}})
             await a_client_link(db, client="mom")
-        elif case == "a-link-held-by-barn-staff":                   # only a trainer uses the trainer grounds
+        elif case == "a-link-held-by-barn-staff":
+            # Only someone signed in as a trainer uses the trainer grounds, whatever C72's membership check answers.
             await a_client_link(db, trainer="groom")
+            monkeypatch.setattr(trainer_authority, "current_here", a_member_here)
             who = "groom"
         assert nothing_named(await as_person(db, who, path=staff_side())), case
     on_mongo(scenario)
