@@ -131,8 +131,10 @@ export default function Health() {
           </StatusPill>
           )}
         </div>
-        {/* FF-01-R006 (R006-1c-2): a 401 on the horse names read says to sign in again where its failure line shows. */}
-        {failed.horses === "signedOut" && <SignInAgain testid="health-horses" />}
+        {/* FF-01-R006 (R006-1c-2): a 401 on the horse names read says to sign in again where its failure line shows.
+            The lead (27 Nov 2026): when the visits read's sign-in line is shown below, this card does not say it twice.
+            Only the drawing: the two reads' states stay their own. */}
+        {failed.horses === "signedOut" && failed.upcoming !== "signedOut" && <SignInAgain testid="health-horses" />}
         {failed.horses === "refused" && (
           <p role="status" className="text-[12.5px] text-equine-inkMuted mb-2" data-testid="health-refused-horses">
             Horse names aren't available to you, so records below may say "Horse".
