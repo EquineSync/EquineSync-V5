@@ -590,9 +590,9 @@ const ProviderMessagesCard = ({ state, horses }) => {
   const [horseId, setHorseId] = useState("");
   const [recipients, setRecipients] = useState([]);
   // FF-01-R006: "idle" (no horse chosen), "loading", "answered", or why the read didn't answer ("failed"/"refused").
-  // FF-01-R006 (R006-1c-2): not ruled yet for this one read: what the picker's own line says on a 401 (an option cannot
-  // hold the sign-in link, and today it says "Recipients could not be loaded"). Until it is, a 401 here is said as
-  // before, as a failed read, on purpose: it is never left to the picker's last line, "Nobody can receive messages…".
+  // FF-01-R006 (R006-1c-2), the lead (27 Nov 2026): on a 401 "The recipients are cleared, the line under the picker
+  // becomes the sign-in line with its link, and the placeholder says the same words". So a 401 is "signedOut" here: no
+  // recipient is selectable, there is no Try again, and Send waits as it does for any read that has not answered.
   const [recipientRead, setRecipientRead] = useState("idle");
   const [recipientAttempt, setRecipientAttempt] = useState(0);
   const [toUserId, setToUserId] = useState("");
@@ -602,12 +602,12 @@ const ProviderMessagesCard = ({ state, horses }) => {
   const busy=editor.busy;
   const {capture,requestConfig}=scope;
   useEffect(()=>{if(!granted||!horseId){setRecipients([]);setRecipientRead("idle");return;}let live=true;const current=capture();setRecipients([]);setRecipientRead("loading");
-    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setRecipientRead("answered");setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(err=>{if(live&&current()){setRecipients([]);setRecipientRead(readFailure(err)==="refused"?"refused":"failed");}});
+    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setRecipientRead("answered");setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(err=>{if(live&&current()){setRecipients([]);setRecipientRead(readFailure(err));}});
     // On a failure the chosen recipient stays: Send waits for an answer that lists them. A late answer for the
     // previous horse is dropped by this cleanup.
     return()=>{live=false;};
   },[granted,horseId,capture,requestConfig,recipientAttempt]);
-  const recipientWords={idle:"Choose a horse first",loading:"Loading recipients…",failed:"Recipients could not be loaded",refused:"Recipients aren't available to you"}[recipientRead]
+  const recipientWords={idle:"Choose a horse first",loading:"Loading recipients…",failed:"Recipients could not be loaded",refused:"Recipients aren't available to you",signedOut:"Sign in again to see this."}[recipientRead]
     ||(recipients.length?"Choose recipient":"Nobody can receive messages about this horse");
   const send=async event=>{event.preventDefault();await editor.execute("send",{horse_id:horseId,to_user_id:toUserId,subject:subject.trim(),body:body.trim()});};
 
@@ -641,6 +641,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
               <option value="">{recipientWords}</option>{recipients.map((p) => <option key={p.user_id} value={p.user_id}>{p.name} · {labelFor(p.relation)}</option>)}
             </select>
             {(recipientRead==="failed"||recipientRead==="refused")&&<div className="md:col-span-2"><ReadProblem kind={recipientRead} what="Recipients" testid="provider-message-recipients" onRetry={()=>setRecipientAttempt(n=>n+1)} /></div>}
+            {recipientRead==="signedOut"&&<div className="md:col-span-2"><SignInAgain testid="provider-message-recipients" /></div>}
             <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" className="input-luxe md:col-span-2" data-testid="provider-message-subject" />
             <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message" rows={3} className="input-luxe md:col-span-2" data-testid="provider-message-body" />
             <div><button type="submit" disabled={editor.disabled||recipientRead!=="answered"||!recipients.some(p=>p.user_id===toUserId)} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
