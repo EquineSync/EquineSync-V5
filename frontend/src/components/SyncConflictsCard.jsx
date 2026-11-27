@@ -25,7 +25,7 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
   const [error, setError] = useState(null);   // a decision that could not be saved
   const canResolve = RESOLVER_ROLES.has(String(user?.role || "").toLowerCase());
   const config = useMemo(() => ({ params: horseId ? { status: "open", horse_id: horseId } : { status: "open" } }), [horseId]);
-  const [read, load, drop] = useWidgetRead("/sync-conflicts", pick, config);
+  const [read, load, drop, hear] = useWidgetRead("/sync-conflicts", pick, config);
 
   const resolve = async (id, decision) => {
     setBusy(id);
@@ -36,6 +36,10 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
       await load();
     } catch (e) {
       setError(e?.response?.data?.detail?.message || e?.response?.data?.detail || "Could not resolve.");
+      // FF-01-R006 (R006-1c), the lead (24 Nov 2026): the decision's own answer feeds the read. A 401 is the sign-in
+      // line at once; a 403 removes the rows and reads again; a 404 drops this row and reads again. Anything else
+      // keeps the row with its error, and no read is started.
+      hear(e, id);
     } finally { setBusy(null); }
   };
 

@@ -1,6 +1,6 @@
 // FF-10-R007 slice 2: review items for rehab steps over their limits; nothing where the lane is off.
 import React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDateTime: () => "3 Nov 09:00" }));
@@ -154,16 +154,31 @@ test("a 401 on the first read says to sign in again, never 'could not be loaded'
   expect(onAvailable).toHaveBeenCalledWith(false);
 });
 
+// The lead (24 Nov 2026), R006-1c: the resolved row is dropped before the refresh answers, so only a row that was never
+// resolved shows whether the 401 itself clears the rows. The refresh is held open with that row on the page.
 test("a 401 on a refresh after resolving clears the rows shown and says to sign in again, with no stale note", async () => {
-  api.get.mockResolvedValueOnce({ data: { items: [item] } }).mockRejectedValueOnce({ response: { status: 401 } });
+  const unresolved = { ...item, id: "crf_2", task_title: "Trot Comet" };
+  // The refresh after the resolve, ended by hand.
+  let endRefresh;
+  api.get.mockResolvedValueOnce({ data: { items: [item, unresolved] } })
+    .mockReturnValueOnce(new Promise((_resolve, reject) => { endRefresh = reject; }));
   api.post.mockResolvedValue({ data: { ...item, status: "resolved" } });
   render(<RehabReviewItems timezone={BARN_ZONE} />);
   await userEvent.click(await screen.findByTestId("rehab-review-open-crf_1"));
   await userEvent.type(screen.getByTestId("rehab-review-note-crf_1"), "Spoke to Gus");
   await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_1"));
-  expect(await screen.findByTestId("rehab-review-items-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  // The refresh has not answered, and the row that was never resolved is still shown: only the 401 can clear it.
+  expect(screen.getByTestId("rehab-review-item-crf_2")).toBeInTheDocument();
+  expect(screen.queryByTestId("rehab-review-items-read-signed-out")).not.toBeInTheDocument();
+
+  await act(async () => { endRefresh({ response: { status: 401 } }); });
+
+  expect(screen.getByTestId("rehab-review-items-read-signed-out")).toHaveTextContent("Sign in again to see this.");
   expect(screen.queryByTestId("rehab-review-item-crf_1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("rehab-review-item-crf_2")).not.toBeInTheDocument();
   expect(screen.queryByTestId("rehab-review-items-stale")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("rehab-review-items-checked")).not.toBeInTheDocument();
 });
 
 // The lead (24 Nov 2026, 01:01Z): a row whose decision the server has just confirmed is known to be decided. It is
@@ -195,4 +210,36 @@ test("a resolve that fails keeps its item, with its error", async () => {
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This item was already resolved."));
   expect(screen.getByTestId("rehab-review-item-crf_1")).toBeInTheDocument();
   expect(screen.getByTestId("rehab-review-item-crf_2")).toBeInTheDocument();
+});
+
+// FF-01-R006 (R006-1c), the lead (24 Nov 2026, 02:31Z): a refusal's hiding stays through a later plain failure. The
+// refusal stays as it was, so its 403 still reads as "the lane is on" to the parent.
+test("an older read's 403 stays through a newer read's failure: the card stays hidden and the lane still reads as on", async () => {
+  const second = { ...item, id: "crf_2", task_title: "Trot Comet" };
+  const third = { ...item, id: "crf_3", task_title: "Hand-graze Comet" };
+  // The read after the first resolve and the read after the second, each ended by hand.
+  let endOlder;
+  let endNewer;
+  api.get.mockResolvedValueOnce({ data: { items: [item, second, third] } })
+    .mockReturnValueOnce(new Promise((_resolve, reject) => { endOlder = reject; }))
+    .mockReturnValueOnce(new Promise((_resolve, reject) => { endNewer = reject; }));
+  api.post.mockResolvedValue({ data: { ...item, status: "resolved" } });
+  const onAvailable = jest.fn();
+  const { container } = render(<RehabReviewItems onAvailable={onAvailable} />);
+  await resolveFirst();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await userEvent.click(screen.getByTestId("rehab-review-open-crf_2"));
+  await userEvent.type(screen.getByTestId("rehab-review-note-crf_2"), "Spoke to Gus");
+  await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_2"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  // Both reads are out, and the item never resolved is still shown.
+  expect(screen.getByTestId("rehab-review-item-crf_3")).toBeInTheDocument();
+
+  await act(async () => { endOlder({ response: { status: 403 } }); });
+  expect(container).toBeEmptyDOMElement();
+  expect(onAvailable).toHaveBeenLastCalledWith(true);
+
+  await act(async () => { endNewer({ response: { status: 500 } }); });
+  expect(container).toBeEmptyDOMElement();
+  expect(onAvailable).toHaveBeenLastCalledWith(true);
 });

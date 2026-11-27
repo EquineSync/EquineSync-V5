@@ -176,14 +176,28 @@ test("a 401 on the first read says to sign in again, never 'could not be loaded'
   expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
 });
 
+// The lead (24 Nov 2026), R006-1c: the decided row is dropped before the refresh answers, so only a row that was never
+// decided shows whether the 401 itself clears the rows. The refresh is held open with that row on the page.
 test("a 401 on a refresh clears the rows shown and says to sign in again, with no stale note", async () => {
   useAuth.mockReturnValue({ user: { role: "barn_manager" } });
-  api.get.mockResolvedValueOnce({ data: { items: [held], count: 1 } }).mockRejectedValueOnce({ response: { status: 401 } });
+  const undecided = { ...held, id: "sc_2", item_label: "Banamine" };
+  // The refresh after the decision, ended by hand.
+  let endRefresh;
+  api.get.mockResolvedValueOnce({ data: { items: [held, undecided], count: 2 } })
+    .mockReturnValueOnce(new Promise((_resolve, reject) => { endRefresh = reject; }));
   api.post.mockResolvedValueOnce({ data: { status: "resolved" } });
   render(<SyncConflictsCard timezone={BARN_ZONE} />);
   fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
-  expect(await screen.findByTestId("sync-conflicts-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  // The refresh has not answered, and the row that was never decided is still shown: only the 401 can clear it.
+  expect(screen.getByTestId("sync-conflict-sc_2")).toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflicts-read-signed-out")).not.toBeInTheDocument();
+
+  await act(async () => { endRefresh({ response: { status: 401 } }); });
+
+  expect(screen.getByTestId("sync-conflicts-read-signed-out")).toHaveTextContent("Sign in again to see this.");
   expect(screen.queryByTestId("sync-conflict-sc_1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflict-sc_2")).not.toBeInTheDocument();
   expect(screen.queryByTestId("sync-conflicts-stale")).not.toBeInTheDocument();
   expect(screen.queryByTestId("sync-conflicts-checked")).not.toBeInTheDocument();
 });
@@ -320,4 +334,84 @@ test("an older read that is refused after a newer read answered changes nothing"
   expect(screen.queryByTestId("sync-conflicts-stale")).not.toBeInTheDocument();
   api.get.mockReset();
   api.post.mockReset();
+});
+
+// FF-01-R006 (R006-1c), the lead (24 Nov 2026, 02:31Z): the cards' shared read keeps the sign-in line, and a refusal's
+// hiding, through a later plain failure: a 5xx, no response, or an answer the card cannot read. A newer answer still
+// replaces either, and a newer refusal still replaces the sign-in line.
+// Two decisions leave two reads out; the third row is never decided, so it shows what each read's end does.
+const twoReadsOut = async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  const second = { ...held, id: "sc_2", item_label: "Banamine" };
+  const third = { ...held, id: "sc_3", item_label: "Wormer" };
+  // `older` is the read after the first decision, `newer` the read after the second; the test ends each by hand.
+  const older = {};
+  const newer = {};
+  api.get.mockResolvedValueOnce({ data: { items: [held, second, third], count: 3 } })
+    .mockReturnValueOnce(new Promise((resolve, reject) => { older.answer = resolve; older.fail = reject; }))
+    .mockReturnValueOnce(new Promise((resolve, reject) => { newer.answer = resolve; newer.fail = reject; }));
+  api.post.mockResolvedValue({ data: { status: "resolved" } });
+  const view = render(<SyncConflictsCard />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  await waitFor(() => expect(screen.queryByTestId("sync-conflict-sc_1")).not.toBeInTheDocument());
+  fireEvent.click(screen.getByTestId("sync-conflict-keep-sc_2"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  // Both reads are out, and the row never decided is still shown.
+  expect(screen.getByTestId("sync-conflict-sc_3")).toBeInTheDocument();
+  return { older, newer, view, third };
+};
+const PLAIN_FAILURES = [
+  ["fails with a 500", (read) => read.fail({ response: { status: 500 } })],
+  ["gets no response", (read) => read.fail(new Error("Network Error"))],
+  ["answers in a shape the card cannot read", (read) => read.answer({ data: { items: "x" } })],
+];
+
+test.each(PLAIN_FAILURES)(
+  "after an older read's 401, a newer read that %s leaves the sign-in line, never 'could not be loaded'", async (_what, end) => {
+    const { older, newer } = await twoReadsOut();
+    await act(async () => { older.fail({ response: { status: 401 } }); });
+    expect(screen.getByTestId("sync-conflicts-read-signed-out")).toBeInTheDocument();
+    expect(screen.queryByTestId("sync-conflict-sc_3")).not.toBeInTheDocument();
+
+    await act(async () => { end(newer); });
+
+    expect(screen.getByTestId("sync-conflicts-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+    expect(screen.queryByTestId("sync-conflicts-read-failed")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-conflicts-checked")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sync-conflict-sc_3")).not.toBeInTheDocument();
+  });
+
+test.each([403, 404].flatMap((status) => PLAIN_FAILURES.map(([what, end]) => [status, what, end])))(
+  "after an older read's %s, a newer read that %s leaves the card hidden", async (status, _what, end) => {
+    const { older, newer, view } = await twoReadsOut();
+    await act(async () => { older.fail({ response: { status } }); });
+    expect(view.container).toBeEmptyDOMElement();
+
+    await act(async () => { end(newer); });
+
+    expect(view.container).toBeEmptyDOMElement();
+  });
+
+test.each([[401, "the sign-in line"], [403, "the hiding"]])(
+  "after an older read's %s, a newer read that answers still shows its rows, in place of %s", async (status) => {
+    const { older, newer, third } = await twoReadsOut();
+    await act(async () => { older.fail({ response: { status } }); });
+    expect(screen.queryByTestId("sync-conflict-sc_3")).not.toBeInTheDocument();
+
+    await act(async () => { newer.answer({ data: { items: [third], count: 1 } }); });
+
+    expect(screen.getByTestId("sync-conflict-sc_3")).toBeInTheDocument();
+    expect(screen.getByTestId("sync-conflicts-checked")).toBeInTheDocument();
+    expect(screen.queryByTestId("sync-conflicts-read-signed-out")).not.toBeInTheDocument();
+  });
+
+test.each([403, 404])("after an older read's 401, a newer read that is refused (%s) still hides the card", async (status) => {
+  const { older, newer, view } = await twoReadsOut();
+  await act(async () => { older.fail({ response: { status: 401 } }); });
+  expect(screen.getByTestId("sync-conflicts-read-signed-out")).toBeInTheDocument();
+
+  await act(async () => { newer.fail({ response: { status } }); });
+
+  expect(view.container).toBeEmptyDOMElement();
 });
