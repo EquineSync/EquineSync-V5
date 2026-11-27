@@ -537,13 +537,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         except signer_copies.SignerCopyError as refused:
             raise HTTPException(status_code=refused.status, detail={"code": refused.code, "message": refused.message})
 
-    async def _signed_copy(doc: Optional[Dict[str, Any]], user: Dict[str, Any], part: str, side: str, request: Request):
+    async def _signed_copy(doc: Optional[Dict[str, Any]], user: Dict[str, Any], part: str, request: Request):
         """FF-30-R006 F1c: one part of an agreement's kept signed copy, as bytes, for a permitted reader. Everyone
         and everything else gets the same 404, which names nothing (core/signed_copy_readers)."""
         from core import signed_copy_readers
         try:
             data, name = await signed_copy_readers.open_part(database, request=doc, user=user or {}, part=part,
-                                                             side=side, http_request=request)
+                                                             http_request=request)
         except signed_copy_readers.NotFound:
             raise HTTPException(status_code=404, detail="Not found")
         except signed_copy_readers.Unreadable:
@@ -556,8 +556,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
     async def owner_portal_signed_copy(request_id: str, request: Request, part: str = "document",
                                        barn_id: Optional[str] = None, user=Depends(get_current_user)):
         """FF-30-R006 F1c (COMMS_FEATURES=docusign_signed_copies + signature_webhook_gate; 404 while off): the
-        signed agreement or its certificate, for a signer, or for a verified guardian of a minor's agreement. Only
-        a request My Documents shows them."""
+        signed agreement or its certificate, for whoever core/signed_copy_readers says may open it, among the
+        requests My Documents shows this owner, parent or rider."""
         doc = None
         if docusign_signed_copies.enabled() and (user or {}).get("role") in OWNER_DOCUMENT_ROLES:
             from core import owner_document_contexts
@@ -567,19 +567,19 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 {"id": request_id, "guardian_envelope_of": {"$exists": False}, "$or": clauses, "barn_id": scope},
                 {"_id": 0},
             ) if clauses and scope else None
-        from core import signed_copy_readers
-        return await _signed_copy(doc, user, part, signed_copy_readers.SIGNER_SIDE, request)
+        return await _signed_copy(doc, user, part, request)
 
     @router.get("/document-signatures/requests/{request_id}/signed-copy")
     async def document_request_signed_copy(request_id: str, request: Request, part: str = "document",
                                            user=Depends(get_current_user)):
-        """FF-30-R006 F1c (404 while off): the signed agreement or its certificate, for the issuing barn's
-        management, or for that horse's or rider's own trainer. Never a link: the API gives the bytes."""
+        """FF-30-R006 F1c (404 while off): the signed agreement or its certificate, for whoever
+        core/signed_copy_readers says may open it, among the requests of the signed-in barn: its management, that
+        horse's or rider's own trainer, and a signer or verified guardian whose role has no My Documents. Never a
+        link: the API gives the bytes."""
         doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
             barn_filter(user, {"id": request_id, "guardian_envelope_of": {"$exists": False}}), {"_id": 0},
         ) if docusign_signed_copies.enabled() else None
-        from core import signed_copy_readers
-        return await _signed_copy(doc, user, part, signed_copy_readers.STAFF_SIDE, request)
+        return await _signed_copy(doc, user, part, request)
 
     @router.get("/document-signatures/templates")
     async def list_document_templates(user=Depends(get_current_user)):

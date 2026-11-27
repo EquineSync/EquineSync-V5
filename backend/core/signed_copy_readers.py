@@ -15,11 +15,15 @@ carries an envelope). Each kind of reader is re-checked at every read:
 * **the issuing barn's management** (core/barn_scope.BARN_MANAGEMENT_ROLES, in the request's barn);
 * **that horse's or rider's own trainers** (``own_trainer`` below), on the facts C72 already counts and no others.
 
-My Documents' route serves the first two, the staff route the last two. Everyone else gets ``NotFound``, which the
-routes turn into one 404 that names nothing: the same answer for a request that does not exist, a copy that is not
-verified, a part that is not one, and the switch being off. The bytes are read back from the private store, checked
-against the hash recorded when they were kept, and given only after the audit row for the read is acknowledged
-(core/audit.record_required). The row carries ids and the hash, never a name or a title.
+Both routes apply this one rule. They differ only in which requests they will load: My Documents' route, the
+requests My Documents shows an owner, parent or rider; the staff route, the requests of the signed-in barn. So a
+signer with a staff role (a trainer signs a service agreement) opens their own copy on the staff route. Everyone else
+gets ``NotFound``, which the routes turn into one 404 that names nothing: the same answer for a request that does
+not exist, a copy that is not verified, a part that is not one, and the switch being off.
+
+The bytes are read back from the private store, checked against the hash recorded when they were kept, and given
+only after the audit row for the read is acknowledged (core/audit.record_required). The row carries ids and the
+hash, never a name or a title.
 """
 from __future__ import annotations
 
@@ -34,7 +38,6 @@ READ_ACTION = "document_request.signed_copy.read"
 DOCUMENT, CERTIFICATE = "document", "certificate"
 PARTS = {DOCUMENT: "signed-agreement", CERTIFICATE: "signing-certificate"}      # part -> the served file's name
 SIGNER, GUARDIAN, MANAGEMENT, TRAINER = "signer", "guardian", "management", "trainer"
-SIGNER_SIDE, STAFF_SIDE = "signer_side", "staff_side"
 KEPT, CHECKING, NOT_CHECKED = "kept", "checking", "not_checked"
 
 
@@ -94,29 +97,25 @@ async def own_trainer(db, *, request: Dict[str, Any], copy: Dict[str, Any], user
     return await trainer_authority.active_link(db, barn_id=barn_id, trainer_user_id=uid, client_user_id=subject) is not None
 
 
-async def _on_the_signer_side(db, request: Dict[str, Any], copy: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
+async def reader(db, *, request: Dict[str, Any], copy: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
+    """What this person is to this agreement's kept copy, or None: the issuing barn's management, a signer (an
+    adult's agreement), a guardian verified now (a minor's agreement), or that horse's or rider's own trainer.
+    ``request`` is one the route has already loaded within the person's own reach: their documents, or their barn."""
     from core import guardian_envelopes, signer_copies
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
     uid = str(user.get("id") or "")
     if not uid:
         return None
-    if copy.get(guardian_envelopes.PARENT_FIELD):
-        return GUARDIAN if await guardian_envelopes.still_verified(db, request, uid) else None
-    sent = await signer_copies.sent_copy(db, request=request, user_id=uid)
-    return SIGNER if sent is not None and sent.get("id") == copy.get("id") else None
-
-
-async def _on_the_staff_side(db, request: Dict[str, Any], copy: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
-    from core.barn_scope import BARN_MANAGEMENT_ROLES
     if (user.get("role") or "") in BARN_MANAGEMENT_ROLES:
         return MANAGEMENT
+    if copy.get(guardian_envelopes.PARENT_FIELD):
+        if await guardian_envelopes.still_verified(db, request, uid):
+            return GUARDIAN
+    else:
+        sent = await signer_copies.sent_copy(db, request=request, user_id=uid)
+        if sent is not None and sent.get("id") == copy.get("id"):
+            return SIGNER
     return TRAINER if await own_trainer(db, request=request, copy=copy, user=user) else None
-
-
-async def reader(db, *, request: Dict[str, Any], copy: Dict[str, Any], user: Dict[str, Any], side: str) -> Optional[str]:
-    """What this person is to this agreement's kept copy on that side, or None. ``request`` is one the route has
-    already loaded within the person's own reach (their documents, or their barn)."""
-    check = _on_the_signer_side if side == SIGNER_SIDE else _on_the_staff_side
-    return await check(db, request, copy, user)
 
 
 async def _stored_bytes(key: Optional[str]) -> Optional[bytes]:
@@ -130,7 +129,7 @@ async def _stored_bytes(key: Optional[str]) -> Optional[bytes]:
         return None
 
 
-async def open_part(db, *, request: Optional[Dict[str, Any]], user: Dict[str, Any], part: str, side: str,
+async def open_part(db, *, request: Optional[Dict[str, Any]], user: Dict[str, Any], part: str,
                     http_request: Any = None) -> Tuple[bytes, str]:
     """The bytes of one part of the agreement's kept copy and the name to serve them under, for a permitted reader.
     Raises NotFound for everyone and everything else, and Unreadable when the bytes cannot be given. The audit row
@@ -140,7 +139,7 @@ async def open_part(db, *, request: Optional[Dict[str, Any]], user: Dict[str, An
     if not request or not copies.enabled() or part not in PARTS:
         raise NotFound()
     copy = await kept_copy(db, request)
-    kind = await reader(db, request=request, copy=copy, user=user, side=side) if copy else None
+    kind = await reader(db, request=request, copy=copy, user=user) if copy else None
     if not kind:
         raise NotFound()
     signed = copy.get(copies.FIELD) or {}
@@ -238,5 +237,5 @@ async def annotate_signer_rows(db, *, documents: List[Dict[str, Any]], requests:
         if not found:
             continue
         can_open = found["status"] == KEPT and await reader(
-            db, request=by_id[doc["id"]], copy=found["copy"], user=user, side=SIGNER_SIDE) is not None
+            db, request=by_id[doc["id"]], copy=found["copy"], user=user) is not None
         _say(doc, found, can_open)
