@@ -5,6 +5,7 @@ import { failureKind } from "../lib/readFailure";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Stethoscope, Hammer, Calendar, Activity } from "lucide-react";
 import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
+import { RowCorrectionRequests, StaffCorrectionRequestsProvider } from "../components/ClinicalCorrectionRequests";
 
 const UpcomingRow = ({ task, horseLookup, icon: Icon }) => {
   const horseNames = (task.linked_horse_ids || [])
@@ -94,6 +95,7 @@ export default function Health() {
   }, [attempt]);
 
   return (
+    <StaffCorrectionRequestsProvider>
     <div data-testid="health-page">
       <PageHeader
         eyebrow="Veterinary"
@@ -173,6 +175,7 @@ export default function Health() {
               {/* FF-06-R008-A: the corrected entry's history, and Correct or Mark where the server allows it. */}
               <CorrectionHistory row={v} fields={VET_FIELDS} />
               <CorrectionActions row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
+              <RowCorrectionRequests row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
             </div>
           ))}
           </Listed>
@@ -235,11 +238,13 @@ export default function Health() {
               )}
               <CorrectionHistory row={i} fields={INJURY_FIELDS} />
               <CorrectionActions row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
+              <RowCorrectionRequests row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
             </div>
           ))}
           </Listed>
         </Card>
       </div>
     </div>
+    </StaffCorrectionRequestsProvider>
   );
 }
