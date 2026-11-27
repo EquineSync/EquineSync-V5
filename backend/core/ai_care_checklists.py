@@ -42,30 +42,33 @@ def _words(*names):
 # The plain rule, read sentence by sentence and word by word (one pass, nothing backtracks). A line names a number or
 # an amount when it holds any of these (lead, #1700, 24 Nov 06:56Z: any numeral or number word withholds the line):
 # - a digit, fraction or numeral the model wrote, in any script ("2", "10mg", "1/4th", "\u215c", "\uff12", "\u4e8c"), or a
-#   number word from "zero" to "million", run together or glued to a unit ("twentyfive", "fivehundred", "twoml"),
+#   number word from "zero" to "millions", run together or glued to a unit ("twentyfive", "fivehundred", "twoml"),
 #   whatever invisible marks sit inside it (a zero-width space, a soft hyphen, a variation selector). The only
 #   exception is a clock time with a two-digit hour ("the 07:00 feed") that no unit follows, in a line that doesn't
 #   mix or dilute anything. A stall number, a date, a year, an ordinal, "at 5" and "8 am" all count, so many ordinary
 #   questions are hidden ("is the hay net in stall 4?"), on purpose: a missed dose costs more than a hidden question,
 #   and every recorded source is shown exactly. A number the model put outside a string is withheld too;
-# - "a"/"an"/"another" before a measuring unit, within three words ("a medium scoop"), whatever the verb ("toss her a
-#   flake", "is a scoop appropriate?"), unless the line asks which form ("a tablet or a paste", "as a flake"), what a
-#   measure holds ("how much does a scoop hold?") or which unit is right ("is a pound the right unit?");
+# - "a"/"an"/"another" before a measuring unit, within five words ("a small to medium scoop"), whatever the verb
+#   ("toss her a flake", "is a scoop appropriate?"), unless the line asks which form ("a tablet or a paste", "as a
+#   flake"), what a measure holds ("how much does a scoop hold?") or which unit is right ("is a pound the right
+#   unit?");
 # - "a"/"an" before a dose unit (mL, tab, bolus, packet) at the start of a sentence, after a linking word or a change,
 #   in a question about enough, or with a giving or recommending verb ("should it be a mL?", "we recommend a bolus");
 #   and before anything with a giving verb and a frequency ("give her a bute tonight");
-# - a dose unit with a frequency ("Equioxx: tablet daily"); "the whole", "the remaining", "all of" before a dose
-#   unit with a giving verb or a frequency ("give her the whole syringe");
-# - "half", "a few", "a couple", "both", "once", "an eighth" and the like: a fraction with a medicine or a ration
-#   ("half the Equioxx"); "half a" anything but a length of time ("half a bute", not "half an hour"); after "in",
+# - a dose unit with a frequency, after a colon or after a giving verb ("Equioxx: tablet daily", "Dewormer: tube.",
+#   "give scoop of grain"); "the whole", "the remaining", "all of" before a dose unit with a giving verb or a
+#   frequency ("give her the whole syringe");
+# - "half", "a few", "a couple", "both", "once", "a second", "an eighth" and the like: a fraction with a medicine or a
+#   ration ("half the Equioxx"); "half a" anything but a length of time ("half a bute", not "half an hour"); after "in",
 #   "by", "to" or "on", before "of", or after punctuation ("cut in half", "a couple of bute", "bute: half"); or with a
 #   unit, a giving or recommending verb, a frequency or a change in the sentence;
 # - a change to a dose, ration or medicine, in either order ("taper the dose", "reduce her bute"); halving,
-#   doubling or tripling anything ("halve the Equioxx"); or more, less or extra of one ("more grain at night?").
+#   doubling or tripling anything ("halve the Equioxx"); or more, less, extra, higher or larger of one ("more grain at
+#   night?", "should her dose be higher?").
 # Short frequencies are read as "daily" first ("/day", "every other day", "t.i.d."), and a period after a known
 # abbreviation ("a tsp. daily") doesn't end the sentence. Not caught, and owed before the switch goes on: a dose with
 # no numeral, no number word and no measuring unit or frequency ("give her a bute"), and Roman numerals written in
-# letters ("tabs ii"). Both are pinned in the tests as known limits.
+# letters ("she gets ii tabs"). Both are pinned in the tests as known limits.
 _UNITS = _words(
     'ml mls millilitre millilitres milliliter milliliters cc ccs mg mgs milligram milligrams mcg mcgs microgram '
     'micrograms µg ug gm gms gram grams kg kgs kilo kilos kilogram kilograms lb lbs pound pounds oz ounce ounces '
@@ -79,17 +82,22 @@ _UNITS = _words(
     'spoons spoonful spoonfuls gramme grammes kilogramme kilogrammes slab slabs pt pts gals pail pails meq mmol tbl '
     'tbls pinch pinches splash splashes dash dashes dollop dollops mug mugs mugful mugfuls jug jugs ladle ladles '
     'ladleful ladlefuls shot shots bucketful bucketfuls forkful forkfuls armful armfuls dessertspoon dessertspoons '
-    'dessertspoonful dessertspoonfuls wafer wafers dropperful dropperfuls fistful fistfuls ribbon ribbons')
+    'dessertspoonful dessertspoonfuls wafer wafers dropperful dropperfuls fistful fistfuls ribbon ribbons dropper '
+    'droppers jugful jugfuls bowl bowls bowlful bowlfuls caplet caplets pouch pouches softgel softgels glug glugs dab '
+    'dabs inch inches')
 _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet slice biscuit wedge measure serving cap '
                   'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
                   'tube syringe pinch splash dash dollop mug mugful jug ladle ladleful shot bucketful forkful armful '
-                  'dessertspoon dessertspoonful wafer dropperful fistful ribbon')
+                  'dessertspoon dessertspoonful wafer dropperful fistful ribbon dropper jugful bowl bowlful caplet '
+                  'pouch softgel glug dab inch amount quantity')
 _FILLERS = _words('full level heaping heaped rounded large small big extra more half quarter of single double triple '
                   'generous good whole second the international coffee')
 _NUMBER_WORDS = _words('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
                        'sixteen '
                        'seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred '
-                       'thousand million half quarter third dozen couple few once twice thrice pair pairs both several '
+                       'thousand million tens dozens hundreds thousands millions half quarter third dozen couple few '
+                       'once twice thrice pair pairs both several second eleventh twelfth thirteenth fourteenth '
+                       'fifteenth sixteenth seventeenth eighteenth nineteenth twentieth hundredth '
                        'fourty '
                        'ninty') | _words('fourth fifth sixth seventh eighth ninth tenth fourths fifths sixths sevenths '
                                          'eighths ninths tenths')
@@ -126,7 +134,9 @@ _MEALS = _words('feed feeds feeding feedings meal meals')   # a frequency after 
 _MEAL_LEADS = _words('each every per')
 _NAMED_MEALS = _words('breakfast breakfasts lunch lunches dinner dinners supper suppers')   # "with breakfast", "at dinner"
 _NAMED_MEAL_LEADS = _words('with at after before')
-_WEAK_NUMBERS = _words('half quarter third few couple dozen once twice thrice pair pairs both several fourth fifth sixth '
+_WEAK_NUMBERS = _words('second eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth '
+                        'nineteenth twentieth hundredth '
+                        'half quarter third few couple dozen once twice thrice pair pairs both several fourth fifth sixth '
                         'seventh eighth ninth tenth fourths fifths sixths sevenths eighths ninths tenths')   # with a unit,
 _FRACTIONS = _words('half quarter third')
 _DURATIONS = _words('hour hours minute minutes second seconds day days night nights week weeks month months year years '
@@ -151,7 +161,7 @@ _PHRASE_BREAKS = _words('or and of the a an to in on with for at by from is are 
 _LONGEST = 8000   # longer than any model line, even after NFKC: withheld unread
 _A_GIVEN = _A_UNITS | (_UNITS - _VAGUE - _words('dose doses unit units measure measures cent percent bag bags bucket '
                                                'buckets bin bins can cans tub tubs bottle bottles'))
-_MORE = _words('more less extra additional')
+_MORE = _words('more less extra additional higher larger bigger greater heavier stronger smaller')   # a change
 _DOTTED = re.compile(r'\b([a-z])\.([a-z])(?:\.([a-z]))?\.?(?![a-z])')   # i.u., m.l., t.i.d. read as iu, ml, tid
 _ABBREVIATED = re.compile(r'\b(approx|appx|min|max|est|ca|tsp|tsps|tbsp|tbsps|tbs|lb|lbs|oz|kg|kgs|mg|mgs|mcg|mcgs|ml|mls|'
                           r'qt|qts|pt|pts|gal|cc|ccs|iu|ius|tab|tabs|cap|caps|gm|gms|ltr|ltrs|no|vs|etc)\.(?=\s)')
@@ -222,14 +232,18 @@ def _sentence_has_amount(sentence):
         return True                                                               # halve the Equioxx; double the Equioxx
     changing = any(word in _CHANGES_BROAD or word in _CHANGES_NARROW or word in _CUTS for word in changes)
     recommending = any(word in _RECOMMEND for word in words)
+    medicine_or_ration = any(word in _MEDICINES or word in _CHANGED for word in words)
 
     def unit_ahead(k):
-        """The unit "a"/"an" names: the first within three words ("a medium scoop", "a heaped-up scoop"), stopping
-        where another phrase starts ("a bag or a net"); otherwise the word after any fillers."""
-        for d in range(3):
-            if at(k + d) in _UNITS or at(k + d) in _A_UNITS:
+        """The unit "a"/"an" names: the first within five words ("a medium scoop", "a small to medium scoop", "a
+        level or heaped scoop"), stopping where another phrase starts ("a bag or a net"); otherwise the word after any
+        fillers."""
+        for d in range(5):
+            word = at(k + d)
+            if word in _UNITS or word in _A_UNITS:
                 return k + d
-            if at(k + d) in _PHRASE_BREAKS or at(k + d) == '':
+            if word == '' or (word in _PHRASE_BREAKS
+                              and not (word in ('to', 'or') and at(k + d + 1) not in ('a', 'an', 'another', ''))):
                 break
         return past_fillers(k)
     counted, measure = False, False
@@ -238,7 +252,7 @@ def _sentence_has_amount(sentence):
         if is_number:
             if word not in _WEAK_NUMBERS:
                 return True                                                       # one bute; two Equioxx; a dozen
-            if word in _FRACTIONS and any(w in _MEDICINES or w in _CHANGED for w in words):
+            if word in _FRACTIONS and medicine_or_ration:
                 return True                                                       # half the Equioxx; a third of her ration
             if word in _FRACTIONS and at(i + 1) in ('a', 'an'):
                 if at(i + 2) in _DURATIONS:
@@ -254,8 +268,8 @@ def _sentence_has_amount(sentence):
             return True                                                           # give her the whole syringe
         if word == 'all' and at(i + 1) == 'of' and (giving or frequency) and at(past_fillers(i + 1)) in _A_GIVEN:
             return True                                                           # give all of the tube
-        if word in _A_GIVEN and frequency:
-            return True                                                           # Equioxx: tablet daily; scoop AM and PM
+        if word in _A_GIVEN and (frequency or i in apart or at(i - 1) in _GIVING):
+            return True                                                           # Equioxx: tablet daily; Dewormer: tube.
         if word in ('a', 'an', 'another'):
             j = unit_ahead(i + 1)
             # A measuring unit after "a" is an amount, whatever the verb ("toss her a flake", "is a scoop appropriate?"),
@@ -308,24 +322,27 @@ def names_an_amount(text):
     return any(_sentence_has_amount(part) for part in _SENTENCE.split(text) if part.strip())
 
 
-def _withhold_strings(value):
-    """Every string a model wrote, wherever it sits: lists and objects are walked, other values kept."""
-    if isinstance(value, str):
-        return WITHHELD if names_an_amount(value) else value
+def _withhold_strings(value, counter=None):
+    """Every string a model wrote, wherever it sits: lists and objects are walked, other values kept. Each line
+    withheld adds one to counter[0], so the reader is told how many, never the lines."""
+    if isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
+        if isinstance(value, str) and not names_an_amount(value):
+            return value
+        if counter is not None:
+            counter[0] += 1
+        return WITHHELD                                                           # a number outside a string counts too
     if isinstance(value, list):
-        return [_withhold_strings(row) for row in value]
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return WITHHELD                                                           # a number the model wrote outside a string
+        return [_withhold_strings(row, counter) for row in value]
     if isinstance(value, dict):
-        return {key: _withhold_strings(row) for key, row in value.items()}
+        return {key: _withhold_strings(row, counter) for key, row in value.items()}
     return value
 
 
-def withhold_amounts(draft):
+def withhold_amounts(draft, counter=None):
     """The proposal: the model's own words are read; an item's sources and their ids are the barn's record, left
     exact."""
-    out = {key: (_withhold_strings(value) if key != 'items' else value) for key, value in draft.items()}
-    out['items'] = [{**item, **{key: _withhold_strings(value) for key, value in item.items()
+    out = {key: (_withhold_strings(value, counter) if key != 'items' else value) for key, value in draft.items()}
+    out['items'] = [{**item, **{key: _withhold_strings(value, counter) for key, value in item.items()
                                 if key not in ('sources', 'source_ids')}}
                     for item in draft.get('items', [])]
     return out
@@ -338,27 +355,12 @@ def withhold_job(job_view):
     return {**job_view, 'draft_result': None}
 
 
-def withhold_photo(original):
+def withhold_photo(original, counter=None):
     """An AI photo extraction's observations, as shown; the original sent to the model is not changed."""
     photo = original.get('photo')
     if not isinstance(photo, dict) or not isinstance(photo.get('observations'), list):
         return original
-    return {**original, 'photo': {**photo, 'observations': _withhold_strings(photo['observations'])}}
-
-
-def withheld_lines(draft, original):
-    """How many AI-written lines were left out, in the proposal and the photo observations as shown; the reader is
-    told the number, never the lines."""
-    def count(value):
-        if isinstance(value, str):
-            return int(value == WITHHELD)
-        if isinstance(value, list):
-            return sum(count(row) for row in value)
-        if isinstance(value, dict):
-            return sum(count(row) for key, row in value.items() if key not in ('sources', 'source_ids'))
-        return 0
-    photo = original.get('photo') if isinstance(original, dict) else None
-    return count(draft) + (count(photo.get('observations')) if isinstance(photo, dict) else 0)
+    return {**original, 'photo': {**photo, 'observations': _withhold_strings(photo['observations'], counter)}}
 
 
 def not_sources():
@@ -559,8 +561,9 @@ class Checklists:
         draft['care_applied'] = False
         draft['care_performed'] = False
         gaps = source_gaps_enabled()
+        withheld = [0]
         if gaps:
-            draft = withhold_amounts(draft)
+            draft = withhold_amounts(draft, withheld)
         reviewed_input = None
         if job.get('care_review_input'):
             from core.ai_original_sources import _open
@@ -575,10 +578,10 @@ class Checklists:
             'effect': 'private_review_only', 'care_applied': False, 'care_performed': False}
         if gaps:
             view['job'] = withhold_job(view['job'])
-            view['original'] = withhold_photo(view['original'])
+            view['original'] = withhold_photo(view['original'], withheld)
             view['not_sources'] = not_sources()
             view['withheld_text'] = WITHHELD
-            view['withheld_lines'] = withheld_lines(view['proposal'], view['original'])
+            view['withheld_lines'] = withheld[0]
         return view
 
     async def receipt(self, user, horse_id, request_id):

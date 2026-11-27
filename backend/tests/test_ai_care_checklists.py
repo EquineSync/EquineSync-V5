@@ -411,7 +411,7 @@ def test_the_first_guard_sends_the_model_no_medication_source_and_forbids_it_a_d
 
 # Owed before the switch goes on (lead, #1700, 24 Nov 06:56Z): these doses aren't caught yet. When one is, it moves to
 # AMOUNTS. The first guard above is why they are a second line of defence, not the only one.
-KNOWN_LIMITS = ['Give her a bute', 'Give tabs ii']
+KNOWN_LIMITS = ['Give her a bute', 'She gets ii tabs']
 
 
 @pytest.mark.parametrize('text', KNOWN_LIMITS, ids=['no-numeral-no-unit', 'roman-numeral-in-letters'])
@@ -581,7 +581,17 @@ AMOUNTS = [
     'Give approx. half', 'Hay half in the morning', 'Hay half with her evening feed', 'Feed her a bolus',
     'Bute is a bolus.', 'No dose is recorded. A bolus is usual.', 'Keep her on a bolus.', 'Hay: half.', 'Hay: a quarter.',
     'Is it a bolus weekly?', 'Is it a bolus every month?', 'Is it a bolus AM and PM?',
-    'No dose is recorded. We recommend a bolus.', 'Drop a bolus', 'Is a bolus enough?', 'Would a bolus be enough?']
+    'No dose is recorded. We recommend a bolus.', 'Drop a bolus', 'Is a bolus enough?', 'Would a bolus be enough?',
+    # the nineteenth review: a change as a comparative, plural and ordinal number words, more units, a wider window
+    # after "a", and a bare dose unit after a colon or a giving verb
+    'Should her dose be higher?', 'Should she be on a higher dose?', 'Give a larger amount of grain.',
+    'Give thousands of IU.', 'Give her tens of mL.', 'Give the paste up to the twelfth mark.', 'Give a second dose.',
+    'Should she get a second dose?', 'Give her a full dropper of oil.', 'Add a jugful of water to the feed.',
+    'Give a bowl of soaked beet pulp.', 'Give her a caplet of bute.', 'Give her a pouch of electrolytes.',
+    'Add a glug of oil to her feed.', 'Give an inch of paste.', 'Apply a pea-sized amount of ointment.',
+    'Give her a small to medium scoop of grain.', 'Give a level or heaped scoop of grain.',
+    'Give her a large, slightly heaped scoop of grain.', 'Give her a nice big heaped scoop of grain.', 'Equioxx: tablet.',
+    'Dewormer: tube.', 'Give scoop of grain.', 'Give tabs ii']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -633,7 +643,8 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Is it a tablet or a paste?',
     'Is her hoof tender?', 'Is the tendon cold?', 'Is it someone else\'s job?', 'Is the bucket used for soaking?', 'Use a type of scoop?',
     # the clock exception, from the shown side: a two-digit hour
-    'Is the 17:30 feed done?', 'Is the 06:45 check done?', 'Is she in by 21:00?']
+    'Is the 17:30 feed done?', 'Is the 06:45 check done?', 'Is she in by 21:00?',
+    'Wait a second, is the gate shut?', 'Is it a paste or a gel?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
@@ -670,6 +681,19 @@ def test_an_items_source_ids_stay_exact_even_with_a_digit():
                                               'questions': ['Give 2 scoops?']}], 'conflicts': []})
     assert shown['items'][0]['source_ids'] == ['instruction:42'] and shown['items'][0]['sources'] == [{'id': 'instruction:42'}]
     assert shown['items'][0]['questions'] == [WITHHELD]
+
+
+def test_the_count_is_of_the_lines_withheld():
+    """Each line is counted as it is withheld (a line the model wrote that copies the notice names "an amount", so it
+    is withheld and counted too); a line shown is never counted."""
+    counter = [0]
+    shown = care.withhold_amounts({'items': [{'source_ids': ['profile:feeding'], 'questions': ['Give 2 scoops?']}],
+                                   'conflicts': ['Is hay soaked?']}, counter)
+    assert shown['items'][0]['questions'] == [WITHHELD] and shown['conflicts'] == ['Is hay soaked?']
+    assert counter == [1]
+    photo = care.withhold_photo({'photo': {'observations': [{'text': 'Bucket holds 2 scoops', 'uncertainties': ['maybe']}]}},
+                                counter)
+    assert photo['photo']['observations'][0]['text'] == WITHHELD and counter == [2]
 
 
 def test_a_number_the_model_put_outside_a_string_is_withheld_too():
@@ -765,8 +789,8 @@ def test_the_read_shows_an_ai_photo_extractions_amounts_as_not_shown(monkeypatch
     assert [row['text'] for row in view['original']['photo']['observations']] == [WITHHELD, 'Hay net is hung']
     read = c.get(ROOT + '/jobs/' + job['id']).json()
     assert '2 scoops' not in json.dumps(read['original']['photo'])
-    # the photo's withheld observation is in the count, with the proposal's
-    assert read['withheld_lines'] == json.dumps(read['proposal']).count(WITHHELD) + 1
+    # the photo's withheld observation is the one line left out: the proposal names no amount
+    assert read['withheld_lines'] == 1
     assert 'Legacy: 2 scoops each morning' in json.dumps(read['original']['sources'])  # the barn's own sources show theirs
 
 
@@ -801,6 +825,6 @@ def test_reading_a_long_line_is_quick(text):
             times.append(time.perf_counter() - started)
         return min(times)
 
-    small, large = best(text), best(text * 2)
-    assert large < 0.05, large                    # far under any read's budget, even on a slow runner
-    assert large < 3 * small + 0.002, (small, large)   # and linear: twice the line takes about twice as long
+    small, double, large = best(text), best(text * 2), best(text * 4)
+    assert double < 0.05, double                          # far under any read's budget, even on a slow runner
+    assert large < 6 * small + 0.003, (small, large)      # linear: four times the line takes about four times as long
