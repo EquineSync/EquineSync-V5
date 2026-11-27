@@ -442,11 +442,12 @@ async def _unstore_payee_account(c, world, row_kind):
 
 
 @pytest.mark.parametrize("case", ["as_claimed", "other_destination", "other_fee", "other_amount", "other_currency",
-                                  "stored_account_differs"])
+                                  "stored_account_differs", "paid_without_intent"])
 def test_a_paid_session_binds_on_stripes_own_record(monkeypatch, case):
     """A session with a PaymentIntent binds on Stripe's own record (Q34 on #1670): its destination, fee, amount and
     currency must be what the checkout would have asked for, and the account recorded is the one Stripe shows. A
-    destination that is not today's payee account, or not the invoice's stored account, stays held."""
+    destination that is not today's payee account, or not the invoice's stored account, stays held. A paid session
+    is judged on its PaymentIntent only: one Stripe reports paid without naming it is never bound by inference."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
@@ -464,6 +465,8 @@ def test_a_paid_session_binds_on_stripes_own_record(monkeypatch, case):
             intent["currency"] = "cad"
         if case == "stored_account_differs":  # Stripe paid today's payee account, which is not the one stored
             await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"payee_connect_account_id": "acct_old"}})
+        if case == "paid_without_intent":
+            session["payment_intent"] = None
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
@@ -480,7 +483,8 @@ def test_a_paid_session_binds_on_stripes_own_record(monkeypatch, case):
             return
         assert (r.json()["verdict"], r.json()["bound"]) == ("mismatch", False)
         expected = {"other_destination": "destination", "other_fee": "fee", "other_amount": "amount",
-                    "other_currency": "currency", "stored_account_differs": "payee_account_changed"}[case]
+                    "other_currency": "currency", "stored_account_differs": "payee_account_changed",
+                    "paid_without_intent": "payment_intent_missing"}[case]
         assert [s["differs"] for s in r.json()["sessions"]] == [[expected]]
         await _unchanged(db, row, held)
     run(check, monkeypatch)
@@ -547,7 +551,8 @@ def test_an_unpaid_session_binds_only_by_inference_from_stored_facts(monkeypatch
             stored = await db.provider_invoices.find_one({"id": row["id"]})
             # Marked as an inference, on the invoice and on the row: the account the checkout would have paid.
             assert stored["checkout_lookup_bind"] == {"lookup_id": body["action"]["lookup_id"],
-                                                      "destination_basis": "inferred"}
+                                                      "destination_basis": "inferred",
+                                                      "session_id": world.fake.sessions[-1]["id"]}
             assert body["action"]["destination_basis"] == "inferred"
             assert "the account the checkout would have paid" in body["next_step"]
             return
@@ -585,15 +590,18 @@ def test_a_session_that_names_its_destination_is_compared_directly(monkeypatch, 
     run(check, monkeypatch)
 
 
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
 @pytest.mark.parametrize("case", ["confirmed", "paid_elsewhere"])
-def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destination(monkeypatch, case):
+def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destination(monkeypatch, case, rail):
     """Q34 on #1670, point 3: when a lookup-bound session is paid, the payment webhook reads its PaymentIntent and
-    confirms the destination against the recorded account before it marks the invoice paid. A different destination
-    does not settle: the invoice stays held and the delivery is recorded as needing reconciliation."""
+    confirms the destination against the recorded account before it marks the invoice paid: on a card, at
+    checkout.session.completed; on a bank transfer, at checkout.session.async_payment_succeeded, which settles it.
+    A different destination does not settle: the invoice stays held and the delivery is recorded as needing
+    reconciliation."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
-        await _lose_reply(c, world, row)
+        await _lose_reply(c, world, row, rail)
         session = fake.sessions[-1]
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
@@ -602,17 +610,117 @@ def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destinatio
         fake.pay(session)
         if case == "paid_elsewhere":
             fake.intents["pi_test_1"]["transfer_data"] = {"destination": "acct_someone_else"}
-        done = _event("evt_done", "checkout.session.completed", session, row, payment_status="paid",
-                      payment_intent=session["payment_intent"])
+        kind = "checkout.session.completed"
+        if rail == "bank_transfer":  # authorised first, settled later
+            authorised = _event("evt_auth", kind, session, row, payment_status="unpaid",
+                                payment_intent=session["payment_intent"])
+            assert (await c.post(WEBHOOK, json=authorised)).status_code == 200
+            assert (await db.provider_invoices.find_one({"id": row["id"]}))["settlement_status"] == "processing"
+            kind = "checkout.session.async_payment_succeeded"
+        done = _event("evt_done", kind, session, row, payment_status="paid", payment_intent=session["payment_intent"])
         assert (await c.post(WEBHOOK, json=done)).status_code == 200
         stored = await db.provider_invoices.find_one({"id": row["id"]})
         delivery = await db.provider_billing_events.find_one({"id": "evt_done"})
         if case == "confirmed":
             assert stored["status"] == "paid" and delivery["processing_status"] == "ok"
+            assert stored.get("settlement_status") == ("settled" if rail == "bank_transfer" else stored.get("settlement_status"))
             return
-        assert stored["status"] == "open" and "stripe_payment_intent_id" not in stored
+        assert stored["status"] == "open" and "paid_at" not in stored
+        if rail == "card":
+            assert "stripe_payment_intent_id" not in stored
+        else:
+            assert stored["settlement_status"] == "processing"
         assert delivery["processing_status"] == "failed"
         assert "invoice_destination_requires_reconciliation" in delivery["summary"]
+    run(check, monkeypatch)
+
+
+def test_only_the_session_the_lookup_bound_is_confirmed_against_stripe(monkeypatch):
+    """The invoice's marker names the session the lookup bound, and only that session's payment is read again. A
+    later session recorded on the invoice by an ordinary checkout (once FF-33-R001 PR 4's release lets one be
+    made) settles as ordinary checkouts do, with no PaymentIntent read, so Stripe being unreachable does not fail
+    its delivery."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        bound = fake.sessions[-1]
+        assert (await db.provider_invoices.find_one({"id": row["id"]}))["checkout_lookup_bind"]["session_id"] == bound["id"]
+        later = fake.add(amount_total=bound["amount_total"], status="complete", payment_status="paid",
+                         payment_intent="pi_later")
+        await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"stripe_checkout_session_id": later["id"]}})
+        fake.intent_error = stripe.APIConnectionError("Stripe is unreachable")  # a read would fail the delivery
+        done = _event("evt_later", "checkout.session.completed", later, row, payment_status="paid",
+                      payment_intent="pi_later")
+        assert (await c.post(WEBHOOK, json=done)).status_code == 200
+        paid = await db.provider_invoices.find_one({"id": row["id"]})
+        assert (paid["status"], paid["stripe_payment_intent_id"]) == ("paid", "pi_later")
+    run(check, monkeypatch)
+
+
+PRACTICE_ACCOUNT = "acct_practice_payee"
+
+
+async def _bill_through_practice(c, world):
+    """An invoice billed through a practice (KYC-3): its money goes to the practice's own Connected Account, and
+    when that account was created is on the practice's row. The provider's own row shows an account made long
+    before any claim, so a lookup that read the provider's row instead would bind where it must not."""
+    db = world.db
+    row = await _issue(c, world)
+    await db.provider_practices.insert_one({"id": "practice_1", "name": "Valley Practice",
+                                            "stripe_connect_account_id": PRACTICE_ACCOUNT,
+                                            "stripe_connect_created_at": ACCOUNT_SINCE})
+    await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {
+        "payee_kind": "practice", "payee_id": "practice_1", "payee_connect_account_id": PRACTICE_ACCOUNT}})
+    return row
+
+
+@pytest.mark.parametrize("case", ["inferred", "practice_onboarded_after_the_claim", "paid_to_the_practice",
+                                  "paid_to_the_provider"])
+def test_a_practice_invoice_is_judged_on_the_practices_own_account(monkeypatch, case):
+    """A practice invoice pays the practice's Connected Account (`provider_payee.load_payee_row`), so the lookup
+    compares with that account and reads when the practice's row says it was created, never the provider's: an
+    unpaid session binds by inference on the practice's stamp, and the payment webhook confirms the practice's
+    account; a practice account made after the claim stays held; a paid session binds only when Stripe paid the
+    practice."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _bill_through_practice(c, world)
+        await _lose_reply(c, world, row)
+        session = fake.sessions[-1]
+        assert fake.made[session["id"]]["destination"] == PRACTICE_ACCOUNT
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        if case == "practice_onboarded_after_the_claim":
+            claim = datetime.fromisoformat(held["financial_effect"]["started_at"])
+            await db.provider_practices.update_one({"id": "practice_1"}, {"$set": {
+                "stripe_connect_created_at": (claim + timedelta(minutes=1)).isoformat()}})
+        if case.startswith("paid_"):
+            fake.pay(session)
+        if case == "paid_to_the_provider":
+            fake.intents["pi_test_1"]["transfer_data"] = {"destination": ACCOUNT}
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        if case in ("inferred", "paid_to_the_practice"):
+            assert body["verdict"] == "bound", r.text
+            stored = await db.provider_invoices.find_one({"id": row["id"]})
+            assert (stored["payee_connect_account_id"], stored["checkout_lookup_bind"]["destination_basis"]) == (
+                PRACTICE_ACCOUNT, "inferred" if case == "inferred" else "stripe")
+            if case == "inferred":
+                fake.pay(session)
+                done = _event("evt_done", "checkout.session.completed", session, row, payment_status="paid",
+                              payment_intent=session["payment_intent"])
+                assert (await c.post(WEBHOOK, json=done)).status_code == 200
+                assert (await db.provider_invoices.find_one({"id": row["id"]}))["status"] == "paid"
+            return
+        expected = {"practice_onboarded_after_the_claim": "payee_account_unproven",
+                    "paid_to_the_provider": "destination"}[case]
+        assert (body["verdict"], [s["differs"] for s in body["sessions"]]) == ("mismatch", [[expected]])
+        await _unchanged(db, row, held)
     run(check, monkeypatch)
 
 
@@ -885,8 +993,32 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
         assert "its payment webhooks finish the attempt" in detail["next_step"]
         assert "does not release a provider invoice yet" in detail["next_step"]
         assert "paid or expired" not in detail["next_step"]
+        assert "stays pending until the settle step" not in detail["next_step"]  # the session is not paid
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
         await _unchanged(db, row, stored)
+    run(check, monkeypatch)
+
+
+def test_a_lookup_again_after_binding_a_paid_session_says_it_stays_pending_without_its_event(monkeypatch):
+    """Q33 on #1670: an answer about a paid session says that, if its payment event can no longer be resent, the
+    invoice stays pending until the settle step exists. The answer to a lookup again (the first answer may have
+    been lost) says it too, and does not speak of the session as one still to be paid."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        fake.pay(fake.sessions[-1])
+        capture_audit(monkeypatch, [])
+        first = await _lookup(db, row)
+        assert first.status_code == 200 and first.json()["verdict"] == "bound", first.text
+        assert "stays pending until the settle step" in first.json()["next_step"]
+        again = await _lookup(db, row)
+        assert again.status_code == 409, again.text
+        detail = again.json()["detail"]
+        assert detail["action"]["session_payment_status"] == "paid" and detail["events_to_resend"] == []
+        assert "stays pending until the settle step" in detail["next_step"]
+        assert "once the session is paid" not in detail["next_step"]
+        assert "was paid when it was bound" in detail["next_step"]
     run(check, monkeypatch)
 
 

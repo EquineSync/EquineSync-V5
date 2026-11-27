@@ -1319,6 +1319,10 @@ def test_a_lookup_whose_answer_was_lost_answers_again_without_binding(monkeypatc
         assert "resend them from Stripe" in detail["next_step"]
         assert "evt_early" in detail["next_step"] and "evt_late" in detail["next_step"]
         assert "from its Dashboard for 15 days after the event was created" in detail["next_step"]
+        # The session was paid when it was bound (Q33 on #1670): the answer says the invoice stays pending until the
+        # settle step exists if the payment event can no longer be resent, as the bind's own answer did.
+        assert entry["session_payment_status"] == "paid"
+        assert "stays pending until the settle step" in detail["next_step"]
         # Answered from the earlier lookup's row: Stripe is not read, nothing is bound or recorded again.
         assert len(fake.list_calls) == 1 and len(sink) == audited
         assert await db.billing_actions.count_documents({}) == 1
@@ -1362,6 +1366,8 @@ def test_a_lookup_again_after_a_bind_says_what_it_could_read(monkeypatch, case):
             assert detail["events_to_resend"] is None and "could not be read" in detail["next_step"]
         else:
             assert detail["events_to_resend"] == [] and "No unapplied delivery" in detail["next_step"]
+            assert "once the session is paid or expired" in detail["next_step"]
+        assert "stays pending until the settle step" not in detail["next_step"]  # an open session, not paid
         assert "for 15 days after the event was created" in detail["next_step"]
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
     asyncio.run(scenario(check, monkeypatch))
