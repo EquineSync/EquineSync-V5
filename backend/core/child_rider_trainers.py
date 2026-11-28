@@ -29,14 +29,22 @@ record without the id gives no trainer a ground through it. And the id ties only
 id exists in the agreement's barn and has not ended: the rider form stores whatever id it is given.
 
 ``GROUNDS`` is the whole list: a further ground is one more entry.
+
+**Each ground hands back the records it rests on** (#1747). ``lessons_to_come``, ``standing_places`` and
+``agreements_in_force`` return those records, each with what ties it to the child; the yes or no of a ground is
+"is there one". ``footing`` gives the same records for every current trainer of the barn, for the management
+panel (core/signed_copy_footing). So what the panel shows is what the rule opens: no condition is written twice.
 """
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+LESSON, PLACE, AGREEMENT = "lesson", "standing_place", "agreement"            # the kinds of ground
+BY_RIDER_RECORD, BY_LESSON, BY_AGREEMENT = "rider_record", "lesson", "agreement"   # what ties one to the child
 
 
 async def profile_stands(db, barn_id: str, student_profile_id: str) -> bool:
@@ -53,29 +61,35 @@ async def rider_rows(db, barn_id: str, student_profile_id: str) -> Dict[str, Dic
     return {row["id"]: row for row in rows if row.get("id") and rider_access.is_live_record(row)}
 
 
-async def _lesson_is_the_childs(db, lesson: Dict[str, Any], rider_id: Optional[str], riders: Dict[str, Dict[str, Any]],
-                                student_profile_id: str) -> bool:
-    """The stored tie between a lesson and the child. The rider who takes the lesson must have a live rider record.
-    That record's student profile and the lesson's own must name this child: one of them at least, and not two
-    different ones. Once a substitute rider takes the lesson, the lesson's own id (written for the rider it was booked
-    for) says nothing about who rides it."""
+async def _lesson_tie(db, lesson: Dict[str, Any], rider_id: Optional[str], riders: Dict[str, Dict[str, Any]],
+                      student_profile_id: str) -> Optional[Dict[str, Any]]:
+    """The stored tie between a lesson and the child, or None. The rider who takes the lesson must have a live rider
+    record. That record's student profile and the lesson's own must name this child: one of them at least, and not
+    two different ones. Once a substitute rider takes the lesson, the lesson's own id (written for the rider it was
+    booked for) says nothing about who rides it. What is handed back says which id ties it: the rider record when
+    that record names the child, else the lesson itself."""
     from core import rider_access
     if not rider_id:
-        return False
+        return None
     rider = riders.get(rider_id) or await db.riders.find_one({"id": rider_id, "barn_id": lesson.get("barn_id")}, {"_id": 0})
     if not rider or not rider_access.is_live_record(rider):
-        return False
+        return None
     named = {rider.get("student_profile_id")}
     if not lesson.get("substitute_rider_id"):
         named.add(lesson.get("student_profile_id"))
     named.discard(None)
     named.discard("")
-    return named == {student_profile_id}
+    if named != {student_profile_id}:
+        return None
+    if rider.get("student_profile_id") == student_profile_id:
+        return {"kind": BY_RIDER_RECORD, "rider": rider}
+    return {"kind": BY_LESSON}
 
 
-async def lesson_to_come(db, *, barn_id: str, student_profile_id: str, riders: Dict[str, Dict[str, Any]],
-                         trainer_id: str) -> bool:
-    """A live lesson still to come, with this child as its rider, that this trainer takes."""
+async def lessons_to_come(db, *, barn_id: str, student_profile_id: str, riders: Dict[str, Dict[str, Any]],
+                          trainer_id: str, limit: int = 1) -> List[Dict[str, Any]]:
+    """The live lessons still to come, with this child as their rider, that this trainer takes: the nearest first, up
+    to ``limit``, each with what ties it to the child."""
     from core import barn_clock, rider_profile
     from core.schedule_participant_availability import effective_participants
     named = [{"student_profile_id": student_profile_id}]
@@ -88,41 +102,68 @@ async def lesson_to_come(db, *, barn_id: str, student_profile_id: str, riders: D
     # trainer at all. Neither is the rule: who takes the lesson, and when it starts, are decided below.
     floor = (now - timedelta(days=2)).date().isoformat()
     names_trainer = [{"substitute_trainer_id": trainer_id}, {"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]
+    found: List[Dict[str, Any]] = []
     async for lesson in db.lessons.find(
-            {"barn_id": barn_id, "start_time": {"$gte": floor}, "$and": [{"$or": named}, {"$or": names_trainer}]}, {"_id": 0}):
+            {"barn_id": barn_id, "start_time": {"$gte": floor}, "$and": [{"$or": named}, {"$or": names_trainer}]},
+            {"_id": 0}).sort([("start_time", 1), ("id", 1)]):
         taking = effective_participants(lesson)
         if taking["trainer"] != trainer_id or not rider_profile._live(lesson) or lesson.get("completed"):
             continue
         start = rider_profile._instant(lesson.get("start_time"), zone)
-        if start and start >= now and await _lesson_is_the_childs(db, lesson, taking["rider"], riders, student_profile_id):
-            return True
-    return False
+        tie = await _lesson_tie(db, lesson, taking["rider"], riders, student_profile_id) if start and start >= now else None
+        if tie:
+            found.append({"kind": LESSON, "record": lesson, "tie": tie})
+            if len(found) >= limit:
+                break
+    return found
 
 
-async def standing_place(db, *, barn_id: str, student_profile_id: str, riders: Dict[str, Dict[str, Any]],
+async def lesson_to_come(db, *, barn_id: str, student_profile_id: str, riders: Dict[str, Dict[str, Any]],
                          trainer_id: str) -> bool:
-    """One of the child's rider records holds a standing place, not ended, in an opening this trainer teaches that
-    still runs. A place is made open-ended; once its opening's last date has passed none of its weeks run."""
+    """A live lesson still to come, with this child as its rider, that this trainer takes."""
+    return bool(await lessons_to_come(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders,
+                                      trainer_id=trainer_id))
+
+
+async def standing_places(db, *, barn_id: str, student_profile_id: str, riders: Dict[str, Dict[str, Any]],
+                          trainer_id: str, limit: int = 1) -> List[Dict[str, Any]]:
+    """The standing places, not ended, that the child's rider records hold in openings this trainer teaches that
+    still run: up to ``limit``, each with its opening and the rider record that ties it. A place is made
+    open-ended; once its opening's last date has passed none of its weeks run."""
     from core import lesson_openings
     if not riders:
-        return False
+        return []
     today = await lesson_openings._barn_today(db, barn_id)
     placed = await db[lesson_openings.COMMITMENTS].find(
         {"barn_id": barn_id, "rider_id": {"$in": sorted(riders)}}, {"_id": 0, "opening_id": 1}).to_list(None)
+    found: List[Dict[str, Any]] = []
     for opening_id in sorted({row["opening_id"] for row in placed if row.get("opening_id")}):
         opening = await db[lesson_openings.OPENINGS].find_one(
             {"id": opening_id, "barn_id": barn_id, "trainer_user_id": trainer_id}, {"_id": 0})
         if opening and opening.get("valid_to") and opening["valid_to"] < today:
             continue                                                 # its last date has passed: none of its weeks run
-        if opening and any(held.get("rider_id") in riders for held in await lesson_openings._holding(db, opening, today)):
-            return True
-    return False
+        for held in (await lesson_openings._holding(db, opening, today) if opening else []):
+            if held.get("rider_id") in riders:
+                found.append({"kind": PLACE, "record": held, "opening": opening,
+                              "tie": {"kind": BY_RIDER_RECORD, "rider": riders.get(held.get("rider_id"))}})
+                if len(found) >= limit:
+                    return found
+    return found
 
 
-async def agreement_in_force(db, *, barn_id: str, student_profile_id: str, riders: Dict[str, Dict[str, Any]],
-                             trainer_id: str) -> bool:
-    """A version in force today, on an active agreement of this trainer's, whose beneficiary is the child: the student
-    profile itself, or one of the child's rider records. In force is core/trainer_billing_authority's answer
+async def standing_place(db, *, barn_id: str, student_profile_id: str, riders: Dict[str, Dict[str, Any]],
+                         trainer_id: str) -> bool:
+    """One of the child's rider records holds a standing place, not ended, in an opening this trainer teaches that
+    still runs."""
+    return bool(await standing_places(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders,
+                                      trainer_id=trainer_id))
+
+
+async def agreements_in_force(db, *, barn_id: str, student_profile_id: str, riders: Dict[str, Dict[str, Any]],
+                              trainer_id: str, limit: int = 1) -> List[Dict[str, Any]]:
+    """This trainer's active agreements with a version in force today whose beneficiary is the child (the student
+    profile itself, or one of the child's rider records): up to ``limit``, each with that version and what ties it
+    to the child. In force is core/trainer_billing_authority's answer
     (``version_at``, then ``subject`` for the beneficiary and its payer as they stand now), read the way My Lessons
     reads it (core/own_lessons): accepted by its own payer, with the terms that were accepted, under an active
     program of the same trainer."""
@@ -138,6 +179,7 @@ async def agreement_in_force(db, *, barn_id: str, student_profile_id: str, rider
     rows = await db[billing.AGREEMENTS].find(
         {"barn_id": barn_id, "status": "active", "trainer_user_id": trainer_id, "versions": {"$elemMatch": {"$or": named}}},
         {"_id": 0}).to_list(100)
+    found: List[Dict[str, Any]] = []
     for row in rows:
         try:
             version = billing.version_at(row, today)
@@ -168,11 +210,22 @@ async def agreement_in_force(db, *, barn_id: str, student_profile_id: str, rider
             await billing.subject(db, here, payer, kind, named_id)
         except HTTPException:
             continue                                                 # the beneficiary or its payer no longer stands
-        return True
-    return False
+        tie = {"kind": BY_AGREEMENT} if kind == "student" else {"kind": BY_RIDER_RECORD, "rider": riders.get(named_id)}
+        found.append({"kind": AGREEMENT, "record": row, "version": version, "tie": tie})
+        if len(found) >= limit:
+            break
+    return found
+
+
+async def agreement_in_force(db, *, barn_id: str, student_profile_id: str, riders: Dict[str, Dict[str, Any]],
+                             trainer_id: str) -> bool:
+    """A version in force today, on an active agreement of this trainer's, whose beneficiary is the child."""
+    return bool(await agreements_in_force(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders,
+                                          trainer_id=trainer_id))
 
 
 GROUNDS = (lesson_to_come, standing_place, agreement_in_force)
+FINDERS = (lessons_to_come, standing_places, agreements_in_force)    # the same three, handing back their records
 
 
 async def qualifies(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> bool:
@@ -189,3 +242,26 @@ async def qualifies(db, *, barn_id: Any, student_profile_id: Any, trainer_id: An
         if await ground(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders, trainer_id=trainer_id):
             return True
     return False
+
+
+async def footing(db, *, barn_id: Any, student_profile_id: Any, limit: int = 5) -> List[Dict[str, Any]]:
+    """For the barn's management (core/signed_copy_footing): every current trainer of the barn this child's agreement
+    opens for now, each with the records the grounds rest on: up to ``limit`` + 1 of each kind, so the caller can say
+    that there are more. The checks ``qualifies`` makes, in its order, asked once for the child and then of each
+    trainer. The barn's trainers are read from core/barn_members, which ``trainer_authority.current_here`` reads too;
+    only the role "trainer" is asked for, the one the reader rule opens for."""
+    from core import barn_members
+    if not all(isinstance(value, str) and value for value in (barn_id, student_profile_id)):
+        return []
+    if not await profile_stands(db, barn_id, student_profile_id):
+        return []
+    riders = await rider_rows(db, barn_id, student_profile_id)
+    found: List[Dict[str, Any]] = []
+    for trainer_id in sorted(await barn_members.members(db, barn_id, ("trainer",))):
+        facts: List[Dict[str, Any]] = []
+        for finder in FINDERS:
+            facts += await finder(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders,
+                                  trainer_id=trainer_id, limit=limit + 1)
+        if facts:
+            found.append({"trainer_id": trainer_id, "facts": facts})
+    return found

@@ -581,6 +581,21 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         ) if docusign_signed_copies.enabled() else None
         return await _signed_copy(doc, user, part, request)
 
+    @router.get("/document-signatures/requests/{request_id}/trainer-grounds")
+    async def document_request_trainer_grounds(request_id: str, user=Depends(get_current_user)):
+        """#1747 (404 while docusign_signed_copies is off): for the management of the signed-in barn, which trainers
+        can open this child's signed agreement now, and for each ground who made it and who made the tie to the
+        child (core/signed_copy_footing, built from the records core/child_rider_trainers rests on). Everyone else
+        gets the 404 that names nothing."""
+        from core import signed_copy_footing, signed_copy_readers
+        doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            barn_filter(user, {"id": request_id, "guardian_envelope_of": {"$exists": False}}), {"_id": 0},
+        ) if docusign_signed_copies.enabled() else None
+        try:
+            return await signed_copy_footing.panel(database, request=doc, user=user or {})
+        except signed_copy_readers.NotFound:
+            raise HTTPException(status_code=404, detail="Not found")
+
     @router.get("/document-signatures/templates")
     async def list_document_templates(user=Depends(get_current_user)):
         _require_document_manager(user)
