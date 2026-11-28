@@ -38,8 +38,8 @@ const refusals = {
   observation_not_correctable: "Choose a current observation of the same kind and horse.",
   section_off: "This duty section is switched off.",
   too_many_observations: "The trip has reached its observation limit.",
-  trip_cancelled: "This trip is cancelled.",
-  trip_departed: "The trip has departed. Record subsequent changes as observations.",
+  trip_cancelled: "The trip was cancelled when you submitted this change.",
+  trip_departed: "A recorded departure prevented your earlier change.",
 };
 
 // Each section reads the server's own switch, event permission and view in that order.
