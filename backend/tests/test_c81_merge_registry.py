@@ -48,6 +48,9 @@ NOT_HORSE_RECORDS = {
     "training_event_templates", "training_events", "training_programs", "turnout_plan_designees", "watch_acknowledgements",
     "notification_deliveries", "training_event_location_consents",
     "owner_record_invitations",   # core/owner_record_links: keyed by the owner record, never by a horse
+    # core/facility_maintenance: its teams, routes, visits, contacts and memberships hold no horse; the module names a
+    # horse id only to fence the incident a ticket links to (FD-27, #1705).
+    "maintenance_teams", "maintenance_routes", "maintenance_visits", "facility_contacts", "account_memberships",
 }
 
 

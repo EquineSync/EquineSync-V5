@@ -241,10 +241,17 @@ test('turning off is disabled while it is in flight',async()=>{
   await act(async()=>{finish({data:{}});});
 });
 
-test('the Settings card still offers the page when its check fails for another reason',async()=>{
-  api.get.mockRejectedValue({response:{status:500}});
-  render(<MemoryRouter><RiderHealthCard/></MemoryRouter>);
-  expect(await screen.findByTestId('rider-health-link')).toBeInTheDocument();
+test('the Settings card shows only when the check succeeds: a server error or no network hides it',async()=>{
+  // Lead, 11 Nov 2026: a failure is not "on"; the page itself explains errors to someone who opens it.
+  for (const failure of [{response:{status:500}},{request:{}}]){
+    api.get.mockReset();
+    api.get.mockRejectedValue(failure);
+    const card=render(<MemoryRouter><RiderHealthCard/></MemoryRouter>);
+    await waitFor(()=>expect(api.get).toHaveBeenCalledWith('/rider-health/consent-text'));
+    await settle();
+    expect(card.queryByTestId('rider-health-card')).not.toBeInTheDocument();
+    card.unmount();
+  }
 });
 
 test('a closed ride never reads as still recording, even for a part it closed without an end time',async()=>{

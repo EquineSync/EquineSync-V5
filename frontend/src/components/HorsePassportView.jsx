@@ -1,11 +1,15 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 
 // FF-06-R004: the horse's passport as one read projection, for a stated
 // purpose. Every field says known or unknown, where it came from, when it was
 // set, and whether it is disputed. Read only; hidden when the passport read is
-// off for this environment or the viewer may not read it.
+// off for this environment or the viewer may not read it (both answer 404).
+// FF-06-R009: a read that failed says so and can be tried again, so a failure
+// never reads as "no passport". onShown(bool) tells the page whether there is
+// a passport section on screen, so a link to it is never offered for nothing.
+const REFUSED = new Set([403, 404, 422]);
 
 const LABELS = {
   name: "Name", breed: "Breed", color: "Color", age: "Age", height_hands: "Height (hands)",
@@ -14,19 +18,46 @@ const LABELS = {
 };
 const SOURCE_LABEL = { correction: "Corrected", passport: "From the passport record", profile: "Profile" };
 const LIFE_LABEL = { alive: "Alive", retired: "Retired", missing: "Missing", deceased: "Deceased", unknown: "Not recorded" };
+const usable = (data) => Boolean(data?.fields && typeof data.fields === "object" && !Array.isArray(data.fields));
 const show = (value) => (Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : String(value));
 
-export default function HorsePassportView({ horseId, purpose = "owner_view" }) {
+export default function HorsePassportView({ horseId, purpose = "owner_view", onShown }) {
   const [data, setData] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const shown = useRef(onShown);
+  shown.current = onShown;
   useEffect(() => {
     let active = true;
     setData(null);
+    setFailed(false);
+    shown.current?.(false);   // nothing is on screen until this read answers
     api.get(`/horses/${horseId}/passport`, { params: { purpose } })
-      .then((r) => { if (active) setData(r.data); })
-      .catch(() => { if (active) setData(null); });
+      .then((r) => {
+        if (!active) return;
+        setData(r.data);
+        shown.current?.(usable(r.data));
+      })
+      .catch((err) => {
+        if (!active) return;
+        setData(null);
+        const refused = REFUSED.has(err?.response?.status);
+        setFailed(!refused);
+        shown.current?.(!refused);
+      });
     return () => { active = false; };
-  }, [horseId, purpose]);
-  if (!data?.fields || typeof data.fields !== "object" || Array.isArray(data.fields)) return null;
+  }, [horseId, purpose, attempt]);
+  if (failed) return (
+    <Card hover={false} data-testid="horse-passport-failed">
+      <div className="label-eyebrow mb-2">Passport</div>
+      <div role="alert" className="text-[13px] text-equine-inkMuted flex items-center gap-3 flex-wrap">
+        The passport could not be loaded.
+        <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setAttempt((n) => n + 1)}
+          data-testid="horse-passport-retry">Try again</button>
+      </div>
+    </Card>
+  );
+  if (!usable(data)) return null;
   const fields = Object.entries(data.fields);
   return (
     <Card hover={false} data-testid="horse-passport-view">

@@ -212,6 +212,58 @@ test("FF-06-R009: a tab is part of the address, so a link can open it and Back k
   expect(screen.getByTestId("where")).toBeEmptyDOMElement();
 });
 
+test("FF-06-R009: a link to a tab this person can't open says so over the overview, with a way to the overview", async () => {
+  mockUser = { id: "g-1", role: "groom", barn_id: "barn-a" };
+  serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=identity");
+  const notice = await screen.findByTestId("horse-tab-unavailable");
+  expect(notice).toHaveTextContent("That part of this horse's page isn't available to you.");
+  expect(screen.getByTestId("stub-stall-rest")).toBeInTheDocument();   // the overview, which they may see
+  expect(screen.queryByTestId("tab-identity")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("horse-tab-unavailable-overview"));
+  expect(screen.getByTestId("where")).toBeEmptyDOMElement();
+  expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+});
+
+test("FF-06-R009: a link to a tab that doesn't exist says so too", async () => {
+  serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=nonsense");
+  expect(await screen.findByTestId("horse-tab-unavailable")).toBeInTheDocument();
+});
+
+test("FF-06-R009: a trainer's Identity link waits for the server's answer before saying anything", async () => {
+  mockUser = { id: "t-1", role: "trainer", barn_id: "barn-a" };
+  let answer;
+  serve({ "/horses/h-1/identity/authority": () => new Promise((resolve) => { answer = resolve; }),
+          "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=identity");
+  await screen.findByText("Bella");
+  expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+  await act(async () => { answer({ data: { authority: {} } }); });
+  expect(await screen.findByTestId("tab-identity")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+});
+
+test("FF-06-R009: a trainer whose Identity check fails is told it couldn't be loaded, never that it isn't theirs", async () => {
+  mockUser = { id: "t-1", role: "trainer", barn_id: "barn-a" };
+  let calls = 0;
+  serve({ "/horses/h-1/identity/authority": () => (++calls === 1 ? offline() : Promise.resolve({ data: { authority: {} } })),
+          "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=identity");
+  expect(await screen.findByTestId("horse-tab-failed")).toHaveTextContent("couldn't be loaded");
+  expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("horse-tab-failed-retry"));
+  expect(await screen.findByTestId("tab-identity")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-tab-failed")).not.toBeInTheDocument();
+});
+
+test("FF-06-R009: a trainer the server doesn't offer Identity to is told the tab isn't available", async () => {
+  mockUser = { id: "t-1", role: "trainer", barn_id: "barn-a" };
+  serve({ "/horses/h-1/identity/authority": notFound, "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=identity");
+  expect(await screen.findByTestId("horse-tab-unavailable")).toBeInTheDocument();
+});
+
 test("FF-07-R009: management reaches the horse's transfers from its page", async () => {
   serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
   mountAt("/horses/h-1?tab=owner");
@@ -250,4 +302,46 @@ test("C54 quick entry: an order saved from the Medications tab is listed there a
   expect(api.post.mock.calls[0][1]).toEqual(expect.objectContaining({ horse_id: "h-1", name: "Banamine" }));
   expect(screen.getByText("5 g · once")).toBeInTheDocument();
   expect(screen.getByText("Bute")).toBeInTheDocument();   // the orders already there stay
+});
+
+test("FF-06-R008-A: the Health and Injuries tabs show each entry's label, history and Correct, and a removed one as one line", async () => {
+  serve({
+    "/horses/h-1": () => Promise.resolve({ data: HORSE }),
+    "/vet-records": () => Promise.resolve({ data: [
+      { id: "v1", horse_id: "h-1", title: "Lameness re-check", date: "2026-11-03", vet_name: "Dr Ames", correction_state: "corrected", can_correct: true,
+        corrections: [{ kind: "corrected", corrected_at: "2026-11-03", before: { title: "Lameness exam" }, after: { title: "Lameness re-check" } }] },
+      { id: "w1", horse_id: "h-1", correction_state: "wrong_horse" }] }),
+    "/injuries": () => Promise.resolve({ data: [{ id: "i1", horse_id: "h-1", title: "Heel cut", status: "active", correction_state: "corrected",
+      can_correct: true, corrections: [{ kind: "corrected", corrected_at: "2026-11-04", before: { severity: "mild" }, after: { severity: "moderate" } }] }] }),
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-health"));
+  expect(await screen.findByTestId("correction-label-v1")).toHaveTextContent("Corrected");
+  expect(screen.getByTestId("correct-v1")).toBeInTheDocument();
+  expect(screen.getByTestId("correction-history-toggle-v1")).toBeInTheDocument();
+  expect(screen.getByText("An entry was removed: recorded on the wrong horse.")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("tab-injuries"));
+  expect(await screen.findByTestId("correction-label-i1")).toHaveTextContent("Corrected");
+  expect(screen.getByTestId("correct-i1")).toBeInTheDocument();
+  expect(screen.getByTestId("correction-history-toggle-i1")).toBeInTheDocument();
+});
+
+test("FF-06-R008-B: the Health and Injuries tabs show each entry's open correction request beside it", async () => {
+  serve({
+    "/horses/h-1": () => Promise.resolve({ data: HORSE }),
+    "/vet-records": () => Promise.resolve({ data: [{ id: "v1", horse_id: "h-1", title: "Lameness exam", date: "2026-11-02", vet_name: "Dr Ames", can_correct: true }] }),
+    "/injuries": () => Promise.resolve({ data: [{ id: "i1", horse_id: "h-1", title: "Heel cut", status: "active", can_correct: true }] }),
+    "/clinical-correction-requests": () => Promise.resolve({ data: { requests: [
+      { id: "ccr_1", collection: "vet_records", record_id: "v1", kind: "typed_wrong", changes: { title: "Lameness re-check" }, reason: "The invoice",
+        status: "pending", can_decide: true, requested_by_name: "Owner O", requested_as: "owner", attachments: [] },
+      { id: "ccr_2", collection: "injuries", record_id: "i1", kind: "marking", state: "duplicate", reason: "Entered twice",
+        status: "pending", can_decide: true, requested_by_name: "Owner O", requested_as: "owner", attachments: [] }] } }),
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-health"));
+  expect(await screen.findByTestId("correction-requests-v1")).toHaveTextContent("Title: Lameness re-check");
+  fireEvent.click(screen.getByTestId("tab-injuries"));
+  expect(await screen.findByTestId("correction-requests-i1")).toHaveTextContent("Mark it as duplicate");
 });

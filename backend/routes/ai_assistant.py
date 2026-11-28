@@ -22,6 +22,7 @@ from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailur
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
+from core.ai_review_provenance import OBSERVED_INVENTORY_SOURCES
 from core.tenancy import resolve_barn_id
 from services.ai_draft_extractor import (
     AIStorageClient,
@@ -683,6 +684,8 @@ class OfficialSaveItemIn(BaseModel):
     source_confidence: Optional[Any] = None
     review_status: str = Field(..., max_length=40)
     notes: Optional[List[str] | str] = None
+    # FF-05-R007: the reviewer counted this current quantity themselves (it is not the source's purchased or seen count).
+    current_quantity_verified: bool = False
 
     @field_validator(
         "name",
@@ -1690,8 +1693,14 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         items = [item.model_dump() for item in body.items]
         for index, item in enumerate(items):
             _require_save_ready_item(item, index=index)
+        hashed = body.model_dump(exclude={"idempotency_key"})
+        for item in hashed["items"]:
+            # FF-05-R007: an unticked mark is how every request read before it existed, so a retry of a save made
+            # before this change still matches its receipt.
+            if not item.get("current_quantity_verified"):
+                item.pop("current_quantity_verified", None)
         request_hash = _hash_text(json.dumps(
-            body.model_dump(exclude={"idempotency_key"}), sort_keys=True,
+            hashed, sort_keys=True,
             separators=(",", ":"), ensure_ascii=False,
         ))
 
@@ -1720,6 +1729,21 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 raise HTTPException(409, "AI draft job has already been terminally reviewed")
             if job.get("source_type") not in AI_OFFICIAL_SAVE_SOURCE_TYPES[body.lane]:
                 raise HTTPException(422, "AI draft source type is not approved for this official-save lane")
+            # FF-05-R007: a photo count, a purchased quantity or a walk note is not stock on hand. A quantity from such a
+            # source is saved only when the reviewer says they counted it themselves; otherwise it is refused, never
+            # taken as stock. The purchase stays with its source draft (source_draft_job_id), apart from the stock.
+            observed = body.lane == "inventory_supply" and job.get("source_type") in OBSERVED_INVENTORY_SOURCES
+            if observed:
+                for index, item in enumerate(items):
+                    if item.get("quantity") is not None and not item.get("current_quantity_verified"):
+                        # The request's place for the row, and its storage place: the browser leaves rejected cards
+                        # out, so two rows of one name are told apart by where they are kept.
+                        where = ", ".join(v for v in (item.get("name"), item.get("storage_location")) if v)
+                        raise HTTPException(422, {
+                            "code": "current_quantity_unverified", "index": index,
+                            "message": f"Item {index + 1} ({where}): tick “I verified this current quantity”, or "
+                                       "leave the quantity blank. A receipt, a photo or a walk note is not stock on hand.",
+                        })
             source = await db[AI_SOURCE_COLLECTION].find_one(
                 {"id": job.get("source_id"), "barn_id": barn_id, "user_id": user.get("id")},
                 {"_id": 0}, session=session,
@@ -1796,6 +1820,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                         "location": item.get("storage_location"), "storage_location": item.get("storage_location"),
                         "horse_or_barn_assignment": item.get("horse_or_barn_assignment"),
                     }
+                    if observed:   # FF-05-R007: where the stock figure came from, as the workflow path records it
+                        record["quantity_basis"] = "unknown" if item.get("quantity") is None else "entered_in_review"
                 else:
                     record = {
                         **base, "title": item.get("title") or item.get("name"), "name": item.get("name"),

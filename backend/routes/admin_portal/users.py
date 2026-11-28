@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import audit
-from core import privileged_session
+from core import platform_authority, privileged_session
 from core.permissions import (
     PLATFORM_ROLES,
     platform_role,
@@ -292,7 +292,7 @@ def register(router, ctx) -> None:
         cursor: int = Query(default=0, ge=0),
         user=Depends(get_current_user),
     ):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/users"))  # FF-42-R001 H1
         # Build the Mongo query from optional filters.
         mongo_q: Dict[str, Any] = {}
         if role:
@@ -338,7 +338,7 @@ def register(router, ctx) -> None:
 
     @router.get("/admin/portal/users/{user_id}")
     async def get_user_detail(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/users/{user_id}"))  # FF-42-R001 H1
         target = await _fetch_target_user(user_id)
         if platform_role(user) in _RIDER_HEALTH_PURGE_ROLES:
             target.update(await db.users.find_one({"id": user_id}, _RIDER_HEALTH_PURGE_FIELDS) or {})
@@ -391,13 +391,18 @@ def register(router, ctx) -> None:
             "barn": barn,
             "horses": {"count": horses_count, "recent": horses_recent},
             "recent_audit": recent_audit,
+            # FF-42-R001 H2: whether this reader may approve / reject / suspend / reactivate, as those routes' own gate
+            # decides it (IDENTITY_FEATURES=platform_role_matrix), so the drawer offers no action the server refuses.
+            # It comes with the record the actions act on: there is no moment the drawer has one without the other.
+            "capabilities": {"users_write": platform_role(user) in platform_authority.roles(
+                "POST /api/admin/portal/users/{user_id}/approve", sorted(_USER_FULL_MUTATION_ROLES))},
         }
 
     @router.get("/admin/portal/approvals")
     async def list_approvals(request: Request,
                              limit: int = Query(default=50, ge=1, le=200),
                              user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/approvals"))  # FF-42-R001 H1
         items = await db.users.find(
             {"role_status": "pending_review"}, _USER_SAFE_FIELDS,
         ).sort("created_at", -1).limit(limit).to_list(length=limit)
@@ -413,7 +418,7 @@ def register(router, ctx) -> None:
     @router.post("/admin/portal/users/{user_id}/approve")
     async def approve_user(user_id: str, body: _ApproveBody, request: Request,
                            user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/approve"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc: Dict[str, Any] = {
             "role_status": "active",
@@ -435,7 +440,7 @@ def register(router, ctx) -> None:
     @router.post("/admin/portal/users/{user_id}/reject")
     async def reject_user(user_id: str, body: _NoteBody, request: Request,
                           user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/reject"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         note = _normalise_note(body.review_note)
         set_doc = {
@@ -466,7 +471,7 @@ def register(router, ctx) -> None:
 
     @router.post("/admin/portal/users/{user_id}/suspend")
     async def suspend_user(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/suspend"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc = {
             "account_status": "suspended",
@@ -502,7 +507,7 @@ def register(router, ctx) -> None:
 
     @router.post("/admin/portal/users/{user_id}/reactivate")
     async def reactivate_user(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/reactivate"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc = {
             "account_status": "active",

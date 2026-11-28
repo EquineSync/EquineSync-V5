@@ -248,7 +248,9 @@ async def _care_exception_preflight(db, user, incident_id, task_id):
     from task_engine import TERMINAL_TASK_STATUSES
     import re
     barn_scope.require_barn_staff(user)
-    incident = await db.incidents.find_one(barn_filter(user, {"id": incident_id}), {"_id": 0, "horse_id": 1, "status": 1})
+    from core.horse_scope import fence_clause  # FD-27, as the route's own read of the incident
+    fence = await fence_clause(db, user, "horse_id")
+    incident = await db.incidents.find_one(barn_filter(user, {"id": incident_id, **fence}), {"_id": 0, "horse_id": 1, "status": 1})
     if not incident:
         raise HTTPException(404, "Incident not found")
     task = await db.tasks.find_one(barn_filter(user, {"id": task_id}), {"_id": 0})
