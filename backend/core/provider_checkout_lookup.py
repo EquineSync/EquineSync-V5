@@ -335,6 +335,20 @@ def next_step(verdict: str, projection: Optional[Dict[str, Any]] = None) -> str:
     return MISMATCH_STEP if verdict == shared.MISMATCH else shared.next_step(verdict, projection)
 
 
+# What an unpaid session could have become since the bind, by its status then (CodeRabbit on #1714, the seventh
+# independent review): the row keeps the statuses of the bind, never Stripe's now.
+_UNPAID_AT_BIND = {
+    "open": ("was open and unpaid when it was bound, so it may since have been paid; if the invoice still shows "
+             "this attempt held, resend its events from Stripe."),
+    "complete": ("was complete but not yet paid when it was bound (a bank transfer), so it may since have settled "
+                 "or been returned; if the invoice still shows this attempt held, resend its events from Stripe."),
+    "expired": ("had already expired unpaid when it was bound; once an expiry releases a provider invoice, resend "
+                "its expiry event from Stripe."),
+    None: ("was not paid when it was bound, so it may since have been paid; if the invoice still shows this attempt "
+           "held, resend its events from Stripe."),
+}
+
+
 def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
     """The 409 answer to a lookup of a checkout an earlier lookup bound, from that lookup's row. Its payment
     webhooks finish it; an expiry does not release a provider invoice yet, whatever the session's status now. A
@@ -355,8 +369,7 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
                 "from Stripe.")
     else:
         step = ("No unapplied delivery of its events is on record here; its payment webhooks finish the attempt. The "
-                "session was not paid when it was bound, so it may since have been paid; if the invoice still shows "
-                "this attempt held, resend its events from Stripe.")
+                "session " + _UNPAID_AT_BIND.get(row.get("session_status"), _UNPAID_AT_BIND[None]))
     return {"code": shared.ALREADY_BOUND,
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),

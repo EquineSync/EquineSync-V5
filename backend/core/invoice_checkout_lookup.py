@@ -460,6 +460,20 @@ async def earlier_bind(db, invoice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
          "verdict": BOUND}, {"_id": 0})
 
 
+# What an unpaid session could have become since the bind, by its status then (CodeRabbit on #1714, the seventh
+# independent review): the row keeps the statuses of the bind, never Stripe's now.
+_UNPAID_AT_BIND = {
+    "open": ("was open and unpaid when it was bound, so it may since have been paid or expired; if the invoice "
+             "still shows this attempt held, resend its events from Stripe."),
+    "complete": ("was complete but not yet paid when it was bound (a bank transfer), so it may since have settled "
+                 "or been returned; if the invoice still shows this attempt held, resend its events from Stripe."),
+    "expired": ("had already expired unpaid when it was bound, so its expiry event releases the invoice; if the "
+                "invoice still shows this attempt held, resend that event from Stripe."),
+    None: ("was not paid when it was bound, so it may since have been paid or expired; if the invoice still shows "
+           "this attempt held, resend its events from Stripe."),
+}
+
+
 def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
     """The 409 answer to a lookup of a checkout an earlier lookup bound: that lookup's row, and the
     deliveries of the session's events received before now that are not recorded as applied. A session that
@@ -483,8 +497,7 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
                 "shows this attempt held, resend its events from Stripe.")
     else:
         step = ("No unapplied delivery of its events is on record here; its own webhooks finish the attempt. The "
-                "session was not paid when it was bound, so it may since have been paid or expired; if the invoice "
-                "still shows this attempt held, resend its events from Stripe.")
+                "session " + _UNPAID_AT_BIND.get(row.get("session_status"), _UNPAID_AT_BIND[None]))
     return {"code": ALREADY_BOUND,
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),

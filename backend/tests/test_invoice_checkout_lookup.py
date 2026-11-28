@@ -167,6 +167,30 @@ def test_switched_off_the_lookup_is_absent_and_a_lost_reply_stays_held(monkeypat
     asyncio.run(scenario(check, monkeypatch))
 
 
+@pytest.mark.parametrize("status", ["open", "complete", "expired", "not_recorded"])
+def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
+    """CodeRabbit on #1714 and the seventh independent review: a lookup again answers from the bind's row, whose
+    statuses are the session's when it was bound. An open, unpaid session may since have been paid or expired; a
+    complete, unpaid one is a bank transfer, which settles or is returned; one already expired releases the invoice by
+    its expiry event. None of them is spoken of as still to be paid."""
+    from core import invoice_checkout_lookup as lookup_mod
+    row = {"lookup_id": "lk_1", "session_id": "cs_1", "session_payment_status": "unpaid",
+           "session_expires_at": 1_700_000_000}
+    if status != "not_recorded":
+        row["session_status"] = status
+    step = lookup_mod.already_bound(row, [])["next_step"]
+    want = {"open": "was open and unpaid when it was bound, so it may since have been paid or expired;",
+            "complete": "was complete but not yet paid when it was bound (a bank transfer), so it may since have "
+                        "settled or been returned;",
+            "expired": "had already expired unpaid when it was bound, so its expiry event releases the invoice; if "
+                       "the invoice still shows this attempt held, resend that event from Stripe.",
+            "not_recorded": "was not paid when it was bound, so it may since have been paid or expired;"}[status]
+    assert want in step, step
+    assert "once the session is paid" not in step
+    if status in ("complete", "expired"):
+        assert "may since have been paid" not in step, step
+
+
 def test_a_server_without_a_stripe_key_answers_503_and_changes_nothing(monkeypatch):
     """CodeRabbit on #1714: with the switch on but no Stripe key configured, the barn lookup answers 503 before anything
     is looked up or written, never an unhandled error; the checkout stays held."""
@@ -1432,7 +1456,7 @@ def test_a_lookup_again_after_a_bind_says_what_it_could_read(monkeypatch, case):
             assert detail["events_to_resend"] == [] and "No unapplied delivery" in detail["next_step"]
             # CodeRabbit on #1714 (51d08267): the row keeps the status the session had when it was bound, so the
             # answer says so, as the paid and unknown branches do, and never speaks of the payment as still to come.
-            assert "was not paid when it was bound, so it may since have been paid or expired" in detail["next_step"]
+            assert "unpaid when it was bound, so it may since have been paid or expired" in detail["next_step"]
             assert "once the session is paid" not in detail["next_step"]
         assert "stays pending until the settle step" not in detail["next_step"]  # an open session, not paid
         assert "for 15 days after the event was created" in detail["next_step"]

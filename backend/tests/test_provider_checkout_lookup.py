@@ -940,13 +940,17 @@ def test_a_lookup_bound_authorisation_never_replaces_another_payment(monkeypatch
 
 @pytest.mark.parametrize("case", ["another_intent_recorded", "same_intent_recorded", "no_intent_recorded",
                                   "ordinary_checkout_another_intent", "marker_names_no_session_another_intent",
-                                  "later_ordinary_session_another_intent"])
+                                  "later_ordinary_session_another_intent", "returned_before_another_intent",
+                                  "returned_before_same_intent"])
 def test_a_lookup_bound_return_never_replaces_another_payment(monkeypatch, case):
     """CodeRabbit on #1714 (51d08267): a bank transfer's return (checkout.session.async_payment_failed) on a
     lookup-bound invoice that already records another PaymentIntent fails for reconciliation: the invoice is left as it
     was, no returned-payment fee is recorded and no one is told, as the authorisation and the paid event refuse it. The
     same PaymentIntent, or none, is returned as before. An ordinary checkout's return is unchanged, and so is a later
-    session an ordinary checkout recorded on an invoice whose marker names the session the lookup bound."""
+    session an ordinary checkout recorded on an invoice whose marker names the session the lookup bound. The check
+    comes before the answer for an invoice already returned (the seventh independent review): a return resent on
+    another PaymentIntent fails the same way, and one resent on the same PaymentIntent is answered as applied, with
+    nothing written again."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
@@ -967,9 +971,11 @@ def test_a_lookup_bound_return_never_replaces_another_payment(monkeypatch, case)
             session = fake.add(amount_total=session["amount_total"], status="complete", payment_status="unpaid",
                                payment_intent="pi_later", payment_method_types=["us_bank_account"])
             await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"stripe_checkout_session_id": session["id"]}})
-        recorded = {"same_intent_recorded": session["payment_intent"], "no_intent_recorded": None}.get(case, "pi_another")
+        recorded = {"same_intent_recorded": session["payment_intent"], "no_intent_recorded": None,
+                    "returned_before_same_intent": session["payment_intent"]}.get(case, "pi_another")
         await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {
-            "settlement_status": "processing", **({"stripe_payment_intent_id": recorded} if recorded else {})}})
+            "settlement_status": "returned" if case.startswith("returned_before") else "processing",
+            **({"stripe_payment_intent_id": recorded} if recorded else {})}})
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
         returned = _event("evt_returned", "checkout.session.async_payment_failed", session, row,
                           payment_status="unpaid", payment_intent=session["payment_intent"])
@@ -977,15 +983,44 @@ def test_a_lookup_bound_return_never_replaces_another_payment(monkeypatch, case)
         delivery = await db.provider_billing_events.find_one({"id": "evt_returned"})
         stored = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
         told = await db.notifications.count_documents({"event_type": "provider_invoice.payment_returned"})
-        if case in ("another_intent_recorded", "marker_names_no_session_another_intent"):
+        if case in ("another_intent_recorded", "marker_names_no_session_another_intent",
+                    "returned_before_another_intent"):
             assert delivery["processing_status"] == "failed"
             assert "invoice_state_requires_reconciliation" in delivery["summary"]
             assert stored == held and told == 0
+            return
+        if case == "returned_before_same_intent":  # answered as applied, nothing written or sent again
+            assert delivery["processing_status"] == "ok" and stored == held and told == 0
             return
         assert (delivery["processing_status"], stored["status"], stored["settlement_status"],
                 stored["stripe_payment_intent_id"]) == ("ok", "open", "returned", session["payment_intent"])
         assert stored["returned_payment_fee_due_cents"] > 0 and told >= 1
     run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("status", ["open", "complete", "expired", "not_recorded"])
+def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
+    """CodeRabbit on #1714 and the seventh independent review: a lookup again answers from the bind's row, whose
+    statuses are the session's when it was bound. An open, unpaid session may since have been paid; a complete, unpaid
+    one is a bank transfer, which settles or is returned; one already expired will not be paid, and an expiry does not
+    release a provider invoice yet. None of them is spoken of as still to be paid."""
+    from core import provider_checkout_lookup as plookup
+    row = {"lookup_id": "lk_1", "session_id": "cs_1", "session_payment_status": "unpaid",
+           "session_expires_at": 1_700_000_000, "destination_basis": "stripe"}
+    if status != "not_recorded":
+        row["session_status"] = status
+    step = plookup.already_bound(row, [])["next_step"]
+    want = {"open": "was open and unpaid when it was bound, so it may since have been paid;",
+            "complete": "was complete but not yet paid when it was bound (a bank transfer), so it may since have "
+                        "settled or been returned;",
+            "expired": "had already expired unpaid when it was bound; once an expiry releases a provider invoice, "
+                       "resend its expiry event from Stripe.",
+            "not_recorded": "was not paid when it was bound, so it may since have been paid;"}[status]
+    assert want in step, step
+    assert "once the session is paid" not in step
+    if status in ("complete", "expired"):
+        assert "may since have been paid;" not in step, step
+    assert (plookup.NO_EXPIRY_RELEASE in step) == (status in ("open", "expired")), step
 
 
 def test_a_server_without_a_stripe_key_answers_503_and_changes_nothing(monkeypatch):
@@ -1278,7 +1313,7 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
         assert "does not release a provider invoice yet" in detail["next_step"]
         assert "paid or expired" not in detail["next_step"]
         # CodeRabbit on #1714 (51d08267): the row keeps the status the session had when it was bound.
-        assert "was not paid when it was bound, so it may since have been paid" in detail["next_step"]
+        assert "unpaid when it was bound, so it may since have been paid" in detail["next_step"]
         assert "once the session is paid" not in detail["next_step"]
         assert "stays pending until the settle step" not in detail["next_step"]  # the session is not paid
         assert "inferred from stored data" in detail["next_step"]  # an inferred bind is answered as one again
