@@ -188,6 +188,11 @@ class ProviderInvoiceRefundBody(BaseModel):
     amount_cents: Optional[int] = Field(
         None, gt=0, description="Partial refund amount; omit for a full refund of the remaining balance.")
     reason: str = Field(..., min_length=1, max_length=500)
+    # #1758: the caller's key for this refund, by the editor-command path's rule. Sent again, the same request is
+    # answered from its first result and Stripe is not asked twice; with none, each call is a new refund.
+    request_id: Optional[str] = Field(
+        None, min_length=6, max_length=128, pattern=r"^[A-Za-z0-9_-]+$",
+        description="Your key for this refund. Send the same one again to get the first answer back, not a second refund.")
 
 
 def _line_amount(li: LineItemIn) -> float:
@@ -516,6 +521,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"id": invoice_id, "provider_user_id": user["id"]}, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Invoice not found")
+        # #1758: the claim's request id. An editor command's is its own. A caller's is kept in its own namespace,
+        # "direct:<id>", because the editor path settles a command whose answer was lost by finding a completed effect
+        # by request id and provider on any of the provider's invoices: a direct refund must never be that effect. An
+        # editor request id can never contain the colon (core/editor_commands.py), so no editor id equals a direct one.
+        editor_request_id = getattr(request.state, "editor_request_id", None)
+        request_id = editor_request_id or (f"direct:{body.request_id}" if body.request_id else None)
+        # A refund already done under this request id is answered from its first result, before anything else is
+        # read or asked of Stripe (the invoice may be fully refunded by it, which would refuse it below).
+        if body.request_id:
+            done = next((effect for effect in existing.get("financial_effects") or []
+                         if effect.get("kind") == "refund" and effect.get("state") == "completed"
+                         and effect.get("request_id") == request_id and effect.get("actor_id") == user["id"]), None)
+            if done:
+                row = await db.provider_billing_actions.find_one(
+                    {"invoice_id": invoice_id, "tier": "provider", "action": "refund",
+                     "stripe_refund_id": done.get("provider_id"), "request_id": body.request_id}, {"_id": 0})
+                if not row:
+                    raise HTTPException(409, "This refund is recorded as done, but its ledger row is missing. "
+                                             "Check the saved action; do not repeat it.")
+                if row.get("requested_amount_cents") != body.amount_cents:
+                    raise HTTPException(409, "This request id was used for another refund amount. Send a new "
+                                             "request id for another refund.")
+                return {"ok": True, "stripe_refund_id": row["stripe_refund_id"], "amount_cents": row["amount_cents"],
+                        "status": row["status_after"], "action": row, "replayed": True}
         if existing.get("status") not in ("paid", "refunded"):
             raise HTTPException(409, "Only a paid invoice can be refunded")
         if not existing.get("stripe_payment_intent_id"):
@@ -534,7 +563,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         is_live = _require_live_provider_payments_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         from core import financial_effect_claims as effects
-        effect = await effects.claim(db.provider_invoices, existing, user=user, kind="refund", request_id=getattr(request.state, "editor_request_id", None))
+        # The claim's id, and so Stripe's idempotency key below, are made from that request id, else a fresh one.
+        effect = await effects.claim(db.provider_invoices, existing, user=user, kind="refund", request_id=request_id)
         # reverse_transfer pulls the corresponding amount back out of the
         # provider's Connected Account balance (it was moved there by the
         # original destination charge); refund_application_fee returns
@@ -579,6 +609,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "stripe_refund_id": stripe_refund_id,
                 "is_live": is_live,
                 **payee_rules.refund_payee_metadata(existing),
+                # #1758: what a resend of this request id is answered with, and checked against.
+                **({"request_id": body.request_id, "requested_amount_cents": body.amount_cents,
+                    "status_after": new_status} if body.request_id else {}),
             },
         )
         return {"ok": True, "stripe_refund_id": stripe_refund_id, "amount_cents": amount_cents,

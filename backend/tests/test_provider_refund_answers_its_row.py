@@ -11,8 +11,9 @@ could not see it: `test_provider_payment_refund_void._Collection` (through its `
 `test_provider_practice_payee` also uses for its refund test.
 
 These run the route on a real MongoDB, with Stripe stood in for. They also pin what a repeat does, since a 500 invited
-one: the same full refund again is refused before Stripe is called, and a second partial refund of the same amount is a
-second Stripe refund under a new idempotency key. Nothing on this route tells a retry from a new partial refund."""
+one: the same full refund again is refused before Stripe is called, and a second partial refund of the same amount sent
+with no request id is a second Stripe refund under a new idempotency key. Since #1758 a caller's request id tells a
+retry from a new partial refund (`test_provider_refund_request_id`); with none, nothing does."""
 from __future__ import annotations
 
 import sys
@@ -153,12 +154,12 @@ def test_the_same_full_refund_again_is_refused_before_stripe_is_called(_require_
 
 @pytest.mark.requires_mongo
 def test_a_second_partial_refund_of_the_same_amount_is_a_second_stripe_refund(_require_mongo, monkeypatch):
-    """The retry the 500 invited, for a partial refund. This pins today's behaviour; it is not a decision that a
-    resend should refund again. The route takes no idempotency key from the caller: each request claims the invoice
+    """The retry the 500 invited, for a partial refund sent with NO request id. This pins that behaviour; it is not a
+    decision that a resend should refund again. With no request id from the caller, each request claims the invoice
     afresh under a new request id, so Stripe's idempotency key is new and Stripe refunds again. The only bound is the
-    remaining balance. So before this fix, a provider who resent a partial refund after its 500 refunded the owner
-    twice, and the books recorded both. After it the first answers 200, so nothing invites the resend; a provider who
-    sends the same partial refund twice still refunds twice."""
+    remaining balance. So before #1757, a provider who resent a partial refund after its 500 refunded the owner
+    twice, and the books recorded both. A caller who sends a request id gets one refund for it however often it is
+    sent (#1758, `test_provider_refund_request_id`)."""
     audits, stripe = _setup(monkeypatch)
     body = {"amount_cents": 2500, "reason": "Issue 1756 test"}
 
