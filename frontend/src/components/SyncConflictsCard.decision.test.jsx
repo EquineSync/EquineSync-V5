@@ -200,6 +200,50 @@ test("after a decision's 403, an older read's 401 is not what shows: the card wa
   noRows();
 });
 
+// FF-01-R006 (R006-1c-2), the lead (24 Nov 2026), on CodeRabbit's retained note on #1715: "It goes on the 1c-2 list as
+// one line and one test." A decision's 403 leaves a signed-out card signed-out while its read is out; it still starts
+// the read, and a plain failure of that read never replaces the sign-in line.
+test("two decisions out, the first answers 401 and the second 403: the sign-in line stays while the 403's read is out, and when that read fails", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  const firstDecision = held();
+  const secondDecision = held();
+  const next = held();
+  api.get.mockReturnValue(NEVER);
+  api.get.mockResolvedValueOnce({ data: { items: [first, second, third], count: 3 } }).mockReturnValueOnce(next.promise);
+  api.post.mockReturnValueOnce(firstDecision.promise).mockReturnValueOnce(secondDecision.promise);
+  render(<SyncConflictsCard timezone={BARN_ZONE} />);
+  fireEvent.click(await screen.findByTestId("sync-conflict-keep-sc_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByTestId("sync-conflict-keep-sc_2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  // Both decisions are out: every row is still shown and no read has been started.
+  expect(screen.getByTestId("sync-conflict-sc_1")).toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflict-sc_2")).toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflict-sc_3")).toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflicts-read-signed-out")).not.toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledTimes(1);
+
+  await act(async () => { firstDecision.fail({ response: { status: 401 } }); });
+  expect(screen.getByTestId("sync-conflicts-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  noRows();
+  expect(api.get).toHaveBeenCalledTimes(1);
+
+  await act(async () => { secondDecision.fail(refusal); });
+  // The 403 still starts its read. While that read is out, the sign-in line is still what the card says.
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId("sync-conflicts-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  noRows();
+
+  await act(async () => { next.fail({ response: { status: 500 } }); });
+  expect(screen.getByTestId("sync-conflicts-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  expect(screen.queryByTestId("sync-conflicts-read-failed")).not.toBeInTheDocument();
+  expect(screen.getByTestId("sync-conflicts-card")).not.toHaveTextContent("could not be loaded");
+  expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  expect(screen.queryByTestId("sync-conflicts-stale")).not.toBeInTheDocument();
+  noRows();
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
 // 404.
 test("a decision that answers 404 drops that one row at once and reads again; the other row stays until the read answers", async () => {
   const { decision, next } = await showTwoAndDecide();
