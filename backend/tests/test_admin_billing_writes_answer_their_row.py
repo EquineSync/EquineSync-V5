@@ -1,0 +1,228 @@
+"""#1734: six admin billing writes answer 200 with the rows they wrote, on real MongoDB.
+
+Each handler below inserts a ledger row into `billing_actions` (the KYC review also a review row) and answers with it.
+PyMongo stamps a dict it inserts with an ObjectId `_id`, in place, and FastAPI can't encode an ObjectId, so each
+answered 500 after its write had landed. The fix inserts a copy, as `_log_action` already does, so the dict answered
+is not the one the driver stamped.
+
+These run every handler on a real MongoDB, because the fake databases the other tests of these routes use store a copy
+of what they are given and add no `_id`, so they could not see it:
+- `test_provider_fee_tier_assignment._Collection` (the provider fee tier);
+- `test_barn_invoice_payments._Collection`, through `test_barn_platform_fee._DB` (the barn platform fee);
+- `test_provider_kyc_eligibility._Coll`, also under `test_provider_practices` and `test_provider_practice_payee` (the
+  KYC review, override and resync, and the practice fee tier).
+
+They also pin what a second identical request does, since a 500 invited one."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any, Dict
+
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException
+
+BACKEND = Path(__file__).resolve().parents[1]
+for p in (BACKEND, BACKEND / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from privileged_session_support import proven_verdict  # noqa: E402
+from test_onboarding_recovery_commands import run_db  # noqa: E402
+
+REASON = "Issue 1734 test"
+TRAINER = "trainer-1734"
+PRACTICE = "practice-1734"
+BARN = "barn-1734"
+ACCOUNT = "acct_1734"
+
+FOUNDER = {"id": "founder-1734", "email": "founder-1734@fixtures.equinesync.invalid", "full_name": "Founder",
+           "role": "admin", "barn_id": "home-barn", "account_status": "active", "role_status": "active",
+           "birthdate": "1980-01-01", "platform_role": "super_admin"}
+
+KYC = f"/api/admin/billing/kyc/accounts/individual/{TRAINER}"
+
+# name: (method, path, body, the ledger row's query, the audit action it records)
+WRITES: Dict[str, tuple] = {
+    "provider fee tier": ("PUT", f"/api/admin/billing/providers/{TRAINER}/fee-tier",
+                          {"tier": "standard", "reason": REASON},
+                          {"action": "fee_tier.assign", "provider_user_id": TRAINER}, "admin.billing.fee_tier.assign"),
+    "practice fee tier": ("PUT", f"/api/admin/billing/practices/{PRACTICE}/fee-tier",
+                          {"tier": "standard", "reason": REASON},
+                          {"action": "fee_tier.assign", "practice_id": PRACTICE}, "admin.billing.fee_tier.assign"),
+    "KYC review": ("POST", f"{KYC}/review", {"outcome": "cleared", "note": REASON},
+                   {"action": "kyc.review", "provider_user_id": TRAINER}, "admin.billing.kyc.review"),
+    "KYC override": ("POST", f"{KYC}/override", {"action": "hold", "reason": REASON},
+                     {"action": "kyc.override.hold", "provider_user_id": TRAINER}, "admin.billing.kyc.override.hold"),
+    "KYC resync": ("POST", f"{KYC}/resync", {"reason": REASON},
+                   {"action": "kyc.resync", "provider_user_id": TRAINER}, "admin.billing.kyc.resync"),
+    "barn platform fee": ("PUT", f"/api/admin/billing/barns/{BARN}/platform-fee", {"mode": "waived", "reason": REASON},
+                          {"action": "barn_platform_fee.assign", "barn_id": BARN},
+                          "admin.billing.barn_platform_fee.assign"),
+}
+
+
+class _Account(dict):
+    def to_dict(self):
+        return dict(self)
+
+
+class _Stripe:
+    """A platform client whose one call, accounts.retrieve, answers a verified account. Nothing reaches Stripe."""
+
+    def __init__(self):
+        self.v1 = self
+        self.accounts = self
+        self.reads = []
+
+    def retrieve(self, account_id, *args, **kwargs):
+        self.reads.append(account_id)
+        return _Account({"id": account_id, "details_submitted": True, "charges_enabled": True,
+                         "payouts_enabled": True,
+                         "requirements": {"currently_due": [], "past_due": [], "eventually_due": [],
+                                          "pending_verification": [], "errors": [], "disabled_reason": None,
+                                          "current_deadline": None}})
+
+
+def _setup(monkeypatch):
+    """Today's gates (the matrix switch off), the practice accounts and the KYC resync on, Stripe stood in for, and
+    audit rows recorded here."""
+    monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+    monkeypatch.setenv("PROVIDER_PRACTICE_ACCOUNTS_ENABLED", "1")
+    monkeypatch.setenv("FINANCE_FEATURES", "connect_resync")
+    stripe = _Stripe()
+    monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: stripe)
+    audits = []
+
+    async def record(**kwargs):
+        audits.append(kwargs.get("action"))
+
+    async def record_denial_awaited(*args, **kwargs):
+        audits.append("denied")
+
+    monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.audit.record_denial_awaited", record_denial_awaited)
+    return audits, stripe
+
+
+async def _seed(db):
+    await db.users.insert_one(dict(FOUNDER))
+    await db.users.insert_one({"id": TRAINER, "role": "trainer", "full_name": "Trainer 1734",
+                               "email": f"{TRAINER}@fixtures.equinesync.invalid", "stripe_connect_account_id": ACCOUNT})
+    await db.provider_practices.insert_one({"id": PRACTICE, "name": "Practice 1734", "legal_name": "Practice 1734 LLC",
+                                            "category": "veterinary"})
+    await db.barns.insert_one({"id": BARN, "name": "Barn 1734", "status": "active"})
+
+
+def _client(db):
+    from routes import admin_billing_actions
+
+    async def current():
+        return {**FOUNDER, "_privileged_session": proven_verdict()}
+
+    app = FastAPI()
+    app.include_router(admin_billing_actions.build_router(db=db, get_current_user=current), prefix="/api")
+    # A handler that raises after its write is answered 500 here, as in production, rather than raised into the test.
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+
+def _keys(value):
+    """Every key anywhere in an answer."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            yield key
+            yield from _keys(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from _keys(inner)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("name", list(WRITES))
+def test_each_write_answers_200_with_the_row_it_wrote_once(_require_mongo, monkeypatch, name):
+    method, path, body, ledger, audit_action = WRITES[name]
+    audits, _stripe = _setup(monkeypatch)
+
+    async def check(db):
+        await _seed(db)
+        async with _client(db) as c:
+            r = await c.request(method, path, json=body)
+        assert r.status_code == 200, (name, r.status_code, r.text[:300])
+        answer = r.json()
+        assert "_id" not in set(_keys(answer)), answer
+        assert await db.billing_actions.count_documents(ledger) == 1
+        assert answer["action"] == await db.billing_actions.find_one(ledger, {"_id": 0})
+        assert [a for a in audits if a.startswith("admin.billing.")] == [audit_action]
+        if name == "KYC review":
+            assert await db.provider_kyc_reviews.count_documents({"user_id": TRAINER}) == 1
+            assert answer["review"] == await db.provider_kyc_reviews.find_one({"user_id": TRAINER}, {"_id": 0})
+            assert answer["action"]["review_id"] == answer["review"]["id"]
+
+    run_db(check)
+
+
+# A second identical request: the fee tiers, the platform fee and the hold find their terms already in place and answer
+# a no-op, writing nothing more; the resync reads Stripe again and records a second read. The KYC review is below.
+REPEATS = {"provider fee tier": True, "practice fee tier": True, "KYC override": True, "barn platform fee": True,
+           "KYC resync": False}
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("name", list(REPEATS))
+def test_a_repeat_of_each_write_answers_200_and_writes_what_it_says(_require_mongo, monkeypatch, name):
+    method, path, body, ledger, audit_action = WRITES[name]
+    noop = REPEATS[name]
+    audits, stripe = _setup(monkeypatch)
+
+    async def check(db):
+        await _seed(db)
+        async with _client(db) as c:
+            first = await c.request(method, path, json=body)
+            again = await c.request(method, path, json=body)
+        assert (first.status_code, again.status_code) == (200, 200), (name, first.text[:300], again.text[:300])
+        assert "_id" not in set(_keys(again.json())), again.json()
+        rows = await db.billing_actions.find(ledger, {"_id": 0}).sort("created_at", 1).to_list(10)
+        if noop:
+            assert again.json().get("noop") is True and "action" not in again.json(), again.json()
+            assert rows == [first.json()["action"]]
+            assert [a for a in audits if a.startswith("admin.billing.")] == [audit_action]
+        else:
+            assert again.json()["changed"] is False and stripe.reads == [ACCOUNT, ACCOUNT]
+            assert [row["id"] for row in rows] == [first.json()["action"]["id"], again.json()["action"]["id"]]
+            assert len({row["id"] for row in rows}) == 2
+            assert [a for a in audits if a.startswith("admin.billing.")] == [audit_action, audit_action]
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_repeated_kyc_review_records_a_second_review_and_answers_200_for_each(_require_mongo, monkeypatch):
+    """The retry the 500 invited. Before the fix the first review was saved and answered 500, so an operator who sent
+    it again recorded a second review of the same look. Now the first answers 200 with its review. A repeat is still a
+    second review: nothing dedupes one, because a review is a record that someone looked, and two looks are two rows.
+    Each answer carries its own review and ledger row, the account names the second as its last admin action, and the
+    account's detail lists both."""
+    method, path, body, ledger, audit_action = WRITES["KYC review"]
+    audits, _stripe = _setup(monkeypatch)
+
+    async def check(db):
+        await _seed(db)
+        async with _client(db) as c:
+            first = await c.request(method, path, json=body)
+            again = await c.request(method, path, json=body)
+            detail = await c.get(KYC)
+        assert (first.status_code, again.status_code, detail.status_code) == (200, 200, 200), (
+            first.text[:300], again.text[:300], detail.text[:300])
+        one, two = first.json(), again.json()
+        assert one["review"]["id"] != two["review"]["id"] and one["action"]["id"] != two["action"]["id"]
+        assert await db.provider_kyc_reviews.count_documents({"user_id": TRAINER}) == 2
+        assert await db.billing_actions.count_documents(ledger) == 2
+        trainer = await db.users.find_one({"id": TRAINER}, {"_id": 0})
+        assert trainer["payout_eligibility"]["last_admin_action_id"] == two["action"]["id"]
+        listed = [row["id"] for row in detail.json()["reviews"]]
+        assert sorted(listed) == sorted([one["review"]["id"], two["review"]["id"]]), listed
+        assert [a for a in audits if a.startswith("admin.billing.")] == [audit_action, audit_action]
+
+    run_db(check)
