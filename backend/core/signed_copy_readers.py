@@ -79,8 +79,12 @@ async def own_trainer(db, *, request: Dict[str, Any], copy: Dict[str, Any], user
 
     The barn's plain trainer assignment on the horse record counts only when trainer_authority.ASSIGNMENT_COUNTS
     does (C72 Q2; the founder's answer of 3 Nov 2026 is that it does not), so this rule reads that one flag and
-    follows it. A minor's agreement has no rider ground: a client link to the minor's parent does not say which
-    child, and no stored fact ties a trainer to that rider yet."""
+    follows it.
+
+    A minor's agreement has no client-link ground: a link to the minor's parent does not say which child. For a
+    minor's agreement that is not a lease, the child's own trainer is the one core/child_rider_trainers finds
+    (founder SC-3, SC-3r, SC-3s): a lesson still to come, a standing place not ended, or a training agreement in
+    force that names the child, each tied to the child by a stored id."""
     from core import guardian_envelopes, leasee_grants, trainer_authority
     uid, barn_id = user.get("id"), request.get("barn_id")
     if (user.get("role") or "").strip().lower() != "trainer" or not isinstance(uid, str) or not uid:
@@ -94,7 +98,13 @@ async def own_trainer(db, *, request: Dict[str, Any], copy: Dict[str, Any], user
             if horse and leasee_grants.is_assigned_trainer(user, horse):
                 return True
     if copy.get(guardian_envelopes.PARENT_FIELD):
-        return False
+        # A child rider's agreement. One that names a horse is opened through the horse only (above). For one that
+        # does not, founder SC-3, SC-3r and SC-3s say which trainer is the child's own (core/child_rider_trainers).
+        if horse_id:
+            return False
+        from core import child_rider_trainers
+        return await child_rider_trainers.qualifies(
+            db, barn_id=barn_id, student_profile_id=request.get("subject_student_profile_id"), trainer_id=uid)
     subject = request.get("subject_user_id")
     if not subject or not await trainer_authority.current_here(db, barn_id, uid):
         return False
