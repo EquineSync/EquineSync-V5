@@ -1,4 +1,4 @@
-"""FF-42-R001 H3 (APG-01 P01-H, design note #1673): the 22 rows the matrix's money-action, financial-repair,
+"""FF-42-R001 H3 (APG-01 P01-H, design note #1673): the 23 rows the matrix's money-action, financial-repair,
 financial-policy-and-batch and KYC-and-reminder groups record, decided by `core/platform_authority.py` behind
 ``IDENTITY_FEATURES=platform_role_matrix``.
 
@@ -59,6 +59,7 @@ REPAIR = (
     "POST /api/admin/billing/subscriptions/{subscription_id}/resync",
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup",
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup",  # FF-33-R001 PR 3 (#1714), born enforced
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back",
     "POST /api/admin/provider-invoices/run",
     "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync",
@@ -111,6 +112,7 @@ BODIES: Dict[str, Optional[Dict[str, Any]]] = {
     "POST /api/admin/billing/resync": {"kind": "not-a-kind", "stripe_id": "h3-unknown"},
     KYC_RESYNC: {"reason": "FF-42-R001 H3 test"},
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup": {"reason": "FF-42-R001 H3 test"},
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup": {"reason": "FF-42-R001 H3 test"},
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back":
         {"reason": "FF-42-R001 H3 test", "evidence_reference": "H3-evidence"},
     "PUT /api/admin/billing/providers/{user_id}/fee-tier": {"tier": "standard", "reason": "FF-42-R001 H3 test"},
@@ -144,9 +146,9 @@ def _codes(text: str) -> frozenset:
 # ---------------------------------------------------------------- the table
 
 
-def test_h3_enforces_exactly_its_22_rows():
+def test_h3_enforces_exactly_its_23_rows():
     pa = _pa()
-    assert len(H3) == 22 and len(set(H3)) == 22
+    assert len(H3) == 23 and len(set(H3)) == 23
     assert set(pa.H3) == set(H3) and not set(H3) & (set(H1) | set(H2))
     assert set(pa.ENFORCED) == set(H1) | set(H2) | set(H3)  # H1, H2 and H3 together
     # ... they are the companion document's money, repair, policy-and-batch and KYC-and-reminder groups ...
@@ -169,12 +171,12 @@ def test_h3_enforces_exactly_its_22_rows():
             groups[cells[1]] = routes
     assert len(groups) == 4
     assert set().union(*groups.values()) == set(H3)
-    # ... and with them the switch decides every one of the change table's 62 rows.
-    assert len(every) == 62 and every == set(pa.ENFORCED)
+    # ... and with them the switch decides every one of the change table's 63 rows.
+    assert len(every) == 63 and every == set(pa.ENFORCED)
 
 
 def test_an_eligible_role_runs_nothing_until_a_delegation_exists(monkeypatch):
-    """D-04: billing admins are eligible on the money actions, and platform and billing admins on five repairs, for
+    """D-04: billing admins are eligible on the money actions, and platform and billing admins on six repairs, for
     a later recorded delegation (ADM-031). No delegation exists, so with the switch on none of them runs the route."""
     pa = _pa()
     monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)

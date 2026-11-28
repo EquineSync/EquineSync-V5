@@ -40,10 +40,10 @@ Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
   own row (``core.admin_editor_commands.command_roles``), which records the same
   roles as its canonical handler's (F-PM-2; a test holds the two rows equal);
   its source and receipt reads keep the adapter's roles, as their rows record.
-- H3 (``H3``): the 22 money-action, financial-repair, financial-policy-and-batch
+- H3 (``H3``): the 23 money-action, financial-repair, financial-policy-and-batch
   and KYC-and-reminder rows, the same way. Each asks only for its ``execute``
   set: a role the row records as ``eligible`` runs nothing, as above.
-- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 62 rows. A
+- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 63 rows. A
   route outside it keeps the gate it has, and may not ask ``roles``.
 """
 from __future__ import annotations
@@ -267,7 +267,7 @@ H2 = frozenset({
 })
 
 # H3: the companion document's money-action, financial-repair, financial-policy-and-batch and KYC-and-reminder
-# groups. A row's ``eligible`` roles (BA on the money actions; PA BA on five repairs) run nothing: only ``execute`` is
+# groups. A row's ``eligible`` roles (BA on the money actions; PA BA on six repairs) run nothing: only ``execute`` is
 # asked, until a recorded D-04 delegation exists (ADM-031).
 H3 = frozenset({
     # Money actions (rule 3, F-PM-3)
@@ -282,6 +282,7 @@ H3 = frozenset({
     "POST /api/admin/billing/subscriptions/{subscription_id}/resync",
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup",
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup",  # FF-33-R001 PR 3, born enforced
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back",
     "POST /api/admin/provider-invoices/run",
     "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync",
@@ -294,7 +295,7 @@ H3 = frozenset({
     "POST /api/admin/care-reminders/run",
 })
 
-# Every row the switch decides: all 62 of the change table's.
+# Every row the switch decides: all 63 of the change table's.
 ENFORCED = H1 | H2 | H3
 
 

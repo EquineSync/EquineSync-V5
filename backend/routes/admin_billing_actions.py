@@ -152,7 +152,7 @@ def _require_billing_action(user: Dict[str, Any], key: str) -> None:
     ``execute`` set while it is on. That is the founder alone on the money
     actions, the financial repairs, the policy changes and the batches, and SA BA
     on the KYC review and reminders. A role the row records only as eligible for
-    a later D-04 delegation (BA on the money actions, PA BA on five repairs)
+    a later D-04 delegation (BA on the money actions, PA BA on six repairs)
     runs nothing."""
     _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
 
@@ -2050,8 +2050,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own payment
         webhooks finish it (an expiry does not release a provider invoice yet, FF-33-R001 PR 4). Reads Stripe,
         never writes to it; no money moves. Every answer but a bind leaves the invoice held. Behind its own switch,
-        FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's checkout_lookup does not open it."""
-        _require_platform_billing_authority(user)
+        FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's checkout_lookup does not open it.
+        Its gate is H3's, born matching its matrix row: the billing set while IDENTITY_FEATURES=platform_role_matrix
+        is off, the founder alone while it is on (PA BA eligible only under a D-04 delegation, so they run nothing)."""
+        _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
         if not finance_features.enabled(finance_features.PROVIDER_CHECKOUT_LOOKUP):
             raise HTTPException(404, "Not found")
