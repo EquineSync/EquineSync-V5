@@ -148,7 +148,8 @@ def test_a_child_who_rides_as_the_substitute_is_the_lessons_rider(on_mongo, ds, 
     on_mongo(scenario)
 
 
-def test_an_older_lesson_that_names_its_trainer_only_as_trainer_user_id_counts(on_mongo, ds, voids, monkeypatch):
+def test_a_lesson_that_names_its_trainer_only_as_trainer_user_id_counts(on_mongo, ds, voids, monkeypatch):
+    # Lessons written before trainer_id was used name their trainer as trainer_user_id.
     switched_on(monkeypatch)
 
     async def scenario(db, api):
@@ -320,7 +321,8 @@ def test_an_agreement_in_force_that_names_the_childs_rider_record_is_a_ground(on
     "it-is-another-trainers", "someone-other-than-the-payer-accepted-it", "the-accepted-terms-are-not-these-terms",
     "the-payer-is-no-longer-the-childs-guardian", "its-program-is-closed", "it-is-another-barns",
     "a-later-version-in-force-names-another-child", "it-is-another-trainers-under-this-trainers-program",
-    "its-program-is-another-trainers", "its-beneficiary-id-is-not-an-id"])
+    "its-program-is-another-trainers", "its-beneficiary-id-is-not-an-id", "its-beneficiary-is-not-a-record",
+    "one-of-its-versions-is-not-a-record"])
 def test_an_agreement_that_is_not_in_force_for_the_child_opens_nothing(on_mongo, ds, voids, monkeypatch, case):
     switched_on(monkeypatch)
 
@@ -367,6 +369,12 @@ def test_an_agreement_that_is_not_in_force_for_the_child_opens_nothing(on_mongo,
         elif case == "its-beneficiary-id-is-not-an-id":             # a list that holds the rider's id: refused, no error
             await db.trainer_billing_agreements.update_one(
                 {"id": "tba-1"}, {"$set": {"versions.0.beneficiary": {"kind": "rider", "id": ["r-teen"]}}})
+        elif case == "its-beneficiary-is-not-a-record":             # a bare id where a record belongs: refused, no error
+            await db.trainer_billing_agreements.update_one({"id": "tba-1"}, {"$set": {"versions.0.beneficiary": CHILD}})
+            await db.trainer_billing_agreements.update_one({"id": "tba-1"}, {"$push": {"versions": {
+                "version": 2, "status": "pending", "effective_from": "2099-01-01", "beneficiary": {"kind": "student", "id": CHILD}}}})
+        elif case == "one-of-its-versions-is-not-a-record":         # the version in force is real; a stray value sits beside it
+            await db.trainer_billing_agreements.update_one({"id": "tba-1"}, {"$push": {"versions": "terms-1"}})
         elif case == "a-later-version-in-force-names-another-child":    # the older version named this child
             await db.trainer_billing_agreements.update_one({"id": "tba-1"}, {"$push": {"versions": {
                 "version": 2, "status": "accepted", "effective_from": "2026-06-01", "effective_through": None,
@@ -435,6 +443,24 @@ def test_an_agreement_that_names_no_child_gives_no_trainer_a_ground(on_mongo, ds
         value = None if named == "nothing" else {"id": CHILD}
         await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"subject_student_profile_id": value}})
         assert await refused(db), named
+    on_mongo(scenario)
+
+
+def test_a_value_that_is_not_an_id_is_never_asked_of_the_database(on_mongo, ds, voids, monkeypatch):
+    # The rule compares stored ids. A value shaped like a query ("any profile at all") is not an id: asked as one it
+    # would match every child. The rule refuses it before it reads anything.
+    from core import child_rider_trainers
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch)
+        await a_place(db)
+        assert await child_rider_trainers.qualifies(db, barn_id=BARN, student_profile_id=CHILD, trainer_id="trina") is True
+        for any_at_all in ({"$ne": None}, {"$exists": True}, ["sp-teen"], 7):
+            assert await child_rider_trainers.qualifies(
+                db, barn_id=BARN, student_profile_id=any_at_all, trainer_id="trina") is False, any_at_all
+            assert await child_rider_trainers.qualifies(
+                db, barn_id=BARN, student_profile_id=CHILD, trainer_id=any_at_all) is False, any_at_all
     on_mongo(scenario)
 
 
