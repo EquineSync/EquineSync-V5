@@ -99,6 +99,14 @@ def need_rows(value, label):
     return value
 
 
+def switcher_choices(account):
+    choices = need_rows(account.get("barns", []), "barn switcher")
+    require(all(isinstance(r.get("barn_id"), str) and r["barn_id"] and
+                isinstance(r.get("role"), str) and r["role"] for r in choices),
+            "the app returned an unreadable barn membership")
+    return choices
+
+
 @dataclass
 class Reply:
     status: int
@@ -327,9 +335,7 @@ class Walk:
         role = FACILITY_ROLES[actor]
         if person:
             home = person.me.get("home_barn_id") or person.me.get("barn_id")
-            choices = need_rows(person.me.get("barns", []), "barn switcher")
-            require(all(isinstance(r.get("barn_id"), str) and isinstance(r.get("role"), str) for r in choices),
-                    "the app returned an unreadable barn membership")
+            choices = switcher_choices(person.me)
             if person.me.get("barn_id") == barn or any(r["barn_id"] == barn for r in choices):
                 scoped = self.check_person(actor, person.token, barn)
                 require(scoped.id == person.id and scoped.me["role"] == role, "unexpected membership role or identity")
@@ -347,14 +353,15 @@ class Walk:
             second = self.membership(actor, first, "SECOND_BARN")
             barns = {self.facility("BARN"), self.facility("SECOND_BARN")}
             require(len(barns) == 2 and second.id == first.id, "two distinct facility memberships are required")
-            home = self.facility("BARN")
-            require(second.me.get("home_barn_id") == home, "the original home facility was not confirmed")
+            home = first.me.get("home_barn_id")
+            require(isinstance(home, str) and home in barns and second.me.get("home_barn_id") == home,
+                    "the original home facility was not confirmed")
             # After acceptance, both switcher reads must reflect the saved membership.
             for current in (first, second):
                 barn = current.me["barn_id"]
                 me = self.check_person(actor, second.token, barn).me
-                choices = need_rows(me.get("barns"), "barn switcher")
-                require(me.get("id") == first.id and me.get("home_barn_id") == home
+                choices = switcher_choices(me)
+                require(me.get("id") == first.id and me.get("home_barn_id") == home and me.get("role") == FACILITY_ROLES[actor]
                         and {r.get("barn_id") for r in choices if r.get("active") is True} == {barn}
                         and barns.issubset({r.get("barn_id") for r in choices if r.get("role") == FACILITY_ROLES[actor]}),
                         "both active switcher contexts could not be confirmed")
