@@ -72,6 +72,56 @@ def test_a_trainers_open_records_its_footing_in_the_required_row(on_mongo, ds, v
     on_mongo(scenario)
 
 
+def test_the_row_keeps_ids_and_fixed_kinds_only(on_mongo, ds, voids, monkeypatch):
+    # Lead, 28 Nov 2026: "The footing in the audit row is ids and fixed kinds only (the ground kind, the record id,
+    # what made the tie, the horse id, the link id): no names, no free text, nothing about a child beyond the ids the
+    # row already carries." Whatever the footing is built from, the row keeps only those.
+    switched_on(monkeypatch)
+    from core import signed_copy_readers
+    real = signed_copy_readers._child_footing
+
+    def with_more(fact):
+        built = real(fact)
+        return {**built, "rider_name": "Teen Rider", "note": "booked by phone", "starts_at": "2026-12-01",
+                "tie": {**built["tie"], "rider_name": "Teen Rider"}}
+
+    monkeypatch.setattr(signed_copy_readers, "_child_footing", with_more)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        assert (await opened(db))["metadata"].get("footing") == {
+            "ground": "lesson", "record_id": "les-1", "tie": {"kind": "rider_record", "rider_id": "r-teen"}}
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("cannot", ["building-it-raises", "it-names-no-record", "it-names-a-ground-the-rule-has-not"])
+def test_when_the_ground_cannot_be_said_the_trainer_opens_as_today_and_the_row_records_none(on_mongo, ds, voids,
+                                                                                            monkeypatch, cannot):
+    # Lead, 28 Nov 2026: "If the rule cannot say which ground let the trainer in, the open still happens as today and
+    # the row says "footing not recorded" rather than guessing."
+    switched_on(monkeypatch)
+    from core import signed_copy_readers
+
+    def unsayable(fact):
+        if cannot == "building-it-raises":
+            raise KeyError("record")
+        if cannot == "it-names-no-record":
+            return {"ground": "lesson", "record_id": None, "tie": {"kind": "lesson"}}
+        return {"ground": "a-ground-of-its-own", "record_id": "les-1", "tie": {"kind": "lesson"}}
+
+    monkeypatch.setattr(signed_copy_readers, "_child_footing", unsayable)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        metadata = (await opened(db))["metadata"]                   # the trainer opens it, as today
+        assert "footing" in metadata and metadata["footing"] is None
+        entry = only((await shown(db)).get("opened") or [])
+        assert entry["footing"] is None and entry["holds"] is None
+    on_mongo(scenario)
+
+
 def test_the_footing_recorded_is_the_first_ground_in_the_rules_order(on_mongo, ds, voids, monkeypatch):
     # A lesson still to come, a standing place and an agreement all hold: the rule asks for a lesson first, so the
     # lesson is what the open rests on.
