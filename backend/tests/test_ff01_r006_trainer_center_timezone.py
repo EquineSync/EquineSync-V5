@@ -7,19 +7,27 @@ barn the center reads. For a trainer the center reads with no barn, the same rul
 Rule 3: "PROVIDER: the viewer's own zone, as barnTime does, and the badge says which clock it is ("your time"), never a
 bare HH:MM that could be read as the barn's."
 
+The lead, 28 Nov 2026, 23:00Z (#1770, choice B): "The rule underneath rules 2 and 3 is "the badge names the clock the
+data was computed on". For the center that is barn_zone(resolve_barn_id(user)), which already returns the default zone
+for an id with no barn record, exactly as /tasks/today does. So the center's timezone is never null, the trainer's Today
+and dashboard agree ... ", your time" stays for the provider page alone, which has no barn at all."
+
 The barn the center reads is the request's barn: the one an X-Active-Barn header names for a member, else the
-trainer's own. A trainer still in the workspace a sign-up starts in reads no barn, and is given no zone (null), so the
-page says the time is the viewer's own. In-process, on the real app and its database; no clock is pinned (none is read).
+trainer's own. A trainer still in the workspace a sign-up starts in is given the zone GET /tasks/today counts their day
+on, the default zone, whether or not that workspace has a row yet (a plan's checkout writes one, with no zone).
+In-process, on the real app and its database; no clock is pinned (none is read).
 """
 from __future__ import annotations
 
 import pytest
 
 from core.auth import create_token
+from core.barn_clock import DEFAULT_TIMEZONE
+from core.barn_joining import private_workspace_id
 
 BARN = "barn_ff01_r006"
-OWN_WORKSPACE = "acct_owner_ff01_r006_trainer"
 TRAINER = "ff01_r006_trainer"
+OWN_WORKSPACE = private_workspace_id({"id": TRAINER, "role": "trainer"})
 
 
 def _trainer(db, barn_id, **extra):
@@ -48,12 +56,24 @@ def test_the_center_names_its_barns_zone_as_the_barns_day_does(client, isolated_
     assert day.json()["timezone"] == named
 
 
-def test_a_trainer_the_center_reads_with_no_barn_is_given_no_zone(client, isolated_app_database):
+def _todays_zone(client, headers):
+    day = client.get("/api/tasks/today", headers=headers)
+    assert day.status_code == 200, day.text
+    return day.json()["timezone"]
+
+
+@pytest.mark.parametrize("row", [None, {"account_type": "individual_owner", "billing_scope": "standalone_individual_owner",
+                                        "name": "R006 Trainer Membership"}],
+                         ids=["no_row_yet", "the_row_a_plans_checkout_writes"])
+def test_a_trainer_in_their_own_workspace_is_given_the_zone_their_today_is_counted_on(client, isolated_app_database, row):
+    """The lead (23:00Z): "A test that the center and /tasks/today name the same zone for such an id." Never null, and
+    the same as the trainer's Today: the default zone, with or without the workspace's own row."""
     db = isolated_app_database
+    if row:
+        db.barns.insert_one({"id": OWN_WORKSPACE, "owner_user_id": TRAINER, **row})
     headers = _trainer(db, OWN_WORKSPACE, workspace="private")
     body = _center(client, headers)
-    assert "timezone" in body
-    assert body["timezone"] is None
+    assert body["timezone"] == _todays_zone(client, headers) == DEFAULT_TIMEZONE
 
 
 def test_the_zone_is_the_active_barns_when_the_trainer_works_in_another(client, isolated_app_database):
@@ -63,5 +83,7 @@ def test_the_zone_is_the_active_barns_when_the_trainer_works_in_another(client, 
     db.account_memberships.insert_one({"id": "am_ff01_r006", "user_id": TRAINER, "account_type": "facility",
                                        "barn_id": BARN, "role": "trainer", "membership_status": "active",
                                        "role_status": "active"})
-    assert _center(client, headers)["timezone"] is None
-    assert _center(client, {**headers, "X-Active-Barn": BARN})["timezone"] == "America/Denver"
+    # In their own workspace, the default zone, as their Today; in the barn they work in, that barn's.
+    assert _center(client, headers)["timezone"] == _todays_zone(client, headers) == DEFAULT_TIMEZONE
+    active = {**headers, "X-Active-Barn": BARN}
+    assert _center(client, active)["timezone"] == _todays_zone(client, active) == "America/Denver"
