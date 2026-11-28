@@ -1261,8 +1261,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 elif obj.get("payment_status") == "unpaid":
                     # Bank transfer: authorised, not yet settled (terms 3.5).
                     existing = await db.provider_invoices.find_one({'id': invoice_id}, {'_id': 0})
+                    bound_by_lookup = (existing or {}).get('checkout_lookup_bind') or {}
                     if not _provider_session_matches(existing, obj) or existing.get('status') not in {'open', 'overdue'} or existing.get('settlement_status') == 'returned':
                         outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_session_requires_reconciliation {invoice_id}", invoice_id
+                    elif (bound_by_lookup and bound_by_lookup.get('session_id') in (None, obj.get('id'))
+                          and existing.get('stripe_payment_intent_id') not in (None, obj.get('payment_intent'))):
+                        # A lookup-bound invoice that already records another PaymentIntent keeps it, as the paid
+                        # event's check does (_mark_provider_invoice_paid); ordinary checkouts are unchanged.
+                        outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
                     else:
                         changed = await db.provider_invoices.update_one(_provider_event_scope(existing),
                             {"$set": {"settlement_status": "processing", "authorized_at": _iso(_now()), "stripe_payment_intent_id": obj.get("payment_intent")}})

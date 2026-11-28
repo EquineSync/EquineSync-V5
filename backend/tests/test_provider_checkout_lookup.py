@@ -883,6 +883,51 @@ def test_a_lookup_bound_settle_never_settles_over_a_return_or_another_payment(mo
     run(check, monkeypatch)
 
 
+@pytest.mark.parametrize("case", ["another_intent_recorded", "same_intent_recorded", "no_intent_recorded",
+                                  "ordinary_checkout_another_intent"])
+def test_a_lookup_bound_authorisation_never_replaces_another_payment(monkeypatch, case):
+    """CodeRabbit on #1714: a bank transfer's authorisation (checkout.session.completed, unpaid) on a lookup-bound
+    invoice that already records another PaymentIntent fails for reconciliation and leaves the invoice as it was, so
+    the paid event after it cannot settle over that PaymentIntent either. The same PaymentIntent, or none, is
+    authorised as before. An ordinary checkout's authorisation is unchanged: it records the event's PaymentIntent."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        if case.startswith("ordinary"):
+            fake.lose_reply = False
+            assert (await _checkout(c, row, "bank_transfer")).status_code == 200
+        else:
+            await _lose_reply(c, world, row, "bank_transfer")
+            capture_audit(monkeypatch, [])
+            r = await _lookup(db, row)
+            assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        session = fake.sessions[-1]
+        fake.pay(session)
+        recorded = {"another_intent_recorded": "pi_another", "ordinary_checkout_another_intent": "pi_another",
+                    "same_intent_recorded": session["payment_intent"]}.get(case)
+        if recorded:
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"stripe_payment_intent_id": recorded}})
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        authorised = _event("evt_auth", "checkout.session.completed", session, row, payment_status="unpaid",
+                            payment_intent=session["payment_intent"])
+        assert (await c.post(WEBHOOK, json=authorised)).status_code == 200
+        delivery = await db.provider_billing_events.find_one({"id": "evt_auth"})
+        stored = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        if case == "another_intent_recorded":
+            assert delivery["processing_status"] == "failed"
+            assert "invoice_state_requires_reconciliation" in delivery["summary"]
+            assert stored == held
+            settled = _event("evt_settled", "checkout.session.async_payment_succeeded", session, row,
+                             payment_status="paid", payment_intent=session["payment_intent"])
+            assert (await c.post(WEBHOOK, json=settled)).status_code == 200
+            assert await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
+            assert (await db.provider_billing_events.find_one({"id": "evt_settled"}))["processing_status"] == "failed"
+            return
+        assert (delivery["processing_status"], stored["status"], stored["settlement_status"],
+                stored["stripe_payment_intent_id"]) == ("ok", "open", "processing", session["payment_intent"])
+    run(check, monkeypatch)
+
+
 def test_a_server_without_a_stripe_key_answers_503_and_changes_nothing(monkeypatch):
     """CodeRabbit on #1714: with the switch on but no Stripe key configured, the lookup answers 503 before anything is
     looked up or written, never an unhandled error; the invoice stays held."""
