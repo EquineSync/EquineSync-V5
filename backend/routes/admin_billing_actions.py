@@ -94,7 +94,7 @@ from core import provider_practices as practices
 from core.dunning import run_dunning_tick
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core import privileged_session
-from core.permissions import has_platform_role
+from core.permissions import has_platform_role, platform_role
 from core.provider_access import PROVIDER_ROLES
 from core.provider_payments import (
     DEFAULT_TIER,
@@ -125,8 +125,9 @@ logger = logging.getLogger("equinesync.admin_billing")
 
 def _require_platform_billing_authority(user: Dict[str, Any],
                                         roles: Sequence[str] = _BILLING_PLATFORM_ROLES) -> None:
-    """``roles`` is the platform billing set unless a route H1 enforces passes the
-    APG-01 matrix's (``platform_authority.roles``, FF-42-R001)."""
+    """``roles`` is the platform billing set unless a route the switch decides (an
+    H1 read or an H3 action) passes the APG-01 matrix's (``platform_authority.roles``,
+    FF-42-R001)."""
     if not has_platform_role(user, *roles):
         raise HTTPException(
             403,
@@ -142,6 +143,16 @@ def _require_billing_read(user: Dict[str, Any], key: str) -> None:
     """A billing read H1 enforces (FF-42-R001): the platform billing set while
     ``IDENTITY_FEATURES=platform_role_matrix`` is off, the APG-01 matrix's roles
     (the billing section's, with the auditor) while it is on."""
+    _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
+
+
+def _require_billing_action(user: Dict[str, Any], key: str) -> None:
+    """A billing action H3 enforces (FF-42-R001): the platform billing set while
+    ``IDENTITY_FEATURES=platform_role_matrix`` is off, the APG-01 matrix's
+    ``execute`` set while it is on. That is the founder alone on the money
+    actions, the financial repairs, the policy changes and the batches, and SA BA
+    on the KYC review and reminders. A role the row records only as eligible for
+    a later D-04 delegation (BA on the money actions) runs nothing."""
     _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
 
 
@@ -712,7 +723,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         retry). Every write of the result carries the owner token: an expired
         owner's result is dropped (409 ``operation_ownership_lost``).
         """
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/operations/{operation_id}/reconcile")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         row = await ops.load(db, operation_id)
         if not row:
@@ -858,7 +869,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         resend. This lists the connected account's payouts from Stripe and
         records each through the webhook's own recorder. Reads Stripe, never
         writes to it; no money moves. Needs Payouts read on the platform key."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/payouts/backfill")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
         if not resolved:
@@ -885,7 +896,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         or payment intent re-read from Stripe and rewritten through its
         webhook handler, bypassing the event dedupe. Reads Stripe, never
         writes to it; no money moves; no flag."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/resync")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         from routes.subscriptions_webhook_handlers import RESYNC_KINDS, resync_from_stripe
         kind = (body.kind or "").strip().lower()
@@ -937,7 +948,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         Stripe's resend of an already-processed event is answered as
         handled, so a row a past handler mapped wrongly never heals on its
         own). Reads Stripe, never writes to it; no money moves; no flag."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/subscriptions/{subscription_id}/resync")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         _refuse_store_managed(await _load_subscription(subscription_id), "resync")
         from routes.subscriptions_webhook_handlers import resync_subscription_from_stripe
@@ -951,7 +962,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/subscriptions/{subscription_id}/refund")
     async def refund_subscription(subscription_id: str, body: RefundBody,
                                   request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/subscriptions/{subscription_id}/refund")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         _refuse_store_managed(await _load_subscription(subscription_id), "refund")
 
@@ -1059,7 +1070,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/subscriptions/{subscription_id}/void")
     async def void_subscription(subscription_id: str, body: VoidBody,
                                 request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/subscriptions/{subscription_id}/void")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         sub = await _load_subscription(subscription_id)
         _refuse_store_managed(sub, "void")
@@ -1108,7 +1119,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/subscriptions/{subscription_id}/credit")
     async def credit_subscription(subscription_id: str, body: CreditBody,
                                   request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/subscriptions/{subscription_id}/credit")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         sub = await _load_subscription(subscription_id)
         _refuse_store_managed(sub, "credit")
@@ -1201,7 +1212,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/provider-invoices/{invoice_id}/void")
     async def admin_void_provider_invoice(invoice_id: str, body: VoidBody,
                                           request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/void")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         invoice = await _load_provider_invoice(invoice_id)
         async with ops.operation(
@@ -1243,7 +1254,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/provider-invoices/{invoice_id}/refund")
     async def admin_refund_provider_invoice(invoice_id: str, body: RefundBody,
                                             request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/refund")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         invoice = await _load_provider_invoice(invoice_id)
         # R-420-D05: the operation is resolved before the mutable balance checks,
@@ -1381,7 +1392,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # automatic loop.
     @router.post("/admin/billing/dunning/tick")
     async def dunning_tick(request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/dunning/tick")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         # P01-E (D-08, F-06-1): the tick can charge a reinstatement fee and stage
         # customer mail. Intent before the pass; the outcome carries its stats.
@@ -1519,7 +1530,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.put("/admin/billing/providers/{user_id}/fee-tier")
     async def assign_provider_fee_tier(user_id: str, body: FeeTierBody,
                                        request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "PUT /api/admin/billing/providers/{user_id}/fee-tier")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_fee_tier_target(user_id)
         return await _assign_fee_tier(
@@ -1558,7 +1569,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.put("/admin/billing/practices/{practice_id}/fee-tier")
     async def assign_practice_fee_tier(practice_id: str, body: FeeTierBody,
                                        request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "PUT /api/admin/billing/practices/{practice_id}/fee-tier")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_practice_fee_tier_target(practice_id)
         result = await _assign_fee_tier(
@@ -1692,7 +1703,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # the first-payout summary the tripwire reads.
             "payouts": await payouts.list_payouts(db, row.get("stripe_connect_account_id")),
             "payout_summary": await payouts.payout_summary(db, row.get("stripe_connect_account_id")),
-            "resync_enabled": finance_features.enabled(finance_features.CONNECT_RESYNC),
+            # The billing page offers "Read this account again from Stripe" on this flag, so it is true only while
+            # the resync is on and the reader passes the resync's own gate (FF-42-R001 H3): with
+            # IDENTITY_FEATURES=platform_role_matrix off, every reader of this detail; with it on, the founder.
+            "resync_enabled": finance_features.enabled(finance_features.CONNECT_RESYNC) and platform_role(user) in
+            platform_authority.roles("POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
+                                     _BILLING_PLATFORM_ROLES),
         }
         if kind == "practice":
             memberships = await db.provider_practice_memberships.find(
@@ -1709,7 +1725,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/review")
     async def review_kyc_account(kind: str, account_id: str, body: KycReviewBody, request: Request,
                                  user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review")  # FF-42-R001 H3
         target = await _load_kyc_target(kind, account_id)
         row = target["row"]
         now = _now_iso()
@@ -1747,7 +1763,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
                                    user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_kyc_target(kind, account_id)
         row = target["row"]
@@ -1808,7 +1824,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         otherwise stays stale. Reads Stripe, never writes to it; no money moves.
         A webhook that lands while Stripe is being read wins: nothing is written.
         Behind FINANCE_FEATURES=connect_resync."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the other resyncs
         if not finance_features.enabled(finance_features.CONNECT_RESYNC):
             raise HTTPException(404, "Not found")
@@ -1879,7 +1895,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         a list not read to its end, a changed quote, or a session Stripe expired
         more than 30 days ago.
         Behind FINANCE_FEATURES=checkout_lookup."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
         if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
             raise HTTPException(404, "Not found")
@@ -2029,7 +2045,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         9 Nov): its journal entry was never written nor given back, and only the maker's same request could do
         either. Refused while the maker still has a current account with billing authority at the invoice's
         barn, naming them. Never by the payer. Behind FINANCE_FEATURES=barn_credit."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): it restores money owed to a payer
         from core import barn_credit_ledger as credit
         if not credit.enabled():
@@ -2067,7 +2083,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def run_kyc_reminders(request: Request, user=Depends(get_current_user)):
         """Manual deadline-reminder pass (architecture §3.4). In-app always;
         email only under PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/kyc/reminders/run")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         # P01-E (D-08): messaging. Intent before the pass; outcome carries the stats.
         async with audit.required_action(
@@ -2162,7 +2178,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.put("/admin/billing/barns/{barn_id}/platform-fee")
     async def assign_barn_platform_fee(barn_id: str, body: BarnPlatformFeeBody,
                                        request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "PUT /api/admin/billing/barns/{barn_id}/platform-fee")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         barn = await _load_barn_for_fee(barn_id)
         assignment = barn_fee.normalize_barn_fee_policy_assignment(
