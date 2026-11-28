@@ -131,8 +131,8 @@ async def a_manager(db, uid="max", name="Max Manager"):
 
 
 async def substituted(db, at, by, **sent):
-    """A substitution as the route records it: one lesson.substituted event with the ids the screen sent (it sends the
-    current rider and horse with every substitution), by whoever sent it."""
+    """A substitution as the route records it: one lesson.substituted event with the ids that were sent (the Lessons
+    screen sends the booked rider and horse unless another is picked), by whoever sent it."""
     await db.lesson_training_events.insert_one({
         "id": f"ev-{at}", "barn_id": BARN, "collection": "lessons", "record_id": "les-1", "event_type": "lesson.substituted",
         "metadata": {"reason": "cover", "substitute_trainer_id": sent.get("trainer"), "substitute_horse_id": sent.get("horse"),
@@ -148,8 +148,8 @@ def a_substitution(by, at, **fields):
                                   "the-child-whose-rider-record-has-no-name"])
 def test_a_ground_a_substitution_made_shows_who_substituted(on_mongo, ds, voids, monkeypatch, case):
     # The rule gives a lesson to the rider and trainer it now has, substitutes first. So a substitution can be what
-    # made the ground: management sees who substituted, beside who booked the lesson for someone else. The rows are the
-    # shapes the Lessons screen writes: it sends the current rider with every substitution.
+    # made the ground: management sees who substituted, beside who booked the lesson for someone else. The rows are
+    # shapes the Lessons screen writes: it sends the booked rider unless another is picked.
     switched_on(monkeypatch)
 
     async def scenario(db, api):
@@ -161,15 +161,15 @@ def test_a_ground_a_substitution_made_shows_who_substituted(on_mongo, ds, voids,
                            **a_substitution("max", T1, substitute_trainer_id="trina", substitute_trainer_name="Trina",
                                             substitute_rider_id="r-teen", substitute_rider_name="Teen Rider"))
             await substituted(db, T1, "max", trainer="trina", rider="r-teen")
-            expected = {"kind": "substituted", "rider": False, "trainer": True, "only_last": False,
-                        "by": person("Max Manager"), "at": T1, "recorded": True}
+            expected = {"kind": "substituted", "rider": None, "trainer": "substituted", "by": person("Max Manager"),
+                        "at": T1, "recorded": True}
         else:                                                       # booked for a guest; the child substituted in
             await db.riders.insert_one(dict(GUEST))
             await a_lesson(db, rider_id="r-guest", rider_name="Guest Rider", created_by_user_id="mgr", created_at=MADE,
                            **a_substitution("max", T1, substitute_rider_id="r-teen", substitute_rider_name="Teen R."))
             await substituted(db, T1, "max", rider="r-teen")
-            expected = {"kind": "substituted", "rider": True, "trainer": False, "only_last": False,
-                        "by": person("Max Manager"), "at": T1, "recorded": True}
+            expected = {"kind": "substituted", "rider": "substituted", "trainer": None, "by": person("Max Manager"),
+                        "at": T1, "recorded": True}
         trainer = only((await shown(db))["trainers"])
         assert trainer["name"] == "Trina"
         ground = only(trainer["grounds"])
@@ -182,8 +182,8 @@ def test_a_ground_a_substitution_made_shows_who_substituted(on_mongo, ds, voids,
 
 
 def test_a_substitution_that_changed_neither_the_rider_nor_the_trainer_is_not_said_to(on_mongo, ds, voids, monkeypatch):
-    # A horse-only substitution from the screen sends the booked rider again. That is not a substitute rider, as the
-    # rest of the app reads it (core/lesson_outcome, core/lesson_move_requests).
+    # A horse-only substitution from the screen sends the booked rider again (its default). That is not a substitute
+    # rider, as the rest of the app reads it (core/lesson_outcome, core/lesson_move_requests).
     switched_on(monkeypatch)
 
     async def scenario(db, api):
@@ -197,8 +197,9 @@ def test_a_substitution_that_changed_neither_the_rider_nor_the_trainer_is_not_sa
 
 
 def test_each_substitution_is_shown_with_who_made_it_not_only_the_last(on_mongo, ds, voids, monkeypatch):
-    # Max substitutes the child into a guest's lesson; later Mia changes only the horse (the screen sends the child
-    # again). The row keeps Mia as the last to substitute. The events keep both, so the panel names Max for the child.
+    # Max substitutes the child into a guest's lesson; later Mia changes only the horse and picks the child again as
+    # the rider. The row keeps Mia as the last to substitute. The events keep both, so the panel names Max for the
+    # child and nothing for Mia's horse change.
     switched_on(monkeypatch)
 
     async def scenario(db, api):
@@ -210,8 +211,96 @@ def test_each_substitution_is_shown_with_who_made_it_not_only_the_last(on_mongo,
         await substituted(db, T1, "max", rider="r-teen")
         await substituted(db, T2, "mgr", rider="r-teen", horse="h-2")
         assert only(only((await shown(db))["trainers"])["grounds"]).get("changed") == [
-            {"kind": "substituted", "rider": True, "trainer": False, "only_last": False, "by": person("Max Manager"),
+            {"kind": "substituted", "rider": "substituted", "trainer": None, "by": person("Max Manager"), "at": T1,
+             "recorded": True}]
+    on_mongo(scenario)
+
+
+def test_a_substitution_left_at_the_screens_defaults_puts_the_booked_rider_back_and_says_so(on_mongo, ds, voids,
+                                                                                            monkeypatch):
+    # The screen's rider field starts at the booked rider. Booked: the child, with Tom. Max substitutes a guest in
+    # (the child no longer rides). Later Mia makes Trina the trainer and leaves the rider at its default, which puts
+    # the child back. Trina now takes the lesson with the child: both acts are shown, each with who did it.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_manager(db)
+        await db.riders.insert_one(dict(GUEST))
+        await a_lesson(db, trainer_id="tom", created_by_user_id="mgr", created_at=MADE,
+                       **a_substitution("mgr", T2, substitute_rider_id="r-teen", substitute_trainer_id="trina"))
+        await substituted(db, T1, "max", rider="r-guest")
+        await substituted(db, T2, "mgr", rider="r-teen", trainer="trina")
+        assert only(only((await shown(db))["trainers"])["grounds"]).get("changed") == [
+            {"kind": "substituted", "rider": "substituted", "trainer": None, "by": person("Max Manager"), "at": T1,
+             "recorded": True},
+            {"kind": "substituted", "rider": "restored", "trainer": "substituted", "by": person("Mia Manager"), "at": T2,
+             "recorded": True}]
+        assert await opens(db) and await refused(db, "tom")
+    on_mongo(scenario)
+
+
+def test_a_substitution_of_the_rider_and_the_trainer_at_once_is_one_line(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_manager(db)
+        await db.riders.insert_one(dict(GUEST))
+        await a_lesson(db, rider_id="r-guest", trainer_id="tom", created_by_user_id="mgr", created_at=MADE,
+                       **a_substitution("max", T1, substitute_rider_id="r-teen", substitute_trainer_id="trina"))
+        await substituted(db, T1, "max", rider="r-teen", trainer="trina")
+        assert only(only((await shown(db))["trainers"])["grounds"]).get("changed") == [
+            {"kind": "substituted", "rider": "substituted", "trainer": "substituted", "by": person("Max Manager"),
              "at": T1, "recorded": True}]
+    on_mongo(scenario)
+
+
+def test_a_lesson_booked_under_the_older_trainer_field_is_replayed_from_that_trainer(on_mongo, ds, voids, monkeypatch):
+    # A lesson may name its trainer only as trainer_user_id. Sending that same trainer again is not a change.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_manager(db)
+        await db.riders.insert_one(dict(GUEST))
+        await db.lessons.insert_one({"id": "les-1", "barn_id": BARN, "rider_id": "r-guest", "trainer_user_id": "trina",
+                                     "start_time": when(2), "duration_min": 45, "created_by_user_id": "mgr",
+                                     "created_at": MADE,
+                                     **a_substitution("max", T1, substitute_rider_id="r-teen", substitute_trainer_id="trina")})
+        await substituted(db, T1, "max", rider="r-teen", trainer="trina")
+        assert only(only((await shown(db))["trainers"])["grounds"]).get("changed") == [
+            {"kind": "substituted", "rider": "substituted", "trainer": None, "by": person("Max Manager"), "at": T1,
+             "recorded": True}]
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("missing", ["a-later-trainer-substitution", "a-later-substitution-that-put-the-booked-rider-back"])
+def test_when_a_substitution_is_missing_from_the_record_the_panel_says_so(on_mongo, ds, voids, monkeypatch, missing):
+    # The substitution's event is written after its change has committed, so one can be missing. Where the events do
+    # not lead to what the lesson is now, the panel says that not every substitution is on record, what the lesson
+    # now has, and who made the last one (the row keeps that).
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_manager(db)
+        await db.riders.insert_one(dict(GUEST))
+        if missing == "a-later-trainer-substitution":               # booked: a guest, with Tom
+            await a_lesson(db, rider_id="r-guest", trainer_id="tom", created_by_user_id="mgr", created_at=MADE,
+                           **a_substitution("mgr", T2, substitute_rider_id="r-teen", substitute_trainer_id="trina"))
+            await substituted(db, T1, "max", rider="r-teen")
+            recorded = {"rider": "substituted", "trainer": None}
+            now = {"rider": "substituted", "trainer": "substituted"}
+        else:                                                       # booked: the child, with Tom
+            await a_lesson(db, trainer_id="tom", created_by_user_id="mgr", created_at=MADE,
+                           **a_substitution("mgr", T2, substitute_rider_id="r-teen", substitute_trainer_id="trina"))
+            await substituted(db, T1, "max", rider="r-guest", trainer="trina")
+            recorded = {"rider": "substituted", "trainer": "substituted"}
+            now = {"rider": None, "trainer": "substituted"}
+        assert only(only((await shown(db))["trainers"])["grounds"]).get("changed") == [
+            {"kind": "substituted", **recorded, "by": person("Max Manager"), "at": T1, "recorded": True},
+            {"kind": "substitutions_incomplete", **now, "by": person("Mia Manager"), "at": T2, "recorded": True}]
     on_mongo(scenario)
 
 
@@ -226,7 +315,7 @@ def test_a_substitution_with_no_event_on_record_is_shown_from_the_row_as_the_las
         await a_lesson(db, rider_id="r-guest", created_by_user_id="mgr", created_at=MADE,
                        **a_substitution("max", T1, substitute_rider_id="r-teen"))
         assert only(only((await shown(db))["trainers"])["grounds"]).get("changed") == [
-            {"kind": "substituted", "rider": True, "trainer": False, "only_last": True, "by": person("Max Manager"),
+            {"kind": "substitutions_incomplete", "rider": "substituted", "trainer": None, "by": person("Max Manager"),
              "at": T1, "recorded": True}]
     on_mongo(scenario)
 
@@ -314,6 +403,10 @@ def test_each_standing_place_is_shown_with_who_made_it_so_it_can_be_checked_afte
         await a_place(db)
         await db[lesson_openings.COMMITMENTS].update_one(
             {"id": "lsc-1"}, {"$set": {"created_by_user_id": "trina", "created_at": MADE}})
+        # Making a place moves its opening's version and updated_by (lesson_openings._bump), as the app does. That is
+        # not an edit of the opening, and is not shown as one.
+        await db[lesson_openings.OPENINGS].update_one(
+            {"id": "op-1"}, {"$set": {"updated_by_user_id": "trina", "updated_at": MADE, "request_log": []}})
         ground = only(only((await shown(db))["trainers"])["grounds"])
         assert ground["kind"] == "standing_place"
         assert (ground["weekday"], ground["start"], ground["held_from"]) == (2, "16:00", "2026-01-05")
@@ -323,19 +416,25 @@ def test_each_standing_place_is_shown_with_who_made_it_so_it_can_be_checked_afte
     on_mongo(scenario)
 
 
-def test_a_standing_place_shows_who_last_changed_its_opening(on_mongo, ds, voids, monkeypatch):
-    # A later last date on the opening can make a place that had ended count again. The opening keeps who changed it.
+def test_a_standing_place_shows_each_edit_of_its_opening(on_mongo, ds, voids, monkeypatch):
+    # Clearing or moving the opening's last date can make a place in an opening that had run out count again. Each
+    # edit of the opening is kept in its request log, with who made it.
     switched_on(monkeypatch)
 
     async def scenario(db, api):
         await the_childs_agreement(db, api, monkeypatch, rider=TIED)
         await a_manager(db)
         await a_place(db)
+        log = [{"request_id": "rq-1", "op": "change_opening", "by_user_id": "max", "at": "2026-11-24T08:00:00+00:00",
+                "body_hash": "h1"},
+               {"request_id": "rq-2", "op": "change_opening", "by_user_id": "mgr", "at": "2026-11-25T08:00:00+00:00",
+                "body_hash": "h2"}]
         await db[lesson_openings.OPENINGS].update_one(
-            {"id": "op-1"}, {"$set": {"updated_by_user_id": "max", "updated_at": "2026-11-25T08:00:00+00:00"}})
+            {"id": "op-1"}, {"$set": {"request_log": log, "updated_by_user_id": "trina", "updated_at": "2026-11-26T08:00:00+00:00"}})
         ground = only(only((await shown(db))["trainers"])["grounds"])
-        assert ground.get("changed") == [{"kind": "opening_changed", "by": person("Max Manager"),
-                                          "at": "2026-11-25T08:00:00+00:00", "recorded": True}]
+        assert ground.get("changed") == [
+            {"kind": "opening_edited", "by": person("Max Manager"), "at": "2026-11-24T08:00:00+00:00", "recorded": True},
+            {"kind": "opening_edited", "by": person("Mia Manager"), "at": "2026-11-25T08:00:00+00:00", "recorded": True}]
     on_mongo(scenario)
 
 
