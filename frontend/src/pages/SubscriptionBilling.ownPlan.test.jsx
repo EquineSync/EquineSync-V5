@@ -897,6 +897,9 @@ describe("a plan chosen at sign-up says that it renews and how to cancel", () =>
     const links = screen.getAllByRole("link", { name: "How cancelling works" });
     expect(links).toHaveLength(2);
     links.forEach((link) => expect(link).toHaveAttribute("href", "/terms#payments"));
+    // Dark enough to read: the pale lavender first used here measured 2.8:1 on white and 2.4:1 on the Resume card
+    // (independent review, 28 Nov 2026). Ink is 12:1 or more on both, and still stands out from the muted sentence.
+    links.forEach((link) => expect(link).toHaveClass("underline", "text-equine-ink"));
     // What today costs is still said, unchanged, beside it.
     expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
       .toBe("14-day free trial, then $29 / mo. You are not charged today.");
@@ -942,6 +945,8 @@ describe("the Resume card says a plan renews and how to cancel", () => {
       const links = screen.getAllByRole("link", { name: "How cancelling works" });
       expect(links).toHaveLength(1);
       expect(links[0]).toHaveAttribute("href", "/terms#payments");
+      // The link to the cancellation terms is dark enough to read on this tinted card (ink, not pale lavender).
+      expect(links[0]).toHaveClass("underline", "text-equine-ink");
       // Before the button: read before it is pressed.
       const button = screen.getByTestId("subscription-resume-trainer_no_lesson-monthly");
       expect(terms.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

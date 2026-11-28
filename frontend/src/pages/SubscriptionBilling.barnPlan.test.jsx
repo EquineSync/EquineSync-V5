@@ -63,6 +63,8 @@ test("the plan list says a plan renews and how to cancel, above the plans", asyn
   expect(terms.textContent).toBe(
     "A plan renews automatically each billing period until you cancel. Cancel any time with Manage in Stripe on this page. How cancelling works");
   expect(screen.getByRole("link", { name: "How cancelling works" })).toHaveAttribute("href", "/terms#payments");
+  // The link to the cancellation terms is dark enough to read (ink, not pale lavender, which measured 2.8:1).
+  expect(screen.getByRole("link", { name: "How cancelling works" })).toHaveClass("underline", "text-equine-ink");
   // Above the cards: it is read before a plan is chosen.
   const grid = screen.getByTestId("subscription-plan-grid");
   expect(terms.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
