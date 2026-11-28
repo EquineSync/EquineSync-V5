@@ -8,7 +8,7 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "staf
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
 const base = "/training-events/spring";
 const entered = { id: "e1", state: "entered", horse_name: "Raven", horse_id: "h1", rider_name: "Casey", rider_id: "r1" };
-const event = { id: "spring", title: "Spring show", can_manage: true, entries: [entered,
+const event = { id: "spring", title: "Spring show", status: "closed", can_manage: true, entries: [entered,
   { ...entered, id: "e2", horse_name: "Misty", horse_id: "h2" }] };
 const result = { entry_id: "e1", version: 1, rider_name: null, horse_name: null, division: null,
   result: { outcome: "completed", source: { kind: "trainer_observed", reference: "Judge's sheet" } } };

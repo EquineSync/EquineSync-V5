@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import TrainingEventDutiesResults from "./TrainingEventDutiesResults";
 import { api } from "../lib/api";
@@ -58,7 +58,16 @@ test("FF-17-R011 a human-sourced actual result shows its review and requires del
   expect(screen.queryByText(/Steady round/)).not.toBeNull();
   expect(screen.queryByText(/Practice corners/)).not.toBeNull();
   expect(api.post).not.toHaveBeenCalled();
-  const button = screen.getByRole("button", { name: "Publish result" });
+  const start = screen.queryByRole("button", { name: "Publish result, feedback and next steps to family…" });
+  expect(start).not.toBeNull();
+  fireEvent.click(start);
+  expect(api.post).not.toHaveBeenCalled();
+  const preview = within(screen.getByRole("region", { name: "Publication preview" }));
+  expect(preview.queryByText("Signed sheet")).not.toBeNull();
+  expect(preview.queryByText("Steady round")).not.toBeNull();
+  expect(preview.queryByText("Practice corners")).not.toBeNull();
+  expect(preview.queryByText("Published information cannot be unpublished.")).not.toBeNull();
+  const button = preview.getByRole("button", { name: "Confirm publishing result, feedback and next steps to family" });
   fireEvent.click(button); fireEvent.click(button);
   expect(button).toBeDisabled();
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -69,7 +78,7 @@ test("FF-17-R011 a human-sourced actual result shows its review and requires del
   const saved = { ...results, results: [{ ...result, version: 3, published: { at: "2026-12-02T18:00:00Z", record_version: 2, public: { result: result.result, review: result.review } }, published_is_current: true }] };
   answers[base + "/results"] = saved;
   await act(async () => finish({ data: saved }));
-  await waitFor(() => expect(screen.queryByText("Result published.")).toHaveFocus());
+  await waitFor(() => expect(screen.queryByText("Published the result, feedback and next steps to the rider’s family.")).toHaveFocus());
   expect(api.post.mock.calls.map(call => call[0])).toEqual([base + "/entries/en1/publish-result"]);
   expect(api.put).not.toHaveBeenCalled();
   expect(api.patch).not.toHaveBeenCalled();
@@ -82,7 +91,7 @@ test("FF-17-R011 the family's published copy has no staff editing, source infere
     internal_note: "Unpublished follow-up" }] };
   open("results", false);
   await screen.findByText("Shown to family");
-  expect(screen.queryByRole("button", { name: /publish|save result|save review/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^publish|^edit result|^record result|^edit review|^add review|^confirm publishing/i })).toBeNull();
   expect(screen.queryByText(/Unpublished follow-up/)).toBeNull();
   expect(screen.queryByText(/Source not recorded/i)).not.toBeNull();
   expect(screen.queryByText(/Signed sheet|show office results|trainer observation/i)).toBeNull();
@@ -99,13 +108,14 @@ test("FF-17-R009 the minor's duties show their checklist without staff fee terms
   open("duties", false);
   await screen.findByText("Put away tack");
   expect(screen.queryByText(/Private agreed work fee/)).toBeNull();
-  expect(screen.queryByRole("button", { name: /accept fee|agree to attendance|save plan/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^edit duty plan|^assign |^record attendance|^withdraw agreement|^save duty plan|accept.*fee/i })).toBeNull();
 });
 
 test("FF-17-R009 staff can omit a section while preserving its saved item IDs and changing the attendance rule", async () => {
 
   open("duties");
   fireEvent.click(await screen.findByRole("button", { name: "Edit duty plan" }));
+  expect(screen.queryByLabelText("Work-fee terms reference")).toBeNull();
   fireEvent.click(screen.getByRole("checkbox", { name: "Include Home return" }));
   fireEvent.change(screen.getByLabelText("Attendance rule"), { target: { value: "none" } });
   await submitOnce("Save duty plan", api.put, { ...duties, version: 6, attendance_rule: "none", sections: [{ ...duties.sections[0], enabled: false }] }, "Duty plan saved.");
@@ -113,6 +123,7 @@ test("FF-17-R009 staff can omit a section while preserving its saved item IDs an
   expect(api.put.mock.calls[0].slice(0,2)).toEqual([base + "/duties/plan", expect.objectContaining({
     version: 5, attendance_rule: "none", sections: [{ key: "home_return", title: "Home return", enabled: false, items: [{ id: "it1", label: "Put away tack" }] }]
   })]);
+  expect(api.put.mock.calls[0][1]).not.toHaveProperty("fee_terms_reference");
 });
 
 test("FF-17-R009 staff record fee-free whole-event attendance, and cannot accept fee terms for families", async () => {
@@ -124,7 +135,9 @@ test("FF-17-R009 staff record fee-free whole-event attendance, and cannot accept
   expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/duties/attendance", expect.objectContaining({ version: 5, rider_id: "r1", scope: "whole_event" })]);
   await waitFor(() => expect(screen.queryByText("Attendance recorded.")).toHaveFocus());
   expect(screen.queryByRole("button", { name: "Record attendance" })).toBeNull();
-  expect(screen.queryByRole("button", { name: /accept fee/i })).toBeNull();
+  expect(screen.queryByLabelText("Rider attending")).toBeNull();
+  expect(screen.queryByText("The rider’s family must accept the work-fee terms. Families cannot accept them on the web yet.")).not.toBeNull();
+  expect(api.post.mock.calls[0][1]).not.toHaveProperty("fee_terms_version");
 });
 
 test("FF-17-R009 a family records the outcome of its own assigned duty with the returned version", async () => {
@@ -274,7 +287,7 @@ test("FF-17-R011 a planned ride has no actual result and cannot be published", a
   open("results");
   await screen.findByRole("button", { name: /record result for Casey/i });
   expect(screen.queryByText(/no actual results recorded/i)).not.toBeNull();
-  expect(screen.queryByRole("button", { name: "Publish result" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^publish/i })).toBeNull();
   expect(screen.queryByText("Planned sheet")).toBeNull();
 });
 
@@ -288,7 +301,8 @@ test.each(["duties", "results"])("FF-17 an ended sign-in while writing %s clears
     fireEvent.click(screen.getByRole("button", { name: "Save duty plan" }));
   } else {
     await screen.findByText("Signed sheet");
-    fireEvent.click(screen.getByRole("button", { name: "Publish result" }));
+    fireEvent.click(screen.getByRole("button", { name: "Publish result, feedback and next steps to family…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to family" }));
   }
   await waitFor(() => expect(screen.queryByRole("link", { name: "Sign in again" })?.getAttribute("href")).toBe("/login"));
   expect(screen.queryAllByText(/Put away tack|Signed sheet|Steady round|Practice corners|Spring clinic/)).toHaveLength(0);
@@ -297,12 +311,13 @@ test.each(["duties", "results"])("FF-17 an ended sign-in while writing %s clears
 test("FF-17-R011 a failed publication can be explicitly retried with the same request ID", async () => {
   api.post.mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce({ data: results });
   open("results");
-  const publish = await screen.findByRole("button", { name: "Publish result" });
+  fireEvent.click(await screen.findByRole("button", { name: "Publish result, feedback and next steps to family…" }));
+  const publish = screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to family" });
   fireEvent.click(publish);
   await waitFor(() => expect(screen.queryByText(/change could not be confirmed/i)).toHaveFocus());
-  expect(screen.queryByText("Result published.")).toBeNull();
+  expect(screen.queryByText("Published the result, feedback and next steps to the rider’s family.")).toBeNull();
   fireEvent.click(publish);
-  await waitFor(() => expect(screen.queryByText("Result published.")).toHaveFocus());
+  await waitFor(() => expect(screen.queryByText("Published the result, feedback and next steps to the rider’s family.")).toHaveFocus());
   expect(api.post.mock.calls.map(call => call[1].request_id)).toEqual([api.post.mock.calls[0][1].request_id, api.post.mock.calls[0][1].request_id]);
 });
 
@@ -343,6 +358,10 @@ test("FF-17-R009 family keeps only permitted agreement and duty fields and can d
   open("duties", false);
   await screen.findByRole("heading", { name: "Duties and attendance" });
   await waitFor(() => expect(screen.queryAllByText("Check feed", { exact: true })).toHaveLength(1));
+  const headings = screen.getAllByRole("heading", { level: 2 }).map(h => h.textContent);
+  expect(headings).toContain("Jobs (section 1 of 2)");
+  expect(headings).toContain("Jobs (section 2 of 2)");
+  expect(screen.queryByText("Casey · sections · Jobs (section 1 of 2)")).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Record outcome for Check feed" }));
   expect(screen.queryByLabelText("Outcome note")?.value).toBe("");
 });
@@ -352,6 +371,9 @@ test("FF-17-R009 staff withdraw existing attendance with fees without accepting 
     agreements: { r1: { scope: "whole_event", sections: [], fee_terms_version: 3 } } };
   open("duties");
   await screen.findByText(/Agreed terms version 3/);
+  expect(screen.queryByText("This plan does not require attendance agreements.")).not.toBeNull();
+  expect(screen.queryByText("No attendance agreement")).toBeNull();
+  expect(screen.queryByText(/Work-fee terms · Agreed work · Version 4/)).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Record attendance" })).toBeNull();
   await submitOnce("Withdraw agreement for Casey", api.post, { ...duties, version: 6 }, "Attendance withdrawn.");
   expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/duties/attendance", {
@@ -382,4 +404,96 @@ test("FF-17-R009 two agreements whose rider names are unavailable cannot be with
   expect(screen.queryAllByRole("button", { name: /Withdraw agreement/ })).toHaveLength(0);
   expect(screen.queryAllByText(/Rider name unavailable/)).toHaveLength(2);
   expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  [null, "result"], [{ feedback: "Confirmed feedback", next_steps: null }, "result and feedback"],
+  [{ feedback: null, next_steps: "Confirmed next steps" }, "result and next steps"],
+])("FF-17-R011 publication describes only the saved contents (%j) and can be cancelled without a write", async (review, contents) => {
+  answers[base + "/results"] = { ...results, results: [{ ...result, review }] };
+  open("results");
+  await screen.findByText("Signed sheet");
+  const start = screen.queryByRole("button", { name: "Publish " + contents + " to family…" });
+  expect(start).not.toBeNull();
+  fireEvent.click(start);
+  expect(screen.queryByRole("region", { name: "Publication preview" })).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm publishing " + contents + " to family" })).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel publication" }));
+  expect(screen.queryByRole("region", { name: "Publication preview" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Publish " + contents + " to family…" })).toHaveFocus();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("FF-17-R011 a changed saved version requires a new preview before publishing, and an unsaved edit cannot be published", () => {
+  const EventResults = require("../components/EventResults").default;
+  const write = jest.fn();
+  const screenFor = row => <EventResults event={event} data={{ ...results, results: [row] }} write={write} />;
+  const page = render(screenFor(result));
+  fireEvent.click(screen.getByRole("button", { name: /Edit review for Casey/ }));
+  fireEvent.change(screen.getByLabelText("Feedback"), { target: { value: "Unsaved feedback" } });
+  expect(screen.queryAllByRole("button", { name: /publish/i })).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+  const start = screen.queryByRole("button", { name: "Publish result, feedback and next steps to family…" });
+  expect(start).not.toBeNull();
+  fireEvent.click(start);
+  const updated = { ...result, version: 3, review: { feedback: "Updated saved feedback" } };
+  page.rerender(screenFor(updated));
+  expect(screen.queryByRole("region", { name: "Publication preview" })).toBeNull();
+  expect(screen.queryAllByRole("button", { name: /^confirm publishing/i })).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Publish result and feedback to family…" }));
+  const preview = within(screen.getByRole("region", { name: "Publication preview" }));
+  expect(preview.queryByText("Updated saved feedback")).not.toBeNull();
+  expect(preview.queryByText(/Unsaved feedback|Practice corners/)).toBeNull();
+  fireEvent.click(preview.getByRole("button", { name: "Confirm publishing result and feedback to family" }));
+  expect(write.mock.calls[0]?.slice(0,3)).toEqual(["post", "/entries/en1/publish-result", { version: 3 }]);
+});
+
+test("FF-17-R009 a staff duty-plan edit preserves an existing fee reference without offering or sending a replacement", async () => {
+  const stored = { ...duties, fee_terms: { reference: "Existing fee reference", version: 2 } };
+  answers[base + "/duties"] = stored;
+  open("duties");
+  fireEvent.click(await screen.findByRole("button", { name: "Edit duty plan" }));
+  expect(screen.queryByLabelText("Work-fee terms reference")).toBeNull();
+  expect(screen.queryByText(/Work-fee terms · Existing fee reference · Version 2/)).not.toBeNull();
+  await submitOnce("Save duty plan", api.put, { ...stored, version: 6 }, "Duty plan saved.");
+  expect(api.put.mock.calls[0][1]).not.toHaveProperty("fee_terms_reference");
+  expect(api.put.mock.calls[0][1]).not.toHaveProperty("fee_terms_version");
+});
+
+test("FF-17-R011 server validation uses a plain source-reference instruction and keeps the unsaved result", async () => {
+  api.put.mockRejectedValueOnce({ response: { status: 422, data: { detail: "source.reference is required." } } });
+  open("results");
+  fireEvent.click(await screen.findByRole("button", { name: /Edit result for Casey/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Save result" }));
+  await act(async () => {});
+  expect(document.activeElement?.textContent).toBe("Enter the source reference.");
+  expect(screen.queryByLabelText("Source reference")?.value).toBe("Signed sheet");
+  expect(screen.queryByText("source.reference is required.")).toBeNull();
+});
+
+test("FF-17-R009 omitting a selected section clears it from the attendance draft and the next request", async () => {
+  const kept = { key: "venue", title: "Venue", enabled: true, items: [] };
+  const original = { ...duties, attendance_rule: "sections", sections: [...duties.sections, kept] };
+  answers[base + "/duties"] = original;
+  const revised = { ...original, version: 6, sections: [{ ...original.sections[0], enabled: false }, kept] };
+  api.put.mockResolvedValue({ data: revised });
+  api.post.mockResolvedValue({ data: { ...revised, version: 7 } });
+  open("duties");
+  fireEvent.change(await screen.findByLabelText("Rider attending"), { target: { value: "r1" } });
+  fireEvent.change(screen.getByLabelText("Agreed attendance"), { target: { value: "sections" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Home return" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit duty plan" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Include Home return" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save duty plan" }));
+  await screen.findByText("Duty plan saved.");
+  expect(screen.queryByRole("checkbox", { name: "Home return" })).toBeNull();
+  const record = screen.getByRole("button", { name: "Record attendance" });
+  expect(record.disabled).toBe(true);
+  fireEvent.click(record);
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Venue" }));
+  fireEvent.click(record);
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1]).toEqual({ rider_id: "r1", version: 6, scope: "sections",
+    sections: ["venue"], request_id: expect.any(String) });
 });

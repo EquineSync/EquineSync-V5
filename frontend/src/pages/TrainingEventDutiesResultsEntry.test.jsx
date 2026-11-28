@@ -3,7 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { TrainingEventDetail } from "./TrainingEvents";
 import { api } from "../lib/api";
-import { resetTrainingEventsAvailable } from "../lib/trainingEventsCapability";
+import { resetTrainingEventsAvailable, trainingEventsAvailable, useTrainingEventCapabilities } from "../lib/trainingEventsCapability";
 
 let mockActor;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
@@ -43,4 +43,23 @@ test.each([["parent", true], ["veterinarian", false]])("FF-17 a %s with event ac
   else await screen.findByRole("button", { name: "Try again" });
   expect(screen.queryByRole("link", { name: "Duties and attendance" })?.getAttribute("href")).toBe(permitted ? base + "/duties" : undefined);
   expect(screen.queryByRole("link", { name: "Results and review" })?.getAttribute("href")).toBe(permitted ? base + "/results" : undefined);
+});
+
+test.each([["true", true, false, false], [1, true, false, false], [true, "true", true, false], [true, 1, true, false]])(
+  "FF-17 event capability accepts literal booleans only (%p, %p)", async (available, results, hasEvents, hasResults) => {
+    function Links() {
+      const answer = useTrainingEventCapabilities();
+      return answer && <p>{JSON.stringify(answer)}</p>;
+    }
+    api.get.mockResolvedValueOnce({ data: { available, results } });
+    render(<Links />);
+    await act(async () => {});
+    expect(screen.queryByText(JSON.stringify({ available: hasEvents, results: hasResults }))).not.toBeNull();
+  });
+
+test.each([undefined, {}, { data: null }])("FF-17 a missing capability response body (%j) is retried on the next read", async first => {
+  api.get.mockResolvedValueOnce(first).mockResolvedValueOnce({ data: { available: true, results: true } });
+  expect(await trainingEventsAvailable()).toBe(false);
+  expect(await trainingEventsAvailable()).toBe(true);
+  expect(api.get.mock.calls.map(([url]) => url)).toEqual(["/training-events/capabilities", "/training-events/capabilities"]);
 });
