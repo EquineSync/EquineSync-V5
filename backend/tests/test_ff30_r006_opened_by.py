@@ -319,6 +319,8 @@ def test_on_an_adults_agreement_who_opened_is_listed_and_an_ended_link_no_longer
         await db[trainer_clients.LINKS].update_one({"id": "link-trina-owner"},
                                                    {"$set": {"state": trainer_clients.ENDED, "live": False}})
         assert only((await shown(db)).get("opened") or [])["holds"] is False
+        await db[trainer_clients.LINKS].delete_one({"id": "link-trina-owner"})
+        assert only((await shown(db)).get("opened") or [])["footing"] == {"ground": "client_link", "found": False}
     on_mongo(scenario)
 
 
