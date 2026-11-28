@@ -23,9 +23,9 @@ TRAINER = "ff01_r006_trainer"
 
 
 def _trainer(db, barn_id, **extra):
-    db.users.insert_one({"id": TRAINER, "email": f"{TRAINER}@example.test", "full_name": "R006 Trainer", "role": "trainer",
-                         "barn_id": barn_id, "email_verified": True, "account_status": "active", "role_status": "active",
-                         "minor_status": "adult", **extra})
+    db.users.insert_one({"id": TRAINER, "email": f"{TRAINER}@example.test", "full_name": "R006 Trainer",
+                         "role": "trainer", "barn_id": barn_id, "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult", **extra})
     return {"Authorization": f"Bearer {create_token(TRAINER, 'trainer', barn_id)}"}
 
 
