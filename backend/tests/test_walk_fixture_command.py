@@ -1,5 +1,6 @@
 """Contract of the lead's standalone command. All HTTP here terminates in memory."""
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import subprocess
@@ -23,6 +24,47 @@ def execute(args, directory, env, handler):
     from scripts import walk_fixtures
     return walk_fixtures.main([*args, "--output-dir", str(directory)], environ=env,
                               transport=httpx.MockTransport(handler))
+
+
+def _fresh_worker(pipe, args, directory, env):
+    def remote(request):
+        pipe.send(("http", request.method, str(request.url), dict(request.headers), request.content))
+        response = pipe.recv()
+        if response is None:
+            raise httpx.ReadTimeout("Synthetic lost response", request=request)
+        return httpx.Response(response[0], content=response[1])
+    try:
+        pipe.send(("done", execute(args, directory, env, remote)))
+    finally:
+        pipe.close()
+
+
+def fresh_process(args, directory, env, handler):
+    # The simulated API lives in the parent. Only the CLI process restarts.
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe()
+    worker = context.Process(target=_fresh_worker, args=(child, args, directory, env))
+    worker.start()
+    child.close()
+    try:
+        while parent.poll(20):
+            message = parent.recv()
+            if message[0] == "done":
+                worker.join(5)
+                assert worker.exitcode == 0
+                return message[1]
+            _, method, url, headers, body = message
+            try:
+                reply = handler(httpx.Request(method, url, headers=headers, content=body))
+                parent.send((reply.status_code, reply.content))
+            except httpx.TimeoutException:
+                parent.send(None)
+        pytest.fail("The isolated fixture process did not finish")
+    finally:
+        parent.close()
+        if worker.is_alive():
+            worker.terminate()
+        worker.join(5)
 
 
 def config(**more):
@@ -139,14 +181,29 @@ def test_apply_discovers_before_create_and_rerun_creates_nothing(tmp_path):
 def test_lost_reply_and_fresh_process_keep_same_quick_add_identity(tmp_path):
     api = OwnerAPI()
     api.lost = True
-    api.run(["--apply"], tmp_path)
+    settled = False
+    receipts = []
+
+    def handle(request):
+        if "/quick-add-receipts/" in request.url.path:
+            receipts.append(request.url.path.rsplit("/", 1)[-1])
+            if not settled:
+                return httpx.Response(200, json={"state": "pending"})
+        if request.url.path == "/api/horses" and request.method == "GET":
+            return httpx.Response(200, json=[])  # list has not caught up
+        return api.handle(request)
+
+    env = config(WALK_FIXTURE_OWNER_TOKEN=api.token)
+    fresh_process(["--apply"], tmp_path, env, handle)
     assert len(api.requests) == 1
-    first_key = api.requests[0][0]
-    assert first_key and ("GET", "/api/quick-add-receipts/quick_add_horse/" + first_key) in api.seen
+    key = api.requests[0][0]
+    assert key and receipts == [key]
+    assert case(tmp_path, "owned-horse")["id"] is None
+    settled = True
+    fresh_process(["--apply"], tmp_path, env, handle)
+    assert receipts[-1] == key and len(receipts) >= 2
+    assert all(posted_key == key for posted_key, _ in api.requests)
     assert case(tmp_path, "owned-horse")["id"] == HORSE
-    clean = OwnerAPI()
-    clean.run(["--apply"], tmp_path)
-    assert clean.requests[0][0] == first_key
 
 
 @pytest.mark.parametrize("state", ["wrong-owner", "duplicate", "wrong-barn", "truncated", "failed", "unreadable", "unknown-age", "wrong-actor"])
@@ -245,12 +302,12 @@ def test_interrupted_signup_is_held_on_restart_even_when_login_is_still_refused(
             raise httpx.ReadTimeout("ambiguous signup", request=request)
         pytest.fail("Unexpected request")
 
-    execute(["--apply"], tmp_path, env, unavailable)
+    fresh_process(["--apply"], tmp_path, env, unavailable)
     assert posted == []
     env.update(WALK_FIXTURE_NEW_ACTORS=actor, WALK_FIXTURE_APPROVED_OPERATIONS="signup")
-    execute(["--apply"], tmp_path, env, unavailable)
+    fresh_process(["--apply"], tmp_path, env, unavailable)
     assert len(posted) == 1
-    execute(["--apply"], tmp_path, env, unavailable)
+    fresh_process(["--apply"], tmp_path, env, unavailable)
     assert len(posted) == 1
     assert case(tmp_path, "change-account")["id"] is None
     assert all(address not in p.read_text() and password not in p.read_text()

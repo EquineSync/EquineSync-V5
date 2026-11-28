@@ -76,6 +76,10 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
     # already received. No link is followed; the lead supplies just its token.
     for _ in range(4):
         apply()
+        before_retry, sent = counts(), len(mail)
+        apply()
+        assert counts() == before_retry, "Unchanged inputs repeated a fixture write"
+        assert len(mail) == sent, "Unchanged inputs sent additional mail"
         for actor in actors:
             for recipient, subject, html in mail:
                 if recipient != env[f"WALK_FIXTURE_{actor}_EMAIL"] or "invited" not in subject:
@@ -91,6 +95,45 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
     for key in sorted(required):
         assert cases[key]["id"], (key, cases[key]["status"])
     assert cases["change-account"]["id"] != cases["close-account"]["id"]
+    # Independently inspect the app as each recipient. A populated roster or a
+    # successful POST alone cannot establish a switch, owner, role or referral.
+    def session(actor):
+        response = client.post("/api/auth/login", json={
+            "email": env[f"WALK_FIXTURE_{actor}_EMAIL"], "password": env[f"WALK_FIXTURE_{actor}_PASSWORD"]})
+        assert response.status_code == 200, (actor, "sign-in", response.status_code)
+        return {"Authorization": "Bearer " + response.json()["token"]}
+
+    def get(path, headers):
+        response = client.get("/api/" + path, headers=headers)
+        assert response.status_code == 200, (path, response.status_code)
+        return response.json()
+
+    first = env["WALK_FIXTURE_BARN_ID"]
+    second = env["WALK_FIXTURE_SECOND_BARN_ID"]
+    member = session("MEMBER")
+    for barn in (first, second):
+        person = get("auth/me", {**member, "X-Active-Barn": barn})
+        assert person["id"] == cases["two-barn-member"]["id"] and person["barn_id"] == barn
+        assert {r["barn_id"] for r in person["barns"] if r["active"]} == {barn}
+    owner = session("OWNER")
+    owner_id = get("auth/me", owner)["id"]
+    horse = get("horses/" + cases["owned-horse"]["id"], {**owner, "X-Active-Barn": first})
+    assert (horse["name"], horse["owner_id"], horse["barn_id"]) == ("Walk fixture Horse", owner_id, first)
+    groom = get("auth/me", {**session("GROOM"), "X-Active-Barn": first})
+    assert (groom["id"], groom["role"], groom["barn_id"]) == (cases["groom"]["id"], "groom", first)
+    for actor in ("CHANGE", "CLOSE"):
+        actor_session = session(actor)
+        person = get("auth/me", actor_session)
+        assert person["id"] == cases[actor.lower() + "-account"]["id"] and person["minor_status"] == "adult"
+        if actor == "CLOSE":
+            preview = get("account/deletion-check", actor_session)
+            assert preview["decision"] == "allow"
+            assert all(preview[k] == [] for k in ("plans_to_cancel", "facility_plans", "store_subscriptions"))
+    for actor, side in (("REFERRER", "referrer"), ("TRAINER", "referee")):
+        items = get("me/referrals", session(actor))["items"]
+        match = [r for r in items if r["id"] == cases["trainer-referral"]["id"]]
+        assert len(match) == 1
+        assert (match[0]["you_are"], match[0]["referred_kind"], match[0]["status"]) == (side, "trainer", "pending")
     expected = counts()
     assert expected["POST", "/api/horses"] == 1
     assert expected["POST", "/api/invites/accept"] >= 3
