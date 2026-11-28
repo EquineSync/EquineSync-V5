@@ -40,8 +40,11 @@ Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
   own row (``core.admin_editor_commands.command_roles``), which records the same
   roles as its canonical handler's (F-PM-2; a test holds the two rows equal);
   its source and receipt reads keep the adapter's roles, as their rows record.
-- ``ENFORCED`` is H1 and H2 together. Every other route keeps the gate it has
-  until H3.
+- H3 (``H3``): the 22 money-action, financial-repair, financial-policy-and-batch
+  and KYC-and-reminder rows, the same way. Each asks only for its ``execute``
+  set: a role the row records as ``eligible`` runs nothing, as above.
+- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 62 rows. A
+  route outside it keeps the gate it has, and may not ask ``roles``.
 """
 from __future__ import annotations
 
@@ -261,8 +264,36 @@ H2 = frozenset({
     "POST /api/admin/retention/run",
 })
 
-# Every row the switch decides.
-ENFORCED = H1 | H2
+# H3: the companion document's money-action, financial-repair, financial-policy-and-batch and KYC-and-reminder
+# groups. A row's ``eligible`` roles (BA on the money actions; PA BA on five repairs) run nothing: only ``execute`` is
+# asked, until a recorded D-04 delegation exists (ADM-031).
+H3 = frozenset({
+    # Money actions (rule 3, F-PM-3)
+    "POST /api/admin/billing/subscriptions/{subscription_id}/refund",
+    "POST /api/admin/billing/subscriptions/{subscription_id}/void",
+    "POST /api/admin/billing/subscriptions/{subscription_id}/credit",
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/void",
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/refund",
+    "POST /api/admin/billing/operations/{operation_id}/reconcile",
+    # Financial repair (rule 4)
+    "POST /api/admin/billing/payouts/backfill", "POST /api/admin/billing/resync",
+    "POST /api/admin/billing/subscriptions/{subscription_id}/resync",
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup",
+    "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back",
+    "POST /api/admin/provider-invoices/run",
+    "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync",
+    # Financial policy and batches (rules 5, 6)
+    "POST /api/admin/billing/dunning/tick", "PUT /api/admin/billing/providers/{user_id}/fee-tier",
+    "PUT /api/admin/billing/practices/{practice_id}/fee-tier", "PUT /api/admin/billing/barns/{barn_id}/platform-fee",
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override",
+    # KYC and reminders (rule 7)
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review", "POST /api/admin/billing/kyc/reminders/run",
+    "POST /api/admin/care-reminders/run",
+})
+
+# Every row the switch decides: all 62 of the change table's.
+ENFORCED = H1 | H2 | H3
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:

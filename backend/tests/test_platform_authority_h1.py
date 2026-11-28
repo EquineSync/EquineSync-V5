@@ -83,7 +83,7 @@ def _today(row) -> Dict[str, Any]:
 def test_h1_enforces_exactly_its_25_rows():
     pa = _pa()
     assert len(H1) == 25 and len(set(H1)) == 25
-    assert set(pa.H1) == set(H1) and set(H1) <= set(pa.ENFORCED)  # H2's test holds ENFORCED to H1 and H2 together
+    assert set(pa.H1) == set(H1) and set(H1) <= set(pa.ENFORCED)  # H3's test holds ENFORCED to H1, H2 and H3 together
     assert set(H1) <= set(pa.AUTHORITY)
     # ... and they are the companion document's first three change groups, route for route.
     table = (MATRIX.with_suffix(".md")).read_text(encoding="utf-8")

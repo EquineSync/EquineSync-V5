@@ -51,6 +51,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from core import audit
 from core.billing_access import require_not_minor
+from core import platform_authority
 from core import privileged_session
 from core.permissions import has_platform_role
 from core import connect_webhook_ledger as ledger
@@ -859,7 +860,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/provider-invoices/run")
     async def run_automation_now(request: Request, user=Depends(get_current_user)):
         require_not_minor(user)
-        if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin", "ops_admin"):
+        # FF-42-R001 H3: today's set while IDENTITY_FEATURES=platform_role_matrix is off (ops_admin is no platform
+        # role and never matches); the founder alone while it is on.
+        if not has_platform_role(user, *platform_authority.roles(
+                "POST /api/admin/provider-invoices/run",
+                ("super_admin", "platform_admin", "billing_admin", "ops_admin"))):
             raise HTTPException(403, "Platform authority required.")
         privileged_session.enforce(user)  # P01-D (D-03)
         privileged_session.touch_activity(user)

@@ -149,10 +149,6 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         """Engine-derived dashboard counts. Feed/meds/lesson counts come from
         the unified Task Engine (Phase-A migration, Feb 19 2026).
         """
-        today_start = _now_utc().replace(hour=0, minute=0, second=0, microsecond=0)
-        today_end = today_start + timedelta(days=1)
-        today_start_iso = today_start.isoformat()
-        today_end_iso = today_end.isoformat()
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         # The lead's ruling (14 Nov 2026): the summary follows the barn's visibility policy, decided by the pulse's own
         # rule, by the person's role in this barn. The barn's staff read it as before; an owner-safe role (horse owner,
@@ -181,6 +177,15 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]},
                                                              **NOT_MARKED})
 
+        # FF-01-R003 (the lead, 28 Nov 2026): the summary's day is the barn's own day, the day GET /tasks/today serves
+        # (core/barn_clock: the barn's zone, or the default zone for a barn with none), not the UTC day. For a barn in
+        # US Central the UTC day turned over at 6 pm: that evening's feed dropped out and tomorrow morning's came in.
+        from core.barn_clock import barn_zone, local_day_bounds
+        zone = await barn_zone(db, barn_id)
+        today_start, today_end = local_day_bounds(_now_utc(), zone)
+        today_start_iso = today_start.isoformat()
+        today_end_iso = today_end.isoformat()
+
         feed_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
                   "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}}
         feed_today_total = await db.tasks.count_documents(feed_q)
@@ -203,7 +208,18 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
 
         pending_sr = await db.service_requests.count_documents({"barn_id": barn_id, "status": "pending"})
         open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"}})
-        lessons_today = await db.lessons.count_documents({"barn_id": barn_id, "start_time": {"$regex": f"^{_now_utc().date().isoformat()}"}})
+        # Lessons today, on the barn's own day too (it matched the written date against the UTC date). A lesson's start
+        # is stored as it was sent: a UTC instant from the Lessons form, the barn's wall time with or without its
+        # offset from elsewhere. So its written date can be a day off the barn's: the read takes a few days either side
+        # by the written date and each start's own barn-local day decides, as the staff list of a day's lessons
+        # (GET /lessons?day=) does. The same lessons as before otherwise: this barn's, whatever status, with no fence.
+        from core.lesson_allowance import lesson_day
+        local_day = today_start.astimezone(zone).date()
+        lesson_starts = await db.lessons.find(
+            {"barn_id": barn_id, "start_time": {"$gte": (local_day - timedelta(days=2)).isoformat(),
+                                                 "$lt": (local_day + timedelta(days=3)).isoformat()}},
+            {"_id": 0, "start_time": 1}).to_list(5000)
+        lessons_today = sum(1 for row in lesson_starts if lesson_day(row.get("start_time"), zone) == local_day)
 
         # FD-2026-10-02-41: billing figures are for the barn's staff. Every other
         # account, a rider's or a minor's included, reads zero here. Resolve the
