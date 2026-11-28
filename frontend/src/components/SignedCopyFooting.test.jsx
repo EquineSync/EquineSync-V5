@@ -423,3 +423,30 @@ test("an opener who is no longer a member, or whose account is gone, is still li
   expect(items[0]).toMatch(/^Trina \(not a current member of this barn\) opened the signed agreement/);
   expect(items[1]).toMatch(/^A trainer whose name is not available \(not a current member of this barn\) opened the signed agreement/);
 });
+
+test("an open on the horse or on the rider's client link is said in words, with no tie to a child", async () => {
+  answering(answers([], { opened: [
+    anOpen({ footing: { ground: "horse", found: true, horse_name: "Star", by: "roster" } }),
+    anOpen({ footing: { ground: "horse", found: true, horse_name: "Star", by: "assignment" } }),
+    anOpen({ footing: { ground: "client_link", found: true } }),
+    anOpen({ footing: { ground: "client_link", found: false }, holds: false }),
+  ] }));
+  await show();
+  await openPanel();
+  const items = Array.from(openedBy().querySelectorAll("li")).map((li) => li.textContent);
+  expect(items[0]).toBe("Trina opened the signed agreement on DT(2026-11-25T10:00:00+00:00). "
+    + "On the horse \"Star\", on the trainer's roster.");
+  expect(items[1]).toContain("On the horse \"Star\", as its assigned trainer.");
+  expect(items[2]).toBe("Trina opened the signed agreement on DT(2026-11-25T10:00:00+00:00). "
+    + "On a client link with the rider.");
+  expect(items[3]).toContain("On a client link that is no longer on record.");
+  expect(items.join(" ")).not.toMatch(/Tied to the child/);
+});
+
+test("on an adult's agreement the list of who can open it does not apply, and who opened it is still shown", async () => {
+  answering({ applies: false, why: "adult", opened: [anOpen({ footing: { ground: "client_link", found: true } })] });
+  await show();
+  await openPanel();
+  expect(screen.getByText(DOES_NOT_APPLY.adult)).toBeInTheDocument();
+  expect(openedBy()).toHaveTextContent("Trina opened the signed agreement on DT(2026-11-25T10:00:00+00:00). On a client link with the rider.");
+});

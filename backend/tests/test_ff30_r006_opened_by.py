@@ -14,12 +14,13 @@ Real Mongo; the child's kept agreement and seeds are the SC-3 tests' (test_ff30_
 """
 import pytest
 
-from core import audit, lesson_openings
+from core import audit, lesson_openings, trainer_clients
 from core.signed_copy_readers import READ_ACTION
 from test_docusign_sending import BARN, ds, on_mongo, user  # noqa: F401 - fixtures
 from test_ff30_r006_child_rider_trainers import (CHILD, RIDER, a_lesson, a_place, an_agreement, opens,
                                                  the_childs_agreement, when)
-from test_ff30_r006_f1c_readers import nothing_named, staff_side, switched_on
+from test_ff30_r006_f1c_readers import (a_client_link, a_roster, adult_kept, nothing_named, staff_side,
+                                         switched_on, trainers)
 from test_ff30_r006_signed_copies import CERT, PDF
 from test_ff30_r006_who_made_it import TIED, only, panel, person, shown
 from test_guardian_envelopes import voids  # noqa: F401 - a fixture
@@ -273,4 +274,85 @@ def test_who_opened_is_read_by_this_barns_management_only(on_mongo, ds, voids, m
         else:
             response = await panel(db, who)
         assert nothing_named(response), who
+    on_mongo(scenario)
+
+
+# ---------- (A) every trainer ground: the horse and the rider's client link ----------
+
+def test_an_open_on_the_horse_records_the_horse_as_its_footing(on_mongo, ds, monkeypatch):
+    switched_on(monkeypatch)
+    a_roster(monkeypatch, {"h-1"})
+
+    async def scenario(db, api):
+        await trainers(db)
+        await adult_kept(db, api, monkeypatch, horse_id="h-1")
+        assert (await opened(db))["metadata"].get("footing") == {"ground": "horse", "record_id": "h-1", "by": "roster"}
+    on_mongo(scenario)
+
+
+def test_an_open_on_the_riders_client_link_records_the_link_as_its_footing(on_mongo, ds, monkeypatch):
+    switched_on(monkeypatch)
+    a_roster(monkeypatch, set())
+
+    async def scenario(db, api):
+        await trainers(db)
+        await adult_kept(db, api, monkeypatch)
+        await a_client_link(db)
+        assert (await opened(db))["metadata"].get("footing") == {"ground": "client_link", "record_id": "link-trina-owner"}
+    on_mongo(scenario)
+
+
+def test_on_an_adults_agreement_who_opened_is_listed_and_an_ended_link_no_longer_holds(on_mongo, ds, monkeypatch):
+    # The grounds part does not apply to an adult's agreement (it says so in words); who opened it does.
+    switched_on(monkeypatch)
+    a_roster(monkeypatch, set())
+
+    async def scenario(db, api):
+        await trainers(db)
+        await adult_kept(db, api, monkeypatch)
+        await a_client_link(db)
+        row = await opened(db)
+        answer = await shown(db)
+        assert (answer["applies"], answer["why"]) == (False, "adult")
+        assert answer.get("opened") == [{"by": person("Trina"), "at": row["ts"], "recorded": True, "part": "document",
+                                          "footing": {"ground": "client_link", "found": True}, "holds": True}]
+        await db[trainer_clients.LINKS].update_one({"id": "link-trina-owner"},
+                                                   {"$set": {"state": trainer_clients.ENDED, "live": False}})
+        assert only((await shown(db)).get("opened") or [])["holds"] is False
+    on_mongo(scenario)
+
+
+def test_on_an_agreement_that_names_a_horse_an_open_on_the_horse_holds_while_it_is_on_the_roster(on_mongo, ds,
+                                                                                                    monkeypatch):
+    switched_on(monkeypatch)
+    horses = {"h-1"}
+    a_roster(monkeypatch, horses)
+
+    async def scenario(db, api):
+        await trainers(db)
+        await db.horses.insert_one({"id": "h-1", "barn_id": BARN, "name": "Star"})
+        await adult_kept(db, api, monkeypatch, horse_id="h-1")
+        await opened(db)
+        entry = only((await shown(db)).get("opened") or [])
+        assert entry["footing"] == {"ground": "horse", "found": True, "horse_name": "Star", "by": "roster"}
+        assert entry["holds"] is True
+        horses.discard("h-1")                                      # the horse leaves trina's roster
+        assert only((await shown(db)).get("opened") or [])["holds"] is False
+    on_mongo(scenario)
+
+
+def test_a_client_link_that_still_holds_is_not_marked_when_the_horse_would_let_the_trainer_in_too(on_mongo, ds,
+                                                                                                    monkeypatch):
+    # Whether a footing holds is asked of that ground itself, not of whichever ground the reader rule tries first.
+    switched_on(monkeypatch)
+    horses = set()
+    a_roster(monkeypatch, horses)
+
+    async def scenario(db, api):
+        await trainers(db)
+        await adult_kept(db, api, monkeypatch, horse_id="h-1")
+        await a_client_link(db)
+        assert (await opened(db))["metadata"].get("footing", {}).get("ground") == "client_link"
+        horses.add("h-1")                                          # the horse is on her roster now, too
+        assert only((await shown(db)).get("opened") or [])["holds"] is True
     on_mongo(scenario)
