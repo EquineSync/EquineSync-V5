@@ -57,8 +57,10 @@ function EstimateForm({ data, write, close }) {
 export default function EventEstimates({ data, event, write }) {
   const [editing, edit] = useState(false);
   const [editingLimit, setEditingLimit] = useState(null);
-  const partyIds = new Set([...Object.keys(data.parties), ...Object.keys(data.my_budgets || {})]);
-  const entries = event.entries || event.my_entries || [];
+  const parties = new Map(Object.entries(data.parties));
+  const budgets = new Map(Object.entries(data.my_budgets || {}));
+  const partyIds = new Set([...parties.keys(), ...budgets.keys()]);
+  const entries = (event.can_manage ? event.entries : event.my_entries) || [];
   const name = (id, field) => entries.find(row => row[field + "_id"] === id)?.[field + "_name"];
   return <>
     <p>{data.label}</p>
@@ -69,22 +71,22 @@ export default function EventEstimates({ data, event, write }) {
         {event.status !== "cancelled" && <button type="button" className="btn-secondary" onClick={() => edit(true)}>Edit estimate</button>}
       </>}
     </Card>}
-    {!Object.keys(data.parties).length && <p>No party estimates are available for this event.</p>}
+    {parties.size === 0 && <p>No party estimates are available for this event.</p>}
     {Array.from(partyIds, id => {
-      const party = data.parties[id];
+      const party = parties.get(id);
       const riderName = name(id, "rider");
       return <Card key={id}>
-      <h2 className="font-display text-xl">{riderName || "Rider party"}</h2>
-      {party && (party.lines.length === 0 ? <p>No cost lines are planned for this party.</p> : <ul>{party.lines.map((line, i) => <li key={i} className="py-2 border-b border-equine-hairline">
-        <strong>{line.label} · {money(line.cents)}</strong><p>{words(line.kind)} · {words(line.basis)}</p><p>{line.method}</p>
-        <p>Base amount · {money(line.inputs.amount_cents)}{line.inputs.parties != null && " · Parties: " + line.inputs.parties}
-          {line.inputs.riders_sharing != null && " · Riders sharing: " + line.inputs.riders_sharing}
-          {line.inputs.horse_id && name(line.inputs.horse_id, "horse") && " · " + name(line.inputs.horse_id, "horse")}</p>
-      </li>)}</ul>)}
-      {party && <p className="font-semibold">Estimated total · {money(party.total_cents)}</p>}
-      {!event.can_manage && <EventFamilyLimit riderId={id} name={riderName || "this rider"} budget={data.my_budgets[id]}
-        version={data.version} editing={editingLimit} setEditing={setEditingLimit} write={write} />}
-    </Card>;
+        <h2 className="font-display text-xl">{riderName || "Rider party"}</h2>
+        {party && (party.lines.length === 0 ? <p>No cost lines are planned for this party.</p> : <ul>{party.lines.map((line, i) => <li key={i} className="py-2 border-b border-equine-hairline">
+          <strong>{line.label} · {money(line.cents)}</strong><p>{words(line.kind)} · {words(line.basis)}</p><p>{line.method}</p>
+          <p>Base amount · {money(line.inputs.amount_cents)}{line.inputs.parties != null && " · Parties: " + line.inputs.parties}
+            {line.inputs.riders_sharing != null && " · Riders sharing: " + line.inputs.riders_sharing}
+            {line.inputs.horse_id && name(line.inputs.horse_id, "horse") && " · " + name(line.inputs.horse_id, "horse")}</p>
+        </li>)}</ul>)}
+        {party && <p className="font-semibold">Estimated total · {money(party.total_cents)}</p>}
+        {!event.can_manage && <EventFamilyLimit riderId={id} name={riderName || "this rider"} budget={budgets.get(id)}
+          version={data.version} editing={editingLimit} setEditing={setEditingLimit} write={write} />}
+      </Card>;
     })}
   </>;
 }
