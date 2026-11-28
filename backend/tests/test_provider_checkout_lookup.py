@@ -884,12 +884,16 @@ def test_a_lookup_bound_settle_never_settles_over_a_return_or_another_payment(mo
 
 
 @pytest.mark.parametrize("case", ["another_intent_recorded", "same_intent_recorded", "no_intent_recorded",
-                                  "ordinary_checkout_another_intent"])
+                                  "ordinary_checkout_another_intent", "marker_names_no_session_another_intent",
+                                  "later_ordinary_session_another_intent"])
 def test_a_lookup_bound_authorisation_never_replaces_another_payment(monkeypatch, case):
     """CodeRabbit on #1714: a bank transfer's authorisation (checkout.session.completed, unpaid) on a lookup-bound
     invoice that already records another PaymentIntent fails for reconciliation and leaves the invoice as it was, so
-    the paid event after it cannot settle over that PaymentIntent either. The same PaymentIntent, or none, is
-    authorised as before. An ordinary checkout's authorisation is unchanged: it records the event's PaymentIntent."""
+    the paid event after it cannot settle over that PaymentIntent either. That holds for a marker that names no
+    session too, as the paid event's check reads one. The same PaymentIntent, or none, is authorised as before. An
+    ordinary checkout's authorisation is unchanged: it records the event's PaymentIntent, and so does a later
+    session an ordinary checkout recorded on an invoice whose marker names the session the lookup bound (the
+    independent review of fc1f4b07)."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
@@ -903,8 +907,14 @@ def test_a_lookup_bound_authorisation_never_replaces_another_payment(monkeypatch
             assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
         session = fake.sessions[-1]
         fake.pay(session)
-        recorded = {"another_intent_recorded": "pi_another", "ordinary_checkout_another_intent": "pi_another",
-                    "same_intent_recorded": session["payment_intent"]}.get(case)
+        if case.startswith("marker_names_no_session"):
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$unset": {"checkout_lookup_bind.session_id": ""}})
+        if case.startswith("later_ordinary_session"):
+            # A later session an ordinary checkout recorded (once FF-33-R001 PR 4's release lets one be made).
+            session = fake.add(amount_total=session["amount_total"], status="complete", payment_status="unpaid",
+                               payment_intent="pi_later", payment_method_types=["us_bank_account"])
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"stripe_checkout_session_id": session["id"]}})
+        recorded = {"same_intent_recorded": session["payment_intent"], "no_intent_recorded": None}.get(case, "pi_another")
         if recorded:
             await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"stripe_payment_intent_id": recorded}})
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
@@ -913,7 +923,7 @@ def test_a_lookup_bound_authorisation_never_replaces_another_payment(monkeypatch
         assert (await c.post(WEBHOOK, json=authorised)).status_code == 200
         delivery = await db.provider_billing_events.find_one({"id": "evt_auth"})
         stored = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
-        if case == "another_intent_recorded":
+        if case in ("another_intent_recorded", "marker_names_no_session_another_intent"):
             assert delivery["processing_status"] == "failed"
             assert "invoice_state_requires_reconciliation" in delivery["summary"]
             assert stored == held
