@@ -64,6 +64,11 @@ function publicDetails(record) {
     ...Object.keys(measures).map(key => result?.[key]), record?.review?.feedback, record?.review?.next_steps]);
 }
 
+function completeReview(review) {
+  return review != null && ["feedback", "next_steps"].every(key =>
+    Object.prototype.hasOwnProperty.call(review, key) && (review[key] === null || typeof review[key] === "string"));
+}
+
 function verifyPublication(row) {
   const submitted = publicDetails(row);
   return {
@@ -75,7 +80,7 @@ function verifyPublication(row) {
       if (!current) return "changed";
       const receipt = current.published;
       if (current.version < row.version || (receipt && (!Number.isInteger(receipt.record_version) ||
-        typeof receipt.at !== "string" || !receipt.at.trim() || !receipt.public?.result || !receipt.public.review))) return "reread";
+        typeof receipt.at !== "string" || !receipt.at.trim() || !receipt.public?.result || !completeReview(receipt.public.review)))) return "reread";
       if (receipt?.record_version === row.version) return publicDetails(receipt.public) === submitted ? "confirmed" : "changed";
       return current.version === row.version ? "unconfirmed" : "changed";
     },
@@ -92,7 +97,7 @@ function publicationContents(review) {
 const resultName = row => [row.rider_name?.trim() || "Rider", row.horse_name, row.division]
   .filter(Boolean).map(part => part.trim().replace(/\s+/g, " ")).join(" · ");
 
-function Record({ row, entry, entryDivision, manage, write, duplicateName }) {
+function Record({ row, entry, entryDivision, manage, write, duplicateName, anyEdit, previewEntry, setOpenPanels }) {
   const headingId = useId();
   const namedRider = row?.rider_name?.trim();
   const identifiable = namedRider && namedRider.toLowerCase() !== "rider" &&
@@ -104,6 +109,13 @@ function Record({ row, entry, entryDivision, manage, write, duplicateName }) {
   const staleNotice = useRef(null);
   const returnFocus = useRef(false);
   const confirming = Boolean(identifiable && manage && entry && row && !row.published_is_current && publicationVersion === row.version);
+  const entryId = entry?.id;
+  const activePanel = confirming ? "publish" : (entryId && manage && editing ? "edit" : null);
+  useLayoutEffect(() => {
+    if (!activePanel) return;
+    setOpenPanels(panels => [...panels, { entryId, kind: activePanel }]);
+    return () => setOpenPanels(panels => panels.filter(panel => panel.entryId !== entryId));
+  }, [activePanel, entryId, setOpenPanels]);
   const changedPreview = Boolean(manage && entry && row && !row.published_is_current &&
     publicationVersion !== null && publicationVersion !== row.version);
   useLayoutEffect(() => {
@@ -149,15 +161,19 @@ function Record({ row, entry, entryDivision, manage, write, duplicateName }) {
       </div>
     </section> : savedContent}
     {manage && entry && !confirming && (!editing ? <div className="flex flex-wrap gap-3 mt-3">
-      <button type="button" className="btn-secondary" onClick={() => edit("result")}>{row ? "Edit result" : "Record result"} for {name}</button>
-      {row && <button type="button" className="btn-secondary" onClick={() => edit("review")}>{row.review ? "Edit review" : "Add review"} for {name}</button>}
+      <button type="button" className="btn-secondary" disabled={previewEntry != null} onClick={() => edit("result")}>{row ? "Edit result" : "Record result"} for {name}</button>
+      {row && <button type="button" className="btn-secondary" disabled={previewEntry != null} onClick={() => edit("review")}>{row.review ? "Edit review" : "Add review"} for {name}</button>}
       {row && !row.published_is_current && !identifiable && <p>Publication is unavailable because the recipient cannot be identified from this result.</p>}
       {row && !row.published_is_current && identifiable && <button className="btn-primary" type="button" ref={startButton} aria-describedby={headingId}
-        onClick={() => setPublicationVersion(row.version)}>Publish {contents} to rider and authorized family…</button>}
+        disabled={anyEdit || (previewEntry != null && previewEntry !== entryId)} onClick={() => setPublicationVersion(row.version)}>Publish {contents} to rider and authorized family…</button>}
     </div> : editing === "result" ? <ResultForm {...{ entry, row, write, close }} /> : <ReviewForm {...{ row, write, close }} />)}
   </Card>;
 }
 export default function EventResults({ event, data, write }) {
+  const [openPanels, setOpenPanels] = useState([]);
+  const anyEdit = openPanels.some(panel => panel.kind === "edit");
+  const previewEntry = openPanels.find(panel => panel.kind === "publish")?.entryId;
+  const panelControls = { anyEdit, previewEntry, setOpenPanels };
   const names = new Map();
   for (const row of data.results) {
     const name = resultName(row).toLowerCase();
@@ -167,9 +183,11 @@ export default function EventResults({ event, data, write }) {
   return <>
     {event.discipline && <p>Discipline · {event.discipline}</p>}
     {data.note && <p>{data.note}</p>}
+    {anyEdit && <p>Save or cancel the open edits before publishing a result.</p>}
+    {previewEntry != null && <p>Confirm or cancel the open publication before editing another result.</p>}
     {data.results.length === 0 && <p>{event.can_manage ? "No actual results recorded." : "No published results are available."}</p>}
-    {data.results.map(row => <Record key={row.entry_id} row={row} duplicateName={names.get(resultName(row).toLowerCase()) > 1} entry={entries.find(e => e.id === row.entry_id)} manage={event.can_manage} write={write} />)}
-    {entries.filter(e => !data.results.some(r => r.entry_id === e.id)).map(entry => <Record key={entry.id} entry={entry}
+    {data.results.map(row => <Record key={row.entry_id} row={row} {...panelControls} duplicateName={names.get(resultName(row).toLowerCase()) > 1} entry={entries.find(e => e.id === row.entry_id)} manage={event.can_manage} write={write} />)}
+    {entries.filter(e => !data.results.some(r => r.entry_id === e.id)).map(entry => <Record key={entry.id} entry={entry} {...panelControls}
       entryDivision={event.divisions?.find(d => d.id === entry.division_id)?.name} manage write={write} />)}
   </>;
 }
