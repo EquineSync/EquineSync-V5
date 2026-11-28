@@ -24,17 +24,25 @@ list give no ground. Nor does a client link to the child's parent or guardian.
 (``subject_student_profile_id``). A rider record is the child's when its own ``student_profile_id`` is that id
 (routes/care.py sets it when barn staff add the rider; nothing fills it in later). A lesson may also carry its own
 ``student_profile_id``. If a lesson's and its rider record's ids are both set and differ, there is no tie. A rider
-record without the id gives no trainer a ground through it.
+record without the id gives no trainer a ground through it. And the id ties only while a student profile with that
+id exists in the agreement's barn and has not ended: the rider form stores whatever id it is given.
 
 ``GROUNDS`` is the whole list: a further ground is one more entry.
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
+
+
+async def profile_stands(db, barn_id: str, student_profile_id: str) -> bool:
+    """The agreement's student profile exists in the agreement's barn and has not ended. Without it no id ties."""
+    from core import rider_access
+    profile = await db.student_profiles.find_one({"id": student_profile_id, "barn_id": barn_id}, {"_id": 0})
+    return bool(profile) and rider_access.is_live_record(profile)
 
 
 async def rider_rows(db, barn_id: str, student_profile_id: str) -> Dict[str, Dict[str, Any]]:
@@ -74,7 +82,13 @@ async def lesson_to_come(db, *, barn_id: str, student_profile_id: str, riders: D
         named += [{"rider_id": {"$in": sorted(riders)}}, {"substitute_rider_id": {"$in": sorted(riders)}}]
     zone = await barn_clock.barn_zone(db, barn_id)
     now = datetime.now(timezone.utc)
-    async for lesson in db.lessons.find({"barn_id": barn_id, "$or": named}, {"_id": 0}):
+    # The read is narrowed the way core/rider_profile narrows its own: start_time is an ISO string, so a date two
+    # days back is a safe floor for "still to come" in any zone. It is also narrowed to lessons that name this
+    # trainer at all. Neither is the rule: who takes the lesson, and when it starts, are decided below.
+    floor = (now - timedelta(days=2)).date().isoformat()
+    names_trainer = [{"substitute_trainer_id": trainer_id}, {"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]
+    async for lesson in db.lessons.find(
+            {"barn_id": barn_id, "start_time": {"$gte": floor}, "$and": [{"$or": named}, {"$or": names_trainer}]}, {"_id": 0}):
         taking = effective_participants(lesson)
         if taking["trainer"] != trainer_id or not rider_profile._live(lesson) or lesson.get("completed"):
             continue
@@ -92,7 +106,7 @@ async def standing_place(db, *, barn_id: str, student_profile_id: str, riders: D
         return False
     today = await lesson_openings._barn_today(db, barn_id)
     placed = await db[lesson_openings.COMMITMENTS].find(
-        {"barn_id": barn_id, "rider_id": {"$in": sorted(riders)}}, {"_id": 0, "opening_id": 1}).to_list(200)
+        {"barn_id": barn_id, "rider_id": {"$in": sorted(riders)}}, {"_id": 0, "opening_id": 1}).to_list(None)
     for opening_id in sorted({row["opening_id"] for row in placed if row.get("opening_id")}):
         opening = await db[lesson_openings.OPENINGS].find_one(
             {"id": opening_id, "barn_id": barn_id, "trainer_user_id": trainer_id}, {"_id": 0})
@@ -132,6 +146,8 @@ async def agreement_in_force(db, *, barn_id: str, student_profile_id: str, rider
             continue
         beneficiary = version.get("beneficiary") or {}
         kind, named_id = beneficiary.get("kind"), beneficiary.get("id")
+        if not isinstance(named_id, str):
+            continue                                                 # not an id: it names nobody
         if not ((kind == "student" and named_id == student_profile_id) or (kind == "rider" and named_id in riders)):
             continue                                                 # the version in force names someone else
         program = await db[billing.PROGRAMS].find_one(
@@ -155,6 +171,8 @@ async def qualifies(db, *, barn_id: Any, student_profile_id: Any, trainer_id: An
     if not all(isinstance(value, str) and value for value in (barn_id, student_profile_id, trainer_id)):
         return False
     if not await trainer_authority.current_here(db, barn_id, trainer_id):
+        return False
+    if not await profile_stands(db, barn_id, student_profile_id):
         return False
     riders = await rider_rows(db, barn_id, student_profile_id)
     for ground in GROUNDS:
