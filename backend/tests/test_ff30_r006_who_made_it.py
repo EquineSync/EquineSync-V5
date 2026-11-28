@@ -532,18 +532,21 @@ def test_an_index_on_the_same_keys_made_by_hand_does_not_stop_the_panel(on_mongo
     assert footing_log(caplog) == []
 
 
-@pytest.mark.parametrize("failure", ["refused-with-a-code", "a-lost-connection-with-no-code"])
+@pytest.mark.parametrize("failure", ["refused-with-a-code", "a-lost-connection-with-no-code",
+                                     "an-error-from-outside-the-driver"])
 def test_when_the_events_index_cannot_be_made_the_panel_still_answers_and_the_log_says_why(on_mongo, ds, voids,
                                                                                          monkeypatch, caplog, failure):
-    # An index is for speed. If it cannot be made, whatever the error (here the database user may not create indexes,
-    # or the connection is lost, which is not an OperationFailure and has no code), the panel answers without it, and
-    # the log names the error, with its code where it has one. Never the error's message, which can name the database.
+    # An index is for speed. If it cannot be made, whatever the error, the panel answers without it, and the log names
+    # the error, with its code where it has one. Here: the database user may not create indexes; the connection is
+    # lost (not an OperationFailure, and no code); and an error that is not the driver's at all (the helper's import
+    # is inside the try for this). Never the error's message, which can name the database.
     switched_on(monkeypatch)
     error, said = {
         "refused-with-a-code": (
             OperationFailure("not authorized on equinesync to execute command { createIndexes: ... }", code=13),
             "OperationFailure (code 13)"),
         "a-lost-connection-with-no-code": (AutoReconnect("connection closed by equinesync-db:27017"), "AutoReconnect"),
+        "an-error-from-outside-the-driver": (RuntimeError("equinesync-db: the index helper failed"), "RuntimeError"),
     }[failure]
 
     async def cannot_make(collection, keys):
