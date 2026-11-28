@@ -58,9 +58,10 @@ export default function TrainingProgramUpdatePreviews({ horseId }) {
   }, [selectedDay, horseId]);
   const read = useProgramRead(load);
   if (signedOut) return <SignInAgain testid="work-preview" />;
-  if (read.status !== "ready") return <ProgramReadStatus read={read} name="Owner update previews"
+  const changingDay = read.seen && (read.status === "loading" || read.status === "failed");
+  if (read.status !== "ready" && !changingDay) return <ProgramReadStatus read={read} name="Owner update previews"
     unavailable="These previews are unavailable." hideInitialRefusal />;
-  const { day, items, truncated } = read.data;
+  const { day = selectedDay, items = [], truncated } = read.data || {};
   const work = items.find(row => row.id === choice?.id);
   return <Card hover={false} role="region" aria-label="Owner update previews" className="mb-4 space-y-3">
     <h2 className="font-display text-2xl">Owner update previews</h2>
@@ -68,8 +69,9 @@ export default function TrainingProgramUpdatePreviews({ horseId }) {
       <input type="date" value={day} className="min-h-[44px] rounded border p-2"
         onChange={event => { setChoice(null); setSelectedDay(event.target.value); }} />
     </label>
+    {changingDay && <ProgramReadStatus read={read} name="Owner update previews" />}
     {truncated && <p>Only part of the work queue was returned. There may be other sessions.</p>}
-    {!truncated && !items.length && <p>No updates are ready to preview for this horse on this day.</p>}
+    {read.status === "ready" && !truncated && !items.length && <p>No updates are ready to preview for this horse on this day.</p>}
     {items.length > 0 && <ul>{items.map(item => <li key={item.id}>
       <button type="button" className="underline min-h-[44px]" onClick={() =>
         setChoice(previous => ({ id: item.id, attempt: (previous?.attempt || 0) + 1 }))}>
