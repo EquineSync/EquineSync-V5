@@ -62,6 +62,9 @@ function DashboardWorkspace({ actorId, barnId }) {
   const [care, setCare] = useState({ items: [], checkedAt: null, sessionVersion: null, loading: true, failed: false });
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  // FF-01-R006 (R006-1c-3): the barn's zone for the "Updated" badge, handed up by TodayForYou from the page's one read of
+  // the barn's day (GET /tasks/today), so the day is not read twice. None until that read answers.
+  const [barnZone, setBarnZone] = useState(undefined);
   const [refreshing, setRefreshing] = useState(false);
   const live = useRef(false);
   const generation = useRef(0);
@@ -248,6 +251,7 @@ function DashboardWorkspace({ actorId, barnId }) {
               refreshing={refreshing}
               verb="Overview · Updated"
               tone="secondary"
+              timezone={barnZone}
             />
             <button
               data-testid="walkthrough-launch"
@@ -334,7 +338,7 @@ function DashboardWorkspace({ actorId, barnId }) {
       </div>
 
       {/* FF-01-R003 (R003-3): the viewer's own day, each read from its own source with its due state. */}
-      <TodayForYou />
+      <TodayForYou onTimezone={setBarnZone} />
 
       {/* SECTION 2 · Daily care workflows */}
       <SectionEyebrow>Daily Care · Workflows</SectionEyebrow>
