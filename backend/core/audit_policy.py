@@ -137,7 +137,8 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
-    # FF-33-R001, FINANCE_FEATURES=checkout_lookup, for barn invoices (PR 1) and provider invoices (PR 3).
+    # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
+    # FINANCE_FEATURES=provider_checkout_lookup).
     # Not in the Founder's D-08 classification, so listed here; each route is already fail-closed for its
     # writes (audit.required_action: no intent row, no write). Its reads of Stripe and its refusals come
     # before the intent and write nothing.

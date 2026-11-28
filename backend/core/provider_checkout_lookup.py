@@ -55,7 +55,7 @@ the checkout's late reply then matches nothing, as its claim is completed; after
 an answer that binds nothing, it lands as it would have.
 
 A provider invoice is not released by its session's expiry yet (FF-33-R001
-PR 4), and the next step says so. Behind FINANCE_FEATURES=checkout_lookup.
+PR 4), and the next step says so. Behind its own switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714).
 """
 from __future__ import annotations
 

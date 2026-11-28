@@ -2029,11 +2029,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """FF-33-R001 PR 3: the checkout lookup for a provider invoice whose Stripe reply was lost (rules in
         core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own payment
         webhooks finish it (an expiry does not release a provider invoice yet, FF-33-R001 PR 4). Reads Stripe,
-        never writes to it; no money moves. Every answer but a bind leaves the invoice held. Behind
-        FINANCE_FEATURES=checkout_lookup."""
+        never writes to it; no money moves. Every answer but a bind leaves the invoice held. Behind its own switch,
+        FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's checkout_lookup does not open it."""
         _require_platform_billing_authority(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
-        if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
+        if not finance_features.enabled(finance_features.PROVIDER_CHECKOUT_LOOKUP):
             raise HTTPException(404, "Not found")
         from core import provider_checkout_lookup as plookup
         from core import provider_payee

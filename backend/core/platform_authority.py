@@ -176,6 +176,7 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override": _a("SA"),
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup": _a("SA", eligible="PA BA"),
+    # FF-33-R001 PR 3, behind its own switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714).
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/kyc/reminders/run": _a("SA BA"),
