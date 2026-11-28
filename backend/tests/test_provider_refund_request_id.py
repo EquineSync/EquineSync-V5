@@ -14,6 +14,11 @@ letters, digits, `_` and `-`). The claim is made under it, so its id, and Stripe
 - another request id is another refund, as is a refund sent with no request id (today's behaviour, pinned in
   `test_provider_refund_answers_its_row`).
 
+The caller's request id is kept in its own namespace on the claim (`direct-<request id>`). The editor-command path finds
+a completed effect by its command's request id and the provider alone, not by invoice, to settle a command whose answer
+was lost; without the namespace, a direct refund under the same id on another invoice would settle that command
+(the independent review of #1765).
+
 On real MongoDB, with Stripe stood in for."""
 from __future__ import annotations
 
@@ -61,7 +66,7 @@ def test_the_same_partial_refund_sent_twice_refunds_once_and_both_answers_carry_
         assert one["action"]["request_id"] == REQUEST
         invoice = await db.provider_invoices.find_one({"id": INVOICE}, {"_id": 0})
         assert (invoice["refunded_amount_cents"], invoice["financial_effect"]) == (2500, None)
-        assert [e["request_id"] for e in invoice["financial_effects"]] == [REQUEST]
+        assert [e["request_id"] for e in invoice["financial_effects"]] == ["direct-" + REQUEST]
         assert audits == ["provider_invoice.refund"]
 
     run_db(check)
@@ -153,10 +158,32 @@ def test_a_resend_while_the_first_is_still_held_makes_no_second_stripe_call(_req
         assert len(stripe.calls) == 1
         invoice = await db.provider_invoices.find_one({"id": INVOICE}, {"_id": 0})
         held = invoice["financial_effect"]
-        assert (held["kind"], held["state"], held["request_id"]) == ("refund", "pending", REQUEST)
+        assert (held["kind"], held["state"], held["request_id"]) == ("refund", "pending", "direct-" + REQUEST)
         assert invoice["refunded_amount_cents"] == 0
         assert await db.provider_billing_actions.count_documents({"invoice_id": INVOICE}) == 0
         assert audits == []
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_direct_refund_is_never_found_by_the_editor_paths_recovery_of_the_same_request_id(_require_mongo, monkeypatch):
+    """The editor-command path settles a command whose answer was lost by finding a completed effect of the command's
+    kind and request id, made by the same provider, on any of the provider's invoices
+    (`core/finance_editor_commands.py`, `reconcile`). A direct refund under the same request id must not be that effect.
+    This runs the same query the editor path runs, after a direct refund under REQUEST."""
+    audits, stripe = _setup(monkeypatch)
+
+    async def check(db):
+        await db.provider_invoices.insert_one(_paid_invoice())
+        async with _client(db) as c:
+            r = await c.post(REFUND, json=_body())
+        assert r.status_code == 200, r.text[:300]
+        provider = (await db.provider_invoices.find_one({"id": INVOICE}, {"_id": 0}))["provider_user_id"]
+        found = await db.provider_invoices.find_one({"provider_user_id": provider, "financial_effects": {"$elemMatch": {
+            "request_id": REQUEST, "actor_id": provider, "kind": "refund", "state": "completed"}}}, {"_id": 0, "id": 1})
+        assert found is None, found
+        assert len(stripe.calls) == 1
 
     run_db(check)
 
