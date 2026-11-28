@@ -251,7 +251,7 @@ test.each([true, false])("FF-17-R006 estimate-only state strips budget propertie
 
 test("FF-17-R004 a conflict rereads the trip version and waits for another explicit click", async () => {
   const latest = { ...logistics, trips: [{ ...trip, version: 9 }] };
-  api.post.mockImplementationOnce(async () => { answers[base + "/logistics"] = latest; throw { response: { status: 409 } }; })
+  api.post.mockImplementationOnce(async () => { answers[base + "/logistics"] = latest; throw { response: { status: 409, data: { detail: { code: "trip_changed" } } } }; })
     .mockResolvedValueOnce({ data: latest });
   open("transport");
   fireEvent.click(await screen.findByRole("button", { name: /mark Bring feed done/i }));
@@ -379,4 +379,21 @@ test.each(["staff", "family"])("FF-17-R004 %s sees the latest loading state afte
     expect(screen.queryByRole("button", { name: "Correct unloaded at 2026-12-01 08:00" })).not.toBeNull();
   }
   expect(screen.queryByText(/Loading order 1.*Raven/)?.textContent).toContain("Not currently marked loaded");
+});
+
+test.each([
+  ["trip_departed", "The trip has departed. Record subsequent changes as observations."],
+  ["event_cancelled", "This event is cancelled."],
+  ["unrecognized_conflict", "This change could not be applied. Review the details before trying again."]
+])("FF-17-R004 %s explains a refused trip change and preserves the cancellation draft", async (code, message) => {
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code, message: "PRIVATE COPY" } } } });
+  open("transport");
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel First trailer" }));
+  fireEvent.change(screen.getByLabelText("Reason for cancellation"), { target: { value: "Trailer unavailable" } });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+  await waitFor(() => expect(document.activeElement?.textContent).toBe(message));
+  expect(screen.queryByLabelText("Reason for cancellation")?.value).toBe("Trailer unavailable");
+  expect(screen.queryByText(/PRIVATE COPY|Trip cancelled\./)).toBeNull();
+  expect(api.get.mock.calls.filter(([url]) => url === base + "/logistics")).toHaveLength(1);
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
