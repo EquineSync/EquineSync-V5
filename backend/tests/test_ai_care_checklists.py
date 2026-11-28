@@ -433,7 +433,8 @@ def test_with_the_switch_on_a_medication_named_in_a_note_is_not_sent(monkeypatch
         assert words not in sent, words   # a note that names a medication is not sent at all: its dose may be anywhere in it
     for kept in ('Soak the beet pulp.', 'Dusty hay makes her cough.'):
         assert kept in sent, kept
-    assert sent.count(care.MEDICATION_NOT_SENT) == 4   # one for each note that names a medication
+    # one for each note that names a medication, and the feeding record's own amount, since that record names one
+    assert sent.count(care.MEDICATION_NOT_SENT) == 5 and '"amount_value": 1' not in sent
 
 
 @pytest.mark.parametrize('note', ['Banamine 10 mL if colicky; repeat 5 mL after 12 h.', 'Bute: 2 g AM; 1 g PM. Soak hay.',
@@ -456,7 +457,12 @@ def test_a_dose_anywhere_in_a_note_that_names_a_medication_is_not_sent(note):
                                   'Rompun 2 mL IV', 'Tranq before clipping', 'Kenalog 40 mg', 'Draxxin 10 mL', 'PPG 20 mL IM',
                                   'Carafate 10 g', 'Zantac 10 tabs', 'Butazolidin 1 g', 'abx 10 tabs', 'DMSO on the leg',
                                   'Surpass on knees twice daily', 'Safe-Guard 5 day', 'Two Prascends left', 'maybe Equi-oxx',
-                                  'butetwo'])
+                                  'butetwo',
+                                  # the twenty-eighth review
+                                  'Chloramphenicol', 'Depo-Medrol', 'Albuterol 2 puffs', 'Domperidone', 'Equidone',
+                                  'Pentoxifylline', 'Lidocaine', 'Oxytetracycline', 'Terramycin', 'Diphenhydramine', 'Osphos',
+                                  'Tildren', 'Cyproheptadine', 'Tribrissen', 'Lutalyse', 'hCG 2500 IU', 'ponazuril', 'Protazil',
+                                  'Marquis', 'Ivomec', 'Bimectin', 'Pen G 20 mL', 'Dipyrone', 'Zimeta', 'Bo-Se 5 mL'])
 def test_more_medication_names_are_read(name):
     assert care.names_a_medication(name) is True
 
@@ -499,7 +505,52 @@ def test_in_a_record_that_names_a_medication_no_note_with_an_amount_is_sent(monk
     prepare(c)
     sent = extractor.calls[0]['text']
     assert 'Banamine' not in sent and '10 mL' not in sent and 'Dusty hay makes her cough.' in sent
-    assert '"amount_value": 1' in sent   # the record's own feed amount, a number, is still sent
+    assert '"amount_value": 1' not in sent and '"schedule": "morning"' in sent   # no number in a record that names one
+
+
+def test_when_anything_sent_names_a_medication_no_amount_anywhere_in_the_selection_is_sent(monkeypatch):
+    """The dose can sit in another source or another photo observation (the twenty-eighth review): the bottle and its
+    label are two observations, the warning and the dose two sources. A source that names one keeps no numbers."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = setup()
+    feeding = db.horse_care_profiles.rows[0]['feeding']
+    feeding['staff_only_warnings'] = 'Banamine if colicky'
+    feeding['grain_feed_type'] = 'Bute powder'
+    feeding['amount_value'], feeding['amount_unit'] = 2, 'g'
+    db.horses.rows[0]['feed_plan'] = 'If colicky: 10 mL IV, repeat after 12 h'
+    prepare(c, supplied_details='Hay is wet.')
+    sent = extractor.calls[0]['text']
+    for words in ('Banamine', 'Bute', '10 mL', '"amount_value": 2', '12 h'):
+        assert words not in sent, words
+    assert 'Hay is wet.' in sent
+
+
+def test_a_dose_in_the_next_photo_observation_is_not_sent():
+    photo = {'job_id': 'p', 'observations': [{'text': 'Banamine bottle on the shelf'},
+                                             {'text': 'Label reads 10 mL IV every 12 hours'}, {'text': 'Hay net is hung'}]}
+    gone = care.MEDICATION_NOT_SENT
+    assert care.medication_free_photo(photo, any_medication=True)['observations'] == [
+        {'text': gone}, {'text': gone}, {'text': 'Hay net is hung'}]
+
+
+@pytest.mark.parametrize('switch', ['on', 'off'])
+def test_the_structural_first_guard_holds_with_the_switch_either_way(monkeypatch, switch):
+    """No medication, supplement or rehabilitation source is sent, whatever the switch (the free-text part can't hide
+    a regression here: with the switch off it doesn't run)."""
+    if switch == 'on':
+        monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    else:
+        monkeypatch.delenv(care.SOURCE_GAPS_ENV, raising=False)
+    db, actor, extractor, c = setup()
+    profile = db.horse_care_profiles.rows[0]
+    profile['medications'] = {'orders': 'Equioxx 1 tablet daily'}
+    profile['supplements'] = {'notes': 'Vitamin E 2000 IU'}
+    profile['rehabilitation'] = {'exercise_restrictions': 'Hand walk 10 minutes'}
+    db.horses.rows[0]['medications'] = ['Previcox 1 daily']
+    db.medications.rows = [{'horse_id': 'horse', 'barn_id': 'barn', 'name': 'Banamine', 'dose': '10 mL'}]
+    prepare(c)
+    for words in ('Equioxx', 'Vitamin E', 'Hand walk', 'Previcox', 'Banamine', '10 mL'):
+        assert words not in extractor.calls[0]['text'], words
 
 
 def test_a_photo_observation_that_names_a_medication_is_not_sent_at_all():
@@ -807,7 +858,13 @@ AMOUNTS = [
     'Dar dos tazas de grano.', 'Dale una tableta.', 'Tres litros de agua', 'Is it dos or tres?',
     'Donner deux mesures de grain.', 'Zwei Schaufeln Hafer?', 'Is the chaff to beet pulp at 10:20?',
     'Is the hay to haylage at 12:12?', 'Is the 10:20 blend current?', 'Is she on a ton of hay?',
-    'Give her a wheelbarrow of hay', 'Give her a dram of oil', 'Is a lozenge enough?', 'Apply a thin layer of ointment']
+    'Give her a wheelbarrow of hay', 'Give her a dram of oil', 'Is a lozenge enough?', 'Apply a thin layer of ointment',
+    # the twenty-eighth review: plain-English counts, and more measures after "a"
+    'Turn her out every second day', 'Is she turned out every third day?', 'Check her water every second hour',
+    'Should the hay net be filled halfway at night?', 'Fill the haynet halfway.', 'Single or double flake?', 'Single scoop?',
+    'Feed single flakes', 'Is a kilogram right for her size?', 'Is a packet right for her?', 'Is a spoonful right?',
+    'Is a millilitre right?', 'Would a syringeful do?', 'Is a vial appropriate?', 'Is a pump right?',
+    'Hay: a full net at night', 'Is it a bucket a day?', 'Is it a tub a month?', 'Is it a dose a day?']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -869,7 +926,10 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Use a hay net or loose hay?', 'Does she need a rug at night?', 'Does she need a companion at turnout each morning?',
     'Does she have a fly mask on in the morning?', 'Is she on IV fluids?', 'Check her IV line.',
     'Should she get a rug tonight?', 'Is the hay first or second cut?', 'Is the hay soaked for half an hour?',
-    'Is the farrier due in Sept?',
+    'Is the farrier due in Sept?', 'Is she on a supplement?', 'Is she on a medication that affects feeding?',
+    'Does she need a sedative for clipping?', 'Does she get an electrolyte in hot weather?', 'Does she get a paste dewormer?',
+    'Is the rug rubbing her quarters?', 'Does she need a quarter sheet for exercise?', 'Is she in half chaps?',
+    'Is it a bute tablet or a paste?', 'Is it a tablet or a bute paste?',
     # the twenty-fifth review: the lane's own question, and words that only begin like a number or a unit
     'Is an amount recorded for the evening feed?', 'Does the legacy plan state an amount?',
     'An amount is missing for the evening feed.', 'Is a quantity recorded?', 'Is she tense when clipped?',

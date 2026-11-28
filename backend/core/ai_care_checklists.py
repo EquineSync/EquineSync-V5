@@ -109,7 +109,8 @@ _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet s
                   'tube syringe pinch splash dash dollop mug mugful jug ladle ladleful shot bucketful forkful armful '
                   'dessertspoon dessertspoonful wafer dropperful fistful ribbon dropper jugful bowl bowlful caplet '
                   'pouch softgel glug dab inch sprinkle smidgen drizzle squeeze blob mouthful helping '
-                  'heap pile lump cube smear sliver palmful')
+                  'heap pile lump cube smear sliver palmful kilogram millilitre milliliter packet spoonful syringeful '
+                  'vial pump')
 _FILLERS = _words('full level heaping heaped rounded large small big extra more half quarter of single double triple '
                   'generous good whole second the international coffee usual normal regular same standard typical')
 # Number words that count on their own; the weak ones below count only with context, and both are number words.
@@ -118,7 +119,8 @@ _NUMBER_WORDS = _words('zero one two three four five six seven eight nine ten el
                        'ninty hundred thousand million dozen tens twos sixes nil ninteen tweleve hundered nintey twelth')
 # (a plural or ordinal of a longer one, "thousands", "sevens", "zeroth", is read by _spelled below)
 _HANDING = _words('give gives giving given gave administer administers administered')   # "give her a bute tonight"
-_GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills put puts use '
+_GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills filled filling '
+                 'put puts use '
                  'uses hang hangs administer administers administered mix mixes top get gets getting receive receives '
                  'receiving need needs have has take takes provide provides provided providing serve serves served serving supply '
                  'supplies supplied apply applies applied pour pours poured sprinkle sprinkles sprinkled taking took '
@@ -153,11 +155,19 @@ _MEDICINES = _words('bute banamine equioxx previcox omeprazole gastrogard ulcerg
                      'vaccine vaccines painkiller painkillers danilon equipalazone finadyne domosedan sedalin equest '
                      'metformin buscopan baytril enrofloxacin acetazolamide dantrolene famotidine methylprednisolone '
                      'excede gastroguard ulcerguard bannamine doxy benadryl azium rompun tranq tranqs kenalog draxxin '
-                     'ppg carafate zantac butazolidin abx dmso sedate sedated sedation')
+                     'ppg carafate zantac butazolidin abx dmso sedate sedated sedation chloramphenicol depomedrol medrol '
+                     'albuterol domperidone equidone pentoxifylline lidocaine oxytetracycline terramycin diphenhydramine '
+                     'osphos tildren cyproheptadine tribrissen lutalyse hcg ponazuril protazil ivomec bimectin dipyrone '
+                     'zimeta')
+# A class of medication after "a" names none ("is she on a supplement?"); a named one does ("a little bute")
+_CLASS_WORDS = _words('medication medications meds medicine medicines supplement supplements dewormer dewormers wormer '
+                      'wormers sedative sedatives electrolyte electrolytes paste ointment drench vitamin vitamins '
+                      'antibiotic antibiotics steroid steroids painkiller painkillers vaccine vaccines tranquilizer '
+                      'tranquiliser antihistamine antihistamines')
 # A note sent to the model is read for these as well; a model line is not ("is she a legend?", "the quest for hay")
 _NOTE_MEDICINES = _MEDICINES | _words('legend quest drug drugs nsaid nsaids vit tms dorm metro salix torb surpass '
-                                       'safeguard')
-_MEDICINE_CODES = re.compile(r'\bb[ -]?12\b')   # vitamin B12   # "reduce
+                                       'safeguard marquis bose')
+_MEDICINE_CODES = re.compile(r'\bb[ -]?12\b|\bpen[ -]?g\b')   # vitamin B12, penicillin G   # "reduce
 # her bute", "lower her Equioxx"
 _FEEDS = _words('chaff pulp beet oats oat pellets pellet alfalfa lucerne haylage mash mashes bran concentrate concentrates '
                 'balancer balancers sweetfeed cereal barley corn linseed flax muesli nuts molasses')   # "half the chaff"
@@ -220,6 +230,8 @@ _ABBREVIATED = re.compile(r'\b(approx|appx|min|max|est|ca|tsp|tsps|tbsp|tbsps|tb
 _PER_DAY = re.compile(r'/\s*(?:day|d|dy)\b')                                  # 1/day, 2x/d
 _EVERY = re.compile(r'\bq\s*\d+\s*(?:h|hr|hrs|hour|hours)\b'                 # q12h, q 24 h
                     r'|\bevery\s+(?:other|\d+(?:st|nd|rd|th)?)\s*(?:h|hr|hrs|hours?|days?|nights?|mornings?|evenings?)\b')
+_EVERY_ORDINAL = re.compile(r'\bevery\s+(?:second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+'
+                            r'(?:h|hr|hrs|hours?|days?|nights?|mornings?|evenings?|weeks?|months?|feeds?|meals?)\b')
 _SENTENCE = re.compile(r'[?!]|\.(?=\s|$)')   # a newline is a space: "give her a\nscoop" is one sentence
 _CLOCK = re.compile(r'(?<!\d)(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d)')   # 07:00, 17:30:00
 _LETTERS = re.compile(r'[a-z]+')
@@ -235,6 +247,7 @@ _LONG_NUMBERS = sorted(word for word in _NUMBER_WORDS - _words('tens naught noug
                        if len(word) >= 4 and word not in _WEAK_NUMBERS)
 # Invisible characters that aren't marks: Hangul fillers, the braille blank, and other default-ignorable code points.
 _FILLER_CHARS = frozenset('\u115f\u1160\u3164\uffa0\u2800\u034f\u17b4\u17b5\u180e')
+_TACK = _words('sheet sheets chaps pad pads cheek cheeks')   # "a quarter sheet", "half chaps", "a half cheek snaffle"
 _HAY_LIKE = _words('hay')
 _WHOLE_DOSES = _words('dose doses ration rations')   # "give the full dose"
 _MEDICINE_ONLY = _words('single')   # a count only beside a medicine: "a single bute", not "a single dose recorded"
@@ -371,6 +384,12 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
     counted, measure = False, False
     for i, (is_number, word, joined) in enumerate(tokens):
         measure = measure or word in _UNITS or word in ('%', '#')
+        if word in ('single', 'double', 'triple', 'treble') and at(i + 1) in _A_GIVEN:
+            return True                                                           # single scoop?; double flake
+        if word == 'halfway' and giving:
+            return True                                                           # fill the haynet halfway
+        if is_number and (at(i + 1) in _TACK or (word == 'quarters' and at(i - 1) in ('her', 'his', 'its', 'hind'))):
+            continue                                                              # a quarter sheet; half chaps; her quarters
         if is_number:
             if word not in _WEAK_NUMBERS:
                 return True                                                       # one bute; two Equioxx; a dozen
@@ -416,7 +435,7 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
             if at(j) in _A_UNITS and not form:
                 return True                                                       # toss her a flake; measure out a scoop
             if not form and at(i - 1) != 'or' and (
-                    any(at(i + d) in _MEDICINES for d in (1, 2, 3, 4)) or (giving and j > i + 1 and at(j) in _WHOLE_DOSES)
+                    any(at(i + d) in _MEDICINES and (at(i + d) not in _CLASS_WORDS or at(i + d - 1) == 'of') for d in (1, 2, 3, 4)) or (giving and j > i + 1 and at(j) in _WHOLE_DOSES)
                     or (at(i + 1) in ('double', 'triple', 'treble') and at(i + 2) == '')):
                 return True                                                       # another bute; a loading dose; make it a double
             question = at(i - 1) in _QUESTION_LEADS and (i == 1 or i - 1 in apart)
@@ -426,6 +445,8 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
                 return True                                                       # a sachet is usual; bute is a sachet; is a gram enough?
             if at(j) in _A_GIVEN and (giving or recommending):
                 return True                                                       # give a scoop; give a bolus; we recommend a tablet
+            if frequency and (at(j) in _UNITS or at(j) in _A_UNITS):
+                return True                                                       # a bucket a day; a full net at night
             if handing and frequency and at(j) not in _DURATIONS:
                 return True                                                       # give her a bute tonight; an Equioxx daily
             if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and at(j + 1) in _OF:
@@ -494,8 +515,8 @@ def _reads_as_amount(text):
     text = _ABBREVIATED.sub(r'\1', _DOTTED.sub(lambda match: re.sub(r'[.\-]', '', match.group(0)), text))
     if _CLOCK.search(text) and _quiet(text):
         text = _CLOCK.sub(_clock_time, text)                                      # the 07:00 feed
-    if _DIGIT.search(text):
-        return True                                                               # any digit, wherever it stands
+    if _DIGIT.search(text) or _EVERY_ORDINAL.search(text):
+        return True                                                               # any digit; "every second day"
     text = _EVERY.sub(' daily', _PER_DAY.sub(' daily', text))
     line = set(_LETTERS.findall(text))
     line_medicine, line_ration = bool(line & _MEDICINES), bool(line & _CHANGED_BROAD)
@@ -505,7 +526,8 @@ def _reads_as_amount(text):
 
 
 def _withhold_strings(value, counter=None):
-    """Every string a model wrote, wherever it sits: lists and objects are walked, other values kept. Each line
+    """Every string value a model wrote, wherever it sits: lists and objects are walked, other values kept (keys are the
+    lane's own field names, which the normaliser fixes). Each line
     withheld adds one to counter[0], so the reader is told how many, never the lines."""
     if isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
         if isinstance(value, str) and (value == MEDICATION_NOT_SENT
@@ -526,12 +548,12 @@ def _copies_a_notice(text):
     return WITHHELD in text
 
 
-# The first guard, for free text (the twenty-fifth to twenty-seventh reviews): with the switch on, nothing that names a
-# medication is sent, and its dose may sit anywhere near the name ("Banamine 10 mL if colicky; repeat 5 mL after 12
-# h"). So a detail or photo observation that names one is not sent at all, and in a recorded source that names one,
-# no note that names a medication or an amount is sent ("If colicky: 10 mL IV" beside "Banamine if colicky"). The
-# horse's own name is never read as one (a horse may be called Ace). The medication list is a word list, so a name it
-# doesn't know is still sent.
+# The first guard, for free text (the twenty-fifth to twenty-eighth reviews): with the switch on, nothing that names a
+# medication is sent, and its dose may sit anywhere near the name: in the same note, the next note, the next source,
+# or the next photo observation ("Banamine if colicky" in one, "If colicky: 10 mL IV" in another). So when anything
+# selected names one, no note or observation anywhere in the selection that names a medication or an amount is sent,
+# an observation goes whole, and a source that names one keeps no numbers. The horse's own name is never read as one
+# (a horse may be called Ace). The medication list is a word list, so a name it doesn't know is still sent.
 MEDICATION_NOT_SENT = '[Not sent to this checklist: a line that names a medication. Record medication from its own source.]'
 _NOTE_LONGEST = 16000   # the selection's own limit: a longer note is refused as too large before anything is sent
 _SHORT_UNITS = _words('g gm gms mg mcg ml mls cc l iu kg tab tabs x')   # "2gbute", "10mlbanamine"
@@ -567,31 +589,40 @@ def _texts(value):
                 yield from _texts(row)
 
 
-def _replaced(value, pick):
+def _replaced(value, pick, numbers=False):
     if isinstance(value, str):
         return MEDICATION_NOT_SENT if pick(value) else value
+    if numbers and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return MEDICATION_NOT_SENT
     if isinstance(value, list):
-        return [_replaced(row, pick) for row in value]
+        return [_replaced(row, pick, numbers) for row in value]
     if isinstance(value, dict):
-        return {key: row if _is_reference(key) else _replaced(row, pick) for key, row in value.items()}
+        return {key: row if _is_reference(key) else _replaced(row, pick, numbers) for key, row in value.items()}
     return value
 
 
-def medication_free_source(row, ignore=frozenset()):
-    """A recorded source that names a medication anywhere: each of its notes that names a medication or an amount is
-    not sent ("Banamine if colicky" in one, "If colicky: 10 mL IV" in the next). Its numbers and other notes are."""
-    if not any(names_a_medication(text, ignore) for text in _texts(row.get('values'))):
+def _names_or_doses(text, ignore):
+    return len(text) <= _NOTE_LONGEST and (names_a_medication(text, ignore) or names_an_amount(text))
+
+
+def medication_free_source(row, ignore=frozenset(), any_medication=False):
+    """When anything sent names a medication, no note in this source that names a medication or an amount is sent
+    ("Banamine if colicky" in one, "If colicky: 10 mL IV" in the next, or in the next source). A source that names one
+    itself keeps no numbers either ("Bute powder", 2, "g"). Its other notes are sent as written."""
+    own = any(names_a_medication(text, ignore) for text in _texts(row.get('values')))
+    if not (own or any_medication):
         return row
-    return {**row, 'values': _replaced(row.get('values'), lambda text: (len(text) <= _NOTE_LONGEST and (
-        names_a_medication(text, ignore) or names_an_amount(text))))}
+    return {**row, 'values': _replaced(row.get('values'), lambda text: _names_or_doses(text, ignore), numbers=own)}
 
 
-def medication_free_photo(photo, ignore=frozenset()):
-    """A photo observation that names a medication anywhere is not sent at all: its uncertainties may hold the dose."""
+def medication_free_photo(photo, ignore=frozenset(), any_medication=False):
+    """A photo observation that names a medication is not sent at all, uncertainties included; when anything sent names
+    one, neither is an observation that names an amount (the bottle in one observation, its label in the next)."""
     if not isinstance(photo, dict) or not isinstance(photo.get('observations'), list):
         return photo
+    named = any_medication or any(names_a_medication(text, ignore) for text in _texts(photo['observations']))
     return {**photo, 'observations': [_replaced(row, lambda text: True)
-                                      if any(names_a_medication(text, ignore) for text in _texts(row)) else row
+                                      if named and any(_names_or_doses(text, ignore) for text in _texts(row)) else row
                                       for row in photo['observations']]}
 
 
@@ -774,8 +805,10 @@ class Checklists:
         photo, supplied = withheld_fields(photo, clean), clean(body.supplied_details, None)
         if source_gaps_enabled():   # the first guard, for free text: a record or note that names a medication
             ignore = horse_words(current['horse_name'])
-            sources = [medication_free_source(row, ignore) for row in sources]
-            photo, supplied = medication_free_photo(photo, ignore), without_medication(supplied, ignore)
+            named = any(names_a_medication(text, ignore) for text in _texts([sources, photo, supplied]))
+            sources = [medication_free_source(row, ignore, named) for row in sources]
+            photo = medication_free_photo(photo, ignore, named)
+            supplied = MEDICATION_NOT_SENT if isinstance(supplied, str) and named and _names_or_doses(supplied, ignore) else supplied
         original = {'schema': SCHEMA, 'horse_context': {'id': horse_id, 'name': clean(current['horse_name'], None), 'is_photo_identification': False},
             'source_version': current['source_version'], 'sources': sources,
             'photo': photo, 'supplied_details': supplied,
