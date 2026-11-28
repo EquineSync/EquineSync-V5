@@ -659,7 +659,8 @@ def test_actual_training_delegation_current_positive_source_and_revocation(ctx,a
 
 
 @pytest.mark.parametrize('own_window',[False,True],ids=['end_to_end','lesson_cover_own_window'])
-@pytest.mark.parametrize('case',['end ahead, sent in -05:00','start ahead, sent in -05:00','end just passed, sent in +05:00'])
+@pytest.mark.parametrize('case',['end ahead, sent in -05:00','start ahead, sent in -05:00','end just passed, sent in +05:00',
+                                  'start passed, sent in +05:00'])
 def test_a_delegation_sent_in_another_offset_covers_a_lesson_exactly_between_its_real_instants(ctx,api,monkeypatch,case,
                                                                                                own_window):
     """#1761: grant stores the delegation's window in UTC, so the delegate completes the lesson while the real window
@@ -681,8 +682,10 @@ def test_a_delegation_sent_in_another_offset_covers_a_lesson_exactly_between_its
         starts,ends,live=(now-timedelta(minutes=1)).isoformat(),(now+timedelta(minutes=30)).astimezone(west).isoformat(),True
     elif case=='start ahead, sent in -05:00':
         starts,ends,live=(now+timedelta(minutes=30)).astimezone(west).isoformat(),(now+timedelta(days=1)).isoformat(),False
-    else:  # grant accepts an end that has already passed, so nothing waits
+    elif case=='end just passed, sent in +05:00':  # grant accepts an end that has already passed, so nothing waits
         starts,ends,live=(now-timedelta(minutes=10)).isoformat(),(now-timedelta(minutes=1)).astimezone(east).isoformat(),False
+    else:
+        starts,ends,live=(now-timedelta(minutes=1)).astimezone(east).isoformat(),(now+timedelta(days=1)).isoformat(),True
     grant=c['call']('POST','/delegations',{'to_user_id':uid,'capabilities':['training:write'],'starts_at':starts,'ends_at':ends,
         'reason':'Synthetic scoped training cover'})
     assert grant.status_code==201,grant.text
@@ -696,8 +699,10 @@ def test_a_delegation_sent_in_another_offset_covers_a_lesson_exactly_between_its
         assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==3
     else:
         assert result.status_code==403,(case,result.text)
-        if own_window:
-            assert result.json()['detail']=='Current lesson delegation needs review',(case,result.text)
+        # End to end, the route's capability check (the session merge) refuses first; with the merge stood in for,
+        # lesson cover's own window query does.
+        want='Current lesson delegation needs review' if own_window else 'Insufficient permissions'
+        assert result.json()['detail']==want,(case,result.text)
         assert not db.lessons.find_one({'id':lesson['id']}).get('completed')
         assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==4
 

@@ -10,8 +10,8 @@ Each case below is wrong when the offset is kept, because each instant is within
 - a negative offset makes an end still ahead read as passed, and a start still ahead read as passed;
 - a positive offset makes an end that has passed read as ahead, and a start that has passed read as ahead.
 
-Run in-process through the real app, on real MongoDB, with the acceptance switch off (a delegation is ``active`` at
-once)."""
+On real MongoDB, with the acceptance switch off (a delegation is ``active`` at once). The grant and the session merge
+run through the real app; the two training readers are called directly."""
 from __future__ import annotations
 
 import asyncio
@@ -55,7 +55,7 @@ def _switch_off(monkeypatch):
 
 def _window(case):
     """(starts_at, ends_at, live now) for a case, as the caller sends them. grant accepts a window whose end has
-    already passed (it asks only that the end is after the start), so no case waits."""
+    already passed (it asks that the end is after the start and within 90 days of it), so no case waits."""
     now = datetime.now(timezone.utc)
     if case == "end ahead, sent in -05:00":
         return (now - timedelta(minutes=1)).isoformat(), (now + timedelta(minutes=30)).astimezone(WEST).isoformat(), True
@@ -117,8 +117,8 @@ def test_a_delegation_sent_in_another_offset_is_live_exactly_between_its_real_in
 
 
 def test_a_window_at_the_edge_of_the_calendar_is_refused_not_failed(client, isolated_app_database, monkeypatch):
-    """A window whose UTC moment falls outside the dates Python can hold (year 9999 in a negative offset, year 1 in a
-    positive one) is refused with 422, as any date grant can't read is, and nothing is stored."""
+    """A window whose UTC moment falls outside the dates Python can hold (late on 31 December 9999 in a negative
+    offset, early on 1 January 0001 in a positive one) is refused with 422, and nothing is stored."""
     db = isolated_app_database
     _seed(db)
     _switch_off(monkeypatch)
@@ -127,5 +127,6 @@ def test_a_window_at_the_edge_of_the_calendar_is_refused_not_failed(client, isol
         r = client.post("/api/delegations", headers=_headers(TRAINER),
                         json={"to_user_id": GROOM[0], "capabilities": [CAP], "starts_at": starts_at, "ends_at": ends_at,
                               "reason": "Cover while away"})
-        assert r.status_code == 422 and r.json()["detail"] == "Dates must be within the supported range", r.text
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"] == "Dates must fall between 0001-01-01 and 9999-12-31 in UTC", r.text
     assert db.delegations.count_documents({}) == 0
