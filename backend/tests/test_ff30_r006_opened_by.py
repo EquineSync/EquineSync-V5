@@ -20,7 +20,7 @@ from test_docusign_sending import BARN, ds, on_mongo, user  # noqa: F401 - fixtu
 from test_ff30_r006_child_rider_trainers import (CHILD, RIDER, a_lesson, a_place, an_agreement, opens,
                                                  the_childs_agreement)
 from test_ff30_r006_f1c_readers import nothing_named, staff_side, switched_on
-from test_ff30_r006_signed_copies import PDF
+from test_ff30_r006_signed_copies import CERT, PDF
 from test_ff30_r006_who_made_it import TIED, only, panel, person, shown
 from test_guardian_envelopes import voids  # noqa: F401 - a fixture
 from test_signer_copies import as_person
@@ -35,7 +35,7 @@ async def read_rows(db):
 
 async def opened(db, who="trina", part=None):
     response = await as_person(db, who, path=staff_side(part=part))
-    assert response.status_code == 200 and response.content == PDF, response.status_code
+    assert response.status_code == 200 and response.content == (PDF if part is None else CERT), response.status_code
     return (await read_rows(db))[-1]
 
 
