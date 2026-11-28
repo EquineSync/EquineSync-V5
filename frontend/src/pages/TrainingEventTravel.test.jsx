@@ -73,10 +73,14 @@ test("FF-17-R004 checking a preparation item sends its version once and focuses 
 });
 
 test("FF-17-R006 the adult sees the server’s estimate, shared inputs and party share separately", async () => {
-  answers[base + "/estimate"] = { ...estimates, items: undefined, my_budgets: { r1: { max_cents: 57613, share_with_trainer: false } } };
+  answers[base + "/estimate"] = { ...estimates, items: undefined, parties: { r1: { lines: [line,
+    { kind: "coaching", label: "Coaching", basis: "per_rider", cents: 921, inputs: { amount_cents: 921 }, method: "9.21 per rider" }], total_cents: 1255 } }, my_budgets: { r1: { max_cents: 57613, share_with_trainer: false } } };
   open("costs", false);
-  await screen.findByText(line.method);
-  expect(screen.queryAllByText(/3\.34/).length).toBeGreaterThan(0);
+  await waitFor(() => expect(screen.queryByText(line.method)).not.toBeNull());
+  expect(screen.queryByText("Hauling · 3.34")).not.toBeNull();
+  expect(screen.queryByText("Coaching · 9.21")).not.toBeNull();
+  expect(screen.queryByText("Estimated total · 12.55")).not.toBeNull();
+  expect(screen.queryByText(/Base amount · 10.00.*Parties: 3/)).not.toBeNull();
   expect(screen.queryByText(estimates.label)).not.toBeNull();
   expect(screen.queryByRole("button", { name: /save estimate/i })).toBeNull();
   expect(screen.queryByText(/576\.13|57613/)).toBeNull();
@@ -288,7 +292,7 @@ test("FF-17-R007 a late itinerary acknowledgment cannot repopulate a new account
   page.rerender(<MemoryRouter initialEntries={[base + "/itinerary"]}><Routes>
     <Route path="/training-events/:eventId/itinerary" element={<TrainingEventTravel section="itinerary" />} />
   </Routes></MemoryRouter>);
-  await screen.findByText("New family rider");
+  await waitFor(() => expect(screen.queryByText("New family rider")).not.toBeNull());
   await act(async () => finish({ data: { ...itinerary, acknowledged_version: itinerary.itinerary_version } }));
   expect(screen.queryByText("New family rider")).not.toBeNull();
   expect(screen.queryAllByText(/Casey|Put away boots|Itinerary acknowledged\./)).toHaveLength(0);
@@ -321,7 +325,7 @@ test("FF-17-R004 after event cancellation staff can record and correct an actual
   await waitFor(() => expect(screen.queryByText("Observation saved.")).toHaveFocus());
   expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/trips/t1/observations", expect.objectContaining({
     version: 4, kind: "loaded", horse_id: "h1", corrects_observation_id: "o1", at: "2026-12-01T08:10", note: "Checked the signed time" })]);
-  expect(screen.queryByRole("button", { name: /add trip|edit first trailer|edit stabling|mark bring feed/i })).toBeNull();
+  expect(screen.queryAllByRole("button", { name: /add trip|edit first trailer|edit stabling|mark bring feed/i })).toHaveLength(0);
 });
 
 test("FF-17-R004 after event cancellation staff may cancel a not-departed trip and the cancelled trip stops accepting observations", async () => {
@@ -336,5 +340,28 @@ test("FF-17-R004 after event cancellation staff may cancel a not-departed trip a
   fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
   await waitFor(() => expect(screen.queryByText("Trip cancelled.")).toHaveFocus());
   expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/trips/t1/cancel", expect.objectContaining({ version: 4, reason: "Trip no longer needed" })]);
-  expect(screen.queryByRole("button", { name: /record observation for first trailer|cancel first trailer/i })).toBeNull();
+  expect(screen.queryAllByRole("button", { name: /record observation for first trailer|cancel first trailer/i })).toHaveLength(0);
+});
+
+test("FF-17-R007 actual own loading position and current acknowledgment stay private to the personal view", async () => {
+  answers[base + "/itinerary"] = { ...itinerary, acknowledged_version: itinerary.itinerary_version, location_sharing: {
+    ...itinerary.location_sharing, consented: true, can_consent: true }, personal: { ...itinerary.personal,
+    trips: [{ label: "My bus", direction: "to_event", my_horses: [{ horse_name: "Raven", order: 2 }] }] } };
+  open("itinerary", false);
+  const personal = await screen.findByRole("region", { name: "Your itinerary" });
+  expect(within(personal).queryByText(/Loading order 2.*Raven/)).not.toBeNull();
+  expect(within(screen.getByRole("region", { name: "Group itinerary" })).queryByText(/My bus|Raven/)).toBeNull();
+  expect(screen.queryByText(/you have acknowledged this version/i)).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Acknowledge itinerary" })).toBeNull();
+  expect(screen.queryByText(/Location consent · Given/i)).not.toBeNull();
+  expect(api.put).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
+});
+
+test("FF-17-R004 a refused staff directory offers the available trainer directory for responsibility", async () => {
+  answers["/staff-portal/staff-directory"] = () => Promise.reject({ response: { status: 403 } });
+  answers["/trainer/directory"] = { items: [{ id: "trainer1", full_name: "Morgan Trainer" }] };
+  open("transport");
+  fireEvent.click(await screen.findByRole("button", { name: "Add trip" }));
+  await waitFor(() => expect(screen.queryByRole("option", { name: "Morgan Trainer" })).not.toBeNull());
+  expect(api.get.mock.calls.some(([url]) => url === "/trainer/directory")).toBe(true);
 });
