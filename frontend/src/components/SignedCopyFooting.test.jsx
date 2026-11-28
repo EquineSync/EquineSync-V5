@@ -116,30 +116,55 @@ test("a place filled from the waiting list with no one on record says so, and ke
 
 test("what was done to a lesson since it was made is shown with who did it", async () => {
   const changed = [
-    { kind: "substituted", rider: true, trainer: false, ...who("Trina", "2026-11-22") },
-    { kind: "moved", times: 2, ...who("Tom", "2026-11-23") },
+    { kind: "substituted", rider: true, trainer: false, only_last: false, ...who("Max Manager", "2026-11-22") },
+    { kind: "moved", from: "2026-11-25T10:00", to: "2026-12-02T10:00", ...who("Tom", "2026-11-23") },
     { kind: "reopened", ...NOT_KEPT_ON_RECORD },
   ];
   answering(answers([trainer([{ ...lesson({ how: "booked", ...who("Mia Manager") }), changed }])]));
   await show();
   await openPanel();
   expect(screen.getByText("Booked by Mia Manager on D(2026-11-20).")).toBeInTheDocument();
-  expect(screen.getByText("This lesson has a substitute rider. Last substitution by Trina on D(2026-11-22).")).toBeInTheDocument();
-  expect(screen.getByText("Its time has been changed 2 times. Time last changed by Tom on D(2026-11-23).")).toBeInTheDocument();
-  expect(screen.getByText("Completion undone by: not recorded.")).toBeInTheDocument();
+  expect(screen.getByText("The rider was substituted by Max Manager on D(2026-11-22).")).toBeInTheDocument();
+  expect(screen.getByText("Time changed from DT(2026-11-25T10:00) to DT(2026-12-02T10:00) by Tom on D(2026-11-23)."))
+    .toBeInTheDocument();
+  expect(screen.getByText("Completion last undone by: not recorded.")).toBeInTheDocument();
 });
 
-test("a substitute trainer, or both, is said in words", async () => {
+test("a substitute trainer, or both, is said in words, and a substitution known only from the row says so", async () => {
   answering(answers([trainer([
-    { ...lesson(), changed: [{ kind: "substituted", rider: false, trainer: true, ...who("Mia Manager", "2026-11-22") }] },
-    { ...lesson(), changed: [{ kind: "substituted", rider: true, trainer: true, ...who("Mia Manager", "2026-11-23") }] },
+    { ...lesson(), changed: [{ kind: "substituted", rider: false, trainer: true, only_last: false, ...who("Mia Manager", "2026-11-22") }] },
+    { ...lesson(), changed: [{ kind: "substituted", rider: true, trainer: true, only_last: false, ...who("Mia Manager", "2026-11-23") }] },
+    { ...lesson(), changed: [{ kind: "substituted", rider: true, trainer: false, only_last: true, ...who("Max Manager", "2026-11-24") }] },
   ])]));
   await show();
   await openPanel();
-  expect(screen.getByText("This lesson has a substitute trainer. Last substitution by Mia Manager on D(2026-11-22)."))
-    .toBeInTheDocument();
-  expect(screen.getByText("This lesson has a substitute rider and trainer. Last substitution by Mia Manager on D(2026-11-23)."))
-    .toBeInTheDocument();
+  expect(screen.getByText("The trainer was substituted by Mia Manager on D(2026-11-22).")).toBeInTheDocument();
+  expect(screen.getByText("The rider and the trainer were substituted by Mia Manager on D(2026-11-23).")).toBeInTheDocument();
+  expect(screen.getByText("This lesson has a substitute rider. Last substitution by Max Manager on D(2026-11-24). "
+    + "No earlier substitution is on record.")).toBeInTheDocument();
+});
+
+test("earlier changes of time past the ones shown are counted, and an opening's last change is shown", async () => {
+  answering(answers([trainer([
+    { ...lesson(), changed: [{ kind: "earlier_moves", count: 3 }] },
+    { kind: "standing_place", weekday: 0, start: "09:00", held_from: "2026-01-05", made: { how: "placed", ...who("Trina") },
+      changed: [{ kind: "opening_changed", ...who("Max Manager", "2026-11-25") }], tie: riderTie() },
+  ])]));
+  await show();
+  await openPanel();
+  expect(screen.getByText("3 earlier changes of time are on record and not shown.")).toBeInTheDocument();
+  expect(screen.getByText("Its opening was last changed by Max Manager on D(2026-11-25).")).toBeInTheDocument();
+});
+
+test("a change the server does not name, or a substitution of neither rider nor trainer, says nothing", async () => {
+  answering(answers([trainer([{ ...lesson(), changed: [
+    { kind: "something-new", ...who("Max Manager") },
+    { kind: "substituted", rider: false, trainer: false, only_last: false, ...who("Max Manager") },
+  ] }])]));
+  await show();
+  await openPanel();
+  expect(screen.queryByText(/Max Manager/)).toBeNull();
+  expect(screen.queryByText(/substitute/)).toBeNull();
 });
 
 test("when no trainer can open it, the panel says so in words", async () => {
@@ -147,6 +172,7 @@ test("when no trainer can open it, the panel says so in words", async () => {
   await show();
   await openPanel();
   expect(screen.getByText(NOBODY)).toBeInTheDocument();
+  expect(NOBODY).toBe("No trainer has a lesson, standing place or training agreement on record that lets them open this signed copy now.");
 });
 
 test.each(["not_kept", "adult", "lease"])("where the child's grounds do not decide it, it says why: %s", async (why) => {
@@ -206,6 +232,21 @@ test("while it reads again, the last answer is not shown beside it", async () =>
   expect(screen.queryByRole("heading", { name: "Trina" })).toBeNull();
   await act(async () => { finish({ data: answers([]) }); });
   expect(screen.getByText(NOBODY)).toBeInTheDocument();
+});
+
+test("a read that answers after a newer one began is not shown", async () => {
+  let first;
+  api.get.mockReturnValueOnce(new Promise((resolve) => { first = resolve; }));
+  await show();
+  await openPanel();                                   // the first read: not answered yet
+  await openPanel();                                   // closes
+  api.get.mockResolvedValueOnce({ data: answers([]) });
+  await openPanel();                                   // the second read answers
+  expect(screen.getByText(NOBODY)).toBeInTheDocument();
+  await act(async () => { first({ data: answers([trainer([lesson()])]) }); });
+  expect(screen.queryByRole("heading", { name: "Trina" })).toBeNull();
+  expect(screen.getByText(NOBODY)).toBeInTheDocument();
+  expect(screen.queryByRole("status")).toBeNull();      // and "Reading…" is not left behind
 });
 
 test("closing and opening the panel reads again, so what it shows is what is true now", async () => {
