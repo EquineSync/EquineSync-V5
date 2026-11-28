@@ -24,10 +24,12 @@ class Collection:
         raise AssertionError(f"Unexpected collection access: {self.name}")
 
     def find(self, query, projection=None):
-        """15 Nov 2026: GET /subscriptions/me also reads an account's subscription rows, to say whether a paid Stripe
-        plan is in force on it (the answer the Billing page offers no Checkout button from). None is here."""
+        """The two list reads of GET /subscriptions/me, and nothing else. An account's subscription rows, to say
+        whether a paid Stripe plan is in force on it (15 Nov 2026: the answer the Billing page offers no Checkout
+        button from); and whether an ended plan still owes (#960). Neither finds anything here."""
         self.calls.append((self.name, query))
-        assert self.name == "subscriptions" and set(query) == {"barn_id"}, (self.name, query)
+        assert self.name == "subscriptions", (self.name, query)
+        assert set(query) == {"barn_id"} or query.get("dunning_ended_owing") is True, query
 
         class _Cursor:
             async def to_list(self, length=None):
@@ -85,11 +87,14 @@ def test_adult_management_keeps_existing_subscription_read_with_provider_ids_red
     assert response.json()["subscription"]["manage_through"] == "EquineSync"
     assert "must-not-project" not in response.text
     # The account and its plan, then (15 Nov 2026) the rows of the barn and of the manager's own account: the two
-    # accounts a manager's plan grid sells for, each read once to say whether a plan is in force there.
+    # accounts a manager's plan grid sells for, each read once to say whether a plan is in force there. The last read
+    # is #960's: whether an ended plan on the account shown still owes.
     assert [name for name, _ in calls[:2]] == ["barns", "subscriptions"]
     from core.billing_workspace import personal_workspace_id
-    assert [name for name, _ in calls[2:]] == ["subscriptions"] * 2
-    assert {query["barn_id"] for _, query in calls[2:]} == {"barn-a", personal_workspace_id({"id": "synthetic-account"})}
+    assert [name for name, _ in calls[2:]] == ["subscriptions"] * 3
+    in_force, owing = [q for _, q in calls[2:] if set(q) == {"barn_id"}], [q for _, q in calls[2:] if q.get("dunning_ended_owing") is True]
+    assert {query["barn_id"] for query in in_force} == {"barn-a", personal_workspace_id({"id": "synthetic-account"})}
+    assert len(in_force) == 2 and len(owing) == 1 and owing[0]["barn_id"] == "barn-a"
 
 
 @pytest.mark.parametrize("role", ["parent", "rider", "groom"])
@@ -106,11 +111,14 @@ def test_unrelated_adult_role_does_not_gain_facility_subscription_access(role):
     assert calls[0] == ("barns", {"id": personal_workspace_id({"id": "synthetic-account"})})
     # This store answers every barns read with barn-a, so their "own" row and the barn they stand in share an id and
     # no further account is looked up; test_billing_portal_own_plan.py pins the real lookup over MongoDB. What follows
-    # (15 Nov 2026) is only subscription rows read by account, to say whether a plan is in force. This store cannot
-    # show WHICH account (its "own" row is barn-a): that someone outside barn management is told nothing of the
-    # facility's plan is pinned over MongoDB in test_checkout_one_in_flight.py.
+    # is only subscription rows read by account: whether a plan is in force (15 Nov 2026), and #960's read of whether
+    # an ended plan on the account just resolved still owes. This store cannot show WHICH account (its "own" row is
+    # barn-a): that someone outside barn management is told nothing of the facility's plan is pinned over MongoDB in
+    # test_checkout_one_in_flight.py.
     assert [name for name, _ in calls[:2]] == ["barns", "subscriptions"]
-    assert calls[2:] and all(name == "subscriptions" and set(query) == {"barn_id"} for name, query in calls[2:])
+    assert calls[2:] and all(name == "subscriptions" and (set(query) == {"barn_id"} or query.get("dunning_ended_owing") is True)
+                             for name, query in calls[2:])
+    assert sum(1 for _, query in calls[2:] if query.get("dunning_ended_owing") is True) == 1
 
 
 @pytest.mark.parametrize("role", ["parent", "rider", "groom", "trainer", "service_provider"])
