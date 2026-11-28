@@ -96,6 +96,18 @@ def _on_local_day(value: Any, local_day: date, zone) -> bool:
     return moment.astimezone(zone).date() == local_day
 
 
+def _day_window(local_day: date) -> Dict[str, Any]:
+    """The lesson starts a read of one barn-local day takes at all (FF-01-R003), before _on_local_day decides each:
+    those written from two days before the day to three after, as a dashed date and as ISO's basic form's compact
+    date. One clause for the staff list of a day's lessons and the dashboard's lessons tile, so the two read the same
+    starts. Both are string ranges, so a row with no start, or one not text, is never read."""
+    first, last = local_day - timedelta(days=2), local_day + timedelta(days=3)
+    window = {"$gte": first.isoformat(), "$lt": last.isoformat()}
+    basic = {"$type": "string", "$gte": first.isoformat().replace("-", ""),
+             "$lt": last.isoformat().replace("-", "")}
+    return {"$or": [{"start_time": window}, {"start_time": basic}]}
+
+
 # A day is written YYYY-MM-DD and nothing else (date.fromisoformat would also take 20261123 and a week date).
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
@@ -728,22 +740,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # then the exact local day: without it the list is the newest 500, which can miss today. Offsets run from -12:00
         # to +14:00, so an aware start's written date can be two days from the barn's: the window is [day-2, day+3), as a
         # dashed date and, for ISO's basic form (which LessonIn also takes), as the same days' compact dates. Both are
-        # string ranges, so a row with no start, or one not text, is never read.
+        # string ranges, so a row with no start, or one not text, is never read. _day_window builds it, for this list
+        # and for the dashboard's lessons tile (routes/dashboard.py) alike.
         local_day = zone = None
         if day is not None:
             try:
                 if not _DAY.fullmatch(day):
                     raise ValueError(day)
                 local_day = date.fromisoformat(day)
-                first, last = local_day - timedelta(days=2), local_day + timedelta(days=3)
-                window = {"$gte": first.isoformat(), "$lt": last.isoformat()}
-                basic = {"$type": "string", "$gte": first.isoformat().replace("-", ""),
-                         "$lt": last.isoformat().replace("-", "")}
+                window = _day_window(local_day)
             except (ValueError, OverflowError):
                 raise HTTPException(422, "day must be a date, YYYY-MM-DD")
             from core import barn_clock
             zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
-            q = {"$and": [q, {"$or": [{"start_time": window}, {"start_time": basic}]}]}
+            q = {"$and": [q, window]}
         if local_day is None:
             rows = await list_collection("lessons", q, sort_field="start_time")
         else:
