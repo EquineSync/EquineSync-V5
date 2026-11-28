@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from core import ai_care_checklists as care, input_recovery
+from core.ai_minor_names import withheld_fields
 from services.ai_draft_extractor import OpenAIDraftExtractor, normalize_draft_payload
 from test_ai_draft_pipeline import FakeDb, FakeCollection, FakeCursor, app_for
 
@@ -412,12 +413,55 @@ def test_the_first_guard_sends_the_model_no_medication_source_and_forbids_it_a_d
     assert 'Do not choose a horse, dose, feed amount or authoritative instruction.' in sent['prompt']
 
 
+def test_with_the_switch_on_a_medication_named_in_a_note_is_not_sent(monkeypatch):
+    """The first guard holds for free text too (the twenty-fifth review): a sentence that names a medication, in a
+    feeding note, the legacy feed plan or the reviewer's added details, is replaced before sending. The rest of the
+    note is sent as written."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = setup()
+    db.horses.rows[0]['feed_plan'] = 'Equioxx 1 tablet daily in the AM feed; bute 2 g if lame. Legacy: 2 scoops each morning'
+    feeding = db.horse_care_profiles.rows[0]['feeding']
+    feeding['prep_instructions'] = 'Soak the beet pulp. Mix Bute 2 g and Vitamin E 2000 IU into the AM feed.'
+    feeding['staff_only_warnings'] = 'On Previcox 1 daily, so watch her appetite.'
+    feeding['horse_preferences'] = 'Likes carrots. Adequan IM monthly.'
+    prepare(c, supplied_details='She had banamine at 6. Give 7.5 g bute daily. Hay is wet.')
+    sent = extractor.calls[0]['text']
+    for words in ('Equioxx', 'bute', 'Bute', 'Vitamin E', 'Previcox', 'banamine', '2000 IU', 'Adequan', '7.'):
+        assert words not in sent, words
+    for kept in ('Soak the beet pulp.', 'Legacy: 2 scoops each morning', 'Hay is wet.', 'Likes carrots.'):
+        assert kept in sent, kept
+    assert sent.count(care.MEDICATION_NOT_SENT) == 5   # one for each run of medication lines
+
+
+def test_a_medication_in_a_photos_observations_is_not_sent_either():
+    clean = care.medication_free(lambda value, _limit: value)
+    photo = {'job_id': 'p', 'observations': [{'text': 'Bute tube on the shelf', 'uncertainties': ['maybe Equi-oxx']},
+                                             {'text': 'Two Prascends left', 'uncertainties': ['Pr\u00e9vicox?', 'butetwo']},
+                                             {'text': 'Hay net is hung', 'uncertainties': []}]}
+    sent = withheld_fields(photo, clean)
+    gone = care.MEDICATION_NOT_SENT
+    assert sent['observations'] == [{'text': gone, 'uncertainties': [gone]}, {'text': gone, 'uncertainties': [gone, gone]},
+                                    {'text': 'Hay net is hung', 'uncertainties': []}]
+    assert sent['job_id'] == 'p'
+
+
+def test_with_the_switch_off_a_note_is_sent_as_written(monkeypatch):
+    monkeypatch.delenv(care.SOURCE_GAPS_ENV, raising=False)
+    db, actor, extractor, c = setup()
+    db.horse_care_profiles.rows[0]['feeding']['prep_instructions'] = 'Mix Bute 2 g into the AM feed.'
+    prepare(c)
+    assert 'Mix Bute 2 g into the AM feed.' in extractor.calls[0]['text']
+    assert care.MEDICATION_NOT_SENT not in extractor.calls[0]['text']
+
+
 # Owed before the switch goes on (lead, #1700, 24 Nov 06:56Z): these doses aren't caught yet. When one is, it moves to
 # AMOUNTS. The first guard above is why they are a second line of defence, not the only one.
-KNOWN_LIMITS = ['She gets ii tabs']   # "Give her a bute" was the other; it is caught now (see AMOUNTS)
+# "Give her a bute" and "she gets ii tabs" were the others; both are caught now (see AMOUNTS). A one-letter Roman numeral
+# is left, since "i" is a pronoun and "v" a letter.
+KNOWN_LIMITS = ['She gets i tab', 'Give v mL']
 
 
-@pytest.mark.parametrize('text', KNOWN_LIMITS, ids=['roman-numeral-in-letters'])
+@pytest.mark.parametrize('text', KNOWN_LIMITS, ids=['roman-i', 'roman-v'])
 def test_the_known_limits_are_not_caught_yet(text):
     assert care.names_an_amount(text) is False
 
@@ -660,7 +704,16 @@ AMOUNTS = [
     'Give her a loading dose', 'Give a big dose', 'Make it a double', 'Give her seconds', 'Another bute?',
     'Repeat the dose tonight', 'Give her the lot', 'Give her a flake or a bit.', 'A flake or a bit is usual.',
     'A scoop or a larger one is usual.', 'Is the second bute due?', 'Is it twofold?', 'Is a bute dose enough?',
-    'Give her onepalmful', 'Give her thousands of IU', 'Give her the hundreds']
+    'Give her onepalmful', 'Give her thousands of IU', 'Give her the hundreds',
+    # the twenty-fifth review: fractions at the end of a clause, more feeds, more measures, Roman numerals in letters
+    'The profile says half; the legacy plan says all.', 'The legacy plan says half the beet pulp.',
+    'Is it half the chaff?', 'Should it be a third?', 'Is it a quarter?', 'Does the legacy plan say a quarter?',
+    'Is it double chaff?', 'Double handful of chaff?', 'Give her a little bute', 'Is a little bute enough?',
+    'Give her a sack of chaff', 'Give her a tin of oil', 'Give a stick of paste', 'Is the beet pulp reduced in summer?',
+    'Does she get extra beet pulp in winter?', 'Bute: ii', 'She gets ii tabs', 'She gets iii tabs', 'Tabs iii?',
+    'Is it ii or iii?', 'Give her a small amount of grain', 'An amount of grain is usual.', 'Cut the oats in half',
+    'Is a dose of bute recorded?', 'Give a small quantity of oil', 'Cut it by a third now?', "Is it half a week's supply?",
+    'Give her a bit of hay', 'Give her a nice big Equioxx']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -717,7 +770,12 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Is the full dose recorded?', 'Is she atoned?', 'Is the tenant here?', 'Is it pointed?', 'Lower her hay net?',
     'Is she a bit lame?', 'Is there a fork in the track?', 'Is she in the lot by the barn?', 'Is she tender in front?',
     'Is she by herself?', 'Is it plan a or b?', 'Is she bothered by flies?',
-    'Is she halfway down the field?', 'Is she firstly in?', 'Is she the fourth horse out?']
+    'Is she halfway down the field?', 'Is she firstly in?', 'Is she the fourth horse out?',
+    # the twenty-fifth review: the lane's own question, and words that only begin like a number or a unit
+    'Is an amount recorded for the evening feed?', 'Does the legacy plan state an amount?',
+    'An amount is missing for the evening feed.', 'Is a quantity recorded?', 'Is she tense when clipped?',
+    'Is there tension on the lead rope?', 'Is he naughty to catch?', 'Is she apt to kick?', 'Is the farrier due in Aug?',
+    'Is a tidbit allowed?', 'Is the beet pulp soaked?', 'Is the chaff bin shut?', 'Is the oat hay in?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
@@ -751,6 +809,10 @@ CHARACTERS = [('accent-inside-a-number-word', 'Give her t\u1e83o daily', True), 
               ('pipe-for-a-letter', 'Is it tw|?', True), ('symbol-before-letters', 'Give her \u25cbne tablet', True),
               ('dots-and-hyphens', 'Give her s-e.v-e-n mL', True), ('hangul-filler', 'Give her t\u3164wo', True),
               ('ellipsis-glued-to-words', 'Is she sound\u2026or lame?', False),
+              ('latin-o-slash-in-a-name', "Is Bj\u00f8rn's rug on?", False), ('latin-ae-in-a-name', 'Is \u00c6gir in the field?', False),
+              ('latin-l-stroke-in-a-name', 'Is \u0141ucja the handler?', False),
+              ('registered-sign', 'Is the Purina\u00ae senior feed current?', False),
+              ('latin-o-slash-in-a-number', 'Give her tw\u00f8 tablets', True),
               ('curly-quotes-and-a-dash', 'Is the \u201cnew\u201d rug on\u2014or off?', False)]
 
 
@@ -802,12 +864,12 @@ WRITINGS = [   # (name, how a number word or its digits is written)
     ('braille-blank-inside', lambda word, digits: word[:1] + '\u2800' + word[1:]),
     ('look-alike-letter', lambda word, digits: _look_alike(word)),
 ]
-LINES = [('dose', 'Give her {} scoops of grain'), ('colon', 'Bute: {} tabs daily'), ('question', 'Is it {}?')]
+LINES = [('question', 'Is it {}?'), ('plan', 'The legacy plan says {} for her.'), ('ask', 'Ask the manager whether it is {} or not.')]
 FRACTION_WRITINGS = [('vulgar-half', '\u00bd'), ('vulgar-third', '\u2153'), ('slash-half', '1/2'),
                      ('fraction-slash-half', '1\u20442'), ('decimal-half', '0.5'), ('half', 'half'),
                      ('a-quarter', 'a quarter'), ('run-together-half', 'halfa'), ('spaced-half', 'h a l f'),
-                     ('hyphenated-half', 'h-a-l-f'), ('look-alike-half', 'h\u0430lf'), ('third', 'a third of a')]
-FRACTION_LINES = [('dose', 'Give her {} scoop of grain'), ('colon', 'Bute: {} tab daily')]
+                     ('hyphenated-half', 'h-a-l-f'), ('look-alike-half', 'h\u0430lf'), ('third', 'a third of')]
+FRACTION_LINES = [('chaff', 'Is it {} the chaff?'), ('plan', 'The legacy plan says {}.')]
 GENERATED = ([(f'{writing}-{word}-{line}', template.format(write(word, digits)))
               for writing, write in WRITINGS for word, digits in NUMBERS.items() for line, template in LINES]
              + [(f'fraction-{writing}-{line}', template.format(written))
@@ -830,6 +892,13 @@ def test_every_way_of_writing_a_number_is_withheld(text):
 @pytest.mark.parametrize('text', [text for _, text in GENERATED_ORDINARY], ids=[name for name, _ in GENERATED_ORDINARY])
 def test_the_same_marks_inside_an_ordinary_word_are_not_withheld(text):
     assert care.names_an_amount(text) is False
+
+
+@pytest.mark.parametrize('template', [template for _, template in LINES + FRACTION_LINES])
+def test_the_generated_lines_hold_nothing_else_that_withholds(template):
+    """With an ordinary word in its place the line is shown, so each generated case is withheld for how it writes the
+    number, and nothing else."""
+    assert care.names_an_amount(template.format('blue')) is False
 
 
 def test_the_generated_ids_are_unique_and_plain():
@@ -865,6 +934,9 @@ def test_the_count_is_of_the_lines_withheld():
                                    'conflicts': ['Is hay soaked?']}, counter)
     assert shown['items'][0]['questions'] == [WITHHELD] and shown['conflicts'] == ['Is hay soaked?']
     assert counter == [1]
+    copied = care.withhold_amounts({'conflicts': [WITHHELD, care.MEDICATION_NOT_SENT]}, counter)   # copies of a notice
+    assert copied['conflicts'] == [WITHHELD, WITHHELD] and counter == [3]
+    counter[0] = 1
     photo = care.withhold_photo({'photo': {'observations': [{'text': 'Bucket holds 2 scoops', 'uncertainties': ['maybe']}]}},
                                 counter)
     assert photo['photo']['observations'][0]['text'] == WITHHELD and counter == [2]
@@ -1013,6 +1085,8 @@ def test_reading_a_long_line_is_quick(text):
         for _ in range(5):
             started = time.perf_counter()
             for _ in range(10):
+                care._spelled.cache_clear()   # cold every time: a cached word would hide the cost of reading it
+                care._glued_to_medicine.cache_clear()
                 care.names_an_amount(line)
             times.append((time.perf_counter() - started) / 10)
         return min(times)

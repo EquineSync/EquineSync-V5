@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { api, activeBarn } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
@@ -132,6 +132,7 @@ function Workspace({ horseId }) {
 }
 
 function ReviewProposal({ root, horseId, jobId, onLock }) {
+  const notSourcesId = useId();   // one per proposal, so two on a page never share a heading id
   const [view, setView] = useState(null);
   const [raw, setRaw] = useState({ clarifications: {}, pendingConfirmation: null });
   const value = useRef(raw); value.current = raw;
@@ -191,7 +192,7 @@ function ReviewProposal({ root, horseId, jobId, onLock }) {
       {view.withheld_lines > 0 && <p>{leftOut(view.withheld_lines)}</p>}
       {(view.proposal?.items || []).map((item, i) => <div key={i} className="border rounded p-2"><p>Preparation item {i + 1}: review these instructions before preparation; administration and completion are separate.</p>{item.sources.map(source => <Source key={source.id} source={source} />)}{item.questions?.map((q, n) => <p key={n}>{aiLine("Unverified AI question", q, view.withheld_text)}</p>)}</div>)}
       {['conflicts', 'ambiguities', 'missing_information'].map(key => <div key={key}>{(view.proposal?.[key] || []).map((text, i) => <p key={i}>{aiLine("Unverified AI concern", text, view.withheld_text)}</p>)}</div>)}
-      {view.not_sources?.length > 0 && <div><h5 id="care-checklist-not-sources">This checklist doesn't read these</h5><ul aria-labelledby="care-checklist-not-sources">{view.not_sources.map(row => <li key={row.id}>{row.label}. {row.note}</li>)}</ul></div>}
+      {view.not_sources?.length > 0 && <div><h5 id={notSourcesId}>This checklist doesn't read these</h5><ul aria-labelledby={notSourcesId}>{view.not_sources.map(row => <li key={row.id}>{row.label}. {row.note}</li>)}</ul></div>}
       {!view.source_current && <p role="alert">The original sources changed. This proposal cannot be confirmed; retain it as history and prepare from current sources.</p>}
       {!view.proposal?.source_references_valid && <p role="alert">The proposal cites unavailable sources and cannot be confirmed.</p>}
       {view.reviewed_clarifications && <div><h5>Recorded private review clarifications</h5>{Object.entries(view.reviewed_clarifications).map(([key, text]) => <p key={key}>{text}</p>)}<p>Historical review only; current instructions still govern care.</p></div>}
