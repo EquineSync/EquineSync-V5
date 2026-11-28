@@ -24,6 +24,8 @@ const START = "2026-10-21T12:00:00.000Z";
 const task = (id, status, scheduled_at, extra = {}) => ({ id, title: `Synthetic ${id}`, category: "farrier", status, scheduled_at, ...extra });
 let items;
 let matching;   // the server's count of every open visit of the same read, when it gives one
+// What GET /dashboard/summary answers.
+let summary;
 // R003-3: the barn's day, with one task assigned to the manager viewing.
 const TODAY = { timezone: "UTC", local_date: "2026-10-21", groups: { due_now: [
   { id: "mine", title: "Synthetic mine", status: "due", scheduled_at: START, assignee_user_id: "synthetic-manager" }] } };
@@ -36,9 +38,10 @@ beforeEach(() => {
   mockActor = { id: "synthetic-manager", role: "barn_manager", barn_id: "synthetic-barn" };
   items = [];
   matching = undefined;
+  summary = { total_horses: 2 };
   api.get.mockImplementation((path) => {
     if (path === "/tasks") return Promise.resolve({ data: { items, ...(matching === undefined ? {} : { matching }) } });
-    if (path === "/dashboard/summary") return Promise.resolve({ data: { total_horses: 2 } });
+    if (path === "/dashboard/summary") return Promise.resolve({ data: summary });
     if (path === "/onboarding/steps") return Promise.resolve({ data: { steps: [] } });
     if (path === "/onboarding/progress") return Promise.resolve({ data: { completed: false, percent: 40, steps: {} } });
     if (path === "/subscriptions/me") return Promise.resolve({ data: {} });
@@ -180,7 +183,7 @@ test("Today first: the day's work comes before the setup card, the proof panel a
   });
   await show();
   const after = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-  const today = screen.getByText("Right Now · Immediate Tasks");
+  const today = screen.getByText("Today · Care and Lessons");
   const care = screen.getByTestId("upcoming-care-card");
   const attention = screen.getByText("Attention · Alerts");
   // R003-3: the viewer's own day is part of Today, before setup and readiness.
@@ -196,6 +199,31 @@ test("Today first: the day's work comes before the setup card, the proof panel a
   const ownerNeeded = screen.getByTestId("dashboard-owner-needed");
   expect(after(attention, ownerNeeded)).toBe(true);
   expect(after(ownerNeeded, screen.getByTestId("setup-checklist-card"))).toBe(true);
+});
+
+// FF-01-R003 (the lead, 28 Nov 2026): the heading over the four tiles has "to say what the tiles count", and the tiles
+// are not widened. They count today's feed still to do, medications due, lessons and horses on stall rest: the day's
+// care and lessons, as counts. They were headed "Right Now" and "Immediate Tasks", and they are neither.
+test("the heading over the four tiles says what they count: today's care and lessons", async () => {
+  summary = { total_horses: 2, feed_pending: 3, feed_today_total: 5, meds_due: 2, meds_missed: 0, lessons_today: 4,
+    stall_rest: 1, active_injuries: 0 };
+  await show();
+  const heading = screen.getByText("Today · Care and Lessons");
+  expect(screen.queryByText(/Right Now/)).toBeNull();
+  expect(screen.queryByText(/Immediate Tasks/)).toBeNull();
+  const after = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const next = screen.getByText("Daily Care · Workflows");
+  // The same four tiles, each with its own label and its own figure from the summary.
+  const tiles = [["tile-feed", "Feed pending", "3"], ["tile-meds", "Medications due", "2"],
+    ["tile-lessons", "Lessons today", "4"], ["tile-stall", "Stall rest", "1"]];
+  expect(screen.getAllByTestId(/^tile-/).map((tile) => tile.dataset.testid)).toEqual(tiles.map(([testid]) => testid));
+  for (const [testid, label, value] of tiles) {
+    const tile = screen.getByTestId(testid);
+    expect(after(heading, tile)).toBe(true);
+    expect(after(tile, next)).toBe(true);
+    expect(tile).toHaveTextContent(label);
+    expect(within(tile).getByText(value)).toBeInTheDocument();
+  }
 });
 
 test("the readiness panel's header makes no green ready claim from finished setup steps (the tiles are R003-2)", () => {
