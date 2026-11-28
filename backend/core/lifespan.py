@@ -171,6 +171,11 @@ async def _backfill_barn_id(db) -> int:
     return total
 
 
+# FF-31-R002 PR A: how long shutdown gives message transactions still running (and the declines they started),
+# counted from the start of shutdown; those still running then are cancelled before the database client closes.
+MESSAGE_DRAIN_SECONDS = 10
+
+
 def register_lifecycle(app, *, send_nudges, operations_router=None):
     """Attach startup/shutdown handlers (with background loops) to ``app``.
 
@@ -1403,7 +1408,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
     async def shutdown_db_client():
         # FF-31-R002 PR A: the message transactions' drain (below) has 10 s from the start of shutdown, not from the
         # end of the other drains (the transactions keep running meanwhile), so shutdown's worst case stays 20 s.
-        drain_messages_by = asyncio.get_running_loop().time() + 10
+        drain_messages_by = asyncio.get_running_loop().time() + MESSAGE_DRAIN_SECONDS
         if group_retry is not None:
             group_retry.cancel()
             await asyncio.gather(group_retry, return_exceptions=True)

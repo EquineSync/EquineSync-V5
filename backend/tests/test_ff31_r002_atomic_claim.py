@@ -1017,14 +1017,16 @@ def test_a_request_cancelled_while_its_commit_runs_leaves_the_session_alone_unti
 
 
 def test_where_transactions_are_unavailable_the_send_answers_not_sent_and_stores_nothing(
-        client, replica_set, monkeypatch, caplog):
+        client, isolated_app_database, monkeypatch, caplog):
     """A standalone MongoDB refuses transactions before anything is written: the send says it wasn't sent, its command
     is declined so the draft can be sent again, the files stay free, and the error's class and code are logged, never
-    its text. The refusal is made where such a server makes it, on the wire, once the driver has started the
-    transaction: every command carrying one (the claim, then the abort, whose error the driver ignores) is answered
-    with code 20, so the driver's own transaction state and the app's abort run as they would there."""
+    its text. On a standalone (a local server) the test runs as it is. On a replica set (CI) the refusal is made where
+    a standalone makes it, on the wire, once the driver has started the transaction: every command carrying one (the
+    claim, then the abort, whose error the driver ignores) is answered with code 20, so the driver's own transaction
+    state and the app's abort run as they would there."""
     import pymongo.pool
-    db = replica_set
+    db = isolated_app_database
+    on_a_standalone = not db.client.admin.command("hello").get("setName")
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
@@ -1041,13 +1043,15 @@ def test_where_transactions_are_unavailable_the_send_answers_not_sent_and_stores
             raise OperationFailure(reply["errmsg"], code=20, details=reply)
         return original(conn, dbname, spec, *args, **kwargs)
 
-    monkeypatch.setattr(pymongo.pool, "command", standalone)
+    if not on_a_standalone:
+        monkeypatch.setattr(pymongo.pool, "command", standalone)
     with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
         answered = _send(client, admin, [att], subject="Standalone", request_id="r2a-standalone")
     monkeypatch.setattr(pymongo.pool, "command", original)
 
-    # The claim started the transaction and was refused; the app's abort was sent and refused too.
-    assert refused == [("update", True), ("abortTransaction", False)], refused
+    if not on_a_standalone:
+        # The claim started the transaction and was refused; the app's abort was sent and refused too.
+        assert refused == [("update", True), ("abortTransaction", False)], refused
     assert answered.status_code == 503
     assert answered.json()["detail"] == NOT_SENT
     assert db.messages.count_documents({"subject": "Standalone"}) == 0
@@ -2027,17 +2031,66 @@ def test_shutdown_waits_for_transactions_that_outlived_their_requests(monkeypatc
         return finished, set(provider_messaging._TRANSACTIONS)
 
     assert asyncio.run(scenario()) == ([True], set())
-    # Its 10 s run from the start of shutdown, not after the drains of the other work that runs after an answer
-    # (each bounded at 10 s, one after another): the transactions keep running meanwhile, so shutdown's worst case
-    # stays 20 s, not 30 s. It is awaited before the client closes.
-    source = _code_only((BACKEND / "core" / "lifespan.py").read_text())
-    shutdown = source[source.index("async def shutdown_db_client"):]
-    start = "drain_messages_by = asyncio.get_running_loop().time() + 10"
-    drain = "await provider_messaging.drain_transactions(timeout=drain_messages_by - asyncio.get_running_loop().time())"
-    assert start in shutdown and drain in shutdown, "the message drain's 10 s don't run from the start of shutdown"
-    assert shutdown.index(start) < shutdown.index("client_requests.drain_deliveries()")
-    assert shutdown.index(start) < shutdown.index("invite_holds.drain()")
-    assert shutdown.index(drain) < shutdown.index("client.close()")
+    # The message drain's time runs from the start of shutdown, not after the drains of the other work that runs
+    # after an answer (each bounded at 10 s, one after another), so shutdown's worst case stays 20 s, not 30 s.
+    from core import lifespan
+    assert lifespan.MESSAGE_DRAIN_SECONDS == 10
+
+
+def test_shutdown_cancels_the_message_transactions_its_drain_has_no_time_left_for_before_the_client_closes(
+        monkeypatch):
+    """The registered shutdown handler itself, with a stub database client and stub drains for the other work that
+    runs after an answer. The message drain's time (``MESSAGE_DRAIN_SECONDS``, 10 s; 0.5 s here) counts from the
+    start of shutdown: when the drains before it use it all, a transaction still running is cancelled at once, before
+    the client closes; given time, one that ends is waited for, and one that doesn't is cancelled once it is spent."""
+    import fastapi
+    from core import invite_holds, lifespan, provider_messaging
+    from routes import provider_client_requests
+    monkeypatch.setattr(provider_messaging, "_TRANSACTIONS", set())
+    monkeypatch.setattr(lifespan, "MESSAGE_DRAIN_SECONDS", 0.5, raising=False)
+    events = []
+
+    class Client:
+        def close(self):
+            events.append("client closed")
+
+    monkeypatch.setattr(lifespan, "client", Client())
+
+    def shut_down(earlier_drains_take, transaction_takes):
+        events.clear()
+
+        async def earlier_drain():
+            await asyncio.sleep(earlier_drains_take / 2)
+
+        monkeypatch.setattr(provider_client_requests, "drain_deliveries", earlier_drain)
+        monkeypatch.setattr(invite_holds, "drain", earlier_drain)
+        app = fastapi.FastAPI()
+        lifespan.register_lifecycle(app, send_nudges=None)
+        [handler] = [h for h in app.router.on_shutdown if h.__name__ == "shutdown_db_client"]
+
+        async def scenario():
+            async def transaction():
+                try:
+                    await asyncio.sleep(transaction_takes)
+                    events.append("transaction ended")
+                except asyncio.CancelledError:
+                    events.append("transaction cancelled")
+                    raise
+
+            provider_messaging._hold(asyncio.ensure_future(transaction()))
+            await asyncio.sleep(0)
+            started = asyncio.get_running_loop().time()
+            await handler()
+            return asyncio.get_running_loop().time() - started
+
+        return asyncio.run(scenario())
+
+    took = shut_down(earlier_drains_take=0.8, transaction_takes=30)   # the drains before it used all 0.5 s
+    assert events == ["transaction cancelled", "client closed"] and took < 1.5, (events, took)
+    took = shut_down(earlier_drains_take=0, transaction_takes=0.2)
+    assert events == ["transaction ended", "client closed"] and took < 1, (events, took)
+    took = shut_down(earlier_drains_take=0, transaction_takes=30)
+    assert events == ["transaction cancelled", "client closed"] and 0.45 <= took < 1.5, (events, took)
 
 
 def test_a_drain_out_of_time_cancels_the_transactions_still_running(monkeypatch):
