@@ -63,7 +63,7 @@ function Comparison({ data, recordNames }) {
         ...group.fields.filter(key => measurements.includes(key)).map(key => [label(key), p => valueOf(p, key)])];
       return <div key={caption} className="overflow-x-auto mb-4"><table className="w-full text-left">
         <caption className="text-left font-semibold py-2">{caption}</caption>
-        <thead><tr><th scope="col">Recorded detail</th>{group.pieces.map(p => <th key={p.key} scope="col" aria-label={recordNames.get(p.key)}>{p.title || label(p.kind)}</th>)}</tr></thead>
+        <thead><tr><th scope="col">Recorded detail</th>{group.pieces.map(p => <th key={p.key} scope="col">{recordNames.get(p.key)}</th>)}</tr></thead>
         <tbody>{rows.map(([name, render]) => <tr key={name} className="border-t border-equine-hairline">
           <th scope="row" className="py-2">{name}</th>{group.pieces.map(p => <td key={p.key}>{render(p)}</td>)}
         </tr>)}</tbody>
