@@ -74,7 +74,7 @@ test("FF-16-R001 a minor keeps their own profile when history is refused, with n
 
 test.each(["barn_owner", "admin", "barn_manager", "trainer"])("FF-16-R001 %s can choose a rider from the staff directory", async role => {
   show(role, "/rider-profiles");
-  expect(await screen.findByRole("link", { name: "Casey Rider" })).toHaveAttribute("href", "/rider-profiles/r1");
+  await waitFor(() => expect(screen.queryByRole("link", { name: "Casey Rider" })?.getAttribute("href")).toBe("/rider-profiles/r1"));
 });
 test.each(["working_student", "groom", "parent", "veterinarian"])("FF-16-R001 %s is never offered the staff rider directory", async role => {
   show(role, "/rider-profiles");
@@ -152,8 +152,8 @@ test.each([
   replies[root + "/profile"] = { ...profile, relationship };
   replies[root + "/history"] = { ...history, pieces: [], gaps: ["Event results are not switched on here."] };
   show(role);
-  await screen.findByText("Event results are not switched on here.");
-  expect(screen.queryByText(message)).toBeInTheDocument();
+  await act(async () => {});
+  expect(screen.queryByText(message)).not.toBeNull();
   expect(screen.queryByText("Event results are not switched on here.")).not.toBeNull();
 });
 
@@ -258,10 +258,11 @@ test("FF-16-R009 malformed history values cannot become a successful empty answe
 test.each(["groom", "working_student"])("FF-16-R001 %s can still open a single server-permitted profile without a directory entry", async role => {
   replies[root + "/profile"] = { ...profile, relationship: "staff" };
   show(role);
-  await screen.findByRole("heading", { name: "Casey Rider" });
+  await act(async () => {});
   expect(api.get.mock.calls.map(([url]) => url)).toContain(root + "/profile");
+  expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeNull();
   expect(screen.queryByRole("link", { name: "Rider profiles" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Dashboard" })).toHaveAttribute("href", "/dashboard");
+  expect(screen.queryByRole("link", { name: "Dashboard" })?.getAttribute("href")).toBe("/dashboard");
 });
 
 test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_owner"]])(
@@ -273,13 +274,14 @@ test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_
     expect(screen.queryByText(/2010-02-03/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Guardians" })).not.toBeInTheDocument();
     expect(screen.queryByText("Sam Guardian")).not.toBeInTheDocument();
-    expect(screen.queryByText("Age not recorded")).toBeInTheDocument();
+    expect(screen.queryByText("Age not recorded")).not.toBeNull();
   });
 
 test("FF-16-R001 an unknown staff age band never says age is unrecorded beside a visible date of birth", async () => {
   replies[root + "/profile"] = { ...profile, relationship: "staff", rider: { ...profile.rider, age_band: "unknown", birthdate: "2010-02-03" } };
   show("trainer");
-  await screen.findByText("Date of birth · 2010-02-03");
+  await screen.findByRole("heading", { name: "Casey Rider" });
+  expect(screen.queryByText("Date of birth · 2010-02-03")).not.toBeNull();
   expect(screen.queryByText("Age not recorded")).not.toBeInTheDocument();
 });
 
@@ -287,8 +289,8 @@ test("FF-16-R009 checkboxes distinguish two records with the same title by their
   replies[root + "/history"] = { ...history, pieces: [{ ...first, title: "Lesson" }, { ...second, title: "Lesson" }] };
   show();
   await screen.findAllByRole("checkbox");
-  expect(screen.queryByRole("checkbox", { name: "Lesson · 2026-11-01" })).toBeInTheDocument();
-  expect(screen.queryByRole("checkbox", { name: "Lesson · 2026-11-10" })).toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: "Lesson · 2026-11-01" })).not.toBeNull();
+  expect(screen.queryByRole("checkbox", { name: "Lesson · 2026-11-10" })).not.toBeNull();
 });
 
 test.each([
@@ -302,7 +304,7 @@ test.each([
   await waitFor(() => expect(expire).toBeDefined());
   if (path.endsWith("/history")) expect(screen.queryByRole("heading", { name: "Casey Rider" })).toBeInTheDocument();
   await act(async () => expire());
-  expect(screen.queryByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
+  expect(screen.queryByRole("link", { name: "Sign in again" })?.getAttribute("href")).toBe("/login");
   expect(screen.queryByRole("main")).not.toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeInTheDocument();
 });
@@ -320,7 +322,7 @@ test("FF-16-R009 a 401 from a deselected comparison clears a newer displayed com
   fireEvent.click(screen.getByRole("button", { name: /compare selected records/i }));
   await screen.findByRole("heading", { name: "Comparison" });
   await act(async () => rejectOld({ response: { status: 401 } }));
-  expect(screen.queryByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
+  expect(screen.queryByRole("link", { name: "Sign in again" })?.getAttribute("href")).toBe("/login");
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeInTheDocument();
 });
@@ -335,6 +337,6 @@ test("FF-16-R001 a 401 from a previous rider locks the current rider in the same
   fireEvent.click(screen.getByRole("link", { name: "Switch rider" }));
   await screen.findByRole("heading", { name: "Jordan Rider" });
   await act(async () => rejectOld({ response: { status: 401 } }));
-  expect(screen.queryByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
+  expect(screen.queryByRole("link", { name: "Sign in again" })?.getAttribute("href")).toBe("/login");
   expect(screen.queryByRole("heading", { name: "Jordan Rider" })).not.toBeInTheDocument();
 });

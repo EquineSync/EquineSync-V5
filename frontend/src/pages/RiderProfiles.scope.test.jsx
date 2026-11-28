@@ -73,5 +73,5 @@ test("FF-16-R001 a 401 from the previous account cannot lock the new account on 
   await screen.findByRole("heading", { name: "Current rider" });
   await act(async () => rejectOld({ response: { status: 401 } }));
   expect(screen.queryByRole("link", { name: "Sign in again" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Current rider" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Current rider" })).not.toBeNull();
 });
