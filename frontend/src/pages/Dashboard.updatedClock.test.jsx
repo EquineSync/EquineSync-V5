@@ -1,9 +1,10 @@
 // FF-01-R006 (R006-1c-3): the overview's "Updated" badge tells its time on the clock the overview was counted on, the
 // zone GET /dashboard/summary names.
-// Lead's record, 23 Nov 2026: "LastSyncedBadge barn clock goes to R006-1c."
-// The lead's ruling (28 Nov 2026): a badge must name the clock of the data it dates, and the overview's data is the
-// summary's, so the badge reads the zone from the summary, not from another read that can fail on its own; the page's
-// one read of the barn's day stays one. A summary with no zone (an API older than the field) leaves the badge on the
+// Lead's record (23 Nov 2026): "LastSyncedBadge barn clock goes to R006-1c."
+// The lead's ruling on the overview's zone (#1770, choice A): "A badge must name the clock of the data it dates, and the
+// overview's data is the summary's, so it should not borrow from another read that can fail on its own." And: "The
+// read-count test stays."
+// A summary with no zone (an API older than the field; the page and the API deploy apart) leaves the badge on the
 // viewer's clock, and it says so ("your time"), never a bare HH:MM.
 // The real badge; the clock is pinned (modern fake timers), and the barn zone and instant read the same on any machine.
 import React from "react";

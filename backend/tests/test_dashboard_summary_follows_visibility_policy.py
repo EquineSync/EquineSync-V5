@@ -173,10 +173,10 @@ def test_a_staff_member_with_an_ended_row_and_a_current_one_still_reads_the_summ
     assert body["visibility"] == {"scope": "staff"} and body["total_horses"] == 2
 
 
-# FF-01-R006 (R006-1c-3): the summary names the zone its figures are counted on. The lead's ruling (28 Nov 2026): a
-# badge must name the clock of the data it dates, and the overview's data is the summary's, so the overview's "Updated"
-# badge reads the zone from the summary, not from another read that can fail on its own; and the field is the same for
-# every reader the summary serves, owner-safe roles included (a zone name says nothing about a horse).
+# FF-01-R006 (R006-1c-3): the summary names the zone its figures are counted on. The lead's ruling on the overview's
+# zone (#1770, choice A): "A badge must name the clock of the data it dates, and the overview's data is the summary's, so
+# it should not borrow from another read that can fail on its own"; and "the field is the same for every reader the
+# summary serves, owner-safe roles included (a zone name says nothing about a horse)."
 @pytest.mark.parametrize("role", STAFF + OWNER_SAFE + OTHERS)
 def test_every_reader_is_told_the_zone_the_summary_is_counted_on(client, isolated_app_database, role):
     _seed(isolated_app_database)
