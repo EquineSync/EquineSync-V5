@@ -84,6 +84,32 @@ def _child_footing(fact: Dict[str, Any]) -> Dict[str, Any]:
     return footing
 
 
+def _as_recorded(footing: Any) -> Optional[Dict[str, Any]]:
+    """The footing as the open's required row keeps it: ids and fixed kinds only, whatever it was built from (the
+    lead, 28 Nov 2026: "no names, no free text, nothing about a child beyond the ids the row already carries"). None,
+    which the panel reads as "footing not recorded", where it cannot say which record let the trainer in."""
+    from core import child_rider_trainers as rule
+    if not isinstance(footing, dict):
+        return None
+    ground, rid = footing.get("ground"), footing.get("record_id")
+    if ground not in (rule.LESSON, rule.PLACE, rule.AGREEMENT, HORSE, CLIENT_LINK) or not isinstance(rid, str) or not rid:
+        return None
+    kept: Dict[str, Any] = {"ground": ground, "record_id": rid}
+    if ground == rule.AGREEMENT and isinstance(footing.get("version"), int):
+        kept["version"] = footing["version"]
+    if ground == HORSE and footing.get("by") in ("roster", "assignment"):
+        kept["by"] = footing["by"]
+    if ground in (rule.LESSON, rule.PLACE, rule.AGREEMENT):
+        tie = footing.get("tie") if isinstance(footing.get("tie"), dict) else {}
+        if tie.get("kind") == rule.BY_RIDER_RECORD and isinstance(tie.get("rider_id"), str) and tie.get("rider_id"):
+            kept["tie"] = {"kind": rule.BY_RIDER_RECORD, "rider_id": tie["rider_id"]}
+        elif tie.get("kind") in (rule.BY_LESSON, rule.BY_AGREEMENT):
+            kept["tie"] = {"kind": tie["kind"]}
+        else:
+            return None                                   # a child's ground with no tie it can name is not said
+    return kept
+
+
 async def own_trainer(db, *, request: Dict[str, Any], copy: Dict[str, Any], user: Dict[str, Any]) -> bool:
     """Whether this user is that horse's or rider's own trainer for this copy (``trainer_footing``)."""
     return await trainer_footing(db, request=request, copy=copy, user=user) is not None
@@ -131,7 +157,13 @@ async def trainer_footing(db, *, request: Dict[str, Any], copy: Dict[str, Any],
         from core import child_rider_trainers
         fact = await child_rider_trainers.first_record(
             db, barn_id=barn_id, student_profile_id=request.get("subject_student_profile_id"), trainer_id=uid)
-        return _child_footing(fact) if fact else None
+        if not fact:
+            return None
+        try:
+            return _child_footing(fact)
+        except Exception as exc:  # noqa: BLE001 - the rule let the trainer in; only what it rested on cannot be said
+            logger.warning("signed copy: a trainer's ground could not be said: %s", type(exc).__name__)
+            return {}                                     # let in, as today; the row says the footing is not recorded
     subject = request.get("subject_user_id")
     if not subject or not await trainer_authority.current_here(db, barn_id, uid):
         return None
@@ -238,7 +270,7 @@ async def open_part(db, *, request: Optional[Dict[str, Any]], user: Dict[str, An
         action=READ_ACTION, user=user, request=http_request, barn_id=request.get("barn_id"),
         resource_type="document_request", resource_id=request.get("id"),
         metadata={"part": part, "reader": kind, "copy_request_id": copy.get("id"), "sha256": recorded,
-                  **({"footing": footing} if kind == TRAINER else {})}, _db=db)
+                  **({"footing": _as_recorded(footing)} if kind == TRAINER else {})}, _db=db)
     return data, f"{PARTS[part]}-{re.sub(r'[^A-Za-z0-9_-]', '', str(request.get('id') or ''))}.pdf"
 
 
