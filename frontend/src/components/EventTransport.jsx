@@ -32,7 +32,8 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
   const activeTrip = manage && !trip.cancelled;
   async function cancel(e) {
     e.preventDefault();
-    if (await write("post", suffix + "/cancel", { version: trip.version, reason }, "Trip cancelled.")) close();
+    if (!reason.trim()) return;
+    if (await write("post", suffix + "/cancel", { version: trip.version, reason: reason.trim() }, "Trip cancelled.")) close();
   }
   return <Card><h3 className="font-display text-xl">{trip.label}</h3>
     <p>{words(trip.kind)} · {words(trip.direction)}{trip.cancelled && " · Cancelled"}</p>
@@ -50,17 +51,18 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
       <ul>{trip.checklist.map(item => <li key={item.id} className="py-1">
         {item.label} · {item.done ? "Done" : "Open"}{item.horse_id && " · " + horseName(item.horse_id)}
         {item.responsible_user_id && " · " + personName(item.responsible_user_id)}{" "}
-        {writable && <button type="button" className="underline" onClick={() => write("post", suffix + "/checklist/" + encodeURIComponent(item.id),
+        {writable && <button type="button" className="underline" disabled={panel !== null} onClick={() => write("post", suffix + "/checklist/" + encodeURIComponent(item.id),
           { version: trip.version, done: !item.done }, "Checklist updated.")}>Mark {item.label} {item.done ? "open" : "done"}</button>}
       </li>)}</ul>
       <h4 className="font-semibold mt-3">Observations</h4>
       {trip.observations.length === 0 && <p>No physical observations have been recorded.</p>}
       <ul>{trip.observations.map(o => <li key={o.id}>{words(o.kind)} · {wallTime(o.at)}{o.horse_id && " · " + horseName(o.horse_id)}
         {o.corrected_by && " · Superseded"}{o.retracted && " · Retracted"}{o.note && " · " + o.note}{" "}
-        {activeTrip && !o.corrected_by && <button type="button" className="underline" onClick={() => { setCorrect(o); setPanel("observe"); }}>Correct {words(o.kind)} at {wallTime(o.at)}</button>}
+        {activeTrip && !o.corrected_by && <button type="button" className="underline" disabled={panel !== null} onClick={() => { setCorrect(o); setPanel("observe"); }}>Correct {words(o.kind)} at {wallTime(o.at)}</button>}
       </li>)}</ul>
     </>}
     {activeTrip && <div className="mt-3">
+      {panel && <p>Save or cancel this edit before choosing another action for this trip.</p>}
       {!panel && <div className="flex flex-wrap gap-3">
         {writable && <button type="button" className="btn-secondary" onClick={() => setPanel("edit")}>Edit {trip.label}</button>}
         <button type="button" className="btn-secondary" onClick={() => setPanel("observe")}>Record observation for {trip.label}</button>
@@ -85,19 +87,19 @@ function Transport({ event, data, write, staff = [] }) {
   const personName = id => id ? staff.find(s => s.id === id)?.full_name || "Assigned staff member" : "Unassigned";
   return <>
     <h2 className="font-display text-2xl">Trips</h2>
-    {data.trips.length === 0 && <p>No transport trips are planned.</p>}
+    {data.trips.length === 0 && <p>{manage ? "No transport trips are planned." : "No transport trips are planned for your horses."}</p>}
     {data.trips.map(trip => <Trip key={trip.id} {...{ trip, manage, staff, horses, horseName, personName, writable, write }} />)}
     {writable && (adding ? <Card><h3 className="font-display text-xl">New trip</h3><TripForm {...{ horses, staff, write }} close={() => add(false)} /></Card>
       : <button type="button" className="btn-secondary" onClick={() => add(true)}>Add trip</button>)}
     {manage && data.flags.length > 0 && <Card><h2 className="font-display text-xl">Transport to review</h2>
       <ul>{data.flags.map((f,i) => <li key={i}>{horseName(f.horse_id)} · {words(f.code)}{f.direction && " · " + words(f.direction)}</li>)}</ul></Card>}
     <Card><h2 className="font-display text-xl">Stabling</h2>
-      {data.stabling.length === 0 && <p>No stabling is recorded.</p>}
+      {data.stabling.length === 0 && <p>{manage ? "No stabling is recorded." : "No stabling is recorded for your horses."}</p>}
       <ul>{data.stabling.map(s => <li key={s.horse_id}>{horseName(s.horse_id)} · {s.stall || "Stall not set"} · {s.nights.join(", ") || "Nights not set"}
         {manage && " · " + personName(s.responsible_user_id)}</li>)}</ul>
       {writable && horses.map(h => <div className="py-2" key={h.id}>{stabling === h.id ?
         <StablingForm horse={h} row={data.stabling.find(s => s.horse_id === h.id)} {...{ staff, write }} close={() => stable(null)} /> :
-        <button type="button" className="btn-secondary" onClick={() => stable(h.id)}>Edit stabling for {h.name}</button>}</div>)}
+        <button type="button" className="btn-secondary" disabled={stabling !== null} onClick={() => stable(h.id)}>Edit stabling for {h.name}</button>}</div>)}
     </Card>
   </>;
 }

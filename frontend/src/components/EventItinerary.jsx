@@ -28,15 +28,16 @@ function Trips({ trips, personal = false }) {
   return trips.length ? <ul>{trips.map((t, i) => <li key={i} className="py-2">
     {t.label} · {words(t.direction)}{t.cancelled && " · Cancelled"}
     <p>Planned departure · {wallTime(t.planned_departure_at)} · Planned arrival · {wallTime(t.planned_arrival_at)}</p>
-    {personal && t.my_horses?.map((h, index) => <p key={index}>Loading order {h.order} · {h.horse_name || "Horse name unavailable"}</p>)}
-  </li>)}</ul> : <p>No trips are planned.</p>;
+    {personal && t.my_horses?.map((h, index) => <p key={index}>Planned loading order {h.order} · {h.horse_name || "Horse name unavailable"}</p>)}
+  </li>)}</ul> : <p>{personal ? "No trips are planned for your horses." : "No trips are planned."}</p>;
 }
 
-export default function EventItinerary({ data, write }) {
+export default function EventItinerary({ data, event, write }) {
   const { group, personal, location_sharing: location } = data;
   const acknowledged = data.itinerary_version === data.acknowledged_version;
   return <>
     <Card><section aria-label="Group itinerary"><h2 className="font-display text-xl">Group itinerary</h2>
+      {group.event.status === "cancelled" && event.status !== "cancelled" && <p>This event is cancelled.</p>}
       <p>{[group.event.start_date, group.event.end_date !== group.event.start_date && group.event.end_date, group.event.location].filter(Boolean).join(" · ")}</p>
       {!!group.divisions.length && <p>Divisions · {group.divisions.join(", ")}</p>}
       <p>Attendance rule · {words(group.attendance_rule)}</p>

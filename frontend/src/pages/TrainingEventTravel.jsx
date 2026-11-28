@@ -1,6 +1,6 @@
 import React from "react";
 import { useAuth } from "../context/AuthContext";
-import { isMinorAccount } from "../lib/billingAccess";
+import { isMinorAccount, riderAgeUnknown } from "../lib/billingAccess";
 import EventSectionPage from "../components/EventSectionPage";
 import EventTransport, { validTransport } from "../components/EventTransport";
 import EventEstimates, { estimateFields, validEstimate } from "../components/EventEstimates";
@@ -13,5 +13,5 @@ const sections = {
 };
 export default function TrainingEventTravel({ section }) {
   const { user } = useAuth();
-  return <EventSectionPage spec={sections[section]} allowed={section !== "costs" || !isMinorAccount(user)} />;
+  return <EventSectionPage spec={sections[section]} allowed={section !== "costs" || (!isMinorAccount(user) && !riderAgeUnknown(user))} />;
 }

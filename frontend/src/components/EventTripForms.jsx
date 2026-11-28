@@ -48,8 +48,8 @@ export function TripForm({ trip, horses, staff, write, close }) {
       <label>Direction<select disabled={departed} value={plan.direction} onChange={e => set("direction", e.target.value)}>
         <option value="to_event">To event</option><option value="return">Return</option></select></label>
       <PersonSelect value={plan.responsible_user_id} onChange={value => set("responsible_user_id", value)} staff={staff} />
-      <label>Planned departure at the barn<input type="datetime-local" disabled={departed} value={plan.planned_departure_at || ""} onChange={e => set("planned_departure_at", e.target.value || null)} /></label>
-      <label>Planned arrival at the barn<input type="datetime-local" value={plan.planned_arrival_at || ""} onChange={e => set("planned_arrival_at", e.target.value || null)} /></label>
+      <label>Planned departure (barn time)<input type="datetime-local" disabled={departed} value={plan.planned_departure_at || ""} onChange={e => set("planned_departure_at", e.target.value || null)} /></label>
+      <label>Planned arrival (barn time)<input type="datetime-local" value={plan.planned_arrival_at || ""} onChange={e => set("planned_arrival_at", e.target.value || null)} /></label>
     </div>
     <p className="text-sm">The group itinerary shows the trip label and planned times.</p>
     <fieldset disabled={departed}><legend>Horse loading order</legend>
@@ -90,7 +90,8 @@ export function ObservationForm({ trip, horseName, write, close, correct }) {
   const onHorse = ["loaded", "unloaded"].includes(kind);
   async function save(e) {
     e.preventDefault();
-    const body = { version: trip.version, kind, at, note: note || null, horse_id: onHorse ? horse : null };
+    if (correct && !note.trim()) return;
+    const body = { version: trip.version, kind, at, note: note.trim() || null, horse_id: onHorse ? horse : null };
     if (correct) Object.assign(body, { corrects_observation_id: correct.id, retract });
     if (await write("post", "/trips/" + encodeURIComponent(trip.id) + "/observations", body, "Observation saved.")) close();
   }
@@ -99,7 +100,7 @@ export function ObservationForm({ trip, horseName, write, close, correct }) {
       {["loaded", "departed", "arrived", "unloaded"].map(k => <option key={k} value={k}>{words(k)}</option>)}</select></label>
     {onHorse && <label>Observed horse<select required disabled={Boolean(correct)} value={horse} onChange={e => setHorse(e.target.value)}>
       <option value="">Choose horse</option>{trip.load.map(h => <option key={h.horse_id} value={h.horse_id}>{horseName(h.horse_id)}</option>)}</select></label>}
-    <label>Observed at the barn<input type="datetime-local" required value={at} onChange={e => setAt(e.target.value)} /></label>
+    <label>Observed at (barn time)<input type="datetime-local" required value={at} onChange={e => setAt(e.target.value)} /></label>
     <label>{correct ? "Reason for correction" : "Observation note"}<textarea required={Boolean(correct)} maxLength={500} value={note} onChange={e => setNote(e.target.value)} /></label>
     {correct && <label><input type="checkbox" checked={retract} onChange={e => setRetract(e.target.checked)} /> Retract this observation</label>}
     <button className="btn-primary" type="submit">Save observation</button>{" "}<button type="button" onClick={close}>Cancel edit</button>

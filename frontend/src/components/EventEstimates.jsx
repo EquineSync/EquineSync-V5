@@ -1,11 +1,12 @@
 import { newOperationId } from "../lib/providerVisits";
 import React, { useState } from "react";
 import { Card } from "./Primitives";
+import EventFamilyLimit from "./EventFamilyLimit";
+import { dollarHelp, eventCents, eventDollars, eventMoney as money } from "../lib/eventMoney";
 import { words } from "./EventSectionPage";
 
 const kinds = ["coaching", "hauling", "stalls", "preparation", "other"];
 const bases = ["per_rider", "per_horse", "shared"];
-const money = cents => (cents / 100).toFixed(2);
 const isCents = value => Number.isSafeInteger(value) && value >= 0;
 const validAmount = line => line && kinds.includes(line.kind) && bases.includes(line.basis) && typeof line.label === "string";
 export function validEstimate(data, event) {
@@ -13,21 +14,28 @@ export function validEstimate(data, event) {
     data.parties && !Array.isArray(data.parties) && typeof data.parties === "object" &&
     Object.values(data.parties).every(party => isCents(party?.total_cents) && Array.isArray(party.lines) &&
       party.lines.every(line => validAmount(line) && isCents(line.cents) && isCents(line.inputs?.amount_cents) && typeof line.method === "string")) &&
-    (!event.can_manage || (Array.isArray(data.items) && data.items.every(line => validAmount(line) && isCents(line.amount_cents))));
+    (event.can_manage ? Array.isArray(data.items) && data.items.every(line => validAmount(line) && isCents(line.amount_cents))
+      : data.my_budgets && typeof data.my_budgets === "object" && !Array.isArray(data.my_budgets) &&
+        Object.values(data.my_budgets).every(budget => isCents(budget?.max_cents) && typeof budget.share_with_trainer === "boolean"));
 }
 
-// Budgets have a separate audience. This screen keeps only the estimate projection.
-export const estimateFields = ({ event_id, version, label, parties, items }, event) =>
-  event.can_manage ? { event_id, version, label, parties, items } : { event_id, version, label, parties };
+export function estimateFields({ event_id, version, label, parties, items, my_budgets }, event) {
+  const estimate = { event_id, version, label, parties };
+  if (event.can_manage) return { ...estimate, items };
+  const limits = Object.entries(my_budgets).map(([id, { max_cents, share_with_trainer }]) => [id, { max_cents, share_with_trainer }]);
+  return { ...estimate, my_budgets: Object.fromEntries(limits) };
+}
 
-const blank = () => ({ key: newOperationId(), kind: "coaching", basis: "per_rider", label: "", amount_cents: "" });
+const blank = () => ({ key: newOperationId(), kind: "coaching", basis: "per_rider", label: "", dollars: "" });
 function EstimateForm({ data, write, close }) {
   const [version] = useState(data.version);
-  const [items, setItems] = useState(() => data.items.map(item => ({ ...item, key: item.id })));
+  const [items, setItems] = useState(() => data.items.map(item => ({ ...item, key: item.id, dollars: eventDollars(item.amount_cents) })));
+  const [error, setError] = useState("");
   const change = (index, key, value) => setItems(rows => rows.map((row, i) => i === index ? { ...row, [key]: value } : row));
   async function save(event) {
     event.preventDefault();
-    const lines = items.map(({ kind, basis, label, amount_cents }) => ({ kind, basis, label, amount_cents: Number(amount_cents) }));
+    const lines = items.map(({ kind, basis, label, dollars }) => ({ kind, basis, label, amount_cents: eventCents(dollars) }));
+    if (lines.some(line => line.amount_cents === null)) { setError(dollarHelp); return; }
     if (await write("put", "/estimate", { version, items: lines }, "Estimate saved.")) close();
   }
   return <form className="space-y-4" onSubmit={save}>
@@ -35,10 +43,12 @@ function EstimateForm({ data, write, close }) {
       <legend>Estimate line {i + 1}</legend>
       <label>Cost type<select value={row.kind} onChange={e => change(i, "kind", e.target.value)}>{kinds.map(k => <option key={k} value={k}>{words(k)}</option>)}</select></label>
       <label>Line label<input maxLength={120} value={row.label} onChange={e => change(i, "label", e.target.value)} /></label>
-      <label>Amount in cents<input type="number" min="0" max="10000000" step="1" required value={row.amount_cents} onChange={e => change(i, "amount_cents", e.target.value)} /></label>
+      <label>Amount in dollars<input type="text" inputMode="decimal" required value={row.dollars}
+        onChange={e => { change(i, "dollars", e.target.value); setError(""); }} /></label>
       <label>Estimate basis<select value={row.basis} onChange={e => change(i, "basis", e.target.value)}>{bases.map(b => <option key={b} value={b}>{words(b)}</option>)}</select></label>
       <button className="btn-secondary" type="button" onClick={() => setItems(rows => rows.filter((_, j) => i !== j))}>Remove line {i + 1}</button>
     </fieldset>)}
+    {error && <p role="alert">{error}</p>}
     <div className="flex gap-3 flex-wrap"><button type="button" className="btn-secondary" disabled={items.length >= 30} onClick={() => setItems(rows => [...rows, blank()])}>Add estimate line</button>
       <button className="btn-primary" type="submit">Save estimate</button><button type="button" onClick={close}>Cancel edit</button></div>
   </form>;
@@ -46,6 +56,8 @@ function EstimateForm({ data, write, close }) {
 
 export default function EventEstimates({ data, event, write }) {
   const [editing, edit] = useState(false);
+  const [editingLimit, setEditingLimit] = useState(null);
+  const partyIds = new Set([...Object.keys(data.parties), ...Object.keys(data.my_budgets || {})]);
   const entries = event.entries || event.my_entries || [];
   const name = (id, field) => entries.find(row => row[field + "_id"] === id)?.[field + "_name"];
   return <>
@@ -58,15 +70,21 @@ export default function EventEstimates({ data, event, write }) {
       </>}
     </Card>}
     {!Object.keys(data.parties).length && <p>No party estimates are available for this event.</p>}
-    {Object.entries(data.parties).map(([id, party]) => <Card key={id}>
-      <h2 className="font-display text-xl">{name(id, "rider") || "Rider party"}</h2>
-      {party.lines.length === 0 ? <p>No cost lines are planned for this party.</p> : <ul>{party.lines.map((line, i) => <li key={i} className="py-2 border-b border-equine-hairline">
+    {Array.from(partyIds, id => {
+      const party = data.parties[id];
+      const riderName = name(id, "rider");
+      return <Card key={id}>
+      <h2 className="font-display text-xl">{riderName || "Rider party"}</h2>
+      {party && (party.lines.length === 0 ? <p>No cost lines are planned for this party.</p> : <ul>{party.lines.map((line, i) => <li key={i} className="py-2 border-b border-equine-hairline">
         <strong>{line.label} · {money(line.cents)}</strong><p>{words(line.kind)} · {words(line.basis)}</p><p>{line.method}</p>
         <p>Base amount · {money(line.inputs.amount_cents)}{line.inputs.parties != null && " · Parties: " + line.inputs.parties}
           {line.inputs.riders_sharing != null && " · Riders sharing: " + line.inputs.riders_sharing}
           {line.inputs.horse_id && name(line.inputs.horse_id, "horse") && " · " + name(line.inputs.horse_id, "horse")}</p>
-      </li>)}</ul>}
-      <p className="font-semibold">Estimated total · {money(party.total_cents)}</p>
-    </Card>)}
+      </li>)}</ul>)}
+      {party && <p className="font-semibold">Estimated total · {money(party.total_cents)}</p>}
+      {!event.can_manage && <EventFamilyLimit riderId={id} name={riderName || "this rider"} budget={data.my_budgets[id]}
+        version={data.version} editing={editingLimit} setEditing={setEditingLimit} write={write} />}
+    </Card>;
+    })}
   </>;
 }

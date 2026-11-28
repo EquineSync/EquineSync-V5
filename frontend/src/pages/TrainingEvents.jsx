@@ -1,4 +1,4 @@
-import { isMinorAccount } from "../lib/billingAccess";
+import { isMinorAccount, riderAgeUnknown } from "../lib/billingAccess";
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
@@ -413,7 +413,7 @@ export function TrainingEventDetail() {
           <Divisions event={event} />
           {event.id === eventId && <nav className="flex flex-wrap gap-4" aria-label="Event planning">
             <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/transport"}>Transport and stabling</Link>
-            {!isMinorAccount(user) && <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/costs"}>Event cost estimates</Link>}
+            {!isMinorAccount(user) && !riderAgeUnknown(user) && <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/costs"}>Event cost estimates</Link>}
             <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/itinerary"}>Event itinerary</Link>
           </nav>}
           {event.can_manage ? (

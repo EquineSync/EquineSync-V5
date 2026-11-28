@@ -15,6 +15,12 @@ const available = answer => typeof answer?.available === "boolean" ? answer : nu
 
 const versionConflicts = new Set(["trip_changed", "duties_changed", "result_changed", "itinerary_changed",
   "stabling_changed", "estimate_changed", "fee_terms_changed"]);
+const validationMessages = new Map([
+  ["source.reference is required.", "Enter the source reference."],
+  ["outcome must be completed, eliminated, retired or did_not_start.", "Choose the recorded result outcome."],
+  ["Record loading for a horse on this trip.", "Choose a horse on this trip before recording loading."],
+  ["Departure and arrival are recorded for the whole trip.", "Record departure or arrival for the whole trip."],
+]);
 const refusals = {
   agreement_in_use: "Unassign this rider’s duties before withdrawing the agreement.",
   attendance_not_agreed: "This rider has not agreed to attend this part of the event.",
@@ -99,14 +105,14 @@ function Section({ base, event, spec, scope }) {
         const code = error.response.data?.detail?.code;
         if (versionConflicts.has(code)) {
           setSaved(null); refresh(value => value + 1);
-          setNotice({ message: "This event changed. Review the latest details before trying again." });
+          setNotice({ message: "This event changed. Review the latest details before trying again. Any unsaved form entries were cleared." });
         } else {
-          const message = Object.hasOwn(refusals, code) ? refusals[code] : "This change could not be applied. Review the details before trying again.";
+          const message = Object.prototype.hasOwnProperty.call(refusals, code) ? refusals[code] : "This change could not be applied. Review the details before trying again.";
           setNotice({ message });
         }
       } else if (status === 422) {
         const explanation = error.response.data?.detail;
-        setNotice({ message: typeof explanation === "string" ? explanation : "Check the values and try again." });
+        setNotice({ message: validationMessages.get(explanation) || "Check the values and try again." });
       } else setNotice({ message: "The change could not be confirmed. You can try again." });
       return false;
     } finally {
@@ -136,6 +142,7 @@ function Workspace({ id, spec }) {
       cap.available && (!spec.switch || cap[spec.switch] === true)
         ? <Read path={base} pick={pickEvent} scope={scope} label="Event">{event => <>
           <PageHeader title={spec.title} subtitle={event.title} />
+          {event.status === "cancelled" && <p>This event is cancelled.</p>}
           <Section {...{ base, event, spec, scope }} />
         </>}</Read>
         : <p role="status">{spec.title} is unavailable.</p>}
