@@ -706,6 +706,7 @@ def test_each_run_logs_what_was_dropped_and_by_which_rule_with_no_text_from_the_
     monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
     answer = {'items': [{'source_ids': BOTH}, {'source_ids': ['invented']}, {'source_ids': BOTH, 'questions': [MODEL]}],
               'findings': [*WELL_FORMED['findings'], {'kind': 'unclear', 'source_ids': ['legacy:feeding'], 'note': MODEL},
+                           {'kind': 'conflict', 'source_ids': BOTH, 'question': MODEL},
                            {'kind': MODEL, 'source_ids': ['legacy:feeding']},
                            {'kind': 'unclear', 'source_ids': ['legacy:feeding'], 'span': {**ON_SCOOPS, 'end': 900}}]}
     db, actor, extractor, c = pointing_setup(answer)
@@ -714,7 +715,7 @@ def test_each_run_logs_what_was_dropped_and_by_which_rule_with_no_text_from_the_
     c.get(ROOT + '/jobs/' + job['id'])
     [line] = checklist_logs(caplog)
     assert line == ('care checklist answer checked: job=%s items_kept=1 items_dropped=2 findings_kept=3 '
-                    'findings_dropped=3 dropped_by_rule={"finding_kind": 1, "finding_shape": 1, "item_ids": 1, '
+                    'findings_dropped=4 dropped_by_rule={"finding_kind": 1, "finding_shape": 2, "item_ids": 1, '
                     '"item_shape": 1, "span_bounds": 1}' % job['id'])
     assert MODEL not in line and 'mL' not in line
 
