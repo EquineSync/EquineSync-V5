@@ -35,7 +35,8 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
     def address():
         return "walk-" + uuid4().hex + "@example.com"
 
-    env = {"WALK_FIXTURE_APPROVED_OPERATIONS": "signup,invite,accept,referral",
+    env = {"WALK_FIXTURE_REFERRER_PROFILE": "horse_trainer",
+           "WALK_FIXTURE_APPROVED_OPERATIONS": "signup,invite,accept,referral",
            "WALK_FIXTURE_NEW_ACTORS": "CHANGE,CLOSE,MEMBER,OWNER,GROOM,REFERRER,TRAINER"}
     for slot, tag in [("BARN", "First"), ("SECOND_BARN", "Second")]:
         name = "Walk fixture " + tag
