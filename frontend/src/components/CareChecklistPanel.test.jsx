@@ -168,7 +168,7 @@ const pointed = (proposal = {}) => ({
               findings: [{ kind: "conflict", source_ids: [source.id, legacy.id], sources: [source, legacy], span: scoops },
                          { kind: "unclear", source_ids: [legacy.id], sources: [legacy], span: null },
                          { kind: "missing_detail", source_ids: [source.id], sources: [source], span: null }],
-              answer_checked: true, findings_not_shown: 0, source_references_valid: true, ...proposal },
+              answer_checked: true, findings_not_shown: false, source_references_valid: true, ...proposal },
 });
 
 test("the sources this checklist never reads are listed by name when the read names them", async () => {
@@ -232,11 +232,16 @@ test("an answer the server could not check shows none of it, and says so", async
   expect(screen.getByRole("checkbox", { name: /I verified/ })).toBeDisabled();
 });
 
-test.each([[2, "2 AI findings could not be checked and are not shown."], [1, "1 AI finding could not be checked and is not shown."]])(
-  "%i finding(s) the server dropped are counted, never shown", async (count, text) => {
-    await openWith(pointed({ findings_not_shown: count }));
-    expect(screen.getByText(text)).toBeInTheDocument();
-  });
+test("findings the server dropped are said to be dropped, never shown or counted", async () => {
+  await openWith(pointed({ findings_not_shown: true }));
+  expect(screen.getByText("Some AI findings could not be checked and are not shown.")).toBeInTheDocument();
+});
+
+test("a count of dropped findings, if a view carried one, is not printed", async () => {
+  await openWith(pointed({ findings_not_shown: 7 }));
+  expect(screen.queryByText(/could not be checked/)).toBeNull();
+  expect(document.body.textContent).not.toMatch(/\b7\b/);
+});
 
 test("with nothing dropped, no count is shown", async () => {
   await openWith(pointed());

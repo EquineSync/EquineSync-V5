@@ -382,7 +382,7 @@ def pointed(answer, sent, shown):
     """The proposal the screen reads with the switch on: the checked answer beside the barn's own sources."""
     checked = checked_answer(answer, sent, shown)
     return {'items': checked['items'] if checked else [], 'findings': checked['findings'] if checked else [],
-            'answer_checked': checked is not None, 'findings_not_shown': checked['findings_dropped'] if checked else 0,
+            'answer_checked': checked is not None, 'findings_not_shown': bool(checked and checked['findings_dropped']),
             'source_references_valid': checked is not None and checked['items_dropped'] == 0,
             'selected_horse': None, 'selected_dose': None, 'care_applied': False, 'care_performed': False}
 

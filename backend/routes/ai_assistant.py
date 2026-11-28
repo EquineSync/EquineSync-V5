@@ -1493,10 +1493,17 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
 
     @router.get("/{job_id}/original-source")
     async def get_original_source(job_id: str, response: Response, user=Depends(get_current_user)):
-        from core.ai_original_sources import original_source, PRIVATE_HEADERS
+        from core.ai_original_sources import original_source, unavailable, PRIVATE_HEADERS
         response.headers.update(PRIVATE_HEADERS)
         try:
-            return await original_source(db, user, job_id)
+            result = await original_source(db, user, job_id)
+            # FF-08-R007 (c): with the Care checklist's switch on, its original (which holds a photo extraction's
+            # model-written observations) is read only through the Care panel's own read, which shows the photo by
+            # reference.
+            from core.ai_care_checklists import source_gaps_enabled
+            if result["source"].get("source_type") == "care_checklist" and source_gaps_enabled():
+                unavailable(404)
+            return result
         except HTTPException as exc:
             exc.headers = {**(exc.headers or {}), **PRIVATE_HEADERS}
             raise

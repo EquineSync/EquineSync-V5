@@ -20,8 +20,6 @@ function Source({ source }) {
 // sentence for each kind the server checked, beside the barn's own words; it shows nothing the model wrote.
 const SAYS = new Map([["conflict", "These two instructions may conflict."], ["unclear", "This instruction may be unclear:"],
   ["missing_detail", "A detail may be missing here:"]]);
-const notShown = count => (count === 1 ? "1 AI finding could not be checked and is not shown."
-  : `${count} AI findings could not be checked and are not shown.`);
 
 function Marked({ source, span }) {
   const values = source?.values;
@@ -45,7 +43,7 @@ function Pointed({ proposal }) {
   return <>
     {items.map((item, i) => <div key={i} className="border rounded p-2"><p>Preparation item {i + 1}: review these instructions before preparation; administration and completion are separate.</p>{(item.sources || []).map(source => <Source key={source.id} source={source} />)}</div>)}
     {findings.map((finding, i) => <Finding key={i} finding={finding} />)}
-    {proposal?.findings_not_shown > 0 && <p>{notShown(proposal.findings_not_shown)}</p>}
+    {proposal?.findings_not_shown === true && <p>Some AI findings could not be checked and are not shown.</p>}
   </>;
 }
 

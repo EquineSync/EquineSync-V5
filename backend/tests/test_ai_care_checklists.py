@@ -424,7 +424,7 @@ def test_a_well_formed_answer_reaches_the_screen_as_ids_kinds_and_offsets_only(m
         {'kind': 'missing_detail', 'source_ids': ['profile:feeding'], 'sources': [feeding], 'span': None},
         {'kind': 'unclear', 'source_ids': ['legacy:feeding'], 'sources': [legacy], 'span': None}]
     assert legacy['values']['text'][8:16] == '2 scoops'   # the span is in the barn's own words
-    assert proposal['answer_checked'] is True and proposal['findings_not_shown'] == 0
+    assert proposal['answer_checked'] is True and proposal['findings_not_shown'] is False
     assert proposal['source_references_valid'] is True and view['model_text_shown'] is False
     assert {x['id'] for x in view['required_clarifications']} == {'instruction_conflict', 'source_currentness', 'missing_evidence'}
 
@@ -445,7 +445,7 @@ def test_nothing_the_model_writes_reaches_any_response(monkeypatch):
     for answered in (responses[0], responses[1]['job'], responses[2]['job'], responses[3]['job']):
         assert answered['draft_result'] is None   # the job's stored model output is never returned
     read = responses[3]
-    assert len(read['proposal']['findings']) == 3 and read['proposal']['findings_not_shown'] == 1
+    assert len(read['proposal']['findings']) == 3 and read['proposal']['findings_not_shown'] is True
     assert len(extractor.calls) == 1
     # the stored answer still holds what the model wrote: it is kept, and never shown
     stored = db.ai_draft_jobs.rows[0]['draft_result']
@@ -623,6 +623,38 @@ def test_when_the_whole_answer_is_dropped_the_person_sees_the_servers_own_clarif
         assert MODEL not in json.dumps(response)
     response = c.post(ROOT + '/jobs/' + job['id'] + '/review', json=review_body(view))
     assert response.json()['receipt']['state'] == 'rejected'   # nothing to review
+
+
+def test_how_many_findings_were_dropped_is_not_sent_only_that_some_were(monkeypatch):
+    """The review at f0a7c106: the count of dropped findings is a number the model picks (0 to 30), so it is not
+    sent; the read says only whether any finding was dropped."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    bad = {'kind': 'unclear', 'source_ids': ['nope']}
+    db, actor, extractor, c = pointing_setup({'items': [{'source_ids': BOTH}], 'findings': [bad] * 7})
+    job, view, body = prepare(c)
+    assert view['proposal']['findings_not_shown'] is True
+    assert not any(type(value) is int for value in view['proposal'].values())   # no number of the model's choosing
+
+
+def test_with_the_switch_on_the_original_source_route_refuses_a_checklist_job(monkeypatch):
+    """The review at f0a7c106: the route serves the text exactly as it was sent, photo observations included, and the
+    photo extraction's model wrote those. With the switch on it refuses a checklist job; the Care read shows the
+    sources as sent, and the photo by reference."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, user, extractor, c = pointing_setup(WELL_FORMED)
+    job, view, _ = prepare(c, **photo_rows(db, user))
+    response = c.get('/api/ai/draft-jobs/' + job['id'] + '/original-source')
+    assert response.status_code == 404 and 'Bucket holds' not in response.text
+    assert response.headers['cache-control'] == 'private, no-store'
+    assert c.get(ROOT + '/jobs/' + job['id']).status_code == 200   # the lane's own read still opens the original
+
+
+def test_with_the_switch_off_the_original_source_route_serves_a_checklist_job_as_before(monkeypatch):
+    monkeypatch.delenv(care.SOURCE_GAPS_ENV, raising=False)
+    db, user, _, c = setup()
+    job, view, _ = prepare(c, **photo_rows(db, user))
+    response = c.get('/api/ai/draft-jobs/' + job['id'] + '/original-source')
+    assert response.status_code == 200 and 'Bucket holds 2 scoops' in response.json()['source']['text']
 
 
 def test_an_answer_stored_before_the_switch_went_on_is_dropped_whole(monkeypatch):
