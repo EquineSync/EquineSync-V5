@@ -802,12 +802,13 @@ def test_a_practice_invoice_is_judged_on_the_practices_own_account(monkeypatch, 
     run(check, monkeypatch)
 
 
-@pytest.mark.parametrize("case", ["no_write_between", "authorised_during_the_check"])
+@pytest.mark.parametrize("case", ["no_write_between", "authorised_during_the_check", "returned_during_the_check"])
 def test_a_lookup_bound_transfer_settles_even_when_its_authorisation_lands_during_the_check(monkeypatch, case):
     """CodeRabbit on #1714: the settle reads the invoice, waits for Stripe's PaymentIntent, then writes on the invoice
     as read. A bank transfer's authorisation (checkout.session.completed, unpaid) landing during that wait changes the
     invoice: the settle reads it again, checks it again, and settles, rather than failing a delivery Stripe will not
-    send again. Ordinary checkouts are not read again, so their write is unchanged."""
+    send again. A return that lands meanwhile is never settled over: the delivery fails, as before. Ordinary
+    checkouts are not read again, so their write is unchanged."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
@@ -819,13 +820,15 @@ def test_a_lookup_bound_transfer_settles_even_when_its_authorisation_lands_durin
         fake.pay(session)
         sync = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"])
         try:
-            if case == "authorised_during_the_check":
+            if case != "no_write_between":
                 invoices, real = sync[db.name].provider_invoices, fake._retrieve
+                lands = ({"settlement_status": "processing", "authorized_at": "2026-11-28T00:00:00+00:00"}
+                         if case == "authorised_during_the_check" else
+                         {"settlement_status": "returned", "payment_returned_at": "2026-11-28T00:00:00+00:00"})
 
                 def retrieve_while_the_authorisation_lands(intent, params=None, options=None):
                     invoices.update_one({"id": row["id"]}, {"$set": {
-                        "settlement_status": "processing", "authorized_at": "2026-11-28T00:00:00+00:00",
-                        "stripe_payment_intent_id": session["payment_intent"]}})
+                        **lands, "stripe_payment_intent_id": session["payment_intent"]}})
                     return real(intent, params, options)
                 fake.payment_intents = SimpleNamespace(retrieve=retrieve_while_the_authorisation_lands)
             done = _event("evt_settled", "checkout.session.async_payment_succeeded", session, row,
@@ -835,6 +838,11 @@ def test_a_lookup_bound_transfer_settles_even_when_its_authorisation_lands_durin
             sync.close()
         stored = await db.provider_invoices.find_one({"id": row["id"]})
         delivery = await db.provider_billing_events.find_one({"id": "evt_settled"})
+        if case == "returned_during_the_check":
+            assert (stored["status"], stored["settlement_status"], delivery["processing_status"]) == (
+                "open", "returned", "failed")
+            assert "invoice_changed_during_settlement" in delivery["summary"]
+            return
         assert (stored["status"], stored["settlement_status"], delivery["processing_status"]) == ("paid", "settled", "ok")
         assert stored["stripe_payment_intent_id"] == session["payment_intent"]
     run(check, monkeypatch)
