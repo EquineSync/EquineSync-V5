@@ -44,6 +44,7 @@ from core import provider_kyc as kyc
 from core import barn_clock, billing_access, package_terms, rider_access
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
+from core import platform_authority
 from core import privileged_session
 from core.permissions import has_platform_role
 from core.minor_safety import (
@@ -1405,11 +1406,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         own retries stop after three days. This reads the purchase's Checkout
         Session and PaymentIntent from Stripe and applies the state the
         webhooks would have applied: activated on a paid session, failed on a
-        failed intent, otherwise reported unchanged. Platform billing roles only;
+        failed intent, otherwise reported unchanged. Platform billing roles only
+        (the founder alone with IDENTITY_FEATURES=platform_role_matrix on);
         audited; a real Stripe read, never a webhook replay."""
         billing_access.require_not_minor(user)
-        if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin"):
-            raise HTTPException(403, "Platform billing authority required (super_admin, platform_admin, billing_admin).")
+        # FF-42-R001 H3: the platform billing set while IDENTITY_FEATURES=platform_role_matrix is off; the founder
+        # alone while it is on. The refusal names the roles actually checked.
+        roles = platform_authority.roles("POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync",
+                                         ("super_admin", "platform_admin", "billing_admin"))
+        if not has_platform_role(user, *roles):
+            raise HTTPException(403, f"Platform billing authority required ({', '.join(roles)}).")
         privileged_session.enforce(user)  # P01-D (D-03)
         privileged_session.touch_activity(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): financial repair, step-up
