@@ -257,6 +257,11 @@ _LONG_NUMBERS = sorted(word for word in _NUMBER_WORDS - _words('tens naught noug
                        if len(word) >= 4 and word not in _WEAK_NUMBERS)
 # Invisible characters that aren't marks: Hangul fillers, the braille blank, and other default-ignorable code points.
 _FILLER_CHARS = frozenset('\u115f\u1160\u3164\uffa0\u2800\u034f\u17b4\u17b5\u180e')
+# The dose units "a" names on its own ("If colicky: a cc IV", "is the dose a cc?"); not a container or an object
+_DOSE_UNITS = _words('ml mls cc ccs mg mgs mcg g gm gms gram grams kg tab tabs tablet tablets cap caps capsule capsules pill '
+                     'pills caplet caplets softgel softgels bolus boluses sachet sachets packet packets tube tubes syringe '
+                     'syringes syringeful iu ius scoop scoops scoopful flake flakes cup cups cupful tsp tbsp teaspoon '
+                     'tablespoon teaspoonful tablespoonful pump pumps puff puffs vial vials dropperful squirt squirts')
 _SUBJECTS = _words('she he it they we you the her his its turnout feeding everyone')   # "once she is in"
 _TACK = _words('sheet sheets chaps pad pads cheek cheeks')   # "a quarter sheet", "half chaps", "a half cheek snaffle"
 _HAY_LIKE = _words('hay')
@@ -409,8 +414,8 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
             return True                                                           # single scoop?; double flake
         if word == 'halfway' and giving:
             return True                                                           # fill the haynet halfway
-        if is_number and word in _WEAK_NUMBERS and (at(i + 1) in _TACK or (word == 'quarters' and at(i - 1) in ('her', 'his',
-                                                                                                     'its', 'hind'))):
+        if is_number and word in _WEAK_NUMBERS and not medicine and at(i + 1) != 'of' and (
+                at(i + 1) in _TACK or (word == 'quarters' and at(i - 1) in ('her', 'his', 'its', 'hind'))):
             continue                                                              # a quarter sheet; half chaps; her quarters
         if is_number:
             if word not in _WEAK_NUMBERS:
@@ -468,9 +473,9 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
             linked = (any(at(j + d) in _ENOUGH for d in (1, 2, 3)) if question
                       else i == 0 or i in apart   # "If colicky: a cc IV"
                       or at(i - 1) in _LINKS or at(i - 1) in _CHANGES_NARROW or at(i - 1) in _CUTS)
-            if at(j) in _A_GIVEN and at(j + 1) == '' and not form:
+            if at(j) in _DOSE_UNITS and at(j + 1) == '' and not form:
                 return True                                                       # is the dose a cc?; Bute: a tab
-            if (at(j) in _A_UNITS or at(j) in _A_GIVEN) and not choice and linked:
+            if (at(j) in _A_UNITS or at(j) in _A_GIVEN) and not choice and linked and (at(j) in _DOSE_UNITS or i not in apart):
                 return True                                                       # a sachet is usual; bute is a sachet; is a gram enough?
             if at(j) in _A_GIVEN and (giving or recommending):
                 return True                                                       # give a scoop; give a bolus; we recommend a tablet
@@ -593,7 +598,7 @@ def _withhold_strings(value, counter=None, own=(), horse_name=None):
 
 def _copies_a_notice(text):
     """A model line that copies this lane's own notice would read as one, without the AI label; it is withheld too."""
-    return WITHHELD in text or MEDICATION_NOT_SENT in text
+    return WITHHELD in text or MEDICATION_NOT_SENT in text or AMOUNT_NOT_SENT in text
 
 
 # The first guard, for free text (the twenty-fifth to twenty-eighth reviews): with the switch on, nothing that names a
@@ -603,6 +608,8 @@ def _copies_a_notice(text):
 # an observation goes whole, and a source that names one keeps no numbers. The horse's own name is never read as one
 # (a horse may be called Ace). The medication list is a word list, so a name it doesn't know is still sent.
 MEDICATION_NOT_SENT = '[Not sent to this checklist: a line that names a medication. Record medication from its own source.]'
+AMOUNT_NOT_SENT = ('[Not sent to this checklist: an amount, left out because a medication is named elsewhere in this '
+                   'selection. The recorded source has it.]')
 _NOTE_LONGEST = 16000   # the selection's own limit: a longer note is refused as too large before anything is sent
 _SHORT_UNITS = _words('g gm gms mg mcg ml mls cc l iu kg tab tabs x')   # "2gbute", "10mlbanamine"
 
@@ -644,9 +651,9 @@ def _texts(value):
 
 def _replaced(value, pick, numbers=False):
     if isinstance(value, str):
-        return MEDICATION_NOT_SENT if pick(value) else value
+        return pick(value) or value
     if numbers and isinstance(value, (int, float)) and not isinstance(value, bool):
-        return MEDICATION_NOT_SENT
+        return AMOUNT_NOT_SENT
     if isinstance(value, list):
         return [_replaced(row, pick, numbers) for row in value]
     if isinstance(value, dict):
@@ -654,8 +661,13 @@ def _replaced(value, pick, numbers=False):
     return value
 
 
-def _names_or_doses(text, ignore):
-    return len(text) <= _NOTE_LONGEST and (names_a_medication(text, ignore) or names_an_amount(text))
+def _left_out(text, ignore):
+    """The marker for a note left out when the selection names a medication, saying why; None when it is sent."""
+    if len(text) > _NOTE_LONGEST:
+        return None   # refused as too large before anything is sent
+    if names_a_medication(text, ignore):
+        return MEDICATION_NOT_SENT
+    return AMOUNT_NOT_SENT if names_an_amount(text) else None
 
 
 def medication_free_source(row, ignore=frozenset(), any_medication=False):
@@ -665,7 +677,7 @@ def medication_free_source(row, ignore=frozenset(), any_medication=False):
     own = any(names_a_medication(text, ignore) for text in _texts(row.get('values')))
     if not (own or any_medication):
         return row
-    return {**row, 'values': _replaced(row.get('values'), lambda text: _names_or_doses(text, ignore), numbers=own)}
+    return {**row, 'values': _replaced(row.get('values'), lambda text: _left_out(text, ignore), numbers=own)}
 
 
 def medication_free_photo(photo, ignore=frozenset(), any_medication=False):
@@ -674,9 +686,17 @@ def medication_free_photo(photo, ignore=frozenset(), any_medication=False):
     if not isinstance(photo, dict) or not isinstance(photo.get('observations'), list):
         return photo
     named = any_medication or any(names_a_medication(text, ignore) for text in _texts(photo['observations']))
-    return {**photo, 'observations': [{'text': MEDICATION_NOT_SENT, 'uncertainties': []}   # one marker, its other
-                                      if named and any(_names_or_doses(text, ignore) for text in _texts(row)) else row   # fields
-                                      for row in photo['observations']]}   # not sent
+    return {**photo, 'observations': [_observation_sent(row, ignore, named) for row in photo['observations']]}
+
+
+def _observation_sent(row, ignore, named):
+    """An observation as sent: whole, or one short marker saying why (its other fields are not sent)."""
+    texts = [text for text in _texts(row) if len(text) <= _NOTE_LONGEST]
+    if any(names_a_medication(text, ignore) for text in texts):
+        return {'text': MEDICATION_NOT_SENT, 'uncertainties': []}
+    if named and any(names_an_amount(text) for text in texts):
+        return {'text': AMOUNT_NOT_SENT, 'uncertainties': []}
+    return row
 
 
 def _stems(word):
@@ -729,7 +749,7 @@ def withhold_photo(original, counter=None):
         return original
     name = (original.get('horse_context') or {}).get('name')
     return {**original, 'photo': {**photo, 'observations': _withhold_strings(photo['observations'], counter,
-                                                                            (MEDICATION_NOT_SENT,), name)}}
+                                                                            (MEDICATION_NOT_SENT, AMOUNT_NOT_SENT), name)}}
 
 
 def not_sources():
@@ -876,7 +896,7 @@ class Checklists:
             # Ace still means a dose in another note is not sent
             sources = [medication_free_source(row, ignore, named) for row in sources]
             photo = medication_free_photo(photo, ignore, named)
-            supplied = MEDICATION_NOT_SENT if isinstance(supplied, str) and named and _names_or_doses(supplied, ignore) else supplied
+            supplied = (_left_out(supplied, ignore) or supplied) if isinstance(supplied, str) and named else supplied
         original = {'schema': SCHEMA, 'horse_context': {'id': horse_id, 'name': clean(current['horse_name'], None), 'is_photo_identification': False},
             'source_version': current['source_version'], 'sources': sources,
             'photo': photo, 'supplied_details': supplied,

@@ -465,8 +465,9 @@ def test_with_the_switch_on_a_medication_named_in_a_note_is_not_sent(monkeypatch
         assert words not in sent, words   # a note that names a medication is not sent at all: its dose may be anywhere in it
     for kept in ('Soak the beet pulp.', 'Dusty hay makes her cough.'):
         assert kept in sent, kept
-    # one for each note that names a medication, and the feeding record's own amount, since that record names one
-    assert sent.count(care.MEDICATION_NOT_SENT) == 5 and '"amount_value": 1' not in sent
+    # one for each note that names a medication, and one for the feeding record's own amount, since that record names one
+    assert sent.count(care.MEDICATION_NOT_SENT) == 4 and sent.count(care.AMOUNT_NOT_SENT) == 1
+    assert '"amount_value": 1' not in sent
 
 
 @pytest.mark.parametrize('note', ['Banamine 10 mL if colicky; repeat 5 mL after 12 h.', 'Bute: 2 g AM; 1 g PM. Soak hay.',
@@ -613,12 +614,33 @@ def test_a_withheld_photo_observation_is_sent_as_one_short_marker():
     assert all(row == {'text': care.MEDICATION_NOT_SENT, 'uncertainties': []} for row in sent['observations'])
 
 
+def test_an_amount_left_out_beside_a_medication_says_so_and_does_not_say_it_names_one(monkeypatch):
+    """The narrow review at ec12426: a note that names only an amount, or a number, left out because the selection
+    names a medication, says that, not that it names a medication."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = setup()
+    db.horse_care_profiles.rows[0]['feeding']['staff_only_warnings'] = 'Banamine if colicky'
+    _job, view, _body = prepare(c, supplied_details='Hay net holds 2 flakes.')
+    original = view['original']
+    assert original['supplied_details'] == care.AMOUNT_NOT_SENT
+    legacy = next(row for row in original['sources'] if row['id'] == 'legacy:feeding')
+    feeding = next(row for row in original['sources'] if row['id'] == 'profile:feeding')
+    assert legacy['values']['text'] == care.AMOUNT_NOT_SENT and feeding['values']['amount_value'] == care.AMOUNT_NOT_SENT
+    assert feeding['values']['staff_only_warnings'] == care.MEDICATION_NOT_SENT
+    assert 'names a medication' not in care.AMOUNT_NOT_SENT
+
+
 def test_a_dose_in_the_next_photo_observation_is_not_sent():
     photo = {'job_id': 'p', 'observations': [{'text': 'Banamine bottle on the shelf'},
                                              {'text': 'Label reads 10 mL IV every 12 hours'}, {'text': 'Hay net is hung'}]}
     gone = care.MEDICATION_NOT_SENT
-    assert care.medication_free_photo(photo, any_medication=True)['observations'] == [
-        {'text': gone, 'uncertainties': []}, {'text': gone, 'uncertainties': []}, {'text': 'Hay net is hung'}]
+    sent = care.medication_free_photo(photo, any_medication=True)
+    assert sent['observations'] == [
+        {'text': gone, 'uncertainties': []}, {'text': care.AMOUNT_NOT_SENT, 'uncertainties': []}, {'text': 'Hay net is hung'}]
+    counter = [0]   # both markers are the lane's own: shown on the read as they are, and not counted
+    assert care.withhold_photo({'photo': sent}, counter)['photo']['observations'] == sent['observations'] and counter == [0]
+    plain = {'job_id': 'p', 'observations': [{'text': 'Hay net holds 2 flakes'}]}
+    assert care.medication_free_photo(plain) == plain   # nothing named anywhere: an amount alone is sent
 
 
 @pytest.mark.parametrize('switch', ['on', 'off'])
@@ -983,7 +1005,11 @@ AMOUNTS = [
     'Before clipping: a cc IV', 'Bute: a tab', 'Is the Equioxx dose a tab?', 'Is the dose a cc?', 'Equioxx dose: a tab?',
     # the same rules with a word after the unit, where the new end-of-sentence rule doesn't decide them
     'Is it a couple scoops now?', 'Feed her a bolus now', 'A bolus is usual.', 'Keep her on a bolus today.',
-    'We recommend a bolus today.', 'Drop a bolus now']
+    'We recommend a bolus today.', 'Drop a bolus now',
+    # the narrow review at ec12426: tack and anatomy never excuse a medicine
+    'Give her quarters of the bute.', 'Give her quarters of the tablet',
+    'Split the bute: give her quarters.', 'Bute is due. Give her quarters.',
+    'Give her half pads of bute']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -1045,7 +1071,8 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Use a hay net or loose hay?', 'Does she need a rug at night?', 'Does she need a companion at turnout each morning?',
     'Does she have a fly mask on in the morning?', 'Is she on IV fluids?', 'Check her IV line.',
     'Should she get a rug tonight?', 'Is the hay first or second cut?', 'Is the hay soaked for half an hour?',
-    'Is the farrier due in Sept?', 'Can she go out once the ground dries?', 'Can both mares share a paddock?',
+    'Is the farrier due in Sept?', 'Is the water in a pail?', 'Is the feed kept in a tin?', 'Is the hay stored in a sack?',
+    'Is there a fork?', 'Is there a drop?', 'Feed room: a tin is open.', 'Track check: a fork is blocking the gate.', 'Can she go out once the ground dries?', 'Can both mares share a paddock?',
     'Once she is in, put her rug on.', 'Once turnout is done, hang her hay net.', 'Is she more settled once her hay is in?',
     'Check her water and hay again at night.', 'Give her a bit of space when tacking up.', 'Is she on a supplement?', 'Is she on a medication that affects feeding?',
     'Does she need a sedative for clipping?', 'Does she get an electrolyte in hot weather?', 'Does she get a paste dewormer?',
