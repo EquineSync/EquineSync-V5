@@ -952,9 +952,10 @@ function SubscriptionBillingWorkspace() {
         Choosing a plan starts a Stripe Checkout. Six-month and annual cycles use the
         catalog price. Invited owner access stays separate from self-paid individual-owner memberships.
       </p>
-      {/* Terms 4.8 (#1594): said above the cards, before a plan is chosen. Each card has its own cycles. */}
-      <PurchaseTerms here testid="subscription-plan-grid-terms"
-        className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" linkClassName="underline text-equine-ink" />
+      {/* Terms 4.8 (#1594): said above the cards, before a plan is chosen. Each card has its own cycles. Only where
+          a card can start a Checkout: a plan sold by contract, or one with no cycle on sale, is not bought here. */}
+      {openPlans.some((plan) => isPlanCheckoutable(plan)) && <PurchaseTerms here testid="subscription-plan-grid-terms"
+        className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" linkClassName="underline text-equine-ink" />}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-plan-grid">
         {openPlans
           .map((plan) => (
