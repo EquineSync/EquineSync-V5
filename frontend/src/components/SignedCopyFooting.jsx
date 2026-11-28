@@ -129,7 +129,7 @@ const openerWords = (person) => (person?.name
 // The footing an open recorded, as its record is now. The tie is said by kind; who made it is the grounds' part.
 const openTieWords = (tie) => {
   if (tie?.kind === "lesson") return "Tied to the child by the lesson itself, which names the child.";
-  if (tie?.kind === "agreement") return "Tied to the child by the agreement, which names the child.";
+  if (tie?.kind === "agreement") return tieWords(tie);
   return `Tied to the child by ${tie?.rider_name ? `the rider record "${tie.rider_name}"` : "a rider record"}.`;
 };
 const GONE = { lesson: "a lesson", standing_place: "a standing place", agreement: "a training agreement" };
