@@ -353,7 +353,10 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
     session that was paid when it was bound is answered as the bind was (Q33 on #1670), and so is one whose
     destination was inferred; the expiry note is given only for a session that was open or expired."""
     paid = row.get("session_payment_status") == "paid"
-    notes = ((INFERRED_STEP if row.get("destination_basis") == INFERRED else "")
+    expired = row.get("session_status") == "expired"
+    # An expired session gets no payment webhook to confirm an inferred destination, and the provider webhook
+    # ignores its expiry, so a resend of it is answered as a duplicate (the ninth independent review).
+    notes = ((INFERRED_STEP if row.get("destination_basis") == INFERRED and not expired else "")
              + (NO_EXPIRY_RELEASE if row.get("session_status") in {"open", "expired"} else ""))
     if resend is None:
         step = ("The webhook record could not be read, so deliveries of its events that may not have been applied "
@@ -375,8 +378,8 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),
             "action": row, "events_to_resend": resend,
-            "next_step": (step + notes + (shared.SETTLE_NOT_BUILT if paid else "") + shared.RESEND_LIMIT
-                          + shared.resend_deadline(row.get("session_status"), row.get("session_expires_at")))}
+            "next_step": (step + notes + (shared.SETTLE_NOT_BUILT if paid else "")
+                          + (shared.RESEND_LIMIT if resend is None or resend or not expired else ""))}
 
 
 INFERRED_STEP = (" Its destination is the account the checkout would have paid, inferred from stored data: Stripe "
@@ -413,12 +416,13 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
     if unread:
         text += (" The webhook record could not be read, so deliveries answered before the bind are not listed; "
                  "check this session's events in Stripe and resend any that failed.")
-    if basis == INFERRED:
+    if basis == INFERRED and status != "expired":  # no payment webhook comes to confirm it
         text += INFERRED_STEP
     if status in {"open", "expired"}:
         text += NO_EXPIRY_RELEASE
     if session.get("payment_status") == "paid":
         text += shared.SETTLE_NOT_BUILT
-    if resend or unread or status != "open":  # the text asks for a resend
+    # The text asks for a resend; an expired session's does not, as its expiry is ignored (the ninth review).
+    if resend or unread or status not in {"open", "expired"}:
         text += shared.RESEND_LIMIT
-    return text + shared.resend_deadline(status, expires)
+    return text

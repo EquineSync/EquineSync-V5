@@ -1005,11 +1005,16 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     one is a bank transfer, which settles or is returned; one already expired will not be paid, and an expiry does not
     release a provider invoice yet. None of them is spoken of as still to be paid."""
     from core import provider_checkout_lookup as plookup
+    from core import invoice_checkout_lookup as shared
     row = {"lookup_id": "lk_1", "session_id": "cs_1", "session_payment_status": "unpaid",
-           "session_expires_at": 1_700_000_000, "destination_basis": "stripe"}
+           "session_expires_at": 1_700_000_000, "destination_basis": plookup.INFERRED}
     if status != "not_recorded":
         row["session_status"] = status
     step = plookup.already_bound(row, [])["next_step"]
+    # The ninth review: an expired session asks for no resend and gets no payment webhook to confirm an inference.
+    assert (shared.RESEND_LIMIT in step) == (status != "expired"), step
+    assert shared.resend_deadline("expired", row["session_expires_at"]) not in step or status != "expired", step
+    assert (plookup.INFERRED_STEP in step) == (status != "expired"), step
     want = {"open": "was open and unpaid when it was bound, so it may since have been paid;",
             "complete": "was complete but not yet paid when it was bound (a bank transfer), so it may since have "
                         "settled or been returned;",
@@ -1255,6 +1260,8 @@ async def _expired_days_ago(db, row, session, *, days):
 
 @pytest.mark.parametrize("days, verdict", [(29, "bound"), (31, "expired_past_resend")], ids=["29_days", "31_days"])
 def test_a_session_stripe_expired_more_than_30_days_ago_is_left_held(monkeypatch, days, verdict):
+    from core import invoice_checkout_lookup as shared_lookup, provider_checkout_lookup as plookup_mod
+
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
@@ -1269,17 +1276,23 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_held(monkeypatch
         assert body["verdict"] == verdict, body
         if verdict == "bound":
             ends = datetime.fromtimestamp(session["expires_at"], tz=timezone.utc) + timedelta(days=30)
-            assert ends.strftime("%d %b %Y %H:%M UTC") in body["next_step"]
-            # The eighth review: the provider webhook ignores an expiry, so a resent one is answered as a duplicate.
+            # The eighth and ninth reviews: the provider webhook ignores an expiry, so a resent one is answered as a
+            # duplicate. Nothing asks for a resend, so neither the resend limits nor the expiry's 30 days are named;
+            # the 30-day rule still decides what is bound (31 days: expired_past_resend).
             assert "Stripe reports it expired, so no payment will finish the attempt." in body["next_step"]
             assert "resend its expiry event" not in body["next_step"]
+            assert ends.strftime("%d %b %Y %H:%M UTC") not in body["next_step"]
+            assert shared_lookup.RESEND_LIMIT not in body["next_step"]
+            assert plookup_mod.INFERRED_STEP not in body["next_step"]  # no payment webhook will confirm anything
             assert "does not release a provider invoice yet" in body["next_step"]
             stored = await db.provider_invoices.find_one({"id": row["id"]})
             assert stored["stripe_checkout_session_id"] == session["id"] and stored["financial_effect"] is None
-            # A lookup again, as after a lost answer, names the same end from the lookup's row.
+            # A lookup again, as after a lost answer, is answered the same way from the lookup's row.
             again = await _lookup(db, row)
             assert again.status_code == 409, again.text
-            assert ends.strftime("%d %b %Y %H:%M UTC") in again.json()["detail"]["next_step"]
+            step = again.json()["detail"]["next_step"]
+            assert ends.strftime("%d %b %Y %H:%M UTC") not in step and shared_lookup.RESEND_LIMIT not in step, step
+            assert plookup_mod.INFERRED_STEP not in step and "no payment will finish the attempt" in step, step
             return
         assert body["bound"] is False and "needs the release" in body["next_step"]
         await _unchanged(db, row, held)
