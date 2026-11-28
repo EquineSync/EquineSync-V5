@@ -100,6 +100,8 @@ function Record({ initialRow, scope, user, zone, onSignedOut, onRefused, onSaved
       <p>{exception.actual_segments?.length ? `Actual work · ${segmentText(exception.actual_segments)}` : "No actual work recorded."}</p>
       <p>{words(exception.makeup)}</p>
       <p>Accepted terms version {exception.policy.terms_version}</p><p>{exception.policy.text}</p>
+      {exception.fees_changed === false && <p>Fees unchanged by this exception.</p>}
+      {exception.commitment_changed === false && <p>Weekly commitment unchanged by this exception.</p>}
     </div>}
     {actual && <section><h4 className="font-medium">Linked training goals</h4>
       {row.goal_links?.length ? <ul>{row.goal_links.map(link => <li key={link.goal_id}>{link.goal || link.goal_id}</li>)}</ul> :
