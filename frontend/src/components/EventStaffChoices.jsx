@@ -1,4 +1,4 @@
-import React, { useLayoutEffect } from "react";
+import React, { useLayoutEffect, useState } from "react";
 import useWidgetRead, { isRow, isText } from "../hooks/useWidgetRead";
 import { normalizeStaffDirectory } from "../lib/staffDirectory";
 
@@ -8,11 +8,14 @@ const pick = answer => {
   return rows.every(r => isRow(r) && isText(r.full_name)) ? rows.map(({ id, full_name }) => ({ id, full_name })) : null;
 };
 
-export default function EventStaffChoices({ scope, trainersOnly = false, children }) {
+export default function EventStaffChoices({ scope, children }) {
+  const [trainersOnly, setTrainersOnly] = useState(false);
   const [read, retry] = useWidgetRead(trainersOnly ? "/trainer/directory" : "/staff-portal/staff-directory", pick, scope.requestConfig);
-  useLayoutEffect(() => { if (read.status === "signedOut") scope.lock(); }, [read.status, scope.lock]);
+  useLayoutEffect(() => {
+    if (read.status === "signedOut") scope.lock();
+    else if (read.status === "refused" && !trainersOnly) setTrainersOnly(true);
+  }, [read.status, scope.lock, trainersOnly]);
   if (read.status === "signedOut") return null;
-  if (!trainersOnly && read.status === "refused") return <EventStaffChoices scope={scope} trainersOnly>{children}</EventStaffChoices>;
   return <>
     {read.status === "failed" && <p role="alert">Staff choices could not be loaded. <button type="button" onClick={retry}>Try again</button></p>}
     {read.status === "refused" && <p>Staff choices are unavailable.</p>}
