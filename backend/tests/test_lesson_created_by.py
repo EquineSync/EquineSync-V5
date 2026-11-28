@@ -58,6 +58,19 @@ def test_a_booking_that_is_refused_keeps_no_lesson_and_no_created_row(client, db
     assert created_rows(db) == []
 
 
+def test_a_booking_refused_inside_its_own_transaction_keeps_no_created_row(client, db):
+    # A lessee's planned ride on the horse refuses the booking inside the insert's transaction (409 horse_busy), after
+    # every check before it has passed. The created row is written only once the insert has committed, so a refusal
+    # there leaves no lesson and no row saying one was made.
+    db.horses.insert_one({"id": "h_ride", "barn_id": BARN, "name": "Ridden"})
+    db.planned_rides.insert_one({"id": "pr_1", "barn_id": BARN, "horse_id": "h_ride", "rider_user_id": "lessee_x",
+                                 "start_time": START, "duration_min": 60, "status": "planned", "note": "Hack out"})
+    refused = book(client, horse_id="h_ride")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_busy", refused.text
+    assert db.lessons.count_documents({}) == 0
+    assert created_rows(db) == []
+
+
 def test_each_lesson_has_its_own_created_row(client, db):
     first = ok(book(client))
     second = ok(book(client, user="manager_br", start_time=(datetime.fromisoformat(START) + timedelta(days=1)).isoformat()))
