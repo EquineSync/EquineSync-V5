@@ -1,6 +1,6 @@
 // FF-01-R006 (R006-1c-3): the "Synced / Updated" badge tells its time on the barn's clock, or says it is the viewer's.
-// Lead's record, 23 Nov 2026, 22:08Z: "LastSyncedBadge barn clock goes to R006-1c."
-// The lead, 28 Nov 2026, 22:32Z: "PROVIDER: the viewer's own zone, as barnTime does, and the badge says which clock it
+// Lead's record (23 Nov 2026): "LastSyncedBadge barn clock goes to R006-1c."
+// The lead's R006-1c rulings (28 Nov 2026): "PROVIDER: the viewer's own zone, as barnTime does, and the badge says which clock it
 // is ("your time"), never a bare HH:MM that could be read as the barn's."
 // The clock is pinned (modern fake timers and setSystemTime); the real clock is never read. This repo's jest setup does
 // not fix the zone, so the barn zones and the instant are chosen so the barn's reading is the same on any machine, and

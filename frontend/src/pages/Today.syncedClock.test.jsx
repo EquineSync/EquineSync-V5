@@ -1,6 +1,6 @@
 // FF-01-R006 (R006-1c-3): Today's "Synced" badge tells its time on the barn's clock, with the zone from Today's own read.
-// Lead's record, 23 Nov 2026, 22:08Z: "LastSyncedBadge barn clock goes to R006-1c."
-// The lead, 28 Nov 2026, 22:32Z: "PROVIDER: the viewer's own zone, as barnTime does, and the badge says which clock it
+// Lead's record (23 Nov 2026): "LastSyncedBadge barn clock goes to R006-1c."
+// The lead's R006-1c rulings (28 Nov 2026): "PROVIDER: the viewer's own zone, as barnTime does, and the badge says which clock it
 // is ("your time"), never a bare HH:MM that could be read as the barn's."
 // GET /tasks/today always names a zone; the read with none below is the page's own fallback, never a bare HH:MM.
 // The real badge; the clock is pinned (modern fake timers), and the barn zone and instant read the same on any machine.

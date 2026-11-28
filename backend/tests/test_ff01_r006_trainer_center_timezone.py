@@ -1,13 +1,13 @@
 """FF-01-R006 (R006-1c-3): GET /trainer/operating-center names the zone of the barn it reads, so the trainer dashboard's
 "Updated" badge tells its time on that barn's clock.
 
-Lead's record, 23 Nov 2026, 22:08Z: "LastSyncedBadge barn clock goes to R006-1c."
-The lead, 28 Nov 2026, 22:32Z: "TRAINER ZONE: one backend field on /trainer/operating-center's answer, the zone of the
+Lead's record (23 Nov 2026): "LastSyncedBadge barn clock goes to R006-1c."
+The lead's R006-1c rulings (28 Nov 2026): "TRAINER ZONE: one backend field on /trainer/operating-center's answer, the zone of the
 barn the center reads. For a trainer the center reads with no barn, the same rule as 3."
 Rule 3: "PROVIDER: the viewer's own zone, as barnTime does, and the badge says which clock it is ("your time"), never a
 bare HH:MM that could be read as the barn's."
 
-The lead, 28 Nov 2026, 23:00Z (#1770, choice B): "The rule underneath rules 2 and 3 is "the badge names the clock the
+The lead's later ruling on the center's zone (#1770, choice B): "The rule underneath rules 2 and 3 is "the badge names the clock the
 data was computed on". For the center that is barn_zone(resolve_barn_id(user)), which already returns the default zone
 for an id with no barn record, exactly as /tasks/today does. So the center's timezone is never null, the trainer's Today
 and dashboard agree ... ", your time" stays for the provider page alone, which has no barn at all."
@@ -66,7 +66,7 @@ def _todays_zone(client, headers):
                                         "name": "R006 Trainer Membership"}],
                          ids=["no_row_yet", "the_row_a_plans_checkout_writes"])
 def test_a_trainer_in_their_own_workspace_is_given_the_zone_their_today_is_counted_on(client, isolated_app_database, row):
-    """The lead (23:00Z): "A test that the center and /tasks/today name the same zone for such an id." Never null, and
+    """The lead's ruling on the center's zone (choice B): "A test that the center and /tasks/today name the same zone for such an id." Never null, and
     the same as the trainer's Today: the default zone, with or without the workspace's own row."""
     db = isolated_app_database
     if row:

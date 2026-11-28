@@ -1,7 +1,7 @@
 // FF-01-R006 (R006-1c-3): a provider has no one barn, so the provider center's "Updated" badge tells its time on the
 // viewer's own clock and says so.
-// Lead's record, 23 Nov 2026, 22:08Z: "LastSyncedBadge barn clock goes to R006-1c."
-// The lead, 28 Nov 2026, 22:32Z: "PROVIDER: the viewer's own zone, as barnTime does, and the badge says which clock it
+// Lead's record (23 Nov 2026): "LastSyncedBadge barn clock goes to R006-1c."
+// The lead's R006-1c rulings (28 Nov 2026): "PROVIDER: the viewer's own zone, as barnTime does, and the badge says which clock it
 // is ("your time"), never a bare HH:MM that could be read as the barn's."
 // The real badge; the clock is pinned (modern fake timers). The viewer's reading is made here the way the badge makes
 // it, on whatever machine runs the test.
