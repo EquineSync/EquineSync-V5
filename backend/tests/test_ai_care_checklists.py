@@ -370,6 +370,38 @@ def test_a_checklist_names_the_sources_it_never_reads(monkeypatch):
     assert {x['id'] for x in view['required_clarifications']} == {'instruction_conflict', 'source_currentness', 'missing_evidence'}
 
 
+class EchoExtractor(Extractor):
+    """A model that copies a barn note it was sent, once with the dose and once without."""
+    async def extract(self, **kwargs):
+        self.calls.append(deepcopy(kwargs))
+        return normalize_draft_payload({'care_checklist': {
+            'items': [{'source_ids': ['profile:feeding'],
+                       'questions': ['Give Vetrazol 5 mL with the AM feed?', 'Is Vetrazol still given with the AM feed?']}],
+            'missing_information': ['Vetrazol five mL is not in the medication record.']}}, source_type='care_checklist')
+
+
+def test_end_to_end_a_medication_the_list_does_not_know_with_a_dose(monkeypatch):
+    """The case that matters (lead, #1700, 28 Nov 14:38Z). A feeding note names a medication that is not on the list,
+    with a dose. The note reaches the model as written. On the way out, each line with the dose's numeral or number word
+    is withheld and counted. What a person can still see from the lane is a line naming the medication without an
+    amount, and the barn's own note, shown as recorded beside the checklist."""
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, _, _ = setup()
+    db.horse_care_profiles.rows[0]['feeding']['prep_instructions'] = 'Vetrazol 5 mL in the AM feed'
+    extractor = EchoExtractor()
+    c = TestClient(app_for(db, actor, extractor=extractor))
+    assert care.names_a_medication('Vetrazol 5 mL in the AM feed') is False   # not on the list
+    job, view, body = prepare(c, source_ids=['profile:feeding'])
+    assert 'Vetrazol 5 mL in the AM feed' in extractor.calls[0]['text']        # reaches the model as written
+    item = view['proposal']['items'][0]
+    assert item['questions'] == [WITHHELD, 'Is Vetrazol still given with the AM feed?']   # the name, never the dose
+    assert view['proposal']['missing_information'] == [WITHHELD]
+    assert view['withheld_lines'] == 2
+    feeding = next(row for row in item['sources'] if row['id'] == 'profile:feeding')
+    assert feeding['values']['prep_instructions'] == 'Vetrazol 5 mL in the AM feed'   # the barn's note, as recorded
+    assert '5 mL' not in json.dumps(view['proposal']['items'][0]['questions'])
+
+
 def test_an_ai_line_that_names_an_amount_is_withheld_and_the_sources_stay_exact(monkeypatch):
     monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
     db, actor, extractor, c = amount_setup()
