@@ -137,7 +137,7 @@ def test_a_signer_opens_the_signed_copy_and_its_certificate_as_bytes(on_mongo, d
     on_mongo(scenario)
 
 
-def test_every_read_writes_an_audit_row_with_ids_only_and_a_refusal_writes_none(on_mongo, ds, monkeypatch):
+def test_every_read_writes_one_audit_row_that_names_no_agreement_and_a_refusal_writes_none(on_mongo, ds, monkeypatch):
     switched_on(monkeypatch)
 
     async def scenario(db, api):
@@ -151,7 +151,10 @@ def test_every_read_writes_an_audit_row_with_ids_only_and_a_refusal_writes_none(
             "owner", BARN, "document_request", "req-1")
         assert row["metadata"] == {"part": "certificate", "reader": "signer", "copy_request_id": "req-1",
                                    "sha256": hashlib.sha256(CERT).hexdigest()}
-        assert "Boarding" not in str(row)                                               # ids only: no title
+        # About the agreement the row holds ids and the hash. Like every audit row it records who acted (their id,
+        # email address and role). It holds no title and nobody else's name or address.
+        assert (row["actor_email"], row["actor_role"]) == ("owner@example.test", "horse_owner")
+        assert not [word for word in ("Boarding", "Owner", "Mia", "mia@example.test") if word in str(row)]
     on_mongo(scenario)
 
 
@@ -444,6 +447,42 @@ def test_that_horses_own_trainer_opens_its_lease_agreement(on_mongo, ds, monkeyp
     on_mongo(scenario)
 
 
+def test_the_horse_ground_is_c72s_own_roster(on_mongo, ds, monkeypatch):
+    # The other horse cases answer for trainer_authority.roster. This one runs it: a horse the trainer owns is on
+    # their C72 roster (its G4 ground), so they open an agreement about that horse, until it is no longer theirs.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await trainers(db)
+        await db.horses.insert_one({"id": "h-1", "barn_id": BARN, "name": "Bella", "owner_user_id": "trina"})
+        await adult_kept(db, api, monkeypatch, horse_id="h-1")
+        opened = await as_person(db, "trina", path=staff_side())
+        assert opened.status_code == 200 and opened.content == PDF
+        assert nothing_named(await as_person(db, "tom", path=staff_side()))              # not on tom's roster
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"owner_user_id": "owner"}})
+        assert nothing_named(await as_person(db, "trina", path=staff_side()))            # refused at the next read
+        assert [(r["actor_user_id"], r["metadata"]["reader"]) for r in await reads(db)] == [("trina", "trainer")]
+    on_mongo(scenario)
+
+
+def test_that_horses_own_trainer_opens_a_minors_agreement_that_names_the_horse(on_mongo, ds, voids, monkeypatch):
+    # A minor's agreement has no rider ground. One that names a horse (a lease) is still opened through the horse.
+    switched_on(monkeypatch)
+    a_roster(monkeypatch, {"h-1"})
+
+    async def scenario(db, api):
+        await trainers(db)
+        mom = await minor_kept(db, api, monkeypatch)
+        assert nothing_named(await as_person(db, "trina", path=staff_side()))            # it names no horse
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"horse_id": "h-1"}})    # the lease's horse
+        opened = await as_person(db, "trina", path=staff_side())
+        assert opened.status_code == 200 and opened.content == PDF
+        assert nothing_named(await as_person(db, "tom", path=staff_side()))              # trina's roster, not tom's
+        assert [(r["actor_user_id"], r["metadata"]["reader"], r["metadata"]["copy_request_id"])
+                for r in await reads(db)] == [("trina", "trainer", mom["id"])]
+    on_mongo(scenario)
+
+
 def test_that_riders_own_trainer_opens_the_riders_agreement(on_mongo, ds, monkeypatch):
     switched_on(monkeypatch)
     a_roster(monkeypatch, set())
@@ -668,4 +707,28 @@ def test_a_minors_copy_that_could_not_be_checked_says_so(on_mongo, ds, voids, mo
         await mark(db, mom, "mismatch")
         for uid in ("mgr", "mom"):
             assert standing(await listed(db, uid)) == ("not_checked", False, True), uid
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("live", ["mom", "dad"])
+def test_a_minors_live_signature_is_not_called_a_test_beside_a_sandbox_copy(on_mongo, ds, voids, monkeypatch, live):
+    # The label speaks of the copies the status speaks of. One guardian's sandbox copy could not be checked. The
+    # other guardian's copy went out live (a resend after the barn went live) and is signed. A live signature is
+    # never called a test, whichever copy was made first.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        assert (await send(api)).status_code == 200
+        rows = {row["guardian_user_id"]: row for row in await children(db)}
+        other = "dad" if live == "mom" else "mom"
+        for row in rows.values():
+            await db[REQUESTS].update_one({"id": row["id"]}, {"$set": {"status": "completed", "local_status": "completed"}})
+        await mark(db, rows[other], "mismatch")
+        assert standing(await listed(db, "mgr")) == ("checking", False, True)            # both sandbox so far
+        await db[REQUESTS].update_one({"id": rows[live]["id"]}, {"$set": {"docusign_send.sent.mode": "live"}})
+        for uid in ("mgr", live):
+            assert standing(await listed(db, uid)) == ("checking", False, False), uid
+        await mark(db, rows[live], "failed")                        # now neither could be checked
+        assert standing(await listed(db, "mgr")) == ("not_checked", False, False)
     on_mongo(scenario)
