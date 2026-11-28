@@ -35,6 +35,7 @@ import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import OwnerDormantProvidersPanel from "../components/OwnerDormantProvidersPanel";
 import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
+import TrainingProgramOwnerUpdates from "../components/TrainingProgramOwnerUpdates";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
@@ -118,7 +119,7 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
   const lessons = summary?.upcoming_lessons || [];
   const training = summary?.recent_training || [];
   const plans = summary?.active_plans || [];
-  if (!lessons.length && !training.length && !plans.length) return showEmpty ? <p role="status">No shared training updates, lesson summaries or plan summaries were returned for this horse.</p> : null;
+  if (!lessons.length && !training.length && !plans.length) return showEmpty ? <p role="status">No shared training logs, lesson summaries or plan summaries were returned for this horse.</p> : null;
 
   return (
     <section
@@ -367,6 +368,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </section>
       <HorseWeek horseId={horseId} />
       </>}
+      {!staffPreview && (!purpose || purpose.key === "training") && <TrainingProgramOwnerUpdates horseId={horseId} />}
       {purpose?.key === "training" && <section className="space-y-4" data-testid="owner-purpose-training">
         <p className="text-sm text-equine-inkMuted">Recent shared training, returned lesson and plan summaries, and recorded riding instructions. This is not a complete training history.</p>
         <TrainingSummarySection summary={data.training_summary} showEmpty />

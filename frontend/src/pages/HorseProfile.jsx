@@ -1,3 +1,4 @@
+import TrainingProgramUpdatePreviews from "../components/TrainingProgramUpdatePreviews";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { TackSetupsCard } from "../components/TackSetupsCard";
 import EquipmentComparisonCard from "../components/EquipmentComparisonCard";
@@ -313,6 +314,7 @@ function HorseProfileBody({id,user}) {
         </section>
         {/* FF-48-R005 PR D: rides its riders added from their own device (day and length only); hidden while off. */}
         <RiderRideEntriesPanel key={`rides-added-${id}`} horseId={id} />
+        {["trainer", "admin", "barn_manager"].includes(user?.role) && <TrainingProgramUpdatePreviews horseId={id} />}
         <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />
       </>}
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
