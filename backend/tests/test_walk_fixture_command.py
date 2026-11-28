@@ -39,7 +39,7 @@ def _fresh_worker(pipe, args, directory, env):
         pipe.close()
 
 
-def fresh_process(args, directory, env, handler):
+def fresh_process(args, directory, env, handler, *, kill_at=None):
     # The simulated API lives in the parent. Only the CLI process restarts.
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
@@ -56,6 +56,11 @@ def fresh_process(args, directory, env, handler):
             _, method, url, headers, body = message
             try:
                 reply = handler(httpx.Request(method, url, headers=headers, content=body))
+                if kill_at and url == ORIGIN + kill_at:
+                    worker.kill()  # withhold the response; no child finally/except block can run
+                    worker.join(5)
+                    assert worker.exitcode is not None and worker.exitcode < 0
+                    return
                 parent.send((reply.status_code, reply.content))
             except httpx.TimeoutException:
                 parent.send(None)
@@ -299,13 +304,13 @@ def test_interrupted_signup_is_held_on_restart_even_when_login_is_still_refused(
             return httpx.Response(http.client.UNAUTHORIZED, json={"detail": "Invalid credentials"})
         if path == "/api/auth/signup":
             posted.append(path)
-            raise httpx.ReadTimeout("ambiguous signup", request=request)
+            return httpx.Response(503)
         pytest.fail("Unexpected request")
 
     fresh_process(["--apply"], tmp_path, env, unavailable)
     assert posted == []
     env.update(WALK_FIXTURE_NEW_ACTORS=actor, WALK_FIXTURE_APPROVED_OPERATIONS="signup")
-    fresh_process(["--apply"], tmp_path, env, unavailable)
+    fresh_process(["--apply"], tmp_path, env, unavailable, kill_at="/api/auth/signup")
     assert len(posted) == 1
     fresh_process(["--apply"], tmp_path, env, unavailable)
     assert len(posted) == 1

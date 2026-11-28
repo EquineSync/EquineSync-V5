@@ -13,17 +13,22 @@ from uuid import uuid4
 import httpx
 
 
-def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path, monkeypatch, caplog):
+def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path, monkeypatch, caplog, capsys):
     import resend
     from scripts import walk_fixtures
 
-    caplog.set_level(logging.WARNING, logger="httpx")
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("PAYWALL_GATE_ROLES", "")  # owner policy remains at its normal default
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "false")
     monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required")
     monkeypatch.setenv("PROVIDER_FEATURES", "referrals")
     monkeypatch.setenv("RESEND_API_KEY", uuid4().hex)
+    secrets = []
     mail = []
     def deliver(message):
-        mail.append((message["to"][0], message["subject"], message.get("html", "")))
+        html = message.get("html", "")
+        mail.append((message["to"][0], message["subject"], html))
+        secrets.extend(re.findall(r"[?&]token=([A-Za-z0-9_-]+)", html))
         return {"id": str(uuid4())}
     monkeypatch.setattr(resend.Emails, "send", deliver)
 
@@ -34,16 +39,22 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
            "WALK_FIXTURE_NEW_ACTORS": "CHANGE,CLOSE,MEMBER,OWNER,GROOM,REFERRER,TRAINER"}
     for slot, tag in [("BARN", "First"), ("SECOND_BARN", "Second")]:
         name = "Walk fixture " + tag
+        email, password = address(), uuid4().hex
+        secrets.extend([email, password])
         signup = client.post("/api/auth/signup", json={
             "profile_type": "horse_trainer", "profile": {"display_name": name, "facility_affiliation": name,
                 "service_area": "Walk fixture area", "role_type": "independent"},
-            "email": address(), "password": uuid4().hex, "full_name": name + " manager", "phone": "555-0100",
+            "email": email, "password": password, "full_name": name + " manager", "phone": "555-0100",
             "country": "US", "state": "KY", "accept_terms": True, "accept_privacy": True, "birthdate": "1980-01-01"})
         assert signup.is_success, ("manager signup", signup.status_code)
         token = signup.json()["token"]
+        secrets.extend(v for k, v in signup.json().items() if "token" in k and isinstance(v, str))
         barn = client.post("/api/barn-access/create", headers={"Authorization": "Bearer " + token},
                            json={"name": name, "facility_type": "private"})
         assert barn.status_code == 201, ("manager facility", barn.status_code)
+        current = client.get("/api/auth/me", headers={"Authorization": "Bearer " + token})
+        assert current.status_code == 200
+        assert (current.json()["role"], current.json()["barn_id"]) == ("barn_manager", barn.json()["barn"]["id"])
         env["WALK_FIXTURE_" + slot + "_TOKEN"] = token
         env["WALK_FIXTURE_" + slot + "_ID"] = barn.json()["barn"]["id"]
 
@@ -62,6 +73,8 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
                                headers={k: v for k, v in request.headers.items() if k in
                                         ("authorization", "content-type", "x-active-barn", "x-editor-request-id")},
                                content=request.content, follow_redirects=False)
+        if reply.is_success and path in {"/api/auth/login", "/api/auth/signup", "/api/invites/accept"}:
+            secrets.extend(v for k, v in reply.json().items() if "token" in k and isinstance(v, str))
         return httpx.Response(reply.status_code, content=reply.content)
 
     def apply():
@@ -70,7 +83,7 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
 
     def counts():
         return Counter((method, path) for method, path in calls
-                       if method != "GET" and path != "/api/auth/login")
+                       if (method != "GET" and path != "/api/auth/login") or path == "/api/me/referral-code")
 
     # Each invocation can consume only invitation tokens from synthetic delivery
     # already received. No link is followed; the lead supplies just its token.
@@ -101,6 +114,7 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
         response = client.post("/api/auth/login", json={
             "email": env[f"WALK_FIXTURE_{actor}_EMAIL"], "password": env[f"WALK_FIXTURE_{actor}_PASSWORD"]})
         assert response.status_code == 200, (actor, "sign-in", response.status_code)
+        secrets.extend(v for k, v in response.json().items() if "token" in k and isinstance(v, str))
         return {"Authorization": "Bearer " + response.json()["token"]}
 
     def get(path, headers):
@@ -114,13 +128,20 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
     for barn in (first, second):
         person = get("auth/me", {**member, "X-Active-Barn": barn})
         assert person["id"] == cases["two-barn-member"]["id"] and person["barn_id"] == barn
+        assert person["home_barn_id"] == first
         assert {r["barn_id"] for r in person["barns"] if r["active"]} == {barn}
+        assert {r["barn_id"]: r["role"] for r in person["barns"]} == {first: "horse_owner", second: "horse_owner"}
     owner = session("OWNER")
     owner_id = get("auth/me", owner)["id"]
     horse = get("horses/" + cases["owned-horse"]["id"], {**owner, "X-Active-Barn": first})
     assert (horse["name"], horse["owner_id"], horse["barn_id"]) == ("Walk fixture Horse", owner_id, first)
+    horse_list = get("horses", {**owner, "X-Active-Barn": first})
+    assert [h["id"] for h in horse_list if h["name"] == "Walk fixture Horse"] == [horse["id"]]
     groom = get("auth/me", {**session("GROOM"), "X-Active-Barn": first})
     assert (groom["id"], groom["role"], groom["barn_id"]) == (cases["groom"]["id"], "groom", first)
+    directory = get("staff-portal/staff-directory", {"Authorization": "Bearer " + env["WALK_FIXTURE_BARN_TOKEN"],
+                                                   "X-Active-Barn": first})
+    assert [r["role"] for r in directory["items"] if r["id"] == groom["id"]] == ["groom"]
     for actor in ("CHANGE", "CLOSE"):
         actor_session = session(actor)
         person = get("auth/me", actor_session)
@@ -129,11 +150,18 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
             preview = get("account/deletion-check", actor_session)
             assert preview["decision"] == "allow"
             assert all(preview[k] == [] for k in ("plans_to_cancel", "facility_plans", "store_subscriptions"))
+    referral_people = []
     for actor, side in (("REFERRER", "referrer"), ("TRAINER", "referee")):
-        items = get("me/referrals", session(actor))["items"]
+        headers = session(actor)
+        person = get("auth/me", headers)
+        if actor == "TRAINER":
+            assert (person["role"], person["workspace"]) == ("trainer", "private")
+        referral_people.append(person["id"])
+        items = get("me/referrals", headers)["items"]
         match = [r for r in items if r["id"] == cases["trainer-referral"]["id"]]
         assert len(match) == 1
         assert (match[0]["you_are"], match[0]["referred_kind"], match[0]["status"]) == (side, "trainer", "pending")
+    assert len(set(referral_people)) == 2
     expected = counts()
     assert expected["POST", "/api/horses"] == 1
     assert expected["POST", "/api/invites/accept"] >= 3
@@ -144,5 +172,8 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
     assert apply() == 0
     assert expected == counts() and len(mail) == before_mail
     written = "".join(f.read_text() for f in tmp_path.iterdir() if f.is_file())
-    assert all(value not in written for key, value in env.items()
-               if key.endswith(("_PASSWORD", "_EMAIL", "_TOKEN")))
+    captured = capsys.readouterr()
+    output = written + captured.out + captured.err + caplog.text
+    caplog.clear()  # retain the boolean verdict without replaying sensitive captured text on failure
+    secrets.extend(value for key, value in env.items() if key.endswith(("_PASSWORD", "_EMAIL", "_TOKEN")))
+    assert not any(value in output for value in secrets), "Synthetic credential appeared in fixture output"
