@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useId, useLayoutEffect, useRef, useState } from "react";
 import { Card, StatusPill } from "./Primitives";
 import { words } from "./EventSectionPage";
 
@@ -65,14 +65,19 @@ function publicationContents(review) {
   return "result";
 }
 
-function Record({ row, entry, entryDivision, manage, write }) {
+const resultName = row => [row.rider_name?.trim() || "Rider", row.horse_name, row.division].filter(Boolean).join(" · ");
+
+function Record({ row, entry, entryDivision, manage, write, duplicateName }) {
+  const headingId = useId();
+  const namedRider = row?.rider_name?.trim();
+  const identifiable = namedRider && namedRider !== "Rider" && (!duplicateName || (row.rider_id && row.entry_id));
   const [editing, setEditing] = useState("");
   const [publicationVersion, setPublicationVersion] = useState(null);
   const startButton = useRef(null);
   const previewHeading = useRef(null);
   const staleNotice = useRef(null);
   const returnFocus = useRef(false);
-  const confirming = Boolean(manage && entry && row && !row.published_is_current && publicationVersion === row.version);
+  const confirming = Boolean(identifiable && manage && entry && row && !row.published_is_current && publicationVersion === row.version);
   const changedPreview = Boolean(manage && entry && row && !row.published_is_current &&
     publicationVersion !== null && publicationVersion !== row.version);
   useLayoutEffect(() => {
@@ -83,8 +88,9 @@ function Record({ row, entry, entryDivision, manage, write }) {
       startButton.current?.focus();
     }
   }, [confirming, changedPreview]);
-  const subject = row || entry;
-  const name = [subject?.rider_name || "Rider", subject?.horse_name, row ? row.division : entryDivision].filter(Boolean).join(" · ");
+  const baseName = row ? resultName(row) : resultName({ ...entry, division: entryDivision });
+  const name = row && manage && duplicateName && identifiable
+    ? baseName + " · Rider " + row.rider_id + " · Entry " + row.entry_id : baseName;
   const result = row?.result;
   const status = !manage ? "Published" : row?.published ? (row.published_is_current ? "Published" : "Changes since publication") : row?.review ? "Reviewed" : "Recorded";
   const close = () => setEditing("");
@@ -92,7 +98,7 @@ function Record({ row, entry, entryDivision, manage, write }) {
   const contents = publicationContents(row?.review);
   const savedContent = result && <>
       <p>{words(result.outcome)}</p>
-      {result.source?.kind && result.source?.reference ? <><p>{sources[result.source.kind] || words(result.source.kind)}</p><p>{result.source.reference}</p></> : <p>Source not recorded</p>}
+      {result.source?.kind && result.source?.reference ? <><p>{sources[result.source.kind] || words(result.source.kind)}</p><p>{result.source.reference}</p></> : <p>{manage ? "Source not recorded" : "Source unavailable in this view"}</p>}
       <dl className="flex flex-wrap gap-4">{Object.entries(measures).filter(([key]) => result[key] != null).map(([key,[label]]) =>
         <div key={key}><dt>{label}</dt><dd>{result[key]}</dd></div>)}</dl>
       {row.review?.feedback && <div><h3 className="font-semibold">Feedback</h3><p>{row.review.feedback}</p></div>}
@@ -100,37 +106,43 @@ function Record({ row, entry, entryDivision, manage, write }) {
     </>;
   async function publish() {
     if (await write("post", "/entries/" + encodeURIComponent(row.entry_id) + "/publish-result",
-      { version: publicationVersion }, "Published the " + contents + " to the rider’s family.")) setPublicationVersion(null);
+      { version: publicationVersion }, "Published the " + contents + " to the rider and authorized family.")) setPublicationVersion(null);
   }
   return <Card role="region" aria-label={name}>
-    <h2 className="font-display text-xl">{name}</h2>
+    <h2 className="font-display text-xl" id={headingId}>{name}</h2>
     {result && <StatusPill>{status}</StatusPill>}
     {changedPreview && <p role="status" tabIndex={-1} ref={staleNotice}>The saved result changed. Review the current version before publishing.</p>}
     {confirming ? <section aria-label="Publication preview" className="space-y-3">
-      <h3 className="font-semibold" tabIndex={-1} ref={previewHeading}>Review what the family will see</h3>
-      <p>The rider’s family will see the saved {contents} for {name}.</p>
+      <h3 className="font-semibold" tabIndex={-1} ref={previewHeading}>Review what the rider and authorized family will see</h3>
+      <p>The rider and authorized family will see the saved {contents} for {name}.</p>
       {savedContent}
       <p>Published information cannot be unpublished.</p>
       <div className="flex flex-wrap gap-3">
-        <button className="btn-primary" type="button" onClick={publish}>Confirm publishing {contents} to family</button>
+        <button className="btn-primary" type="button" onClick={publish}>Confirm publishing {contents} to rider and authorized family</button>
         <button type="button" onClick={() => { returnFocus.current = true; setPublicationVersion(null); }}>Cancel publication</button>
       </div>
     </section> : savedContent}
     {manage && entry && !confirming && (!editing ? <div className="flex flex-wrap gap-3 mt-3">
       <button type="button" className="btn-secondary" onClick={() => edit("result")}>{row ? "Edit result" : "Record result"} for {name}</button>
       {row && <button type="button" className="btn-secondary" onClick={() => edit("review")}>{row.review ? "Edit review" : "Add review"} for {name}</button>}
-      {row && !row.published_is_current && <button className="btn-primary" type="button" ref={startButton}
-        onClick={() => setPublicationVersion(row.version)}>Publish {contents} to family…</button>}
+      {row && !row.published_is_current && !identifiable && <p>Publication is unavailable because the recipient cannot be identified from this result.</p>}
+      {row && !row.published_is_current && identifiable && <button className="btn-primary" type="button" ref={startButton} aria-describedby={headingId}
+        onClick={() => setPublicationVersion(row.version)}>Publish {contents} to rider and authorized family…</button>}
     </div> : editing === "result" ? <ResultForm {...{ entry, row, write, close }} /> : <ReviewForm {...{ row, write, close }} />)}
   </Card>;
 }
 export default function EventResults({ event, data, write }) {
+  const names = new Map();
+  for (const row of data.results) {
+    const name = resultName(row);
+    names.set(name, (names.get(name) || 0) + 1);
+  }
   const entries = event.can_manage && event.status !== "cancelled" ? (event.entries || []).filter(e => e.state === "entered") : [];
   return <>
     {event.discipline && <p>Discipline · {event.discipline}</p>}
     {data.note && <p>{data.note}</p>}
     {data.results.length === 0 && <p>{event.can_manage ? "No actual results recorded." : "No published results are available."}</p>}
-    {data.results.map(row => <Record key={row.entry_id} row={row} entry={entries.find(e => e.id === row.entry_id)} manage={event.can_manage} write={write} />)}
+    {data.results.map(row => <Record key={row.entry_id} row={row} duplicateName={names.get(resultName(row)) > 1} entry={entries.find(e => e.id === row.entry_id)} manage={event.can_manage} write={write} />)}
     {entries.filter(e => !data.results.some(r => r.entry_id === e.id)).map(entry => <Record key={entry.id} entry={entry}
       entryDivision={event.divisions?.find(d => d.id === entry.division_id)?.name} manage write={write} />)}
   </>;
