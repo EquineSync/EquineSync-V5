@@ -13,7 +13,8 @@ carries an envelope). Each kind of reader is re-checked at every read:
   guard used at send and at settlement). That includes the guardian who signed: once their link ends they no longer
   open it;
 * **the issuing barn's management** (core/barn_scope.BARN_MANAGEMENT_ROLES, in the request's barn);
-* **that horse's or rider's own trainers** (``own_trainer`` below), on the facts C72 already counts and no others.
+* **that horse's or rider's own trainers** (``own_trainer`` below): on the facts C72 already counts and, for a child
+  rider's agreement that is not a lease, on the grounds core/child_rider_trainers reads (founder SC-3). No others.
 
 Both routes apply this one rule, and the rule checks every ground itself, whoever calls it. The routes differ only in
 which requests they will load: My Documents' route, the requests My Documents shows an owner, parent or rider, in

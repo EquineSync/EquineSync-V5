@@ -13,7 +13,8 @@ A trainer who is a current member of the barn qualifies on any one of these grou
   late cancel in either of its stored forms, not completed), where this trainer is the one who takes it
   (core/schedule_participant_availability.effective_participants: a substitute, else the lesson's trainer);
 * **a standing place that has not ended**: the child's rider record holds a lesson_standing_commitments row in an
-  opening whose trainer is this trainer, by core/lesson_openings._holding (its end date is empty, or today or later);
+  opening whose trainer is this trainer, by core/lesson_openings._holding (its end date is empty, or today or later),
+  in an opening that still runs (the opening's own last date is empty, or today or later);
 * **a trainer billing agreement version in force** that names the child, by core/trainer_billing_authority
   (``version_at`` and ``subject``), on an agreement that is still active, accepted by its own payer.
 
@@ -100,7 +101,8 @@ async def lesson_to_come(db, *, barn_id: str, student_profile_id: str, riders: D
 
 async def standing_place(db, *, barn_id: str, student_profile_id: str, riders: Dict[str, Dict[str, Any]],
                          trainer_id: str) -> bool:
-    """One of the child's rider records holds a standing place, not ended, in an opening this trainer teaches."""
+    """One of the child's rider records holds a standing place, not ended, in an opening this trainer teaches that
+    still runs. A place is made open-ended; once its opening's last date has passed none of its weeks run."""
     from core import lesson_openings
     if not riders:
         return False
@@ -110,6 +112,8 @@ async def standing_place(db, *, barn_id: str, student_profile_id: str, riders: D
     for opening_id in sorted({row["opening_id"] for row in placed if row.get("opening_id")}):
         opening = await db[lesson_openings.OPENINGS].find_one(
             {"id": opening_id, "barn_id": barn_id, "trainer_user_id": trainer_id}, {"_id": 0})
+        if opening and opening.get("valid_to") and opening["valid_to"] < today:
+            continue                                                 # its last date has passed: none of its weeks run
         if opening and any(held.get("rider_id") in riders for held in await lesson_openings._holding(db, opening, today)):
             return True
     return False
@@ -138,6 +142,8 @@ async def agreement_in_force(db, *, barn_id: str, student_profile_id: str, rider
         try:
             version = billing.version_at(row, today)
         except (AttributeError, KeyError, TypeError, ValueError):
+            logger.warning("child_rider_trainers: agreement %s has terms that cannot be read; it gives no ground",
+                           row.get("id"))
             continue                                                 # incomplete or misshapen terms are not in force
         if not isinstance(version, dict):
             continue
