@@ -197,3 +197,50 @@ def test_progress_refuses_same_display_name_with_different_authenticated_id(tmp_
     assert not case(tmp_path, "horse-owner")["id"]
     assert not case(tmp_path, "owned-horse")["id"]
     assert all(path == "/api/auth/me" for _, path in api.seen)
+
+
+def read_existing_member(directory, *, home, corrupt=None):
+    api = OwnerAPI()
+    api.horses.append(api.horse)
+    token, person_id = uuid4().hex, str(uuid4())
+    scoped_reads = []
+    def route(request):
+        if request.headers["authorization"] != "Bearer " + token:
+            return api.handle(request)
+        assert request.method == "GET" and request.url.path == "/api/auth/me"
+        context = request.headers.get("X-Active-Barn")
+        if context:
+            scoped_reads.append(context)
+        active = context or home
+        choices = [{"barn_id": barn, "role": "horse_owner", "home": home == barn, "active": active == barn}
+                   for barn in (BARN, SECOND)]
+        if corrupt and scoped_reads.count(BARN) == 2:
+            # The original and both admission reads were complete. Only the
+            # later refreshed switcher response is malformed.
+            choices.append({"barn_id": corrupt[0], "role": "groom", "active": corrupt[1]})
+        return httpx.Response(200, json={"id": person_id, "full_name": "Walk fixture Member", "minor_status": "adult",
+                                         "role": "horse_owner", "workspace": "barn", "barn_id": active,
+                                         "home_barn_id": home, "barns": choices})
+    env = config(WALK_FIXTURE_MEMBER_TOKEN=token, WALK_FIXTURE_OWNER_TOKEN=api.token)
+    error = None
+    try:
+        execute(["--list"], directory, env, route)
+    except Exception as caught:
+        error = type(caught).__name__
+    return person_id, scoped_reads, error
+
+
+@pytest.mark.parametrize("broken", [([], True), ({}, True), (None, False)], ids=["list", "object", "null"])
+def test_refreshed_switcher_with_invalid_barn_id_holds_member_and_preserves_roster(broken, tmp_path):
+    _, reads, error = read_existing_member(tmp_path, home=BARN, corrupt=broken)
+    assert reads.count(BARN) >= 2
+    assert error is None, error
+    assert case(tmp_path, "two-barn-member")["id"] is None
+    assert case(tmp_path, "owned-horse")["id"] == HORSE
+
+
+def test_existing_two_barn_member_may_have_either_designated_home(tmp_path):
+    person_id, reads, error = read_existing_member(tmp_path, home=SECOND)
+    assert error is None, error
+    assert {BARN, SECOND}.issubset(reads)
+    assert case(tmp_path, "two-barn-member")["id"] == person_id
