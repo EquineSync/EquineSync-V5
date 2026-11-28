@@ -158,7 +158,9 @@ _MEDICINES = _words('bute banamine equioxx previcox omeprazole gastrogard ulcerg
                      'ppg carafate zantac butazolidin abx dmso sedate sedated sedation chloramphenicol depomedrol medrol '
                      'albuterol domperidone equidone pentoxifylline lidocaine oxytetracycline terramycin diphenhydramine '
                      'osphos tildren cyproheptadine tribrissen lutalyse hcg ponazuril protazil ivomec bimectin dipyrone '
-                     'zimeta')
+                     'zimeta pbz acp ketamine diazepam reserpine fluphenazine ampicillin amikacin tetracycline erythromycin '
+                     'excenel atropine zyrtec loratadine hylartin polyglycan estrumate anthelcide equiox banamin omeprazol '
+                     'gastrogaurd previcoxx flunixine buted')
 # A class of medication after "a" names none ("is she on a supplement?"); a named one does ("a little bute")
 _CLASS_WORDS = _words('medication medications meds medicine medicines supplement supplements dewormer dewormers wormer '
                       'wormers sedative sedatives electrolyte electrolytes paste ointment drench vitamin vitamins '
@@ -199,9 +201,10 @@ _FRACTIONS = _words('half quarter third fourth fifth sixth seventh eighth ninth 
                     'fifths sixths sevenths eighths ninths tenths twelfths')
 _DURATIONS = _words('hour hours minute minutes second seconds day days night nights week weeks month months year years '
                     'mile miles moment')
-_WEAK_LEADS = _words('in by to on into')   # "cut in half", "on half a bute": a weak number here is a dose
+_WEAK_LEADS = _words('in by to on into at says say said reads')   # "stay at half", "the plan says a quarter"   # "cut in half", "on half a bute": a weak number here is a dose
 _CUTS = _words('split splits splitting drop drops dropped dropping bring brings bringing cut cuts cutting')
-_MULTIPLIED = _words('halve halves halved halving doubled doubling tripled tripling trebled trebling quadrupled '
+_MULTIPLIED = _words('halve halves halved halving doubles doubled doubling triples tripled tripling trebles trebled '
+                     'trebling quadruples quadrupled '
                      'quadrupling')   # a change to anything
 _DETERMINERS = _words('the her his their this that its it them him')   # "double the Equioxx": "double" as a verb
 _MODALS = _words('should to we please can could would will i')
@@ -257,7 +260,7 @@ _REST_LONGEST = max(len(word) for word in _UNITS | _GLUED | _CHANGED_BROAD)
 # The squeezed copy joins a word written with marks or spaces inside it ("twen-ty", "t w o", "s\u2013e\u2013v\u2013e\u2013n",
 # "(t)(w)(o)"); it is read as well as the line, so it can only withhold more.
 _HYPHEN_BREAK = re.compile(r'(?<=[a-z])-[ \t]*\n[ \t]*(?=[a-z])')
-_MARK_IN_WORD = re.compile(r'(?<=[a-z])[^\sa-z0-9.,;:!?\'"]+(?=[a-z])')
+_MARK_IN_WORD = re.compile(r'(?<=[a-z])[^\sa-z0-9.!?]+(?=[a-z])')   # "twen,ty", "se'ven", "s;e;v;e;n"
 _SPACED_LETTERS = re.compile(r'\b[a-z](?: [a-z]\b)+')
 _LATIN = str.maketrans({'\u00f8': 'o', '\u00e6': 'ae', '\u0153': 'oe', '\u0142': 'l', '\u00df': 'ss', '\u0111': 'd',
                         '\u00f0': 'd', '\u00fe': 'th', '\u0131': 'i', '\u0127': 'h', '\u0167': 't', '\u0140': 'l', '\u014b': 'n'})
@@ -318,7 +321,7 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
         word = match.group(1) or match.group(2)
         tokens.append((word in _NUMBER_WORDS or word in _OTHER_LANGUAGES or (word != 'iv' and _ROMAN.fullmatch(word)) or _spelled(word) or _glued_to_medicine(word), word, joined))
     words = [token[1] for token in tokens]
-    if len(tokens) < 2 and not any(token[0] for token in tokens):
+    if len(tokens) < 2 and not any(token[0] or token[1] in _MULTIPLIED for token in tokens):
         return False                                                              # one word that isn't a number
     at = lambda k: words[k] if 0 <= k < len(words) else ''
 
@@ -350,8 +353,9 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
     if any(word in _MORE for word in words) and any(word in _CHANGED_BROAD for word in words):
         return True                                                               # more grain at night?; less bute
     if any(word in _MULTIPLIED for word in changes) or any(
-            word in ('double', 'triple', 'treble', 'quadruple') and (giving or ((i == 0 or at(i - 1) in _MODALS)
-                                                                               and at(i + 1) in _DETERMINERS))
+            word in ('double', 'triple', 'treble', 'quadruple') and (giving or at(i + 1) in ('it', 'them', 'that', 'this')
+                                                                     or ((i == 0 or at(i - 1) in _MODALS)
+                                                                         and at(i + 1) in _DETERMINERS))
             and not tokens[i][2] for i, word in enumerate(words)):
         return True                                                               # halve the Equioxx; double the Equioxx
     changing = any(word in _CHANGES_BROAD or word in _CHANGES_NARROW or word in _CUTS for word in changes)
@@ -365,6 +369,11 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
         while k > 0 and start - k < 4 and (words[k - 1] in _FILLERS or words[k - 1] in _OBJECT_WORDS):
             k -= 1
         return k
+
+    def past_owners(k):
+        while at(k) in ('of', 'the', 'her', 'his') or at(k) in _FILLERS:
+            k += 1
+        return k   # "all of her bute", "all the Equioxx"
 
     def after_fillers_apart(k):
         return after_fillers(k) in apart   # "Dewormer: whole tube", "Bute: full sachet"
@@ -409,7 +418,9 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
             if word != 'second' and (at(i + 1) == '' or i + 1 in apart or (word in _FRACTIONS and at(i + 1) == 'or')):
                 return True                                                       # is it a quarter?; a couple?; half or whole
             if (at(i - 1) in _WEAK_LEADS or at(i + 1) == 'of' or i in apart
-                    or (at(i - 1) in ('a', 'an') and (i == 1 or i - 1 in apart))):
+                    or (at(i - 1) in ('a', 'an') and (i == 1 or i - 1 in apart
+                                                      or (at(i - 2) in _WEAK_LEADS and word not in ('pair', 'pairs'))))
+                    or any(at(i + d) in _ENOUGH or at(i + d) in ('right', 'correct') for d in (1, 2))):
                 return True                                                       # cut in half; a couple of bute; bute: half
             counted = True                                                        # half a flake; a couple
             continue
@@ -417,10 +428,10 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
                 and (at(past_fillers(i + 2)) in _A_GIVEN or at(past_fillers(i + 2)) in _WHOLE_DOSES
                      or at(past_fillers(i + 2)) in _MEDICINES)):
             return True                                                           # give her the whole syringe
-        if word == 'the' and at(i + 1) == 'lot' and giving:
+        if word == 'the' and at(past_fillers(i + 1)) == 'lot' and giving:
             return True                                                           # give her the lot
         if (word == 'all' and at(i + 1) in ('of', 'the', 'her', 'his') and (giving or frequency)
-                and (at(past_fillers(i + 1)) in _A_GIVEN or at(past_fillers(i + 1)) in _MEDICINES)):
+                and (at(past_owners(i + 1)) in _A_GIVEN or at(past_owners(i + 1)) in _MEDICINES)):
             return True                                                           # give all of the tube
         if word in _A_GIVEN and (frequency or after_fillers_apart(i) or at(after_fillers(i) - 1) in _GIVING):
             return True                                                           # Equioxx: tablet daily; Dewormer: tube.
@@ -496,6 +507,9 @@ def names_an_amount(text):
         return True                                                               # a look-alike, another script, "f|ve"
     squeezed = _SPACED_LETTERS.sub(lambda match: match.group(0).replace(' ', ''),
                                    _MARK_IN_WORD.sub('', _HYPHEN_BREAK.sub('', text)))
+    letters = _LETTERS.findall(squeezed)
+    if any(a + b in _NUMBER_WORDS for a, b in zip(letters, letters[1:])):
+        return True                                                               # a number word split by a space: "twen ty"
     return _reads_as_amount(text) or (squeezed != text and _reads_as_amount(squeezed))
 
 
@@ -503,7 +517,7 @@ def _symbol_in_a_word(text):
     """A symbol glued to a letter ("f|ve", "tw\u25cb", "tw\u00bf"): letters don't need one, so the line is withheld. Quotes,
     dashes and brackets are ordinary; NFKD has already turned an ellipsis into dots."""
     for k, ch in enumerate(text):
-        if ch in '|~^`\\' or (ord(ch) > 127 and ch not in '\u00ae\u00a9'   # "Purina\u00ae" is ordinary
+        if ch in '|~^\\' or (ord(ch) > 127 and ch not in '\u00ae\u00a9'   # "Purina\u00ae" is ordinary
                                  and unicodedata.category(ch) in ('Sm', 'Sc', 'Sk', 'So', 'Po')):
             if (k and text[k - 1].isalpha()) or (k + 1 < len(text) and text[k + 1].isalpha()):
                 return True
@@ -570,7 +584,10 @@ def names_a_medication(text, ignore=frozenset()):
     squeezed = _SPACED_LETTERS.sub(lambda match: match.group(0).replace(' ', ''),
                                    _MARK_IN_WORD.sub('', _HYPHEN_BREAK.sub('', text)))
     letters = _LETTERS.findall(text)
-    words = (set(letters) | set(_LETTERS.findall(squeezed)) | {a + b for a, b in zip(letters, letters[1:])}) - ignore
+    words = set(letters) | set(_LETTERS.findall(squeezed)) | {a + b for a, b in zip(letters, letters[1:])}
+    if words & ignore & _NOTE_MEDICINES and names_an_amount(text):
+        return True   # the horse's name is a medication's, and the note names an amount: "Legend 4 mL IV monthly"
+    words -= ignore
     return any(word in _NOTE_MEDICINES or (word.endswith('s') and word[:-1] in _NOTE_MEDICINES) or _glued_to_medicine(word)
                or any(word.startswith(unit) and word[len(unit):] in _MEDICINES for unit in _SHORT_UNITS)
                for word in words)
@@ -621,9 +638,9 @@ def medication_free_photo(photo, ignore=frozenset(), any_medication=False):
     if not isinstance(photo, dict) or not isinstance(photo.get('observations'), list):
         return photo
     named = any_medication or any(names_a_medication(text, ignore) for text in _texts(photo['observations']))
-    return {**photo, 'observations': [_replaced(row, lambda text: True)
-                                      if named and any(_names_or_doses(text, ignore) for text in _texts(row)) else row
-                                      for row in photo['observations']]}
+    return {**photo, 'observations': [{'text': MEDICATION_NOT_SENT, 'uncertainties': []}   # one marker, its other
+                                      if named and any(_names_or_doses(text, ignore) for text in _texts(row)) else row   # fields
+                                      for row in photo['observations']]}   # not sent
 
 
 def without_medication(text, ignore=frozenset()):

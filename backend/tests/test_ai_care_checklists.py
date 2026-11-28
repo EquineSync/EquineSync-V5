@@ -494,9 +494,20 @@ def test_a_dose_anywhere_in_a_note_that_names_a_medication_is_not_sent(note):
                                   'Chloramphenicol', 'Depo-Medrol', 'Albuterol 2 puffs', 'Domperidone', 'Equidone',
                                   'Pentoxifylline', 'Lidocaine', 'Oxytetracycline', 'Terramycin', 'Diphenhydramine', 'Osphos',
                                   'Tildren', 'Cyproheptadine', 'Tribrissen', 'Lutalyse', 'hCG 2500 IU', 'ponazuril', 'Protazil',
-                                  'Marquis', 'Ivomec', 'Bimectin', 'Pen G 20 mL', 'Dipyrone', 'Zimeta', 'Bo-Se 5 mL'])
+                                  'Marquis', 'Ivomec', 'Bimectin', 'Pen G 20 mL', 'Dipyrone', 'Zimeta', 'Bo-Se 5 mL',
+                                  # the twenty-ninth review
+                                  'PBZ 2 g BID in the AM feed', 'ACP 2 mL IV before clipping', 'ketamine', 'diazepam',
+                                  'reserpine', 'fluphenazine', 'ampicillin', 'amikacin', 'tetracycline', 'erythromycin',
+                                  'Excenel', 'atropine', 'Zyrtec', 'loratadine', 'Hylartin', 'Polyglycan', 'Estrumate',
+                                  'Anthelcide', 'Equiox', 'Banamin', 'Omeprazol', 'Gastrogaurd', 'Previcoxx', 'Flunixine',
+                                  'Buted before the ride'])
 def test_more_medication_names_are_read(name):
     assert care.names_a_medication(name) is True
+
+
+@pytest.mark.parametrize('name,note', [('Legend', 'Legend 4 mL IV monthly'), ("Doc's Ace", 'Ace 2 mL IV before clipping')])
+def test_a_horses_name_that_is_a_medication_still_counts_beside_an_amount(name, note):
+    assert care.without_medication(note, care.horse_words(name)) == care.MEDICATION_NOT_SENT
 
 
 @pytest.mark.parametrize('note', ['Ace is turned out with Bella', 'Ace hates the clippers'])
@@ -557,12 +568,29 @@ def test_when_anything_sent_names_a_medication_no_amount_anywhere_in_the_selecti
     assert 'Hay is wet.' in sent
 
 
+def test_in_a_record_that_names_a_medication_a_bare_fraction_is_not_sent(monkeypatch):
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = setup()
+    feeding = db.horse_care_profiles.rows[0]['feeding']
+    feeding['staff_only_warnings'] = 'Bute 1 g BID if lame'
+    feeding['prep_instructions'] = 'Vet says keep her at half until the recheck'
+    prepare(c)
+    assert 'at half' not in extractor.calls[0]['text']
+
+
+def test_a_withheld_photo_observation_is_sent_as_one_short_marker():
+    """A replaced observation keeps no other fields, so thirty of them stay within the selection's size."""
+    observation = {'text': 'Banamine bottle', 'horse_text': 'For Cedar', 'uncertainties': ['maybe 10 mL', 'or 12 mL']}
+    sent = care.medication_free_photo({'job_id': 'p', 'observations': [observation] * 30})
+    assert all(row == {'text': care.MEDICATION_NOT_SENT, 'uncertainties': []} for row in sent['observations'])
+
+
 def test_a_dose_in_the_next_photo_observation_is_not_sent():
     photo = {'job_id': 'p', 'observations': [{'text': 'Banamine bottle on the shelf'},
                                              {'text': 'Label reads 10 mL IV every 12 hours'}, {'text': 'Hay net is hung'}]}
     gone = care.MEDICATION_NOT_SENT
     assert care.medication_free_photo(photo, any_medication=True)['observations'] == [
-        {'text': gone}, {'text': gone}, {'text': 'Hay net is hung'}]
+        {'text': gone, 'uncertainties': []}, {'text': gone, 'uncertainties': []}, {'text': 'Hay net is hung'}]
 
 
 @pytest.mark.parametrize('switch', ['on', 'off'])
@@ -575,21 +603,23 @@ def test_the_structural_first_guard_holds_with_the_switch_either_way(monkeypatch
         monkeypatch.delenv(care.SOURCE_GAPS_ENV, raising=False)
     db, actor, extractor, c = setup()
     profile = db.horse_care_profiles.rows[0]
+    profile['feeding']['meds_with_feed'] = 'Bute 2 g with breakfast'   # not an allowed field: never read
     profile['medications'] = {'orders': 'Equioxx 1 tablet daily'}
     profile['supplements'] = {'notes': 'Vitamin E 2000 IU'}
     profile['rehabilitation'] = {'exercise_restrictions': 'Hand walk 10 minutes'}
     db.horses.rows[0]['medications'] = ['Previcox 1 daily']
     db.medications.rows = [{'horse_id': 'horse', 'barn_id': 'barn', 'name': 'Banamine', 'dose': '10 mL'}]
     prepare(c)
-    for words in ('Equioxx', 'Vitamin E', 'Hand walk', 'Previcox', 'Banamine', '10 mL'):
+    for words in ('Bute 2 g', 'Equioxx', 'Vitamin E', 'Hand walk', 'Previcox', 'Banamine', '10 mL'):
         assert words not in extractor.calls[0]['text'], words
+    assert care.MEDICATION_NOT_SENT not in extractor.calls[0]['text']   # left out by the structure, not replaced
 
 
 def test_a_photo_observation_that_names_a_medication_is_not_sent_at_all():
     observation = {'text': 'Banamine bottle on the shelf', 'horse_text': 'For Cedar', 'uncertainties': ['label may read 10 mL twice daily']}
     sent = care.medication_free_photo({'job_id': 'p', 'observations': [observation, {'text': 'Hay net is hung'}]})
     gone = care.MEDICATION_NOT_SENT
-    assert sent['observations'] == [{'text': gone, 'horse_text': gone, 'uncertainties': [gone]}, {'text': 'Hay net is hung'}]
+    assert sent['observations'] == [{'text': gone, 'uncertainties': []}, {'text': 'Hay net is hung'}]
     assert sent['job_id'] == 'p'
 
 
@@ -605,7 +635,7 @@ def test_a_medication_in_a_photos_observations_is_not_sent_either():
     gone = care.MEDICATION_NOT_SENT
     counter = [0]   # shown back on the read as the marker, not as an amount, and not counted
     assert care.withhold_photo({'photo': sent}, counter)['photo']['observations'][0]['text'] == gone and counter == [0]
-    assert sent['observations'] == [{'text': gone, 'uncertainties': [gone]}, {'text': gone, 'uncertainties': [gone, gone]},
+    assert sent['observations'] == [{'text': gone, 'uncertainties': []}, {'text': gone, 'uncertainties': []},
                                     {'text': 'Hay net is hung', 'uncertainties': []}]
     assert sent['job_id'] == 'p'
 
@@ -896,7 +926,17 @@ AMOUNTS = [
     'Should the hay net be filled halfway at night?', 'Fill the haynet halfway.', 'Single or double flake?', 'Single scoop?',
     'Feed single flakes', 'Is a kilogram right for her size?', 'Is a packet right for her?', 'Is a spoonful right?',
     'Is a millilitre right?', 'Would a syringeful do?', 'Is a vial appropriate?', 'Is a pump right?',
-    'Hay: a full net at night', 'Is it a bucket a day?', 'Is it a tub a month?', 'Is it a dose a day?']
+    'Hay: a full net at night', 'Is it a bucket a day?', 'Is it a tub a month?', 'Is it a dose a day?',
+    # the twenty-ninth review: a bare fraction or count, a multiplier verb, a number word broken by a space or a mark
+    'Is half enough for her?', 'Is a quarter too much?', 'Is a third too much for her?',
+    'Should she stay at half until the vet calls?', 'Keep her at a quarter until the vet confirms.', 'Is half right for her?',
+    'Is a couple right for her?', 'Is once enough for her?', 'The legacy plan says a quarter for Cedar.',
+    'Vet says keep her at half until the recheck', 'The legacy plan doubles it.', 'The plan triples it.',
+    'The plan quadruples it.', 'Does the plan double it?', 'Did the owner triple it?', 'Equioxx dose? Doubled.',
+    'Equioxx? Halve.', 'Is it twen ty?', 'Give her fif teen mL', 'Give her se ven tabs', 'Is it f,i,v,e?',
+    'Give her s;e;v;e;n mL', 'Give her s:e:v:e:n mL', "Give her se'ven mL", 'Give her twen,ty mL', 'Give her "t"wo tabs',
+    'Give her all of her bute', 'Give her all her Equioxx', 'Give her the whole lot', 'Cut a third off now',
+    'Give her fif,teenml']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -961,7 +1001,7 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Is the farrier due in Sept?', 'Is she on a supplement?', 'Is she on a medication that affects feeding?',
     'Does she need a sedative for clipping?', 'Does she get an electrolyte in hot weather?', 'Does she get a paste dewormer?',
     'Is the rug rubbing her quarters?', 'Does she need a quarter sheet for exercise?', 'Is she in half chaps?',
-    'Is it a bute tablet or a paste?', 'Is it a tablet or a bute paste?',
+    'Is it a bute tablet or a paste?', 'Is it a tablet or a bute paste?', 'Confirm whether `legacy:feeding` is still current.',
     # the twenty-fifth review: the lane's own question, and words that only begin like a number or a unit
     'Is an amount recorded for the evening feed?', 'Does the legacy plan state an amount?',
     'An amount is missing for the evening feed.', 'Is a quantity recorded?', 'Is she tense when clipped?',
@@ -998,7 +1038,8 @@ CHARACTERS = [('accent-inside-a-number-word', 'Give her t\u1e83o daily', True), 
               ('accented-ordinary-word', 'Is the caf\u00e9 rota posted?', False),
               ('symbol-for-a-letter', 'Give her tw\u25cb daily', True), ('mark-for-a-letter', 'Give her tw\u00bf daily', True),
               ('pipe-for-a-letter', 'Is it tw|?', True), ('symbol-before-letters', 'Give her \u25cbne tablet', True),
-              ('dots-and-hyphens', 'Give her s-e.v-e-n mL', True), ('hangul-filler', 'Give her t\u3164wo', True),
+              ('dots-and-hyphens', 'Give her s-e.v-e-n mL', True), ('dots-and-hyphens-alternating', 'Give her s.e-v.e-n mL', True),
+              ('line-break-in-a-run-together-word', 'Give her fif-\nteenml', True), ('hangul-filler', 'Give her t\u3164wo', True),
               ('ellipsis-glued-to-words', 'Is she sound\u2026or lame?', False),
               ('latin-o-slash-in-a-name', "Is Bj\u00f8rn's rug on?", False), ('latin-ae-in-a-name', 'Is \u00c6gir in the field?', False),
               ('latin-l-stroke-in-a-name', 'Is \u0141ucja the handler?', False),
