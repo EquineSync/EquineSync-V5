@@ -27,7 +27,10 @@ moves. One session is bound, and only when:
     destination, fee, amount and currency are what the checkout would have asked
     for, the destination is today's payee account and, where the invoice stores
     one, that account; the account recorded is the one Stripe shows;
-  - a session that names its destination in its metadata is compared directly;
+  - a session that names its destination in its metadata (Q35) is compared
+    directly when unpaid; when paid, a named account that is not Stripe's
+    destination differs; a value that is not an account id differs, with no
+    fall back to the inference;
   - otherwise Stripe shows no destination, and a bind is an inference, made only
     when today's payee account is the invoice's stored one and the payee row's
     `stripe_connect_created_at` (onboarding writes the account only when the row
@@ -135,8 +138,9 @@ def differs(session: Dict[str, Any], *, charge: Optional[Dict[str, Any]], intent
     return out
 
 
-# The destination a checkout names on its session (Q34, point 4). The one definition: the checkout that writes it
-# imports this name (Q35 on #1670), so the reader and the writer cannot drift apart.
+# The destination a checkout names on its session (Q34, point 4). The one definition: the checkout writes no such key
+# yet; the metadata PR that follows this one makes it write it under this name, imported from here (Q35 on #1670), so
+# the reader and the writer cannot drift apart.
 METADATA_KEY = "provider_connect_account_id"
 _ACCOUNT_ID = re.compile(r"acct_[A-Za-z0-9_]+")  # the shape of a Connected Account id
 STRIPE, SESSION_METADATA, INFERRED = "stripe", "session_metadata", "inferred"  # how a bound destination is known
@@ -334,8 +338,11 @@ def next_step(verdict: str, projection: Optional[Dict[str, Any]] = None) -> str:
 def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
     """The 409 answer to a lookup of a checkout an earlier lookup bound, from that lookup's row. Its payment
     webhooks finish it; an expiry does not release a provider invoice yet, whatever the session's status now. A
-    session that was paid when it was bound is answered as the bind was (Q33 on #1670)."""
+    session that was paid when it was bound is answered as the bind was (Q33 on #1670), and so is one whose
+    destination was inferred; the expiry note is given only for a session that was open or expired."""
     paid = row.get("session_payment_status") == "paid"
+    notes = ((INFERRED_STEP if row.get("destination_basis") == INFERRED else "")
+             + (NO_EXPIRY_RELEASE if row.get("session_status") in {"open", "expired"} else ""))
     if resend is None:
         step = ("The webhook record could not be read, so deliveries of its events that may not have been applied "
                 "are not listed; check this session's events in Stripe and resend any that failed.")
@@ -353,7 +360,7 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),
             "action": row, "events_to_resend": resend,
-            "next_step": (step + NO_EXPIRY_RELEASE + (shared.SETTLE_NOT_BUILT if paid else "") + shared.RESEND_LIMIT
+            "next_step": (step + notes + (shared.SETTLE_NOT_BUILT if paid else "") + shared.RESEND_LIMIT
                           + shared.resend_deadline(row.get("session_status"), row.get("session_expires_at")))}
 
 
