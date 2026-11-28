@@ -310,11 +310,12 @@ async def _now(db, barn_id: str, footing: Any) -> Optional[Dict[str, Any]]:
 
 async def _opened(db, request: Dict[str, Any], copy: Dict[str, Any], people: Dict[str, Dict[str, Any]],
                   opens: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The opens, each with who and when, which part, the footing as its record is now, and whether it still holds,
-    asked of that ground today: a child's ground among the trainer's records now (records_now, read once per trainer,
-    and only while the child's grounds decide this copy: a child's agreement that names no horse); the horse or the
-    link by signed_copy_readers.still_holds, in the role the trainer holds in this barn (a trainer from another barn
-    holds it by a membership, as at the open). A footing the panel cannot read says nothing about holding."""
+    """The opens, each with who and when, which part, the footing as its record is now, whether it still holds, and
+    whether it was an open of an earlier signed copy of this agreement. Whether it holds is asked of that ground
+    today, in the role the trainer holds in this barn (a trainer from another barn holds it by a membership, as at the
+    open): a child's ground among the trainer's records now (records_now, read once per trainer), for someone who is a
+    trainer here and only while the child's grounds decide this copy (a child's agreement that names no horse); the
+    horse or the link by signed_copy_readers.still_holds. A footing the panel cannot read says nothing about holding."""
     from core import barn_members, guardian_envelopes
     from core import child_rider_trainers as rule
     from core import signed_copy_readers as readers
