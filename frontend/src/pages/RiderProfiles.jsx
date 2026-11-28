@@ -10,18 +10,18 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { platformDashboardFirst } from "../lib/roleLanding";
 import { activeBarn } from "../lib/api";
 import { barnDate, barnTime } from "../lib/barnTime";
-import { PROFILE_READERS, profileStaff, riderProfilePath } from "../lib/riderProfiles";
+import { PROFILE_READERS, canBrowseRiderDirectory, profileStaff, riderProfilePath } from "../lib/riderProfiles";
 
 const capability = data => typeof data?.available === "boolean" ? data : null;
 const directory = data => Array.isArray(data) && data.every(row => isRow(row) && isText(row.full_name))
   ? data.map(({ id, full_name }) => ({ id, full_name })) : null;
 const relationships = { staff: "Barn staff", guardian: "Guardian", self: "Your own profile", account_holder: "Linked account holder" };
-const ages = { adult: "Adult", minor_13_to_17: "Age 13–17", under_13: "Under 13", unknown: "Age not recorded" };
+const ages = { adult: "Adult", minor_13_to_17: "Age 13–17", under_13: "Under 13" };
 const words = value => String(value).toLowerCase().replaceAll("_", " ");
 
 const isCount = value => Number.isInteger(value) && value >= 0;
 function isProfile(data, riderId) {
-  if (!isRecord(data) || data.rider?.id !== riderId || !Object.hasOwn(relationships, data.relationship)) return false;
+  if (!isRecord(data) || data.rider?.id !== riderId || !Object.prototype.hasOwnProperty.call(relationships, data.relationship)) return false;
   const { rider, lessons, trainer, horses, guardians, practice } = data;
   return isText(rider.full_name) && isText(rider.birthdate) && isText(rider.age_band) &&
     (!trainer || isText(trainer.name)) && isText(data.barn_timezone) && isText(data.horses_note) &&
@@ -35,13 +35,15 @@ function isProfile(data, riderId) {
 function ProfileContext({ data }) {
   const { rider, lessons, horses, practice, guardians, relationship, barn_timezone: zone } = data;
   const next = lessons.next_start_time;
+  const age = Object.prototype.hasOwnProperty.call(ages, rider.age_band) ? ages[rider.age_band] : null;
+  const birthdate = relationship === "staff" ? rider.birthdate : null;
   return <>
     <PageHeader title={rider.full_name || "Rider profile"} />
     <Card className="mb-5">
       <h2 className="font-display text-2xl">Rider context</h2>
       <p>{relationships[relationship]}</p>
-      <p>{ages[rider.age_band] || "Age not recorded"}</p>
-      {relationship === "staff" && rider.birthdate && <p>Date of birth · {rider.birthdate}</p>}
+      {(age || !birthdate) && <p>{age || "Age not recorded"}</p>}
+      {birthdate && <p>Date of birth · {birthdate}</p>}
       <p>Trainer · {data.trainer?.name || "No trainer named"}</p>
       <p>{lessons.recent} lessons in the last {lessons.recent_days} days · {lessons.upcoming} upcoming</p>
       {next && <p>Next lesson · {barnDate(next, zone) ? barnTime(next, zone) : "Barn time unavailable"}</p>}
@@ -64,14 +66,14 @@ function ProfileContext({ data }) {
   </>;
 }
 
-function Workspace({ riderId, staff }) {
+function Workspace({ riderId, directoryAllowed, staff }) {
   const { locked, lock, requestConfig } = useOperationalContext();
   const pick = useCallback(data => isProfile(data, riderId) ? data : null, [riderId]);
   const read = { config: requestConfig, onExpiry: lock };
   if (locked) return <SignInAgain testid="rider-profiles" />;
   if (!riderId) {
-    if (!staff) return <p role="status">The rider directory is unavailable.</p>;
-    return <main><PageHeader title="Rider profiles" />
+    if (!directoryAllowed) return <p role="status">The rider directory is unavailable.</p>;
+    return <main key="directory"><PageHeader title="Rider profiles" />
       <RiderEvidenceRead {...read} path="/practice/available" pick={capability} label="Rider profiles">{answer => answer.available ?
         <RiderEvidenceRead {...read} path="/riders" pick={directory} label="Rider directory">{riders => riders.length ?
           <Card><ul>{riders.map(row => <li key={row.id}><Link className="underline" to={riderProfilePath(row.id)}>{row.full_name || "Unnamed rider"}</Link></li>)}</ul></Card>
@@ -80,11 +82,13 @@ function Workspace({ riderId, staff }) {
     </main>;
   }
   const base = `/riders/${encodeURIComponent(riderId)}`;
-  return <main className="max-w-5xl mx-auto space-y-3">
-    <Link className="underline" to={staff ? "/rider-profiles" : "/my-lessons"}>{staff ? "Rider profiles" : "My lessons"}</Link>
+  return <main key={base} className="max-w-5xl mx-auto space-y-3">
+    {directoryAllowed ? <Link className="underline" to="/rider-profiles">Rider profiles</Link>
+      : staff ? <Link className="underline" to="/dashboard">Dashboard</Link>
+      : <Link className="underline" to="/my-lessons">My lessons</Link>}
     <RiderEvidenceRead {...read} path={base + "/profile"} pick={pick} label="Rider profile">{data => <>
       <ProfileContext data={data} />
-      <RiderHistory riderId={riderId} base={base} {...read} />
+      <RiderHistory riderId={riderId} base={base} staff={data.relationship === "staff"} {...read} />
     </>}</RiderEvidenceRead>
   </main>;
 }
@@ -93,6 +97,6 @@ export default function RiderProfiles() {
   const { riderId } = useParams();
   const { user } = useAuth();
   if (!PROFILE_READERS.includes(user?.role) || platformDashboardFirst(user)) return <p role="status">Rider profiles are unavailable.</p>;
-  const identity = [user.id, activeBarn?.get?.() || user.barn_id || user.primary_barn_id, user.role, user.platform_role, user.minor_status, riderId];
-  return <Workspace key={JSON.stringify(identity)} riderId={riderId} staff={profileStaff(user)} />;
+  const identity = [user.id, activeBarn?.get?.() || user.barn_id || user.primary_barn_id, user.role, user.platform_role, user.minor_status];
+  return <Workspace key={JSON.stringify(identity)} riderId={riderId} directoryAllowed={canBrowseRiderDirectory(user)} staff={profileStaff(user)} />;
 }

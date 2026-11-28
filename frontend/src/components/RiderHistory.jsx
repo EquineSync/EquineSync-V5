@@ -10,7 +10,7 @@ const labels = {
   score: "Score", time_seconds: "Time (seconds)", placing: "Placing", class_size: "Class size",
   faults: "Faults", trainer_rating: "Trainer rating", outcome: "Outcome",
 };
-const label = key => Object.hasOwn(labels, key) ? labels[key] : (key ? key.replaceAll("_", " ") : "Not recorded");
+const label = key => Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : (key ? key.replaceAll("_", " ") : "Not recorded");
 const source = piece => [label(piece.source?.kind), piece.source?.reference].filter(Boolean).join(" · ");
 const measurements = ["outcome", "placing", "class_size", "score", "time_seconds", "faults", "trainer_rating"];
 const textList = value => Array.isArray(value) && isTextList(value);
@@ -58,7 +58,7 @@ function Comparison({ data }) {
   </section>;
 }
 
-function Pieces({ data, riderId, base, config, onExpiry }) {
+function Pieces({ data, riderId, base, staff, config, onExpiry }) {
   const [selected, setSelected] = useState([]);
   const [submitted, setSubmitted] = useState(null);
   const compareConfig = useMemo(() => ({ ...config, params: { select: submitted?.join(",") } }), [config, submitted]);
@@ -70,15 +70,15 @@ function Pieces({ data, riderId, base, config, onExpiry }) {
   return <>
     {data.note && <p className="text-equine-inkMuted">{data.note}</p>}
     {data.gaps.map(gap => <p key={gap}>{gap}</p>)}
-    {data.pieces.length === 0 ? <p>No recorded history for this rider.</p> : <>
+    {data.pieces.length === 0 ? <p>{staff ? "No recorded history for this rider." : "No recorded history is available to you for this rider."}</p> : <>
       <fieldset><legend className="font-semibold mt-4">Choose two records to compare</legend>
         <ul>{data.pieces.map(piece => <li key={piece.key} className="py-3 border-b border-equine-hairline">
           <label className="inline-flex gap-2 items-center">
             <input type="checkbox" checked={selected.includes(piece.key)} disabled={selected.length === 2 && !selected.includes(piece.key)}
               onChange={() => toggle(piece.key)} />
-            {piece.title || label(piece.kind)}
+            {piece.title || label(piece.kind)} · {piece.date || "Date unknown"}
           </label>
-          <p>{piece.date || "Date unknown"} · {piece.discipline || "Discipline not recorded"} · {label(piece.kind)}</p>
+          <p>{piece.discipline || "Discipline not recorded"} · {label(piece.kind)}</p>
           <p>Source · {source(piece)}</p>
           {piece.division && <p>Division · {piece.division}</p>}
           {piece.published !== undefined && <p>{piece.published ? (piece.published_is_current ? "Published" : "Changes since publication") : "Unpublished"}</p>}
@@ -94,13 +94,13 @@ function Pieces({ data, riderId, base, config, onExpiry }) {
   </>;
 }
 
-export default function RiderHistory({ riderId, base, config, onExpiry }) {
+export default function RiderHistory({ riderId, base, staff, config, onExpiry }) {
   const pick = useCallback(data => data?.rider_id === riderId && Array.isArray(data.pieces) &&
     data.pieces.every(isPiece) && textList(data.gaps) && isText(data.note) ? data : null, [riderId]);
   return <Card>
     <h2 className="font-display text-2xl">Recorded history</h2>
     <RiderEvidenceRead path={base + "/history"} pick={pick} config={config} onExpiry={onExpiry} label="Rider history">
-      {data => <Pieces {...{ data, riderId, base, config, onExpiry }} />}
+      {data => <Pieces {...{ data, riderId, base, staff, config, onExpiry }} />}
     </RiderEvidenceRead>
   </Card>;
 }

@@ -18,7 +18,7 @@ import { INSTRUCTION_REVIEW_STAFF_ROLES, useInstructionReviewsAvailable } from "
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import { useRiderOwnsHorse, withRiderHorses } from "../lib/riderHorsesCapability";
 import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
-import { profileStaff } from "../lib/riderProfiles";
+import { canBrowseRiderDirectory } from "../lib/riderProfiles";
 import { useRiderPracticeAvailable } from "../lib/riderPracticeCapability";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 import ProfileMenu from "./ProfileMenu";
@@ -199,14 +199,15 @@ export default function Sidebar({ onNavigate }) {
   const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
   const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
   const riderAssessments = useRiderAssessmentsAvailable(navSections.some(hasTrainingLog));
-  const practiceAvailable = useRiderPracticeAvailable(profileStaff(user));
+  const directoryAllowed = canBrowseRiderDirectory(user);
+  const practiceAvailable = useRiderPracticeAvailable(directoryAllowed);
   const riderPractice = practiceAvailable && RIDER_PRACTICE_ROLES.includes(user?.role);
   const instructionReviews = useInstructionReviewsAvailable(INSTRUCTION_REVIEW_STAFF_ROLES.includes(user?.role));
   const riderOwnsHorse = useRiderOwnsHorse(user?.role === "rider");
   const sections = withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
     withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments), riderPractice),
     groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse);
-  const shownSections = practiceAvailable && profileStaff(user)
+  const shownSections = practiceAvailable && directoryAllowed
     ? sections.map((section, index) => index === 0 ? { ...section, items: [...section.items,
       { to: "/rider-profiles", label: "Rider profiles", icon: "profile" }] } : section)
     : sections;
