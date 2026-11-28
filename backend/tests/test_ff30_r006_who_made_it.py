@@ -538,9 +538,9 @@ def test_when_the_events_index_cannot_be_made_the_panel_still_answers_and_the_lo
                                                                                          monkeypatch, caplog, failure):
     # An index is for speed. If it cannot be made, whatever the error, the panel answers without it, and the log names
     # the error, with its code where it has one. Here the helper raises: the database user may not create indexes;
-    # the connection is lost (not an OperationFailure, and no code); an error that is not the driver's at all. (Where
-    # the helper's import sits is not tested here: the stub replaces the helper, not the import.) Never the error's
-    # message, which can name the database.
+    # the connection is lost (not an OperationFailure, and no code); an error that is not the driver's at all. Never
+    # the error's message, which can name the database. The stub is seen because the helper is imported each time the
+    # panel needs it; whether that import is inside the try (so that a failed import is caught too) is not tested here.
     switched_on(monkeypatch)
     error, said = {
         "refused-with-a-code": (
