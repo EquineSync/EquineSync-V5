@@ -148,6 +148,17 @@ def test_a_child_who_rides_as_the_substitute_is_the_lessons_rider(on_mongo, ds, 
     on_mongo(scenario)
 
 
+def test_an_older_lesson_that_names_its_trainer_only_as_trainer_user_id_counts(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch)
+        await a_lesson(db, trainer_id=None, trainer_user_id="trina")
+        assert await opens(db)
+        assert await refused(db, "tom")
+    on_mongo(scenario)
+
+
 @pytest.mark.parametrize("case", [
     "a-lesson-that-already-took-place", "a-cancelled-lesson", "a-familys-late-cancel",
     "a-late-cancel-the-trainer-recorded", "a-completed-lesson", "a-lesson-another-trainer-takes",
@@ -161,7 +172,7 @@ def test_a_lesson_that_is_not_a_ground_opens_nothing(on_mongo, ds, voids, monkey
         rider = dict(RIDER)
         lesson = {}
         if case == "a-lesson-that-already-took-place":
-            lesson = {"start_time": when(-2)}
+            lesson = {"start_time": when(-1)}
         elif case == "a-cancelled-lesson":
             lesson = {"status": "cancelled", "cancelled": True}
         elif case == "a-familys-late-cancel":                       # core/lesson_client_cancel: the lesson is cancelled
@@ -219,6 +230,23 @@ def test_a_standing_place_that_starts_later_has_not_ended(on_mongo, ds, voids, m
         await the_childs_agreement(db, api, monkeypatch)
         await a_place(db, starts_on="2099-01-05")
         assert await opens(db)
+    on_mongo(scenario)
+
+
+def test_a_standing_place_holds_through_its_last_day(on_mongo, ds, voids, monkeypatch):
+    # "Today or later", on a day held still so the test does not depend on the hour it runs.
+    switched_on(monkeypatch)
+
+    async def the_20th(db, barn_id):
+        return "2026-11-20"
+    monkeypatch.setattr(lesson_openings, "_barn_today", the_20th)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch)
+        await a_place(db, status="ended", ends_on="2026-11-20")
+        assert await opens(db)
+        await db[lesson_openings.COMMITMENTS].update_one({"id": "lsc-1"}, {"$set": {"ends_on": "2026-11-19"}})
+        assert await refused(db)
     on_mongo(scenario)
 
 
@@ -291,7 +319,8 @@ def test_an_agreement_in_force_that_names_the_childs_rider_record_is_a_ground(on
     "the-agreement-was-ended", "its-term-is-over", "it-has-not-started", "it-names-another-child-of-the-family",
     "it-is-another-trainers", "someone-other-than-the-payer-accepted-it", "the-accepted-terms-are-not-these-terms",
     "the-payer-is-no-longer-the-childs-guardian", "its-program-is-closed", "it-is-another-barns",
-    "a-later-version-in-force-names-another-child"])
+    "a-later-version-in-force-names-another-child", "it-is-another-trainers-under-this-trainers-program",
+    "its-program-is-another-trainers", "its-beneficiary-id-is-not-an-id"])
 def test_an_agreement_that_is_not_in_force_for_the_child_opens_nothing(on_mongo, ds, voids, monkeypatch, case):
     switched_on(monkeypatch)
 
@@ -331,6 +360,13 @@ def test_an_agreement_that_is_not_in_force_for_the_child_opens_nothing(on_mongo,
             await db.trainer_billing_programs.update_one({"id": "prog-1"}, {"$set": {"status": "archived"}})
         elif case == "it-is-another-barns":
             await db.trainer_billing_agreements.update_one({"id": "tba-1"}, {"$set": {"barn_id": "barn-2"}})
+        elif case == "it-is-another-trainers-under-this-trainers-program":
+            await db.trainer_billing_agreements.update_one({"id": "tba-1"}, {"$set": {"trainer_user_id": "tom"}})
+        elif case == "its-program-is-another-trainers":
+            await db.trainer_billing_programs.update_one({"id": "prog-1"}, {"$set": {"trainer_user_id": "tom"}})
+        elif case == "its-beneficiary-id-is-not-an-id":             # a list that holds the rider's id: refused, no error
+            await db.trainer_billing_agreements.update_one(
+                {"id": "tba-1"}, {"$set": {"versions.0.beneficiary": {"kind": "rider", "id": ["r-teen"]}}})
         elif case == "a-later-version-in-force-names-another-child":    # the older version named this child
             await db.trainer_billing_agreements.update_one({"id": "tba-1"}, {"$push": {"versions": {
                 "version": 2, "status": "accepted", "effective_from": "2026-06-01", "effective_through": None,
@@ -365,6 +401,52 @@ def test_a_trainer_who_has_left_the_barn_is_refused_whatever_is_on_record(on_mon
         await db.users.update_one({"id": "trina"}, {"$set": {"barn_id": "barn-2"}})      # gone; the record is left
         with pytest.raises(signed_copy_readers.NotFound):
             await signed_copy_readers.open_part(db, request=request, user=trina, part="document")
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("case", ["the-profile-is-another-barns", "no-such-profile", "the-profile-has-ended"])
+def test_an_id_with_no_profile_of_this_barn_behind_it_ties_nothing(on_mongo, ds, voids, monkeypatch, case):
+    # The rider form stores whatever student_profile_id it is given. Inside this rule the id ties only while a student
+    # profile with that id exists in the agreement's barn and has not ended (lead, 28 Nov 2026).
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch)
+        await a_lesson(db)
+        await a_place(db)
+        assert await opens(db)
+        if case == "the-profile-is-another-barns":
+            await db.student_profiles.update_one({"id": CHILD}, {"$set": {"barn_id": "barn-2"}})
+        elif case == "no-such-profile":
+            await db.student_profiles.delete_one({"id": CHILD})
+        else:
+            await db.student_profiles.update_one({"id": CHILD}, {"$set": {"archived_at": "2026-11-01T00:00:00Z"}})
+        assert await refused(db), case
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("named", ["nothing", "a-value-that-is-not-an-id"])
+def test_an_agreement_that_names_no_child_gives_no_trainer_a_ground(on_mongo, ds, voids, monkeypatch, named):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch)
+        await a_lesson(db)
+        value = None if named == "nothing" else {"id": CHILD}
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"subject_student_profile_id": value}})
+        assert await refused(db), named
+    on_mongo(scenario)
+
+
+def test_with_the_switch_off_a_ground_opens_nothing(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch)
+        await a_lesson(db)
+        assert await opens(db)
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send,signature_webhook_gate")    # signed copies off
+        assert await refused(db)
     on_mongo(scenario)
 
 
