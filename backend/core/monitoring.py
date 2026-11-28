@@ -60,7 +60,8 @@ def _redact_mapping(value: Any) -> Any:
 # account deletion), and so does every frame of a request to the routes below, because FastAPI's own frames hold the
 # parsed body too.
 # A message send's frames (FF-31-R002) hold the message itself (subject, body, recipients), its sender and any
-# database error, whose text can name a host; its error logs carry the stack, so they drop their variables too.
+# database error, whose text can name a host; its error logs carry the stack, so they drop their variables too, and,
+# since they run in the request's scope, its request body (_NO_BODY_LOGGERS).
 _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_leads", "routes.public_leads",
                       "httpx", "httpcore", "core.rider_health", "routes.rider_health",
                       "core.provider_messaging", "core.communication_commands")
@@ -92,9 +93,13 @@ def _drop_sensitive_frame_vars(event: dict[str, Any]) -> None:
                     frame.pop("vars", None)
 
 
+_NO_BODY_LOGGERS = ("core.provider_messaging", "core.communication_commands")
+
+
 def _drop_request_body(event: dict[str, Any]) -> None:
     request = event.get("request")
-    if isinstance(request, dict) and "data" in request and _is_no_data_request(event):
+    if isinstance(request, dict) and "data" in request and (
+            _is_no_data_request(event) or str(event.get("logger") or "") in _NO_BODY_LOGGERS):
         request["data"] = "[Filtered]"
 
 

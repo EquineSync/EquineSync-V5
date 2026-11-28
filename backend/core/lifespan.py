@@ -1409,11 +1409,12 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         # FF-31-R002 PR A: the message transactions' drain (below) has 10 s from the start of shutdown, not from the
         # end of the other drains (the transactions keep running meanwhile), so it adds at most the 1 s it gives the
         # ones it cancels: about 21 s in all at worst, not 31 s.
-        # Like every step here, its clock never stops shutdown: without one, the drain has its 10 s from its start.
+        # Like the drains below, its clock never stops shutdown: without one, the drain has its 10 s from its start.
         try:
             drain_messages_by = asyncio.get_running_loop().time() + MESSAGE_DRAIN_SECONDS
-        except Exception:
+        except Exception as exc:
             drain_messages_by = None
+            logger.warning("shutdown: message drain timed from its own start", extra={"error_class": type(exc).__name__})
         if group_retry is not None:
             group_retry.cancel()
             await asyncio.gather(group_retry, return_exceptions=True)

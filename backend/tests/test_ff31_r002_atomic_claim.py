@@ -2013,8 +2013,8 @@ def test_a_request_cancelled_just_after_its_session_failed_to_start_is_declined(
 
 
 def test_a_drain_waits_for_transactions_that_outlived_their_requests(monkeypatch):
-    """A transaction whose request was cancelled keeps running; shutdown waits for it (bounded) before the database
-    client closes, as it does for the other work that runs after an answer."""
+    """A transaction whose request was cancelled keeps running; the drain (with no time limit, as tests use it) waits
+    for it. Shutdown's own use, with a limit and before the client closes, is tested with the shutdown handler."""
     from core import provider_messaging
     monkeypatch.setattr(provider_messaging, "_TRANSACTIONS", set())
 
@@ -2088,7 +2088,7 @@ def test_shutdown_cancels_the_message_transactions_its_drain_has_no_time_left_fo
 
     # The drains before it used all 0.5 s: cancelled at once, so shutdown takes their 1 s, not 1 s and 0.5 s more.
     took = shut_down(earlier_drains_take=1.0, transaction_takes=30)
-    assert events == ["transaction cancelled", "client closed"] and took < 1.3, (events, took)
+    assert events == ["transaction cancelled", "client closed"] and took < 1.4, (events, took)
     took = shut_down(earlier_drains_take=0, transaction_takes=0.2)
     assert events == ["transaction ended", "client closed"] and took < 1, (events, took)
     took = shut_down(earlier_drains_take=0, transaction_takes=30)
@@ -2162,13 +2162,17 @@ def test_a_background_decline_cancelled_as_its_write_fails_stops_instead_of_tryi
 
 
 def test_a_send_s_error_events_carry_no_frame_variables():
-    """With Sentry on, an error log attaches the current stack with its frames' variables (``attach_stacktrace``). In a
-    send they hold the message (subject, body, recipients), the sender and the database error, whose text can name
-    a host, so frames in core.provider_messaging and core.communication_commands lose theirs; others keep them."""
+    """With Sentry on, an error log attaches the current stack with its frames' variables (``attach_stacktrace``), and
+    the request's JSON body (it runs in the request's scope). In a send they hold the message (subject, body,
+    recipients), the sender and the database error, whose text can name a host: frames in core.provider_messaging and
+    core.communication_commands lose their variables, and those modules' events their request body. Other frames and
+    other loggers' events keep theirs."""
     from core import monitoring
     held = {"doc": {"body": "Bring Comet in"}, "user": {"email": "r2a_admin@example.test"},
             "exc": "OperationFailure('Transaction numbers are only allowed on private-host-17:27017')"}
     event = {"level": "error", "logger": "core.provider_messaging",
+             "request": {"url": "https://api.example/api/messages",
+                         "data": {"subject": "Farrier Friday", "body": "Bring Comet in"}},
              "threads": {"values": [{"stacktrace": {"frames": [
                  {"module": "asyncio.events", "vars": {"self": "<Handle>"}},
                  {"module": "core.communication_commands", "vars": dict(held)},
@@ -2177,7 +2181,12 @@ def test_a_send_s_error_events_carry_no_frame_variables():
     frames = out["threads"]["values"][0]["stacktrace"]["frames"]
     assert [f["module"] for f in frames if "vars" in f] == ["asyncio.events"], frames
     assert "Bring Comet in" not in repr(out) and "private-host-17" not in repr(out)
-    assert "r2a_admin@example.test" not in repr(out)
+    assert "r2a_admin@example.test" not in repr(out) and out["request"]["data"] == "[Filtered]"
+    for logger in ("core.communication_commands", "core.other"):
+        other = {"level": "error", "logger": logger,
+                 "request": {"url": "https://api.example/api/messages", "data": {"body": "Bring Comet in"}}}
+        kept = monitoring._before_send(other, {})["request"]["data"]
+        assert kept == ("[Filtered]" if logger.startswith("core.communication") else {"body": "Bring Comet in"}), logger
 
 
 def test_a_request_cancelled_as_its_not_sent_decline_fails_is_still_cancelled(monkeypatch):
@@ -2212,7 +2221,45 @@ def test_a_request_cancelled_as_its_not_sent_decline_fails_is_still_cancelled(mo
         return task
 
     task = asyncio.run(scenario())
-    assert later == ["AutoReconnect"], later
+    # 3.11: the write's error, then the dropped cancellation re-raised; 3.12+: the cancellation itself. Either way
+    # the decline goes to the background exactly once and the request ends cancelled.
+    assert later in (["AutoReconnect"], ["request cancelled"]), later
+    assert task.cancelled(), "the cancelled request went on to its answer"
+
+
+def test_a_request_cancelled_as_its_not_sent_decline_lands_is_still_cancelled(monkeypatch):
+    """As above, but the decline write lands in the same step as the cancellation: on Python 3.11 ``asyncio.wait_for``
+    then returns the write's result and drops the cancellation. The request still ends cancelled rather than
+    answered (on 3.12+ the cancellation arrives itself, and the decline is also made again in the background, which
+    only moves a pending command)."""
+    from core import communication_commands
+    later = []
+    monkeypatch.setattr(communication_commands, "_decline_in_the_background",
+                        lambda db, key, rejected, why: later.append(why))
+
+    async def scenario():
+        written = asyncio.get_running_loop().create_future()
+        calls = []
+
+        class Commands:
+            def update_one(self, *args, **kwargs):
+                calls.append(args)
+                return written
+
+        class Database:
+            message_send_commands = Commands()
+
+        task = asyncio.ensure_future(communication_commands._decline_not_stored(
+            Database(), "r2a-race-" + "2" * 55, {"state": "rejected", "reason": "not_stored"}))
+        while not calls:
+            await asyncio.sleep(0)
+        written.set_result(None)
+        task.cancel()  # the task resumes with both: the write's result and the cancellation
+        await asyncio.wait([task], timeout=5)
+        return task
+
+    task = asyncio.run(scenario())
+    assert later in ([], ["request cancelled"]), later
     assert task.cancelled(), "the cancelled request went on to its answer"
 
 

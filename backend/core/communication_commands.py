@@ -120,6 +120,9 @@ async def _decline_not_stored(db, key, rejected):
     except asyncio.CancelledError:
         _decline_in_the_background(db, key, rejected, 'request cancelled')
         raise
+    else:
+        if _cancelled_meanwhile():  # the decline landed as the request was cancelled (3.11's wait_for drops it)
+            raise asyncio.CancelledError()
 
 
 def _cancelled_meanwhile() -> bool:
