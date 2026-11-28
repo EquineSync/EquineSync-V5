@@ -528,3 +528,68 @@ def test_where_a_horses_assigned_trainer_counts_an_open_on_the_assignment_holds_
         await db.horses.update_one({"id": "h-1"}, {"$set": {"trainer_id": "tom"}})
         assert only((await shown(db)).get("opened") or [])["holds"] is False
     on_mongo(scenario)
+
+
+
+# ---------- the second independent review's findings ----------
+
+def test_a_trainer_who_is_no_longer_a_trainer_here_holds_no_childs_footing(on_mongo, ds, voids, monkeypatch):
+    # The open, the horse and link checks and the panel's list of who can open it all ask for the trainer role. So
+    # does whether a child's ground still holds: a barn manager now is not let in on it.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        await opened(db)
+        await db.users.update_one({"id": "trina"}, {"$set": {"role": "barn_manager"}})
+        answer = await shown(db)
+        assert answer["trainers"] == []
+        entry = only(answer.get("opened") or [])
+        assert entry["by"] == person("Trina") and entry["holds"] is False
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("given, kept", [
+    ({"ground": "agreement", "record_id": "tba-1", "version": "1", "tie": {"kind": "agreement"}},
+     {"ground": "agreement", "record_id": "tba-1", "tie": {"kind": "agreement"}}),
+    ({"ground": "agreement", "record_id": "tba-1", "version": 2, "tie": {"kind": "agreement"}},
+     {"ground": "agreement", "record_id": "tba-1", "version": 2, "tie": {"kind": "agreement"}}),
+    ({"ground": "horse", "record_id": "h-1", "by": "the owner said so"}, {"ground": "horse", "record_id": "h-1"}),
+    ({"ground": "horse", "record_id": "h-1", "by": "assignment", "horse_name": "Star"},
+     {"ground": "horse", "record_id": "h-1", "by": "assignment"}),
+    ({"ground": "client_link", "record_id": "link-1", "tie": {"kind": "lesson"}, "client": "Owen"},
+     {"ground": "client_link", "record_id": "link-1"}),
+    ({"ground": "lesson", "record_id": "les-1", "tie": {"kind": "lesson", "rider_id": "r-teen", "note": "by phone"}},
+     {"ground": "lesson", "record_id": "les-1", "tie": {"kind": "lesson"}}),
+    ({"ground": "lesson", "record_id": "les-1", "tie": {"kind": "rider_record", "rider_id": 7}}, None),
+    ({"ground": "standing_place", "record_id": "lsc-1", "tie": {"kind": "Teen Rider"}}, None),
+    ({"ground": "standing_place", "record_id": "lsc-1"}, None),
+    ({"ground": "lesson", "record_id": "", "tie": {"kind": "lesson"}}, None),
+    ({"ground": "lesson", "record_id": 5, "tie": {"kind": "lesson"}}, None),
+    ({}, None),
+], ids=["a-version-that-is-not-a-number", "a-version", "a-way-it-held-of-no-known-kind", "a-horse-by-assignment",
+        "a-link-given-a-tie", "a-lesson-tie-with-more", "a-rider-id-that-is-not-a-string", "a-tie-of-no-known-kind",
+        "a-childs-ground-with-no-tie", "an-empty-record-id", "a-record-id-that-is-not-a-string", "nothing"])
+def test_the_row_keeps_each_grounds_fixed_kinds_and_nothing_it_cannot_name(given, kept):
+    # The allowlist itself, for every ground and tie: what the lead listed is kept, nothing else; and a footing whose
+    # record or tie it cannot name is not said at all (the row then records "footing not recorded").
+    from core import signed_copy_readers
+    assert signed_copy_readers._as_recorded(given) == kept
+
+
+def test_opens_at_the_same_instant_keep_a_fixed_order(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        row = await opened(db)
+        mine = {key: value for key, value in row.items() if key != "id"}
+        await db.audit_log.delete_many({"id": row["id"]})
+        at = "2026-11-28T10:00:00+00:00"
+        await db.audit_log.insert_many([
+            {**mine, "id": "a-open", "ts": at, "metadata": {**row["metadata"], "part": "document"}},
+            {**mine, "id": "b-open", "ts": at, "metadata": {**row["metadata"], "part": "certificate"}}])
+        assert [entry["part"] for entry in (await shown(db)).get("opened") or []] == ["certificate", "document"]
+    on_mongo(scenario)

@@ -451,7 +451,7 @@ test("on an adult's agreement the list of who can open it does not apply, and wh
   expect(openedBy()).toHaveTextContent("Trina opened the signed agreement on DT(2026-11-25T10:00:00+00:00). On a client link with the rider.");
 });
 
-test("with no opens in the answer there is no Opened by part, and a footing the words do not know is not guessed at", async () => {
+test("with no opens in the answer there is no Opened by part", async () => {
   answering(answers([trainer([lesson()])]));
   await show();
   await openPanel();
