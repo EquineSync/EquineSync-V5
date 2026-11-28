@@ -424,8 +424,10 @@ def test_with_the_switch_on_a_medication_named_in_a_note_is_not_sent(monkeypatch
     feeding['prep_instructions'] = 'Soak the beet pulp. Mix Bute 2 g and Vitamin E 2000 IU into the AM feed.'
     feeding['staff_only_warnings'] = 'On Previcox 1 daily, so watch her appetite.'
     feeding['horse_preferences'] = 'Likes carrots. Adequan IM monthly.'
-    prepare(c, supplied_details='She had banamine at 6. Give 7.5 g bute daily. Hay is wet.')
+    _job, view, _body = prepare(c, supplied_details='She had banamine at 6. Give 7.5 g bute daily. Hay is wet.')
     sent = extractor.calls[0]['text']
+    shown = json.dumps(view['original']['sources'])   # the sources as the panel shows them: as the checklist read them
+    assert care.MEDICATION_NOT_SENT in shown and 'Mix Bute' not in shown and 'Soak the beet pulp.' in shown
     for words in ('Equioxx', 'bute', 'Bute', 'Vitamin E', 'Previcox', 'banamine', '2000 IU', 'Adequan', '7.'):
         assert words not in sent, words
     for kept in ('Soak the beet pulp.', 'Legacy: 2 scoops each morning', 'Hay is wet.', 'Likes carrots.'):
