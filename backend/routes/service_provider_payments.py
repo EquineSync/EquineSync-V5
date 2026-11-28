@@ -522,10 +522,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not existing:
             raise HTTPException(404, "Invoice not found")
         # #1758: the claim's request id. An editor command's is its own. A caller's is kept in its own namespace,
-        # "direct-<id>", because the editor path settles a command whose answer was lost by finding a completed effect
-        # by request id and provider on any of the provider's invoices: a direct refund must never be that effect.
+        # "direct:<id>", because the editor path settles a command whose answer was lost by finding a completed effect
+        # by request id and provider on any of the provider's invoices: a direct refund must never be that effect. An
+        # editor request id can never contain the colon (core/editor_commands.py), so no editor id equals a direct one.
         editor_request_id = getattr(request.state, "editor_request_id", None)
-        request_id = editor_request_id or (f"direct-{body.request_id}" if body.request_id else None)
+        request_id = editor_request_id or (f"direct:{body.request_id}" if body.request_id else None)
         # A refund already done under this request id is answered from its first result, before anything else is
         # read or asked of Stripe (the invoice may be fully refunded by it, which would refuse it below).
         if body.request_id:
