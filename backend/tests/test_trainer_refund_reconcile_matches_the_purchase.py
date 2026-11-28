@@ -3,9 +3,13 @@
 The editor-command path keeps a receipt per command (`registered_editor_command_receipts`). When a command's answer is
 lost, its receipt stays pending, and reading it again runs `reconcile` (`core/finance_editor_commands.py`), which looks
 for the financial effect the command made. For a trainer-package refund it matched a completed `refund` effect by the
-command's request id and the trainer alone, on any of the trainer's purchases. So a completed refund on purchase X under
-request id R was taken as the receipt of a pending command R on purchase Y: a false "completed" receipt, though no money
-moved (the independent read of #1765).
+command's request id and the trainer alone, on any of the trainer's purchases: given a completed refund on purchase X
+under request id R, a pending command R on purchase Y read "completed" with X's id (the independent read of #1765).
+
+No path today leaves that state: the receipt key is the trainer, adapter, action and request id, a second command under
+R with other input is refused (`editor_command_mismatch`), receipts are never removed, and a direct refund claims under
+a fresh id. So this is defence in depth: the receipt is settled by its own purchase's effect because the query says so,
+not because nothing else could share its request id.
 
 A trainer-package refund command always carries its purchase: the screens open the editor with `recordId` = the
 purchase (`TrainerPackagesPanel.jsx`, `TrainerRefundDue.jsx`), and the editor's own check refuses a command whose
@@ -114,8 +118,9 @@ def test_a_lost_answer_on_its_own_purchase_still_reconciles(_require_mongo):
 
 @pytest.mark.requires_mongo
 def test_with_a_completed_refund_on_both_purchases_the_receipt_names_its_own(_require_mongo):
-    """Both purchases carry a completed refund under the same request id (a client that reused it): the receipt is
-    settled by its own purchase's effect, never by the other's."""
+    """Both purchases carry a completed refund under the same request id (a state seeded directly; see the module
+    docstring): the receipt is settled by its own purchase's effect, never by the other's, whichever row the database
+    returns first."""
     async def check(db):
         await db.users.insert_one(dict(TRAINER))
         await db.trainer_package_purchases.insert_many([_purchase(OTHER, [_completed_refund()]),
