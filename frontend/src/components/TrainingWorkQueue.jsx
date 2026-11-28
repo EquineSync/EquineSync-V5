@@ -62,31 +62,33 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
   const horseName = id => horses.find(h => h.id === id)?.name || id;
   useEffect(() => {
     const current = ++generation.current;
+    let live = true;
+    const isStale = () => !live || generation.current !== current;
     async function load() {
       setRead({ status: "loading" });
       try {
         let requested = day;
         if (!requested) {
           const { data } = await api.get("/training/loggable-horses", requestConfig);
-          if (generation.current !== current) return;
+          if (isStale()) return;
           if (!/^\d{4}-\d{2}-\d{2}$/.test(data?.date)) throw new Error();
           requested = data.date;
           setToday(requested);
         }
         const { data } = await api.get("/training-work/queue", { ...requestConfig, params: { date: requested } });
-        if (generation.current !== current) return;
+        if (isStale()) return;
         if (data?.date !== requested || ![data.open, data.outside_enrollment, data.settled_for_this_day]
           .every(rows => Array.isArray(rows) && rows.every(validWork))) throw new Error();
         setRead({ status: "ready", data });
       } catch (error) {
-        if (generation.current !== current) return;
+        if (isStale()) return;
         const kind = readFailure(error);
         if (kind === "failed") setRead({ status: "failed" });
         else onUnavailable(kind);
       }
     }
     load();
-    return () => { generation.current++; };
+    return () => { live = false; };
   }, [day, requestConfig, retry, onUnavailable]);
 
   useEffect(() => {
