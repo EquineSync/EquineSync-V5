@@ -1,0 +1,41 @@
+import React from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import TrainingProgramUpdatePreviews from "./TrainingProgramUpdatePreviews";
+import { api } from "../lib/api";
+
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "trainer", role: "trainer", barn_id: "barn" } }) }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: () => "barn" } }));
+const today = "2026-10-10";
+const earlier = "2026-10-09";
+const work = { id: "w", horse_id: "h", date: today, state: "completed", slot: 1, completion: { brief_update: { state: "accepted" } } };
+const queue = (date, items) => ({ data: { date, truncated: false, settled_for_this_day: items } });
+const preview = { work_id: work.id, date: today, text: "Trot work.", preview_version: "digest", audience: [{ user_id: "alex", name: "Alex" }] };
+beforeEach(() => api.get.mockReset());
+test("changing the session date keeps keyboard focus and clears the older day's preview while the next queue loads", async () => {
+  let finish;
+  api.get.mockResolvedValueOnce({ data: { date: today } }).mockResolvedValueOnce(queue(today, [work]))
+    .mockResolvedValueOnce({ data: preview }).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<TrainingProgramUpdatePreviews horseId="h" />);
+  fireEvent.click(await screen.findByRole("button", { name: /preview update for session/i }));
+  await screen.findByText(preview.text);
+  const date = screen.getByLabelText("Session date");
+  date.focus();
+  fireEvent.change(date, { target: { value: earlier } });
+  expect(document.activeElement).toBe(date);
+  expect(date).toHaveValue(earlier);
+  expect(screen.queryByText(preview.text)).toBeNull();
+  expect(screen.getByText("Loading owner update previews…")).toBeInTheDocument();
+  await act(async () => finish(queue(earlier, [])));
+  expect(document.activeElement).toBe(date);
+  expect(await screen.findByText(/no updates are ready/i)).toBeInTheDocument();
+});
+test.each([["another session", { work_id: "wrong" }], ["another day", { date: earlier }]])(
+  "a structurally complete preview from %s cannot be shown even with a version and a named audience", async (_label, mismatch) => {
+    api.get.mockResolvedValueOnce({ data: { date: today } }).mockResolvedValueOnce(queue(today, [work]))
+      .mockResolvedValueOnce({ data: { ...preview, ...mismatch } });
+    render(<TrainingProgramUpdatePreviews horseId="h" />);
+    fireEvent.click(await screen.findByRole("button", { name: /preview update for session/i }));
+    await waitFor(() => expect(screen.queryByText("The preview could not be loaded.")).toBeInTheDocument());
+    expect(screen.queryByText(preview.text)).toBeNull();
+  }
+);
