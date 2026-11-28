@@ -278,18 +278,20 @@ function DashboardWorkspace({ actorId, barnId }) {
       <SubscriptionUsageSnapshot />
 
       {/* FF-01-R003: Today first. The day's work (sections 1 to 3) comes before setup and readiness. */}
-      {/* SECTION 1 · Right now */}
+      {/* SECTION 1 · Today: four counts, each named in the heading (FF-01-R003: the heading says what the tiles count) */}
+      {/* The lead (28 Nov 2026): "Let the heading wrap". The shared eyebrow holds its text on one line (whitespace-nowrap), */}
+      {/* so this heading's own words carry whitespace-normal; the link keeps its width (shrink-0), so the words wrap, not it. */}
       <SectionEyebrow
         action={
           <Link
             to="/today"
-            className="text-[11px] uppercase tracking-[0.22em] text-equine-lilac/80 hover:text-equine-lavender inline-flex items-center gap-1.5"
+            className="shrink-0 text-[11px] uppercase tracking-[0.22em] text-equine-lilac/80 hover:text-equine-lavender inline-flex items-center gap-1.5"
           >
             Open Today <ArrowRight className="w-3 h-3" />
           </Link>
         }
       >
-        Right Now · Immediate Tasks
+        <span className="whitespace-normal">Today · Feed, Medications, Lessons, Stall Rest</span>
       </SectionEyebrow>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 mb-12 animate-fade-in">
