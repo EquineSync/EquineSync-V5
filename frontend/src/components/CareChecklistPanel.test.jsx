@@ -271,3 +271,11 @@ test("a span that ends at the end of the barn's text is highlighted", async () =
                                         span: { source_id: legacy.id, field: "text", start: 12, end: 19 } }] }));
   expect(document.querySelector("mark")).toHaveTextContent(/^morning$/);
 });
+
+test("a span is highlighted only in the source it names, when both sources have that field", async () => {
+  const other = { id: "legacy:other", label: "Other legacy feeding", values: { text: "3 scoops at night" }, as_of: null };
+  await openWith(pointed({ findings: [{ kind: "conflict", source_ids: [legacy.id, other.id], sources: [legacy, other], span: scoops }] }));
+  const marks = document.querySelectorAll("mark");
+  expect(marks).toHaveLength(1);
+  expect(marks[0]).toHaveTextContent(/^2 scoops$/);
+});
