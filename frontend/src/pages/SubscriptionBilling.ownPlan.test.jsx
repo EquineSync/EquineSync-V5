@@ -876,3 +876,115 @@ describe("a paid Stripe plan in force", () => {
     expect(screen.queryByTestId("subscription-plan-in-force-note")).not.toBeInTheDocument();
   });
 });
+
+// Terms 4.8 (#1594, founder's L15, 19 Nov 2026): the card that sells a plan says it renews and how to cancel, beside
+// each button and before it is pressed. The words about today's charge stay as they were, in their own element.
+describe("a plan chosen at sign-up says that it renews and how to cancel", () => {
+  const awaiting = (tier, trialDays) => ({ barn_id: "acct_owner_x", subscription: null,
+    account: { ...OWN, plan_awaiting_payment: tier, awaiting_trial_days: trialDays } });
+  const twoCycles = (path) => Promise.resolve({ data: path === "/billing/plans"
+    ? [{ tier_code: "trainer_no_lesson", name: "Trainer - No Lesson Program", monthly_price_cents: 2900, annual_price_cents: 29000, has_monthly: true, has_annual: true }]
+    : path === "/subscriptions/me" ? awaiting("trainer_no_lesson", 14) : { plan_tier_code: "free", usage: {}, limits: {} } });
+
+  test("each cycle's button has its own renewal words and the way to cancel", async () => {
+    mockUser = person("trainer");
+    api.get.mockImplementation(twoCycles);
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-terms-monthly").textContent).toBe(
+      "This plan renews automatically every month until you cancel. Cancel any time with Manage in Stripe on this page. How cancelling works");
+    expect(screen.getByTestId("subscription-own-pay-terms-annual").textContent).toBe(
+      "This plan renews automatically every year until you cancel. Cancel any time with Manage in Stripe on this page. How cancelling works");
+    const links = screen.getAllByRole("link", { name: "How cancelling works" });
+    expect(links).toHaveLength(2);
+    links.forEach((link) => expect(link).toHaveAttribute("href", "/terms#payments"));
+    // Dark enough to read: the pale lavender first used here measured 2.8:1 on white and 2.4:1 on the Resume card
+    // (independent review, 28 Nov 2026). Ink is 12:1 or more on both, and still stands out from the muted sentence.
+    links.forEach((link) => expect(link).toHaveClass("underline", "text-equine-ink"));
+    // What today costs is still said, unchanged, beside it.
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
+      .toBe("14-day free trial, then $29 / mo. You are not charged today.");
+  });
+
+  test("with no trial the plan is charged today and still says it renews", async () => {
+    mockUser = person("service_provider");
+    serve({ mine: awaiting("service_provider_premium", 0) });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-terms-monthly")).toHaveTextContent(
+      "This plan renews automatically every month until you cancel.");
+  });
+
+  test("inside the app the store's own sheet states its terms, so the card adds none", async () => {
+    mockNative = true;
+    mockUser = person("trainer");
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-store-btn")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-own-pay-terms-monthly")).toBeNull();
+    expect(screen.queryByRole("link", { name: "How cancelling works" })).toBeNull();
+  });
+});
+
+// CodeRabbit and the independent review of the merge with main (#1671, 28 Nov 2026): the Resume card's cycle buttons
+// start a Checkout for a plan that renews, and a person who sees only their own plan has no plan list on the page, so
+// none of its words either. The card says a plan renews and how to cancel, before its buttons, wherever they are.
+describe("the Resume card says a plan renews and how to cancel", () => {
+  const RENEWS = "A plan renews automatically each billing period until you cancel. "
+    + "Cancel any time with Manage in Stripe on this page. How cancelling works";
+  const ownPlan = (status, extra = {}) => ({ ...extra, barn_id: "acct_owner_x",
+    subscription: stripePlan("trainer_no_lesson", { status }), account: OWN });
+
+  test.each(["canceled", "unpaid", "incomplete_expired"])(
+    "a person's own %s plan says it before the cycle buttons, the only place the page says it", async (status) => {
+      mockUser = person("trainer");
+      serve({ mine: ownPlan(status) });
+      await show();
+      const terms = screen.getByTestId("subscription-resume-terms");
+      expect(terms.textContent).toBe(RENEWS);
+      // A person's own plan has no plan list on the page: these are the page's only renewal words.
+      expect(screen.queryByTestId("subscription-plan-grid-terms")).toBeNull();
+      const links = screen.getAllByRole("link", { name: "How cancelling works" });
+      expect(links).toHaveLength(1);
+      expect(links[0]).toHaveAttribute("href", "/terms#payments");
+      // The link to the cancellation terms is dark enough to read on this tinted card (ink, not pale lavender).
+      expect(links[0]).toHaveClass("underline", "text-equine-ink");
+      // Before the button: read before it is pressed.
+      const button = screen.getByTestId("subscription-resume-trainer_no_lesson-monthly");
+      expect(terms.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+  test("a barn's plan says it in the Resume card too, above the plan list's own words", async () => {
+    mockUser = person("barn_manager");
+    serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn", { status: "unpaid" }), account: { scope: "barn" } } });
+    await show();
+    const terms = screen.getByTestId("subscription-resume-terms");
+    expect(terms.textContent).toBe(RENEWS);
+    const listTerms = screen.getByTestId("subscription-plan-grid-terms");
+    expect(terms.compareDocumentPosition(listTerms) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test("a past-due plan starts no Checkout, so its Resume card adds no renewal words", async () => {
+    mockUser = person("trainer");
+    serve({ mine: ownPlan("past_due", IN_FORCE) });
+    await show();
+    expect(screen.getByTestId("subscription-resume-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-resume-terms")).toBeNull();
+  });
+
+  test("with the plan list unread there is no cycle button, so the Resume card adds no renewal words", async () => {
+    mockUser = person("trainer");
+    serve({ mine: ownPlan("unpaid"), billingReads: "refused" });
+    await show();
+    expect(screen.getByTestId("subscription-resume-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-resume-terms")).toBeNull();
+  });
+
+  test("inside the app the Resume card starts no Checkout, so it adds no renewal words", async () => {
+    mockNative = true;
+    mockUser = person("trainer");
+    serve({ mine: ownPlan("unpaid") });
+    await show();
+    expect(screen.getByTestId("subscription-resume-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-resume-terms")).toBeNull();
+    expect(screen.queryByRole("link", { name: "How cancelling works" })).toBeNull();
+  });
+});

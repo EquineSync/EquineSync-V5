@@ -4,6 +4,7 @@ import { GUARDIAN_SIGNUP, selfSignupRefusal } from "../lib/signupBirthdate";
 import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
 import { Logo } from "../components/Logo";
+import PurchaseTerms from "../components/PurchaseTerms";
 import { Check, ArrowRight, ArrowLeft } from "lucide-react";
 import {
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, PLAN_ORDER, availableCycles, cycleSavingsPct, effectiveCycle,
@@ -290,6 +291,10 @@ export const SignupError = ({ err, next }) => (err ? (
 
 const STEPS = ["Account", "Profile", "Membership"];
 
+// The cycle a checkout started here bills: the one picked when it can be bought, else the first that can (the plan
+// step disables its button when none can). One rule, read by the request and by the words that state the renewal.
+const checkoutCycle = (plan, cycle) => (isPlanCheckoutable(plan, cycle) ? cycle : firstAvailableCycle(plan) || cycle);
+
 export default function Signup() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -510,10 +515,7 @@ export default function Signup() {
       // fall back to whichever cycle is actually checkoutable. The Step 3 UI
       // already disables the CTA when neither cycle is checkoutable, so by
       // the time we get here at least one is guaranteed.
-      let cycleToUse = signupCycle;
-      if (!isPlanCheckoutable(selectedPlan, cycleToUse)) {
-        cycleToUse = firstAvailableCycle(selectedPlan) || cycleToUse;
-      }
+      const cycleToUse = checkoutCycle(selectedPlan, signupCycle);
       const { data } = await api.post("/subscriptions/checkout", {
         plan_tier_code: tier,
         billing_cycle: cycleToUse,
@@ -1090,6 +1092,13 @@ export default function Signup() {
                   You will be asked for a card at checkout before you can use EquineSync. It is not charged until the
                   14-day trial ends.
                 </p>
+              )}
+              {/* Terms 4.8 (#1594): a paid plan bought here on the web says that it renews and how to cancel. The
+                  cycle named is the one the checkout will bill, by the rule launchCheckout sends. */}
+              {!nativeShell && selectedPlanForTier && !selectedPlanForTier.contact_sales
+                && ["monthly", "six_month", "annual"].some((c) => (selectedPlanForTier[`${c}_price_cents`] || 0) > 0) && (
+                <PurchaseTerms cycle={checkoutCycle(selectedPlanForTier, signupCycle)} testid="signup-purchase-terms"
+                  className="text-white/80 text-[14px] -mt-5 mb-8" linkClassName="underline text-brand-lilac" />
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="signup-plan-grid">
