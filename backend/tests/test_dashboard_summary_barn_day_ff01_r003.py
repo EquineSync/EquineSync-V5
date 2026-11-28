@@ -221,6 +221,35 @@ def test_a_lesson_counts_on_the_barns_own_day_however_its_start_was_written(
     assert _summary(client, headers)["lessons_today"] == (1 if on_the_day else 0)
 
 
+# Every way a start is written above, and one written with another zone's offset: an hour ahead of this barn's.
+WRITTEN_AT_THE_EDGES = {
+    **WRITTEN,
+    "with_another_zones_offset": lambda when: when.astimezone(ZoneInfo("America/New_York")).isoformat(),
+}
+
+
+@pytest.mark.parametrize("written", sorted(WRITTEN_AT_THE_EDGES))
+@pytest.mark.parametrize("start,on_the_day", [
+    pytest.param((-1, 23, 59), False, id="the_last_minute_before_the_day"),
+    pytest.param((0, 0, 0), True, id="the_days_first_minute"),
+    pytest.param((0, 23, 59), True, id="the_days_last_minute"),
+    pytest.param((1, 0, 0), False, id="the_first_minute_after_the_day"),
+])
+@pytest.mark.parametrize("moment", ["morning", "evening"])
+def test_a_lesson_at_either_edge_of_the_barns_day_counts_on_its_own_side_of_midnight(
+        client, isolated_app_database, clock, moment, start, on_the_day, written):
+    """The lead (28 Nov 2026): "tests at both edges of the barn's day and for a lesson whose stored start has a
+    different offset from the barn's". Both midnights of the barn's day, a minute either side, read in the morning and
+    in the evening, with the start written each way: as a UTC instant, with the barn's own offset, with none, and with
+    another zone's."""
+    db, now = isolated_app_database, clock(_moment(moment))
+    headers = _world(db)
+    when = _on_the_barns_clock(now, CENTRAL, *start)
+    db.lessons.insert_one({"id": "ff01r003day_lesson", "barn_id": BARN, "horse_id": HORSE, "status": "scheduled",
+                           "start_time": WRITTEN_AT_THE_EDGES[written](when), "duration_min": 60})
+    assert _summary(client, headers)["lessons_today"] == (1 if on_the_day else 0)
+
+
 @pytest.mark.parametrize("slot,on_the_day", [
     pytest.param((0, 0, 0), True, id="the_utc_days_first_minute"),
     pytest.param((0, 23, 59), True, id="the_utc_days_last_minute"),
