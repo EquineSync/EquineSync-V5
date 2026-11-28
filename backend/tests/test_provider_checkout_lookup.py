@@ -1015,12 +1015,16 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     assert (shared.RESEND_LIMIT in step) == (status != "expired"), step
     assert shared.resend_deadline("expired", row["session_expires_at"]) not in step or status != "expired", step
     assert (plookup.INFERRED_STEP in step) == (status != "expired"), step
-    want = {"open": "was open and unpaid when it was bound, so it may since have been paid or have expired.",
+    # The eleventh review: an open session may still be open, or have become a bank transfer since returned, so its
+    # resend is asked only once it was paid, settled or returned.
+    asked = (" If it was paid, or completed as a bank transfer that has since settled or been returned, and the invoice "
+             "still shows this attempt held, resend its payment events from Stripe.")
+    want = {"open": "was open and unpaid when it was bound, so it may since have been paid or have expired." + asked,
             "complete": "was complete but not yet paid when it was bound: a bank transfer, which "
                         "checkout.session.async_payment_succeeded settles or checkout.session.async_payment_failed "
                         "marks returned. If it has settled or been returned",
             "expired": "had already expired unpaid when it was bound, so no payment will finish the attempt.",
-            "not_recorded": "was not paid when it was bound, so it may since have been paid."}[status]
+            "not_recorded": "was not paid when it was bound, so it may since have been paid." + asked}[status]
     assert want in step, step
     assert "once the session is paid" not in step
     if status in ("complete", "expired"):
@@ -1058,14 +1062,28 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
     resend and promised no payment; a bank transfer still to settle is not taken for a lost event; and an open
     session asked about again may since have expired."""
     from core import invoice_checkout_lookup as shared, provider_checkout_lookup as plookup
+    asks = ("resend them from", "resend any", "resend its", "resend that")
     wrong = []
     for case, fn, status, payment, basis, resend, text in _answer_combinations():
         low, without_limit = text.lower(), text.replace(shared.RESEND_LIMIT, "")
         if resend is None and "no unapplied delivery" in low:
             wrong.append((fn, case, "claims an unreadable record shows no unapplied delivery"))
-        asked = any(ask in without_limit.lower() for ask in ("resend them from", "resend any", "resend its", "resend that"))
+        asked = any(ask in without_limit.lower() for ask in asks)
         if shared.RESEND_LIMIT in text and not asked:
             wrong.append((fn, case, "names the resend limits with no resend to make"))
+        if asked and shared.RESEND_LIMIT not in text:  # the eleventh review: the rule runs both ways
+            wrong.append((fn, case, "asks for a resend without Stripe's resend limits"))
+        if basis == plookup.INFERRED and status != "expired" and plookup.INFERRED_STEP not in text:
+            wrong.append((fn, case, "an inferred destination a payment can still reach is not named as inferred"))
+        if status == "open" and resend == []:
+            # Nothing is listed and the session may still be open: a resend is asked only once something has
+            # happened to it (the eleventh review), and a lookup again names a bank transfer since returned.
+            unconditioned = [s for s in without_limit.lower().split(". ") if any(ask in s for ask in asks)
+                             and not any(w in s for w in ("paid", "settled", "returned", "expired"))]
+            if unconditioned:
+                wrong.append((fn, case, "asks an open session with nothing listed for a resend unconditionally"))
+            if fn == "again" and "returned" not in low:
+                wrong.append((fn, case, "an open session asked about again omits a bank transfer since returned"))
         if status == "expired":
             if any(ask in low for ask in ("resend them from", "resend any", "resend its", "resend that")):
                 wrong.append((fn, case, "asks for a resend for an expired session"))
@@ -1076,7 +1094,9 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                 wrong.append((fn, case, "a bank transfer still to settle is not named as one"))
             if resend == [] and "settled or been returned" not in low:
                 wrong.append((fn, case, "asks for a resend before the transfer has settled or been returned"))
-        if fn == "again" and status == "open" and resend == [] and "expired" not in low:
+        # NO_EXPIRY_RELEASE always names an expired session, so it is left out here (the eleventh review).
+        if (fn == "again" and status == "open" and resend == []
+                and "expired" not in text.replace(plookup.NO_EXPIRY_RELEASE, "").lower()):
             wrong.append((fn, case, "an open session asked about again is not said to have possibly expired"))
     assert not wrong, wrong
 

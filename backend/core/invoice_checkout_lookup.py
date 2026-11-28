@@ -469,9 +469,11 @@ _AT_BIND = {
     "unknown": ("Its payment status was not recorded when it was bound, so it may already be paid; its own webhooks "
                 "finish the attempt.",
                 " If the invoice still shows this attempt held, resend its events from Stripe."),
+    # An open session may still be open, or have completed as a bank transfer since returned (the eleventh review).
     "open": ("The session was open and unpaid when it was bound, so it may since have been paid or expired; its own "
              "webhooks finish the attempt either way, as an expiry releases the invoice.",
-             " If the invoice still shows this attempt held, resend its events from Stripe."),
+             " If it was paid or has expired, or completed as a bank transfer that has since settled or been returned, "
+             "and the invoice still shows this attempt held, resend its events from Stripe."),
     "complete": ("The session was complete but not yet paid when it was bound: a bank transfer, which "
                  "checkout.session.async_payment_succeeded settles or checkout.session.async_payment_failed marks "
                  "returned.",
@@ -480,7 +482,8 @@ _AT_BIND = {
     "expired": ("The session had already expired unpaid when it was bound, so its expiry event releases the invoice.",
                 " If the invoice still shows this attempt held, resend that event from Stripe."),
     None: ("The session was not paid when it was bound, so it may since have been paid or expired.",
-           " If the invoice still shows this attempt held, resend its events from Stripe."),
+           " If it was paid or has expired, or completed as a bank transfer that has since settled or been returned, "
+           "and the invoice still shows this attempt held, resend its events from Stripe."),
 }
 
 BANK_TRANSFER_PENDING = ("Stripe reports it complete but not yet paid: a bank transfer, which "

@@ -185,13 +185,18 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     if status == "expired_row_without_payment_status":  # the eighth review: an expired session was never paid
         status = "expired"
         assert "may already be paid" not in step and lookup_mod.SETTLE_NOT_BUILT not in step, step
-    want = {"open": "was open and unpaid when it was bound, so it may since have been paid or expired;",
+    # The eleventh review: an open session may still be open, or have become a bank transfer since returned, so its
+    # resend is asked only once it was paid, expired, settled or returned.
+    asked = (" If it was paid or has expired, or completed as a bank transfer that has since settled or been returned, "
+             "and the invoice still shows this attempt held, resend its events from Stripe.")
+    want = {"open": "was open and unpaid when it was bound, so it may since have been paid or expired; its own webhooks "
+                    "finish the attempt either way, as an expiry releases the invoice." + asked,
             "complete": "was complete but not yet paid when it was bound: a bank transfer, which "
                         "checkout.session.async_payment_succeeded settles or checkout.session.async_payment_failed "
                         "marks returned. If it has settled or been returned",
             "expired": "had already expired unpaid when it was bound, so its expiry event releases the invoice. If "
                        "the invoice still shows this attempt held, resend that event from Stripe.",
-            "not_recorded": "was not paid when it was bound, so it may since have been paid or expired."}[status]
+            "not_recorded": "was not paid when it was bound, so it may since have been paid or expired." + asked}[status]
     assert want in step, step
     assert "once the session is paid" not in step
     if status in ("complete", "expired"):
@@ -207,6 +212,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
     from core import invoice_checkout_lookup as lookup_mod
     now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
     future, past = int(now.timestamp()) + 3600, int(now.timestamp()) - 3600
+    asks = ("resend them from", "resend any", "resend its", "resend that")
     wrong = []
     for status, expires, payments in (("open", future, ("unpaid",)), ("open", past, ("unpaid",)),
                                       ("complete", future, ("paid", "unpaid")), ("expired", past, ("unpaid",))):
@@ -218,22 +224,39 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     row = {"lookup_id": "lk_1", "session_id": "cs_1", "session_status": status,
                            "session_expires_at": expires, **({"session_payment_status": kept} if kept else {})}
                     answers.append((f"again-{kept or 'not kept'}", kept, lookup_mod.already_bound(row, resend)["next_step"]))
+                # A row from #1676, before rows kept the session's status or payment status (the eleventh review):
+                # it may already be paid, and is answered so.
+                first = lookup_mod.already_bound({"lookup_id": "lk_1", "session_id": "cs_1", "session_expires_at": expires},
+                                                 resend)["next_step"]
+                if "may already be paid" not in first or lookup_mod.SETTLE_NOT_BUILT not in first:
+                    wrong.append((("again-neither kept", resend), "a row that kept neither status is not called possibly paid"))
+                answers.append(("again-neither kept", None, first))
                 for fn, kept, text in answers:
                     case = (fn, status, payment, resend)
                     low, without_limit = text.lower(), text.replace(lookup_mod.RESEND_LIMIT, "")
                     if resend is None and "no unapplied delivery" in low:
                         wrong.append((case, "claims an unreadable record shows no unapplied delivery"))
-                    asked = any(ask in without_limit.lower()
-                                for ask in ("resend them from", "resend any", "resend its", "resend that"))
+                    asked = any(ask in without_limit.lower() for ask in asks)
                     if lookup_mod.RESEND_LIMIT in text and not asked:
                         wrong.append((case, "names the resend limits with no resend to make"))
+                    if asked and lookup_mod.RESEND_LIMIT not in text:  # the eleventh review: both ways
+                        wrong.append((case, "asks for a resend without Stripe's resend limits"))
+                    if fn != "again-neither kept" and status == "open" and resend == []:
+                        # Nothing is listed and the session may still be open: a resend is asked only once something
+                        # has happened to it, and a lookup again names a bank transfer since returned.
+                        unconditioned = [s for s in without_limit.lower().split(". ") if any(ask in s for ask in asks)
+                                         and not any(w in s for w in ("paid", "settled", "returned", "expired"))]
+                        if unconditioned:
+                            wrong.append((case, "asks an open session with nothing listed for a resend unconditionally"))
+                        if fn.startswith("again") and "returned" not in low:
+                            wrong.append((case, "an open session asked about again omits a bank transfer since returned"))
                     if status == "complete" and payment == "unpaid" and kept:
                         if "bank transfer" not in low or "returned" not in low:
                             wrong.append((case, "a bank transfer still to settle is not named as one"))
                         if resend == [] and "settled or been returned" not in low:
                             wrong.append((case, "asks for a resend before the transfer has settled or been returned"))
-                    if status in ("open", "expired") and ("may already be paid" in low
-                                                         or lookup_mod.SETTLE_NOT_BUILT in text):
+                    if (fn != "again-neither kept" and status in ("open", "expired")
+                            and ("may already be paid" in low or lookup_mod.SETTLE_NOT_BUILT in text)):
                         wrong.append((case, "a session open or expired at the bind called possibly paid"))
     assert not wrong, wrong
 

@@ -341,8 +341,10 @@ def next_step(verdict: str, projection: Optional[Dict[str, Any]] = None) -> str:
 _AT_BIND = {
     "paid": ("The session was paid when it was bound; its payment webhooks finish the attempt.",
              " If the invoice still shows this attempt held, resend its events from Stripe."),
+    # An open session may still be open, or have completed as a bank transfer since returned (the eleventh review).
     "open": ("The session was open and unpaid when it was bound, so it may since have been paid or have expired.",
-             " If it was paid and the invoice still shows this attempt held, resend its payment events from Stripe."),
+             " If it was paid, or completed as a bank transfer that has since settled or been returned, and the invoice "
+             "still shows this attempt held, resend its payment events from Stripe."),
     "complete": ("The session was complete but not yet paid when it was bound: a bank transfer, which "
                  "checkout.session.async_payment_succeeded settles or checkout.session.async_payment_failed marks "
                  "returned.",
@@ -351,7 +353,8 @@ _AT_BIND = {
     # The provider webhook ignores an expiry, and the ledger answers its resend as a duplicate: nothing is asked.
     "expired": ("The session had already expired unpaid when it was bound, so no payment will finish the attempt.", ""),
     None: ("The session was not paid when it was bound, so it may since have been paid.",
-           " If the invoice still shows this attempt held, resend its events from Stripe."),
+           " If it was paid, or completed as a bank transfer that has since settled or been returned, and the invoice "
+           "still shows this attempt held, resend its payment events from Stripe."),
 }
 
 
