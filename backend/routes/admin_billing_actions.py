@@ -1508,7 +1508,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "performed_by_platform_role": user.get("platform_role"),
             "created_at": now,
         }
-        await db.billing_actions.insert_one(entry)
+        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
         await audit.record(
             action="admin.billing.fee_tier.assign",
             user=user,
@@ -1739,7 +1739,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
             "created_at": now,
         }
-        await db.provider_kyc_reviews.insert_one(review)
+        await db.provider_kyc_reviews.insert_one(dict(review))  # #1734: a copy, as the ledger row below
         entry = {
             "id": f"billing_action_{uuid.uuid4().hex[:12]}",
             "action": "kyc.review", "tier": "platform",
@@ -1749,7 +1749,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
             "created_at": now,
         }
-        await db.billing_actions.insert_one(entry)
+        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
         await db[target["collection"]].update_one(
             {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
         await audit.record(
@@ -1803,7 +1803,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
             "created_at": kyc.iso(now_dt),
         }
-        await db.billing_actions.insert_one(entry)
+        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
         await audit.record(
             action=f"admin.billing.kyc.override.{body.action}", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
@@ -1875,7 +1875,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
             "created_at": kyc.iso(now_dt),
         }
-        await db.billing_actions.insert_one(entry)
+        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
         await audit.record(
             action="admin.billing.kyc.resync", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=acct, outcome="success", status_code=200,
@@ -2237,7 +2237,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "performed_by_platform_role": user.get("platform_role"),
             "created_at": now,
         }
-        await db.billing_actions.insert_one(entry)
+        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
         await audit.record(
             action="admin.billing.barn_platform_fee.assign",
             user=user,
