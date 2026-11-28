@@ -1914,7 +1914,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, half)
         details = receipt.get("details") or {}
         gte, lte = lookup.window(command["started_at"])
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        try:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except ValueError:  # no key configured: answered, never an unhandled error
+            raise HTTPException(503, lookup.STRIPE_NOT_CONFIGURED)
         try:
             sessions, complete = await asyncio.to_thread(lookup.list_sessions, client, gte=gte, lte=lte)
         except stripe.StripeError as exc:
@@ -2061,7 +2064,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if young:
             raise HTTPException(409, young)
         gte, lte = lookup.window(effect["started_at"])
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        try:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except ValueError:  # no key configured: answered, never an unhandled error
+            raise HTTPException(503, lookup.STRIPE_NOT_CONFIGURED)
         try:
             sessions, complete = await asyncio.to_thread(lookup.list_sessions, client, gte=gte, lte=lte)
         except stripe.StripeError as exc:

@@ -441,6 +441,10 @@ UNCONFIRMED = ("The lookup could not confirm whether it recorded the session; no
 
 UNRECORDED = ("The lookup's record could not be confirmed; the invoice was not changed. Run the lookup again.")
 
+# A server with the switch on but no Stripe key (CodeRabbit on #1714): nothing is looked up or written.
+STRIPE_NOT_CONFIGURED = ("Stripe is not configured on this server, so nothing was looked up; the invoice was not changed "
+                         "and stays held.")
+
 ALREADY_BOUND = "already_bound_by_lookup"
 
 
