@@ -35,8 +35,9 @@ Where a record keeps no maker (a lesson made before makers were kept, an importe
 Names are read from the user rows by id. Someone who has left the barn is still named, with ``here: False``; an
 account that no longer exists has no name. No user id is returned.
 
-**Opened by** (#1747 PR 2; the lead, 28 Nov 2026). Every open of this signed copy by a trainer, newest first: who,
-when, which part, and the footing the open rested on, which the open itself recorded in its required audit row
+**Opened by** (#1747 PR 2; the lead, 28 Nov 2026). Every open by a trainer of any kept copy of this agreement,
+newest first: who, when, which part, and the footing the open rested on (an open of a copy that is no longer the kept
+one, a minor's replaced guardian copy, is marked as an earlier signed copy, with that copy's date), which the open itself recorded in its required audit row
 (core/signed_copy_readers.open_part). They are read here from those rows, not through the audit route. A footing is
 said as its record is now (read by its id; ``found: False`` where it is gone), and ``holds`` says whether it is still
 among the trainer's grounds today, asked of that ground: a child's ground among the records the rule finds now
@@ -235,16 +236,31 @@ async def _ground(db, barn_id: str, people: Dict[str, Dict[str, Any]], fact: Dic
             "accepted": _who(people, version.get("accepted_by"), version.get("responded_at")), "tie": tie}
 
 
-async def _opens(db, request: Dict[str, Any], copy: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Every open of this signed copy by a trainer, newest first: the required rows open_part writes before the bytes
-    go out, read here (by action and barn, which core/audit indexes with the time). Only this kept copy's: a minor's
-    counted copy can change, and the opens of an earlier one are not opens of this one."""
+async def _opens(db, request: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every open by a trainer of any kept copy of this agreement, newest first: the required rows open_part writes
+    before the bytes go out, read here (by action and barn, which core/audit indexes with the time). A minor's counted
+    copy can be replaced; an open of the earlier copy saw the same child's agreement, so it is listed too, and marked
+    (the lead, 28 Nov 2026)."""
     from core import signed_copy_readers as readers
     return await db.audit_log.find(
         {"action": readers.READ_ACTION, "resource_type": "document_request", "resource_id": request.get("id"),
-         "barn_id": request.get("barn_id"), "outcome": "success", "metadata.reader": readers.TRAINER,
-         "metadata.copy_request_id": copy.get("id")},
+         "barn_id": request.get("barn_id"), "outcome": "success", "metadata.reader": readers.TRAINER},
         {"_id": 0, "ts": 1, "actor_user_id": 1, "metadata": 1}).sort([("ts", -1), ("id", -1)]).to_list(None)
+
+
+async def _earlier_copy(db, request: Dict[str, Any], copy: Dict[str, Any], opened_copy: Any) -> Optional[Dict[str, Any]]:
+    """None for an open of the copy that is kept now. For an open of a copy that no longer is: that copy's date, read
+    from its own row where it is still a guardian copy of this request in this barn (``kept_at: None`` otherwise)."""
+    from core import docusign_signed_copies as copies
+    from core import guardian_envelopes
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+    if opened_copy == copy.get("id"):
+        return None
+    row = (await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+        {"id": opened_copy, "barn_id": request.get("barn_id"), guardian_envelopes.PARENT_FIELD: request.get("id")},
+        {"_id": 0, f"{copies.FIELD}.fetched_at": 1}) if isinstance(opened_copy, str) and opened_copy else None)
+    kept_at = ((row or {}).get(copies.FIELD) or {}).get("fetched_at")
+    return {"kept_at": kept_at if isinstance(kept_at, str) and kept_at else None}
 
 
 async def _now(db, barn_id: str, footing: Any) -> Optional[Dict[str, Any]]:
@@ -328,7 +344,8 @@ async def _opened(db, request: Dict[str, Any], copy: Dict[str, Any], people: Dic
                 held[trainer_id] = {(fact["kind"], fact["record"].get("id")) for fact in facts}
             holds = (footing.get("ground"), footing.get("record_id")) in held[trainer_id]
         out.append({**_who(people, trainer_id, row.get("ts")), "part": metadata.get("part"), "footing": said,
-                    "holds": holds})
+                    "holds": holds,
+                    "earlier_copy": await _earlier_copy(db, request, copy, metadata.get("copy_request_id"))})
     return out
 
 
@@ -345,7 +362,7 @@ async def panel(db, *, request: Optional[Dict[str, Any]], user: Dict[str, Any]) 
     if not copy:
         return {"applies": False, "why": NOT_KEPT}
     if not copy.get(guardian_envelopes.PARENT_FIELD) or request.get("horse_id"):
-        opens = await _opens(db, request, copy)
+        opens = await _opens(db, request)
         people = await _people(db, request.get("barn_id"), [row.get("actor_user_id") for row in opens])
         return {"applies": False, "why": LEASE if copy.get(guardian_envelopes.PARENT_FIELD) else ADULT,
                 "opened": await _opened(db, request, copy, people, opens)}
@@ -364,7 +381,7 @@ async def panel(db, *, request: Optional[Dict[str, Any]], user: Dict[str, Any]) 
     lessons_shown = [fact for _, facts, _ in shown for fact in facts if fact["kind"] == rule.LESSON]
     for fact in lessons_shown:
         fact["substitutions"] = await _substitutions(db, fact["record"])
-    opens = await _opens(db, request, copy)
+    opens = await _opens(db, request)
     people = await _people(db, barn_id, [trainer_id for trainer_id, _, _ in shown]
                            + [uid for _, facts, _ in shown for fact in facts for uid in _ids(fact)]
                            + [row.get("actor_user_id") for row in opens])
