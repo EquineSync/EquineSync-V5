@@ -96,6 +96,7 @@ async def _setup(c, actors, actor, monkeypatch, fake, *, features="checkout_look
     monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: fake)
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_no_provider")
     monkeypatch.setenv("FINANCE_FEATURES", features)
+    monkeypatch.delenv("IDENTITY_FEATURES", raising=False)  # today's billing set, whatever the shell has (CodeRabbit)
     monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
     monkeypatch.delenv("STRIPE_BARN_INVOICE_CONNECT_WEBHOOK_SECRET", raising=False)
     return made.json(), assignment
@@ -213,7 +214,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
     from core import invoice_checkout_lookup as lookup_mod
     now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
     future, past = int(now.timestamp()) + 3600, int(now.timestamp()) - 3600
-    asks = ("resend them from", "resend any", "resend its", "resend that")
+    resend_word = re.compile(r"\bresend\b")  # any instruction to resend, however worded (CodeRabbit on f308073c)
     wrong = []
     for status, expires, payments in (("open", future, ("unpaid",)), ("open", past, ("unpaid",)),
                                       ("complete", future, ("paid", "unpaid")), ("expired", past, ("unpaid",))):
@@ -237,7 +238,20 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     low, without_limit = text.lower(), text.replace(lookup_mod.RESEND_LIMIT, "")
                     if resend is None and "no unapplied delivery" in low:
                         wrong.append((case, "claims an unreadable record shows no unapplied delivery"))
-                    asked = any(ask in without_limit.lower() for ask in asks)
+                    # The webhook answers 200 to a delivery it records as not applied, so Stripe shows it delivered:
+                    # with the record unreadable, the operator resends those too (CodeRabbit on f308073c).
+                    if resend is None and ("shows as delivered" not in low or "any that failed" in low):
+                        wrong.append((case, "an unreadable record's resend left to the deliveries Stripe shows failed"))
+                    # Q33 on #1670: a session not paid at the bind may since have been paid; where its resend limits
+                    # are named, the answer says what follows if its payment event can no longer be resent.
+                    expired_then = fn != "again-neither kept" and status == "expired"
+                    if (kept != "paid" and not expired_then and lookup_mod.RESEND_LIMIT in text
+                            and lookup_mod.SETTLE_NOT_BUILT not in text and lookup_mod.SETTLE_IF_PAID not in text):
+                        wrong.append((case, "a session that may since have been paid is not told what follows past the limits"))
+                    if lookup_mod.SETTLE_IF_PAID in text and (kept == "paid" or expired_then
+                                                              or lookup_mod.SETTLE_NOT_BUILT in text):
+                        wrong.append((case, "a session paid, possibly paid, or expired at the bind told what follows if paid since"))
+                    asked = bool(resend_word.search(without_limit.lower()))
                     if lookup_mod.RESEND_LIMIT in text and not asked:
                         wrong.append((case, "names the resend limits with no resend to make"))
                     if asked and lookup_mod.RESEND_LIMIT not in text:  # the eleventh review: both ways
@@ -246,7 +260,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                         # Nothing is listed and the session may still be open: a resend is asked only once something
                         # has happened to it, and a lookup again names a bank transfer since returned. Whole words, so
                         # "unpaid" is no such condition (the twelfth review).
-                        asking = [s for s in without_limit.lower().split(". ") if any(ask in s for ask in asks)]
+                        asking = [s for s in without_limit.lower().split(". ") if resend_word.search(s)]
                         if [s for s in asking if not re.search(r"\b(paid|settled|returned|expired)\b", s)]:
                             wrong.append((case, "asks an open session with nothing listed for a resend unconditionally"))
                         if fn.startswith("again") and "returned" not in low:
@@ -1532,7 +1546,11 @@ def test_a_lookup_again_after_a_bind_says_what_it_could_read(monkeypatch, case):
             # answer says so, as the paid and unknown branches do, and never speaks of the payment as still to come.
             assert "unpaid when it was bound, so it may since have been paid or expired" in detail["next_step"]
             assert "once the session is paid" not in detail["next_step"]
-        assert "stays pending until the settle step" not in detail["next_step"]  # an open session, not paid
+        # An open session, not paid at the bind: no paid session's Q33 sentence, but what follows if it has been
+        # paid since (CodeRabbit on #1714).
+        from core import invoice_checkout_lookup as shared
+        assert (shared.SETTLE_NOT_BUILT not in detail["next_step"]
+                and shared.SETTLE_IF_PAID in detail["next_step"])
         assert "for 15 days after the event was created" in detail["next_step"]
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
     asyncio.run(scenario(check, monkeypatch))

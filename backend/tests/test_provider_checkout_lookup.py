@@ -15,7 +15,6 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from urllib.parse import urlparse
 from uuid import uuid4
 
 import httpx
@@ -104,14 +103,56 @@ class _Stripe:
         return dict(self.intents[intent])
 
 
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+def _loopback_url(url: str) -> str:
+    """The URL these cases may seed and drop a database on: one loopback seed and no credentials. A URL's first host
+    is not its seed list (CodeRabbit on #1714), so the driver's own parser reads every seed."""
+    from pymongo import uri_parser
+    if not url.startswith("mongodb://"):  # an SRV record names hosts this check cannot see
+        raise RuntimeError("These cases need an isolated loopback Mongo")
+    parsed = uri_parser.parse_uri(url)
+    if (len(parsed["nodelist"]) != 1 or parsed["nodelist"][0][0] not in LOOPBACK or parsed.get("username")):
+        raise RuntimeError("These cases need an isolated loopback Mongo")
+    return url
+
+
+def _loopback_members(hello: dict) -> None:
+    """A loopback seed can still discover other replica-set members; every member must be loopback too."""
+    members = [h for key in ("hosts", "passives", "arbiters") for h in hello.get(key, [])]
+    if any(h.rsplit(":", 1)[0].strip("[]") not in LOOPBACK for h in members):
+        raise RuntimeError("These cases need an isolated loopback Mongo")
+
+
+@pytest.mark.parametrize("url", ["mongodb://localhost:27017,db.example.invalid:27017/", "mongodb://db.example.invalid:27017/",
+                                 "mongodb://user:secret@localhost:27017/", "mongodb+srv://localhost/"])
+def test_the_cases_refuse_a_mongo_that_is_not_one_loopback_seed(url):
+    """CodeRabbit on #1714: a second seed, a remote seed, credentials or an SRV record are refused before anything is
+    seeded or dropped; one loopback seed is accepted, with or without its replica set named."""
+    with pytest.raises(RuntimeError):
+        _loopback_url(url)
+    for good in ("mongodb://localhost:27017", "mongodb://127.0.0.1:27017/?replicaSet=equinesyncCI"):
+        assert _loopback_url(good) == good
+
+
+def test_the_cases_refuse_a_replica_set_with_a_member_off_loopback():
+    """CodeRabbit on #1714: the members a loopback seed discovers are checked too."""
+    _loopback_members({"hosts": ["localhost:27017"]})
+    _loopback_members({})  # a standalone server names no members
+    for hello in ({"hosts": ["localhost:27017", "db.example.invalid:27017"]}, {"passives": ["10.0.0.5:27017"]}):
+        with pytest.raises(RuntimeError):
+            _loopback_members(hello)
+
+
 def run(callback, monkeypatch, *, features="provider_checkout_lookup"):
     url = os.environ.get("PAYER_TEST_MONGO_URL")
     if not url:
         pytest.skip("Set PAYER_TEST_MONGO_URL to an isolated loopback Mongo replica set to run these cases")
-    parsed = urlparse(url)
-    if parsed.scheme != "mongodb" or parsed.hostname not in {"127.0.0.1", "localhost"} or parsed.username:
-        raise RuntimeError("These cases need an isolated loopback Mongo")
-    for name in ("PROVIDER_FEATURES", "STRIPE_PROVIDER_WEBHOOK_SECRET", "STRIPE_PROVIDER_CONNECT_WEBHOOK_SECRET"):
+    url = _loopback_url(url)
+    # IDENTITY_FEATURES too (CodeRabbit on #1714): these cases expect today's billing set, whatever the shell has.
+    for name in ("IDENTITY_FEATURES", "PROVIDER_FEATURES", "STRIPE_PROVIDER_WEBHOOK_SECRET",
+                 "STRIPE_PROVIDER_CONNECT_WEBHOOK_SECRET"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("RESEND_API_KEY", "")
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_no_provider")
@@ -123,6 +164,7 @@ def run(callback, monkeypatch, *, features="provider_checkout_lookup"):
 
     async def go():
         mongo = AsyncIOMotorClient(url, serverSelectionTimeoutMS=3000)
+        _loopback_members(await mongo.admin.command("hello"))  # before anything is seeded or dropped
         db = mongo["equinesync_provider_lookup_" + uuid4().hex[:12]]
         try:
             actors = {"owner": {"id": "owner", "barn_id": "barn", "role": "horse_owner", "minor_status": "adult",
@@ -818,7 +860,7 @@ def test_a_lookup_bound_transfer_settles_even_when_its_authorisation_lands_durin
         r = await _lookup(db, row)
         assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
         fake.pay(session)
-        sync = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"])
+        sync = pymongo.MongoClient(_loopback_url(os.environ["PAYER_TEST_MONGO_URL"]))
         try:
             if case != "no_write_between":
                 invoices, real = sync[db.name].provider_invoices, fake._retrieve
@@ -1063,20 +1105,32 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
     session asked about again may since have expired."""
     import re
     from core import invoice_checkout_lookup as shared, provider_checkout_lookup as plookup
-    asks = ("resend them from", "resend any", "resend its", "resend that")
+    resend_word = re.compile(r"\bresend\b")  # any instruction to resend, however worded (CodeRabbit on f308073c)
     wrong = []
     for case, fn, status, payment, basis, resend, text in _answer_combinations():
         low, without_limit = text.lower(), text.replace(shared.RESEND_LIMIT, "")
         if resend is None and "no unapplied delivery" in low:
             wrong.append((fn, case, "claims an unreadable record shows no unapplied delivery"))
-        asked = any(ask in without_limit.lower() for ask in asks)
+        # The webhook answers 200 to a delivery it records as not applied, so Stripe shows it delivered: with the
+        # record unreadable, the operator is told to resend those too, not only the ones Stripe shows failed
+        # (CodeRabbit on f308073c).
+        if resend is None and status != "expired" and ("shows as delivered" not in low or "any that failed" in low):
+            wrong.append((fn, case, "an unreadable record's resend left to the deliveries Stripe shows failed"))
+        # Q33 on #1670: a session not paid at the bind may since have been paid; where its resend limits are named,
+        # the answer says what follows if its payment event can no longer be resent (CodeRabbit on f308073c).
+        if (payment != "paid" and status != "expired" and shared.RESEND_LIMIT in text
+                and shared.SETTLE_IF_PAID not in text):
+            wrong.append((fn, case, "a session that may since have been paid is not told what follows past the limits"))
+        if shared.SETTLE_IF_PAID in text and (payment == "paid" or status == "expired"):
+            wrong.append((fn, case, "a session paid, or expired, at the bind told what follows if it was since paid"))
+        asked = bool(resend_word.search(without_limit.lower()))
         if shared.RESEND_LIMIT in text and not asked:
             wrong.append((fn, case, "names the resend limits with no resend to make"))
         if asked and shared.RESEND_LIMIT not in text:  # the eleventh review: the rule runs both ways
             wrong.append((fn, case, "asks for a resend without Stripe's resend limits"))
         if basis == plookup.INFERRED and status != "expired" and plookup.INFERRED_STEP not in text:
             wrong.append((fn, case, "an inferred destination a payment can still reach is not named as inferred"))
-        asking = [s for s in without_limit.lower().split(". ") if any(ask in s for ask in asks)]
+        asking = [s for s in without_limit.lower().split(". ") if resend_word.search(s)]
         # The provider webhook ignores an expiry and the ledger answers its resend as a duplicate, so no resend is
         # ever asked once a session has expired (the twelfth review).
         if any(re.search(r"\bexpired\b", s) for s in asking):
@@ -1091,7 +1145,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
             if fn == "again" and "returned" not in low:
                 wrong.append((fn, case, "an open session asked about again omits a bank transfer since returned"))
         if status == "expired":
-            if any(ask in low for ask in ("resend them from", "resend any", "resend its", "resend that")):
+            if asked:
                 wrong.append((fn, case, "asks for a resend for an expired session"))
             if plookup.NO_EXPIRY_RELEASE not in text or plookup.INFERRED_STEP in text or "webhooks finish" in low:
                 wrong.append((fn, case, "an expired session's answer promises what will not come"))
@@ -1231,7 +1285,7 @@ def test_a_change_while_stripe_is_read_binds_nothing(monkeypatch, change, found)
         if not found:
             fake.sessions.clear()
         listing = fake._list
-        writer = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
+        writer = pymongo.MongoClient(_loopback_url(os.environ["PAYER_TEST_MONGO_URL"]), serverSelectionTimeoutMS=1500)
         moved = {}
 
         def list_then_change(params=None, options=None):
@@ -1410,7 +1464,10 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
         # CodeRabbit on #1714 (51d08267): the row keeps the status the session had when it was bound.
         assert "unpaid when it was bound, so it may since have been paid" in detail["next_step"]
         assert "once the session is paid" not in detail["next_step"]
-        assert "stays pending until the settle step" not in detail["next_step"]  # the session is not paid
+        # Not paid at the bind: no paid session's Q33 sentence, but what follows if it has been paid since
+        # (CodeRabbit on #1714).
+        from core import invoice_checkout_lookup as shared
+        assert shared.SETTLE_NOT_BUILT not in detail["next_step"] and shared.SETTLE_IF_PAID in detail["next_step"]
         assert "inferred from stored data" in detail["next_step"]  # an inferred bind is answered as one again
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
         await _unchanged(db, row, stored)

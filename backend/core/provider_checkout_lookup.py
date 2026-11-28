@@ -364,7 +364,7 @@ def _record_part(resend: Optional[List[Dict[str, Any]]], *, expired: bool) -> st
         if expired:
             return "The webhook record could not be read, so deliveries of its events are not listed."
         return ("The webhook record could not be read, so deliveries of its events that may not have been applied "
-                "are not listed; check this session's events in Stripe and resend any that failed.")
+                "are not listed; " + shared.UNREAD_RESEND)
     if resend:
         ids = ", ".join(r["id"] for r in resend)
         if expired:
@@ -394,7 +394,8 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),
             "action": row, "events_to_resend": resend,
-            "next_step": (record + " " + then + advice + notes + (shared.SETTLE_NOT_BUILT if paid else "")
+            "next_step": (record + " " + then + advice + notes
+                          + (shared.SETTLE_NOT_BUILT if paid else shared.SETTLE_IF_PAID if asks else "")
                           + (shared.RESEND_LIMIT if asks else ""))}
 
 
@@ -453,7 +454,7 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
             text += " The webhook record could not be read, so deliveries answered before the bind are not listed."
         else:
             text += (" The webhook record could not be read, so deliveries answered before the bind are not listed; "
-                     "check this session's events in Stripe and resend any that failed.")
+                     + shared.UNREAD_RESEND)
             asks = True
     if basis == INFERRED and not expired:  # no payment webhook comes to confirm it
         text += INFERRED_STEP
@@ -461,6 +462,8 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
         text += NO_EXPIRY_RELEASE
     if paid:
         text += shared.SETTLE_NOT_BUILT
+    elif asks:  # not paid at the bind, so it may be paid yet (Q33 on #1670, CodeRabbit on #1714)
+        text += shared.SETTLE_IF_PAID
     if asks:
         text += shared.RESEND_LIMIT
     return text
