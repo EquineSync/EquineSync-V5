@@ -9,12 +9,13 @@ const pick = answer => {
 };
 
 export default function EventStaffChoices({ scope, children }) {
+  const { lock, requestConfig } = scope;
   const [trainersOnly, setTrainersOnly] = useState(false);
-  const [read, retry] = useWidgetRead(trainersOnly ? "/trainer/directory" : "/staff-portal/staff-directory", pick, scope.requestConfig);
+  const [read, retry] = useWidgetRead(trainersOnly ? "/trainer/directory" : "/staff-portal/staff-directory", pick, requestConfig);
   useLayoutEffect(() => {
-    if (read.status === "signedOut") scope.lock();
+    if (read.status === "signedOut") lock();
     else if (read.status === "refused" && !trainersOnly) setTrainersOnly(true);
-  }, [read.status, scope.lock, trainersOnly]);
+  }, [read.status, lock, trainersOnly]);
   if (read.status === "signedOut") return null;
   return <>
     {read.status === "failed" && <p role="alert">Staff choices could not be loaded. <button type="button" onClick={retry}>Try again</button></p>}

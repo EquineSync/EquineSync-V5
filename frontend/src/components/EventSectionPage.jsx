@@ -38,8 +38,9 @@ const refusals = {
 
 // Each section reads the server's own switch, event permission and view in that order.
 function Read({ path, pick, scope, label, children }) {
-  const [read, retry] = useWidgetRead(path, pick, scope.requestConfig);
-  useLayoutEffect(() => { if (read.status === "signedOut") scope.lock(); }, [read.status, scope.lock]);
+  const { lock, requestConfig } = scope;
+  const [read, retry] = useWidgetRead(path, pick, requestConfig);
+  useLayoutEffect(() => { if (read.status === "signedOut") lock(); }, [read.status, lock]);
   if (read.status === "signedOut") return null;
   if (read.status === "refused") return <p role="status">{label} is unavailable.</p>;
   if (read.status === "failed") return <div role="alert">{label} could not be loaded.{" "}
