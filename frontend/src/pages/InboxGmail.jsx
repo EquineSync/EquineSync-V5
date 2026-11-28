@@ -3,10 +3,9 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import {
-  FAILED_DRAFT, INBOX_HOME, IMPORT_TYPES, PAUSE_REASONS, draftKey, errorText, formatSize, importRequestId,
-  inboxCapabilities, parseSenders, typeLabel,
+  FAILED_DRAFT, GMAIL_NOT_CONFIRMED, INBOX_HOME, IMPORT_TYPES, PAUSE_REASONS, draftKey, errorText, formatSize, gmailReturnProblem,
+  importRequestId, inboxCapabilities, parseSenders, startGmailConnect, takeGmailReturn, typeLabel,
 } from "../lib/inboxGmail";
-import { IOS_RETURN_SCHEME, gmailSignInClient, openGoogleSignIn } from "../native/gmailSignIn";
 
 const button = "btn-secondary";
 
@@ -156,27 +155,12 @@ export default function InboxGmail() {
   useEffect(() => { load(); }, [load]);
 
   const connect = async () => {
-    setError("");
-    // Google refuses sign-in inside an app's embedded web view: the iOS app signs in through the
-    // system browser sheet with its own client; the Android app can't sign in here yet.
-    const client = gmailSignInClient();
-    if (!client) { setError("On Android, connect Gmail from the EquineSync website for now."); return; }
-    if (client === "ios" && !caps?.clients?.ios) { setError("Gmail sign-in from the iOS app isn't set up here yet. Connect from the EquineSync website instead."); return; }
-    if (client === "ios" && caps?.ios_return_scheme !== IOS_RETURN_SCHEME) {
-      setError("This version of the app can't sign in to Gmail with this server. Update the app, or connect from the EquineSync website."); return;
-    }
-    setBusy(true);
-    try {
-      const { data } = await api.post("/inbox/gmail/connect/start", { client });
-      const target = String(data?.authorization_url || "");
-      if (!target.startsWith("https://accounts.google.com/")) throw new Error("unexpected sign-in address");
-      if (client === "ios") {
-        if (!(await openGoogleSignIn(target))) throw new Error("system browser unavailable");
-        setBusy(false);
-        return;
-      }
-      window.location.assign(target);
-    } catch (e) { setError(errorText(e, "Gmail sign-in could not be started.")); setBusy(false); }
+    setError(""); setBusy(true);
+    // The device rules and the check that the address is Google's live in startGmailConnect, shared with
+    // guided migration. A sign-in started here returns here, so no other place is remembered.
+    const outcome = await startGmailConnect(caps);
+    if (outcome.error) setError(outcome.error);
+    if (!outcome.leaving) setBusy(false);
   };
   const disconnect = async () => {
     if (!window.confirm("Disconnect Gmail? EquineSync will ask Google to remove its access and delete messages the daily check found. Files you already imported stay.")) return;
@@ -283,7 +267,11 @@ export function InboxGmailCallback() {
   const location = useLocation();
   const handled = useRef(null);
   const [message, setMessage] = useState("Finishing Gmail sign-in…");
+  // FF-05-R005: a sign-in started from guided migration goes back there. When it didn't finish, the place is
+  // still taken (so it can't be followed by a later, unrelated sign-in) and offered as a link instead.
+  const [back, setBack] = useState(null);
   useEffect(() => {
+    const offerWayBack = () => { const place = takeGmailReturn(); if (place) setBack(place); };
     // Each return is handled once (StrictMode runs effects twice); clearing the code navigates to the bare
     // path, which is not a new return. A later return to the page already on screen is handled too.
     if (handled.current !== null && !location.search) return;
@@ -294,18 +282,24 @@ export function InboxGmailCallback() {
     // The code is single-use and must not stay in the address bar, history or the router's location.
     navigate(location.pathname, { replace: true });
     if (denied || !code || !state) {
-      setMessage(denied === "access_denied" ? "You didn't allow access, so nothing was connected." : "Gmail sign-in didn't finish, so nothing was connected.");
+      offerWayBack();
+      setMessage(gmailReturnProblem(denied));
       return;
     }
     setMessage("Finishing Gmail sign-in…");
     api.post("/inbox/gmail/connect/complete", { code, state })
-      .then(() => navigate(INBOX_HOME, { replace: true, state: { notice: "Gmail is connected (read-only)." } }))
-      .catch((e) => setMessage(errorText(e, "Gmail sign-in could not be confirmed, so nothing was connected.")));
+      .then(() => {
+        // Setup's guide reads the connection itself and says so; only the Gmail import page shows this notice.
+        const place = takeGmailReturn();
+        navigate(place || INBOX_HOME, { replace: true, state: place ? null : { notice: "Gmail is connected (read-only)." } });
+      })
+      .catch((e) => { offerWayBack(); setMessage(errorText(e, GMAIL_NOT_CONFIRMED)); });
   }, [location.pathname, location.search, navigate]);
   return (
     <div>
       <PageHeader eyebrow="Imports" title="Import from Gmail" />
       <p role="status" className="mt-4">{message}</p>
+      {back && <p className="mt-2"><Link className="underline" to={back}>Back to setup</Link></p>}
       <p className="mt-2"><Link className="underline" to={INBOX_HOME}>Back to Gmail import</Link></p>
     </div>
   );

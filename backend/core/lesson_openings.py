@@ -40,7 +40,11 @@ COMMITMENTS = "lesson_standing_commitments"
 MANAGEMENT_ROLES = frozenset({"admin", "barn_manager"})
 FIXED = ("weekday", "start", "duration_min")  # what a held week relies on
 EDITABLE = frozenset({"weekday", "start", "duration_min", "valid_from", "valid_to", "notice_hours", "horizon_days", "audience", "status",
-                      "blackout_dates"})
+                      "blackout_dates", "group", "capacity", "eligible", "show_names"})
+GROUP_FIELDS = frozenset({"capacity", "eligible", "show_names"})
+# Defensive implementation bounds, not founder-set limits. No joining is implemented in this slice.
+GROUP_CAPACITY_MAX = 30
+GROUP_ELIGIBLE_MAX = 200
 BLACKOUTS_MAX = 100
 DAYS_MAX = 60
 LIMIT = 2000
@@ -82,8 +86,11 @@ def _int(value: Any, field: str, low: int, high: int) -> int:
 async def trainer_blackouts(db, barn_id: str, trainer_ids: List[str]) -> Dict[str, Set[str]]:
     """A blackout on any of a trainer's active openings is that trainer's date, for every opening and request."""
     out: Dict[str, Set[str]] = {}
-    async for row in db[OPENINGS].find({"barn_id": barn_id, "status": "active", "trainer_user_id": {"$in": trainer_ids},
-                                        "blackout_dates.0": {"$exists": True}}, {"_id": 0, "trainer_user_id": 1, "blackout_dates": 1}):
+    query = {"barn_id": barn_id, "status": "active", "trainer_user_id": {"$in": trainer_ids},
+             "blackout_dates.0": {"$exists": True}}
+    if not _group_on():
+        query["group"] = {"$ne": True}  # a disabled group never closes a private lesson day
+    async for row in db[OPENINGS].find(query, {"_id": 0, "trainer_user_id": 1, "blackout_dates": 1}):
         out.setdefault(row["trainer_user_id"], set()).update(row.get("blackout_dates") or [])
     return out
 
@@ -117,6 +124,59 @@ async def _audience(db, barn_id: str, value: Any) -> Dict[str, Any]:
             raise HTTPException(422, "Every audience rider must be a rider in this barn.")
         return {"kind": "riders", "rider_ids": ids}
     raise HTTPException(422, 'audience must be {"kind": "all_riders"} or {"kind": "riders", "rider_ids": [...]}.')
+
+
+def _group_on() -> bool:
+    from core import training_features
+    return (training_features.enabled(training_features.LESSONS)
+            and training_features.enabled(training_features.GROUP_LESSONS))
+
+
+def _group_input(body: Dict[str, Any], current: Optional[Dict[str, Any]] = None) -> bool:
+    """An opening's kind is fixed at creation; group-only input never falls through as private input."""
+    existing = current.get("group") is True if current is not None else False
+    group = body.get("group", existing)
+    if type(group) is not bool:
+        raise HTTPException(422, "group must be true or false.")
+    if current is not None and group != existing:
+        raise HTTPException(422, "An opening cannot change between private and group.")
+    if group:
+        if not _group_on():
+            raise HTTPException(422, "Group lesson openings are not available.")
+        if "audience" in body:
+            raise HTTPException(422, "A group's eligible list determines its audience.")
+    elif GROUP_FIELDS.intersection(body):
+        raise HTTPException(422, "capacity, eligible and show_names belong to a group opening only.")
+    return group
+
+
+async def _group_values(db, barn_id: str, body: Dict[str, Any], *, creating: bool = False) -> Dict[str, Any]:
+    """Validate group terms, retaining only the named rider and optional start date in each entry."""
+    values: Dict[str, Any] = {}
+    if creating or "capacity" in body:
+        values["capacity"] = _int(body.get("capacity"), "capacity", 2, GROUP_CAPACITY_MAX)
+    if creating or "show_names" in body:
+        names = body.get("show_names", True)
+        if type(names) is not bool:
+            raise HTTPException(422, "show_names must be true or false.")
+        values["show_names"] = names
+    if creating or "eligible" in body:
+        entries = body.get("eligible", [])
+        if not isinstance(entries, list) or len(entries) > GROUP_ELIGIBLE_MAX:
+            raise HTTPException(422, f"eligible must list at most {GROUP_ELIGIBLE_MAX} different riders.")
+        eligible, ids = [], set()
+        for entry in entries:
+            if not isinstance(entry, dict) or set(entry) - {"rider_id", "starts_on"}:
+                raise HTTPException(422, "Each eligible entry has only rider_id and an optional starts_on date.")
+            rider_id = _te()._id(entry.get("rider_id"), "eligible.rider_id")
+            if rider_id in ids:
+                raise HTTPException(422, "eligible must not repeat a rider.")
+            ids.add(rider_id)
+            eligible.append({"rider_id": rider_id, "starts_on": _date(entry.get("starts_on"), "eligible.starts_on", required=False)})
+        if ids and await _barn_riders(db, barn_id, sorted(ids)) != ids:
+            raise HTTPException(422, "Every eligible rider must be a rider in this barn.")
+        values["eligible"] = sorted(eligible, key=lambda entry: entry["rider_id"])
+    return values
 
 
 def _includes(audience: Dict[str, Any], rider_id: str) -> bool:
@@ -172,7 +232,9 @@ def _holds(commitment: Dict[str, Any], day: str) -> bool:
 def _view(row: Dict[str, Any], commitments: List[Dict[str, Any]]) -> Dict[str, Any]:
     keys = ("id", "version", "trainer_user_id", "trainer_name", "weekday", "start", "duration_min", "valid_from", "valid_to",
             "audience", "notice_hours", "horizon_days", "status", "updated_at")
-    return {**{k: row.get(k) for k in keys}, "blackout_dates": row.get("blackout_dates") or [],
+    group = ({"group": True, **{key: row.get(key) for key in GROUP_FIELDS}}
+             if row.get("group") is True and _group_on() else {})
+    return {**{k: row.get(k) for k in keys}, **group, "blackout_dates": row.get("blackout_dates") or [],
             "commitments": [{k: c.get(k) for k in ("id", "version", "rider_id", "starts_on", "ends_on", "status")} for c in commitments]}
 
 
@@ -219,6 +281,7 @@ async def _bump(db, opening: Dict[str, Any], user, session) -> None:
 async def create_opening(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     te = _te()
     _require_staff(user)
+    group = _group_input(body)
     await _indexes(db)
     request_id = te.request_id_of(body.get("request_id"))
     barn_id = resolve_barn_id(user)
@@ -239,15 +302,38 @@ async def create_opening(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
            "weekday": _int(body.get("weekday"), "weekday", 0, 6), "start": _start(body.get("start")),
            "duration_min": _int(body.get("duration_min"), "duration_min", 15, 480),
            "valid_from": valid_from, "valid_to": valid_to,
-           "audience": await _audience(db, barn_id, body.get("audience")),
+           "audience": {"kind": "group"} if group else await _audience(db, barn_id, body.get("audience")),
            "notice_hours": _int(body.get("notice_hours", 24), "notice_hours", 0, 24 * 30),
            "horizon_days": _int(body.get("horizon_days", 28), "horizon_days", 1, 365),
            "blackout_dates": _blackouts(body.get("blackout_dates", [])),
            "created_by_user_id": user.get("id"), "created_at": now, "updated_at": now,
            "create_request_id": request_id, "create_body_hash": body_hash, "request_log": []}
+    if group:
+        row.update({"group": True, **await _group_values(db, barn_id, body, creating=True)})
     from pymongo.errors import DuplicateKeyError
     try:
-        await db[OPENINGS].insert_one(dict(row))
+        if row["blackout_dates"]:
+            # A newly published day off must meet the same trainer fence as a group join and a blackout edit.
+            # Prepare only after every input has been checked; the visible opening and fence commit together.
+            from core import schedule_fences
+            trainer_fence = [("trainers", row["trainer_user_id"])]
+            await schedule_fences.prepare_subject_fences(db, user, trainer_fence)
+
+            async def publish_with_blackouts(session):
+                saved = await db[OPENINGS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0}, session=session)
+                if saved:
+                    if saved.get("create_body_hash") != body_hash:
+                        raise te._changed("request_id_reused", "This request id was already used for something else.")
+                    return saved, False
+                await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
+                await db[OPENINGS].insert_one(dict(row), session=session)
+                return row, True
+
+            published, created = await te._transaction(db, publish_with_blackouts)
+            if not created:
+                return await _shown(db, published)  # a concurrent retry answers the winning row, never this attempt's id
+        else:
+            await db[OPENINGS].insert_one(dict(row))
     except DuplicateKeyError:
         winner = await db[OPENINGS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
         if not winner or winner.get("create_body_hash") != body_hash:
@@ -260,6 +346,7 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     te = _te()
     row = await _opening(db, user, opening_id)
     _require_keeper(user, row)
+    group = _group_input(body, current=row)
     request_id = te.request_id_of(body.get("request_id"))
     version = te._version(body)
     unknown = sorted(set(body) - EDITABLE - {"request_id", "version"})
@@ -270,7 +357,7 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
         return await _shown(db, row)
     if version != row["version"]:
         raise te._changed("opening_changed", "This opening changed. Review it again.", await _shown(db, row))
-    sets: Dict[str, Any] = {}
+    sets: Dict[str, Any] = await _group_values(db, row["barn_id"], body) if group else {}
     if "weekday" in body:
         sets["weekday"] = _int(body["weekday"], "weekday", 0, 6)
     if "start" in body:
@@ -305,23 +392,46 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     lengthens = "valid_to" in sets and (not sets["valid_to"] or (row.get("valid_to") and sets["valid_to"] > row["valid_to"]))
     from core import schedule_fences
     trainer_fence = [("trainers", row["trainer_user_id"])]
-    if lengthens:
+    blackout_change = ("blackout_dates" in sets or (
+        "status" in sets and bool(merged.get("blackout_dates"))
+        and (row.get("status") == "active") != (merged.get("status") == "active")))
+    if lengthens or blackout_change:
         await schedule_fences.prepare_subject_fences(db, user, trainer_fence)
+
+    from core import lesson_group_vacancies as vacancies
+    extra = 0
+    if group and "capacity" in sets and vacancies.available():
+        extra = sets["capacity"] - row["capacity"]
+    if extra > 0:
+        await vacancies.prepare_capacity_work(db)
 
     async def run(session):
         current = await _opening(db, user, opening_id, session=session)
         if current["version"] != row["version"]:
             raise te._changed("opening_changed", "This opening changed. Review it again.")
+        # A join writes this opening too, so its booked-date checks and these edits cannot pass unseen.
+        if current.get("group") is True:
+            from core import lesson_group_bookings
+            await lesson_group_bookings.check_opening_edit(db, user, current, merged, sets, today, session)
+        if extra > 0:
+            await vacancies.record_increase(db, merged, extra, today, request_id, session)
+        if blackout_change:
+            # A blackout on any opening blocks the trainer's day. Group joins bump this same trainer fence,
+            # so one added or reactivated while a join is checking it forces a fresh blackout read.
+            await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
         holding = await _holding(db, current, today, session=session)
         if holding and lengthens:
             await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
             if await _standing_elsewhere(db, merged, max(today, row.get("valid_to") or today), session=session):
                 raise te._changed("opening_taken", "That time is no longer open.")
         if holding:
+            # The offer window changes when unheld weeks appear. It cannot move a held week.
+            offer_window_only = sets.keys() <= {"notice_hours", "horizon_days"}
             refused = (any(k in sets for k in FIXED) or sets.get("status") == "archived"
                        or any(not _includes(merged["audience"], c["rider_id"]) for c in holding)
                        or any(merged["valid_from"] > c["starts_on"] for c in holding)
-                       or (merged.get("valid_to") and any(not c.get("ends_on") or merged["valid_to"] < c["ends_on"] for c in holding)))
+                       or (not offer_window_only and merged.get("valid_to")
+                           and any(not c.get("ends_on") or merged["valid_to"] < c["ends_on"] for c in holding)))
             if refused:
                 raise te._changed("opening_has_commitments", "A rider holds weeks of this opening. End their standing commitment first.",
                                   _view(current, holding))
@@ -362,6 +472,8 @@ async def commit(db, user, opening_id: str, body: Dict[str, Any]) -> Dict[str, A
     await _indexes(db)
     opening = await _opening(db, user, opening_id)
     _require_keeper(user, opening)
+    if opening.get("group") is True:
+        raise HTTPException(422, "A group is joined one date at a time, not with a standing commitment.")
     request_id = te.request_id_of(body.get("request_id"))
     body_hash = te._digest(["commit", opening["id"], user.get("id"), body])
     prior = await db[COMMITMENTS].find_one({"barn_id": opening["barn_id"], "create_request_id": request_id}, {"_id": 0})
@@ -452,6 +564,9 @@ async def end_commitment(db, user, commitment_id: str, body: Dict[str, Any]) -> 
 async def staff_list(db, user) -> Dict[str, Any]:
     _require_staff(user)
     query = barn_filter(user, {"status": "active"})
+    group_enabled = _group_on()
+    if not group_enabled:
+        query["group"] = {"$ne": True}
     if _role(user) not in MANAGEMENT_ROLES:
         query["trainer_user_id"] = user.get("id")
     rows = await db[OPENINGS].find(query, {"_id": 0}).sort([("weekday", 1), ("start", 1), ("id", 1)]).to_list(500)
@@ -462,7 +577,10 @@ async def staff_list(db, user) -> Dict[str, Any]:
     by_opening: Dict[str, List[Dict[str, Any]]] = {}
     for c in holding:
         by_opening.setdefault(c["opening_id"], []).append(c)
-    return {"openings": [_view(r, by_opening.get(r["id"], [])) for r in rows]}
+    result = {"openings": [_view(r, by_opening.get(r["id"], [])) for r in rows]}
+    if group_enabled:
+        result["group_lessons_enabled"] = True
+    return result
 
 
 # ---------------------------------------------------------------- families: Find a lesson time
@@ -490,7 +608,9 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
     mine = {r["id"] for r in riders}
     from core.lesson_booking_requests import riders_they_may_ask_for
     may_ask = await riders_they_may_ask_for(db, user, sorted(mine))
-    openings = await db[OPENINGS].find({"barn_id": barn_id, "status": "active"}, {"_id": 0}).sort([("weekday", 1), ("start", 1), ("id", 1)]).to_list(500)
+    # Groups have their own family discovery: exclude them before the cap, so they cannot displace a private time.
+    openings = await db[OPENINGS].find({"barn_id": barn_id, "status": "active", "group": {"$ne": True}}, {"_id": 0}).sort(
+        [("weekday", 1), ("start", 1), ("id", 1)]).to_list(500)
     openings = [o for o in openings if any(_includes(o.get("audience") or {}, rid) for rid in mine)]
     trainer_ids = sorted({o["trainer_user_id"] for o in openings})
     from core.barn_members import member_rows  # call time: harnesses stub core modules

@@ -272,7 +272,7 @@ def test_every_override_names_a_real_route():
     posts = {route.path for route in server.app.routes if isinstance(route, APIRoute) and "POST" in route.methods}
     assert set(rbl.path_overrides()) <= posts, "a renamed route would fall to the default without a word"
     assert {"/api/onboarding/csv-preview", "/api/onboarding/csv-commit",
-            "/api/calendar-import/preview"} == set(rbl.path_overrides())   # a whole calendar file, as the CSV import
+            "/api/calendar-import/preview", "/api/calendar-import/commit"} == set(rbl.path_overrides())   # a calendar file
 
 
 @pytest.mark.parametrize("path", ["/api/onboarding/csv-preview", "/api/onboarding/csv-commit"])

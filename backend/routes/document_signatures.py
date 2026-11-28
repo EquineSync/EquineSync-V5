@@ -25,6 +25,7 @@ from core import barn_scope
 from core import guardian_envelopes
 from core import audit
 from core import comms_features
+from core import docusign_signed_copies
 from core import signature_webhook_gate as webhook_gate
 from core.db import db as default_db
 from core.document_signing import (
@@ -896,16 +897,10 @@ def build_webhook_router(*, db=None) -> APIRouter:
         return {"accepted": True, "matched": True, "status": webhook_gate.current_status(doc), "outcome": outcome}
 
     async def _start_linked_lease(request_id: str) -> None:
-        """FF-07-R002: a completed lease agreement starts its lease. Read after the status (and any guardian
-        settlement) is written, so it sees the request as stored; repeated events change nothing."""
-        stored = await database[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
-        if stored and stored.get(guardian_envelopes.PARENT_FIELD):
-            # A guardian's copy of a minor's agreement: its request (settled just before this) names the lease.
-            stored = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
-                {"id": stored[guardian_envelopes.PARENT_FIELD], "barn_id": stored.get("barn_id")}, {"_id": 0})
-        if stored and stored.get("leasee_grant_id"):
-            from core import lease_agreements
-            await lease_agreements.start_from_signed_request(database, stored)
+        """FF-07-R002: a completed lease agreement starts its lease (core/lease_agreements.start_linked_lease, moved
+        there for FF-30-R006 F1b so the signed-copy check can call it too)."""
+        from core import lease_agreements
+        await lease_agreements.start_linked_lease(database, request_id)
 
     @router.post("/document-signatures/docusign/webhook")
     async def docusign_connect_webhook(request: Request):
@@ -955,9 +950,25 @@ def build_webhook_router(*, db=None) -> APIRouter:
         local_status = provider_status_to_local_status(provider_status)
         if gated:
             result = await _gated_webhook_update(request, doc, match_filter, payload, provider_status, local_status)
+            # FF-30-R006 F1: a completed envelope's signed copy and certificate are checked against DocuSign and kept
+            # (behind docusign_signed_copies). Marked pending first, so the hourly retry finds it whatever follows; a
+            # mark that fails still lets the steps below run, then fails the webhook so DocuSign sends it again.
+            copy_due = docusign_signed_copies.enabled() and doc.get("local_status") == "completed"
+            mark_failed: Optional[BaseException] = None
+            if copy_due:
+                try:
+                    await docusign_signed_copies.mark_pending(database, doc)
+                except Exception as exc:  # noqa: BLE001 - raised again below, after settling
+                    logger.warning("signed copy for document request %s not marked: %s", doc.get("id"),
+                                   type(exc).__name__)
+                    mark_failed = exc
             # FF-30-R006: a guardian's copy settles its request (first signature counts, the rest are voided).
             await guardian_envelopes.settle_after_status(database, doc)
             await _start_linked_lease(doc["id"])
+            if mark_failed is not None:
+                raise mark_failed
+            if copy_due:
+                docusign_signed_copies.check_soon(database, doc)   # checked after this answers
             return result
         if local_status == webhook_gate.ATTENTION and \
                 str(payload.get("event") or "").strip().lower() in webhook_gate.NO_STATUS_EVENTS:

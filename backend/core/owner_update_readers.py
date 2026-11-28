@@ -219,14 +219,22 @@ async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> D
     return out
 
 
+# FF-11-R005: the fields of a care update (``owner_updates``) an owner or guardian reads. A list of what is kept,
+# so a staff field added later stays with staff. Never theirs: the reviewer's note and who reviewed it, who wrote
+# and published it, the sensitive flag, request receipts, where it came from (``source``), the migration fields,
+# and the stamp (whether an author may message minors).
+OWNER_FIELDS = ("id", "horse_id", "kind", "body", "visibility", "status", "published_at", "created_at")
+
+
 def owner_view(doc: Dict[str, Any]) -> Dict[str, Any]:
-    """An update as an owner or guardian reads it: without the stamp (whether an author may message minors is
-    not theirs to see)."""
-    return {k: v for k, v in doc.items() if k != STAMP}
+    """A care update as an owner or guardian reads it: OWNER_FIELDS only. Applied after every rule that decides
+    whether they read it (those rules read the author and the dates)."""
+    return {k: doc[k] for k in OWNER_FIELDS if k in doc}
 
 
 def for_child(doc: Dict[str, Any], wards: List[Tuple[str, str]], field: str) -> Dict[str, Any]:
-    """A guardian's view of an update: the child (or children) named, first name only."""
+    """A guardian's view of an update already in its owner shape (a care update through owner_view, a training
+    update through core.training_program_updates.update_view): the child (or children) named, first name only."""
     names = [name for _uid, name in wards]
     label = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-    return {**owner_view(doc), "for_child": label, field: f"For {label}: {doc.get(field) or ''}"}
+    return {**{k: v for k, v in doc.items() if k != STAMP}, "for_child": label, field: f"For {label}: {doc.get(field) or ''}"}

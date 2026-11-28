@@ -30,7 +30,7 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.authorship import AUTHOR_FIELDS, SNAPSHOT_FIELDS, author_snapshot, strip_snapshot, without_snapshot  # FF-06-R008, 14d
 from core.authorship import authors_for_the_owner_side
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
-from core import dose_corrections, medication_orders
+from core import clinical_correction_requests, clinical_corrections, dose_corrections, medication_orders
 from core.medication_orders import MedicationIn  # moved to the one order path; kept importable here
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
@@ -140,6 +140,25 @@ class InjuryIn(BaseModel):
     severity: str = "mild"
     start_date: Optional[str] = None
     rehab_plan: Optional[str] = None
+
+
+class ClinicalCorrectionIn(BaseModel):
+    """FF-06-R008-A: a "typed wrong" correction of a vet record or an injury (core/clinical_corrections.py)."""
+    version: Any = None
+    changes: Dict[str, Any]
+    reason: Optional[str] = None
+    evidence_url: Optional[str] = None
+    evidence_on_file: bool = False
+    request_id: Optional[str] = None   # FF-06-R008-B: the owner side's request this answers
+
+
+class ClinicalMarkingIn(BaseModel):
+    """FF-06-R008-A: entered in error, a duplicate, or recorded on the wrong horse."""
+    version: Any = None
+    state: str
+    reason: Optional[str] = None
+    replaced_by: Any = None
+    request_id: Optional[str] = None   # FF-06-R008-B
 
 
 class WellnessIn(BaseModel):
@@ -878,13 +897,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.get("/vet-records")
     async def list_vet(horse_id: Optional[str] = None, user=Depends(get_current_user)):
-        if is_provider_user(user):
-            return without_author(await list_collection("vet_records", await _care_scope(user, horse_id), sort_field="date"))
+        if is_provider_user(user):   # FF-06-R008-A condition 3: current values and the label only
+            return without_author(clinical_corrections.for_a_provider(
+                await list_collection("vet_records", await _care_scope(user, horse_id), sort_field="date")))
         # Phase 4B-7: read now barn-scoped — the task_engine completion hooks
         # stamp barn_id on engine-written vet_records (and the startup backfill
         # covers legacy rows), so barn_filter no longer hides engine-projected rows.
         extra = {"horse_id": horse_id} if horse_id else None
-        return await _authors_for_readers(user, without_snapshot(await list_collection("vet_records", await care_read_filter(db, user, extra), sort_field="date")))
+        rows = await _authors_for_readers(user, without_snapshot(await list_collection("vet_records", await care_read_filter(db, user, extra), sort_field="date")))
+        return await _clinical_for_readers(user, rows)
 
     @router.post("/vet-records")
     async def create_vet(body: VetRecordIn, user=Depends(get_current_user)):
@@ -919,11 +940,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.get("/injuries")
     async def list_injuries(horse_id: Optional[str] = None, user=Depends(get_current_user)):
-        if is_provider_user(user):
-            return without_author(await list_collection("injuries", await _care_scope(user, horse_id), sort_field="created_at"))
+        if is_provider_user(user):   # FF-06-R008-A condition 3: current values and the label only
+            return without_author(clinical_corrections.for_a_provider(
+                await list_collection("injuries", await _care_scope(user, horse_id), sort_field="created_at")))
         extra = {"horse_id": horse_id} if horse_id else {}
         # Phase 6C: deterministic newest-first ordering (created_at desc).
-        return await _authors_for_readers(user, without_snapshot(await list_collection("injuries", await care_read_filter(db, user, extra), sort_field="created_at")))
+        rows = await _authors_for_readers(user, without_snapshot(await list_collection("injuries", await care_read_filter(db, user, extra), sort_field="created_at")))
+        return await _clinical_for_readers(user, rows)
 
     @router.post("/injuries")
     async def create_injury(body: InjuryIn, user=Depends(get_current_user)):
@@ -935,6 +958,85 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
         await db.injuries.insert_one(doc)
         return strip_snapshot(clean(doc))   # 14d: stored for the owner's history, not returned
+
+    # ---------------- Corrections of vet records and injuries (FF-06-R008-A) ----------------
+
+    async def _clinical_for_readers(user, rows):
+        """Staff read their barn's rows whole, with what they may do to each; anyone else reads them as
+        core/clinical_corrections.for_a_reader says (a wrong-horse row reads as removed)."""
+        return await clinical_corrections.with_can_correct(db, user, await clinical_corrections.for_a_reader(db, user, rows))
+
+    _CLINICAL_MODELS = {"vet_records": VetRecordIn, "injuries": InjuryIn}
+
+    async def _clinical_row(user, collection: str, record_id: str):
+        """The row and its horse, for someone who could read it here; behind the switch, as nothing at all."""
+        if not clinical_corrections.enabled():
+            raise HTTPException(404, "Not found")
+        _reject_provider_care_write(user)
+        row = await db[collection].find_one(await care_read_filter(db, user, {"id": record_id}), {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Record not found")
+        horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0}) if row.get("horse_id") else None
+        return row, horse
+
+    async def _clinical_answer(user, row):
+        return (await clinical_corrections.with_can_correct(db, user, [strip_snapshot(clean(row))]))[0]
+
+    async def _correct_clinical(collection: str, record_id: str, body: ClinicalCorrectionIn, user):
+        row, horse = await _clinical_row(user, collection, record_id)
+        fields = clinical_corrections.FIELDS[collection]
+        unknown = sorted(set(body.changes) - set(fields))
+        if unknown:
+            raise HTTPException(422, "Only these can be corrected: " + ", ".join(f.replace("_", " ") for f in fields)
+                                + ". A record on the wrong horse is marked instead.")
+        current = {f: row.get(f) for f in fields if row.get(f) is not None}
+        try:   # the store's own input rules, read on the record as it would stand
+            checked = _CLINICAL_MODELS[collection](horse_id=row.get("horse_id") or "", **{**current, **body.changes}).model_dump()
+        except ValueError as exc:
+            raise HTTPException(422, f"That correction can't be saved: {exc}") from None
+        now = _iso(_now_utc())
+        request = await _answering(user, collection, row, horse, body.request_id, now)
+        saved = await clinical_corrections.correct(
+            db, user, collection, row, horse, values={f: checked[f] for f in body.changes}, reason=body.reason,
+            evidence_url=body.evidence_url, evidence_on_file=body.evidence_on_file, expected_version=body.version,
+            now=now, request=request)
+        # FF-06-R008-B, once the change has committed (it never fails the saved change): the request it answered tells
+        # its requester, and the entry's other requests go stale.
+        await clinical_correction_requests.follow_up(db, collection, saved, answered=request, now=now)
+        return await _clinical_answer(user, saved)
+
+    async def _answering(user, collection, row, horse, request_id, now):
+        """FF-06-R008-B: the request a correction or marking answers, still waiting on the entry as it was."""
+        if request_id is None:
+            return None
+        return await clinical_correction_requests.to_apply(db, user, collection, row, horse, request_id, now=now)
+
+    async def _mark_clinical(collection: str, record_id: str, body: ClinicalMarkingIn, user):
+        row, horse = await _clinical_row(user, collection, record_id)
+        now = _iso(_now_utc())
+        request = await _answering(user, collection, row, horse, body.request_id, now)
+        saved = await clinical_corrections.mark(db, user, collection, row, horse, state=body.state, reason=body.reason,
+                                                replaced_by=body.replaced_by, expected_version=body.version,
+                                                now=now, request=request)
+        # As for a correction; a replacement's claim moved its version on too, so its requests go stale with it.
+        await clinical_correction_requests.follow_up(db, collection, saved, answered=request, now=now)
+        return await _clinical_answer(user, saved)
+
+    @router.post("/vet-records/{record_id}/correction")
+    async def correct_vet(record_id: str, body: ClinicalCorrectionIn, user=Depends(get_current_user)):
+        return await _correct_clinical("vet_records", record_id, body, user)
+
+    @router.post("/vet-records/{record_id}/marking")
+    async def mark_vet(record_id: str, body: ClinicalMarkingIn, user=Depends(get_current_user)):
+        return await _mark_clinical("vet_records", record_id, body, user)
+
+    @router.post("/injuries/{record_id}/correction")
+    async def correct_injury(record_id: str, body: ClinicalCorrectionIn, user=Depends(get_current_user)):
+        return await _correct_clinical("injuries", record_id, body, user)
+
+    @router.post("/injuries/{record_id}/marking")
+    async def mark_injury(record_id: str, body: ClinicalMarkingIn, user=Depends(get_current_user)):
+        return await _mark_clinical("injuries", record_id, body, user)
 
     # ---------------- Wellness ----------------
 

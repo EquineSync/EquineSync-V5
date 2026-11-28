@@ -15,6 +15,8 @@ ENV_VAR = "TRAINING_FEATURES"
 EVENTS = "events"
 PRACTICE = "practice"  # FF-16 rider practice checklists, self-reports, responses
 LESSONS = "lessons"  # FF-15 lesson scheduling additions
+# FF-15-R003: group opening definitions only so far; needs lessons too. Keep off until every round is verified.
+GROUP_LESSONS = "group_lessons"
 RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
 PROGRAMS = "programs"  # FF-13 training programs and enrollment
 PACKAGES = "packages"  # FF-14 lesson packages; expiring credits also need ``credit_expiry``
@@ -44,6 +46,9 @@ CALENDAR_IMPORT = "calendar_import"
 # FF-15-R005/R006 (lead, 16 Nov 2026): the Lessons page screens for recording what happened after a lesson and for a
 # horse's lesson impact; the APIs they use stay as they are under ``lessons``. Needs ``lessons`` too.
 LESSON_REVIEW_SCREENS = "lesson_review_screens"
+# FF-14-R002 (lead, 21 Nov 2026): agreement allowances are counted at completion and a family's late cancel
+# (core/lesson_allowance); off, needs_review's refusal stands as before. Needs ``lessons`` too.
+ALLOWANCE_COUNTING = "allowance_counting"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

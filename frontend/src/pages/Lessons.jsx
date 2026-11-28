@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Plus, GraduationCap, RotateCcw, XCircle, ShieldAlert, CheckCircle2, CalendarClock, MoreHorizontal, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { activeBarn, api, fmtDate, fmtTime } from "../lib/api";
@@ -11,6 +11,9 @@ import LessonHorseChoices from "../components/LessonHorseChoices";
 import LessonActuals from "../components/LessonActuals";
 import LessonImpactReview from "../components/LessonImpactReview";
 import { useLessonReviewScreens } from "../lib/lessonReview";
+import { stopWarningText } from "../lib/lessonStopWarning";
+import { RECORD_FLAGS_FAILED, RECORD_FLAGS_NOTE, RECORD_FLAGS_SUPPORT, RECORD_FLAGS_SUPPORT_TAIL, RECORD_FLAGS_TRUNCATED,
+  recordFlagLines, stoppedByRecord } from "../lib/recordStopFlags";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
@@ -52,6 +55,8 @@ function LessonsWorkspace() {
   const canLiftStop = ["admin", "barn_manager"].includes(user?.role);
   const canRaiseStop = canLiftStop || isTrainer;
   const [stops, setStops] = useState([]);
+  const [stopsStatus, setStopsStatus] = useState("loading");
+  const [recordFlags, setRecordFlags] = useState({ flags: [], status: "loading" });
   const [lessons, setLessons] = useState([]);
   const [riders, setRiders] = useState([]);
   const [horses, setHorses] = useState([]);
@@ -66,7 +71,7 @@ function LessonsWorkspace() {
   const riderParam = searchParams.get("rider");
   useEffect(() => { if (riderParam) setAddOpen(true); }, [riderParam]);
 
-  const scope=useOperationalContext(()=>{setLessons([]);setRiders([]);setHorses([]);setStaff([]);setStops([]);setAddOpen(false);setAction(null);setMenuFor(null);});
+  const scope=useOperationalContext(()=>{setLessons([]);setRiders([]);setHorses([]);setStaff([]);setStops([]);setStopsStatus("loading");setRecordFlags({flags:[],status:"loading"});setAddOpen(false);setAction(null);setMenuFor(null);});
   const {capture,requestConfig}=scope;
   const listGeneration=useRef(0), stopGeneration=useRef(0);
   const load=useCallback(async()=>{const current=capture(),generation=++listGeneration.current;
@@ -81,8 +86,20 @@ function LessonsWorkspace() {
     return load();
   },[capture,load]);
   const loadStops=useCallback(async()=>{const current=capture(),generation=++stopGeneration.current;
-    try{const r=await api.get("/safety-stops",requestConfig);if(current()&&generation===stopGeneration.current)setStops(r.data || []);}
-    catch{if(current()&&generation===stopGeneration.current)setStops([]);}
+    if(!current())return;
+    setStopsStatus("loading");
+    setRecordFlags(previous=>({...previous,status:"loading"}));
+    try{const r=await api.get("/safety-stops",requestConfig);if(current()&&generation===stopGeneration.current){setStops(r.data || []);setStopsStatus("ready");}}
+    catch(error){if(current()&&generation===stopGeneration.current){
+      const forbidden=error?.response?.status===403;
+      if(forbidden)setStops([]);
+      setStopsStatus(forbidden?"forbidden":"error");
+    }}
+    // Both reads must succeed before saying there are no stops. Keep known marks while refreshing;
+    // a refusal (403, outside the barn lead) clears them and makes no all-clear claim.
+    try{const r=await api.get("/safety-stops/record-flags",requestConfig);if(current()&&generation===stopGeneration.current)setRecordFlags({...r.data,status:"ready"});}
+    catch(error){if(current()&&generation===stopGeneration.current)setRecordFlags(previous=>error?.response?.status===403
+      ?{flags:[],status:"forbidden"}:{...previous,status:"error"});}
   },[capture,requestConfig]);
   useEffect(()=>{
     load();loadStops();const current=capture();
@@ -91,7 +108,8 @@ function LessonsWorkspace() {
     api.get("/staff-portal/staff-directory",requestConfig).then(r=>{if(current())setStaff(normalizeStaffDirectory(r.data));}).catch(()=>{if(current())setStaff([]);});
   },[load,loadStops,capture,requestConfig]);
 
-  const stoppedSubjects = useMemo(() => new Set(stops.map((st) => st.subject_id)), [stops]);
+  const stoppedSubjects = useMemo(() => new Set([...stops.map((st) => st.subject_id), ...stoppedByRecord(recordFlags.flags)]),
+    [stops, recordFlags]);
 
   const fields = useMemo(() => [
     {
@@ -225,7 +243,9 @@ function LessonsWorkspace() {
           ) : (
             lessons.map((l) => {
               const inactive = l.cancelled || l.status === "cancelled";
-              const underStop = l.safety_stop || stoppedSubjects.has(l.horse_id) || stoppedSubjects.has(l.rider_id);
+              // The horse and rider the lesson now has, as a booking's stop check reads them (CodeRabbit on #1576).
+              const underStop = l.safety_stop || stoppedSubjects.has(l.substitute_horse_id || l.horse_id)
+                || stoppedSubjects.has(l.substitute_rider_id || l.rider_id);
               return (
               <div key={l.id} data-testid={`lesson-${l.id}`} className="py-3 hairline flex flex-wrap items-start gap-x-4 gap-y-2">
                 <div className="font-display text-xl text-equine-navy w-28 shrink-0">{fmtDate(l.start_time)} · {fmtTime(l.start_time)}</div>
@@ -311,7 +331,7 @@ function LessonsWorkspace() {
         </Card>
 
         <div className="space-y-6">
-        <SafetyStopsCard stops={stops} canLift={canLiftStop} onLifted={() => { loadStops(); load(); }} />
+        <SafetyStopsCard stops={stops} stopsStatus={stopsStatus} recordFlags={recordFlags} onRetry={loadStops} canLift={canLiftStop} onLifted={() => { loadStops(); load(); }} />
         <Card>
           <h2 className="font-display text-2xl mb-4">Riders</h2>
           {riders.length === 0 ? (
@@ -397,6 +417,9 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
       if (Array.isArray(result?.conflict_warnings) && result.conflict_warnings.length) {
         toast.warning("Lesson moved. Some participants' availability could not be confirmed; check the schedule.");
       }
+      // Founder 18 Nov 2026 ("Q4 warn"): a safety stop doesn't refuse a staff move; it warns.
+      const stopWarning = stopWarningText(result?.safety_stop_warnings);
+      if (stopWarning) toast.warning(stopWarning);
       // A substitution's overlaps on what it did not change only warn (the kinds only, never whose booking).
       if (Array.isArray(result?.overlaps) && result.overlaps.length) {
         toast.warning(result.overlaps.some((entry) => entry?.state === "recorded_conflict")
@@ -519,7 +542,11 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
 };
 
 // G1 A16 (V5F-073): the barn's active safety stops, with a manager-only lift.
-const SafetyStopsCard = ({ stops, canLift, onLifted }) => {
+const SafetyStopsCard = ({ stops, stopsStatus = "loading", recordFlags = { flags: [], status: "loading" }, onRetry, canLift, onLifted }) => {
+  const flags = Array.isArray(recordFlags?.flags) ? recordFlags.flags : [];
+  const flagsFailed = recordFlags?.status === "error";
+  const readsReady = stopsStatus === "ready" && recordFlags?.status === "ready";
+  const readsLoading = stopsStatus === "loading" || recordFlags?.status === "loading";
   const [lifting, setLifting] = useState(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -549,9 +576,23 @@ const SafetyStopsCard = ({ stops, canLift, onLifted }) => {
       {canLift && <FinanceRecovery editor={editor} />}
       <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety stops</h2>
       <div className="text-[12.5px] text-equine-inkMuted mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
-      {stops.length === 0 ? (
+      {readsReady && stops.length === 0 && flags.length === 0 && (
         <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stops-empty">No active safety stops.</div>
-      ) : stops.map((st) => (
+      )}
+      {readsLoading && <div className="text-[13px] text-equine-inkMuted py-2" role="status" data-testid="safety-stops-loading">Loading safety stops…</div>}
+      {stopsStatus === "error" && (
+        <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stops-failed">
+          Safety stops couldn't be loaded.{" "}
+          <button type="button" onClick={() => onRetry && onRetry()} className="underline underline-offset-4" data-testid="safety-stops-retry">Try again</button>
+        </div>
+      )}
+      {flagsFailed && (
+        <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stop-record-flags-failed">
+          {RECORD_FLAGS_FAILED}{" "}
+          <button type="button" onClick={() => onRetry && onRetry()} className="underline underline-offset-4" data-testid="safety-stop-record-flags-retry">Try again</button>
+        </div>
+      )}
+      {stops.map((st) => (
         <div key={st.id} className="py-3 hairline" data-testid={`safety-stop-${st.id}`}>
           <div className="text-equine-ivory">{st.subject_name || st.subject_id} <span className="text-equine-inkMuted text-[12px]">({st.subject_type})</span></div>
           <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{st.reason}</div>
@@ -570,6 +611,23 @@ const SafetyStopsCard = ({ stops, canLift, onLifted }) => {
           )}
         </div>
       ))}
+      {flags.length > 0 && (
+        <div className="mt-3" data-testid="safety-stop-record-flags">
+          <h3 className="text-[13px] text-equine-ivory">Marked on the horse's or rider's record</h3>
+          <div className="text-[12.5px] text-equine-inkMuted mb-1" data-testid="safety-stop-record-flags-note">
+            {RECORD_FLAGS_NOTE} <Link to="/support" className="underline underline-offset-4">{RECORD_FLAGS_SUPPORT}</Link> {RECORD_FLAGS_SUPPORT_TAIL}
+          </div>
+          {flags.map((flag) => (
+            <div key={`${flag.subject_type}:${flag.subject_id}`} className="py-3 hairline" data-testid={`safety-stop-record-${flag.subject_id}`}>
+              <div className="text-equine-ivory">{flag.subject_name || flag.subject_id} <span className="text-equine-inkMuted text-[12px]">({flag.subject_type})</span></div>
+              {recordFlagLines(flag.reasons).map((line) => (
+                <div key={line} className="text-[12.5px] text-equine-inkMuted mt-0.5">{line}</div>
+              ))}
+            </div>
+          ))}
+          {recordFlags?.truncated && <div className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="safety-stop-record-flags-truncated">{RECORD_FLAGS_TRUNCATED}</div>}
+        </div>
+      )}
     </Card>
   );
 };

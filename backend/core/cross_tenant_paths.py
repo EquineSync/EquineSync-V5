@@ -102,6 +102,16 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "fields": "the provider's own visit and result rows, whole (horse ids and barn id; no horse fields)",
      "purpose_recorded": "visit category and service",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "clinical_correction_requests", "modules": ("core/clinical_correction_requests.py",),
+     "recipient": "the provider who recorded a visit result, in any barn",
+     "authority": "as provider_horse_reads, checked per horse when the request is asked, read, decided and its file "
+                  "opened (FF-06-R008-B, founder 14c; HLC_FEATURES=clinical_corrections)",
+     "fields": "the request about their own result: its status in words, the owner's reason, the requester's name and "
+               "whether owner or guardian, the result version asked about, the horse's id and its name as kept on the "
+               "request, and the files the requester attached (names, and each file's bytes through the audited "
+               "evidence read); no other horse fields",
+     "purpose_recorded": "the owner side's correction request and its reason; an audit row for each file read",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_recommendations", "modules": ("core/provider_recommendations.py",),
      "recipient": "a provider user in any barn",
      "authority": "as provider_horse_reads, checked per horse when made (Providers Phase 4a; founder 14b, 20a-20c; "
@@ -152,6 +162,19 @@ PATHS: Tuple[Dict[str, object], ...] = (
                    "creates access"),
      "fields": ("allowlist: horse ids and names, the barn id, category, service, preferred timing, respond-by, "
                 "note, the requester's name and the source tag (kind and the barn's group-visit id)"),
+     "purpose_recorded": "the requested service",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_booking_requests", "modules": ("core/provider_booking_requests.py",),
+     "recipient": ("a provider user in any barn whose published directory listing takes booking requests "
+                   "(opted in on their own listing)"),
+     "authority": ("FF-27-R009 (PROVIDER_FEATURES=directory_bookings, honoured only with directory; founder 27 Oct "
+                   "2026, build dormant): the horse's owner side, the barn's management or the horse's trainer sends "
+                   "it (founder B-Q1); provider_grants is read only to tell whether the provider already holds a grant "
+                   "on every horse, when a visit request is used instead; access comes only from the owner side "
+                   "choosing to share, one FD-27 provider grant per horse (founder B-Q2), never from the request"),
+     "fields": ("allowlist: horse names and count, the requester's name, category, the service as offered or a "
+                "custom title, details, note, preferred timing, respond-by and availability; no horse id, barn id "
+                "or account id"),
      "purpose_recorded": "the requested service",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "care_group_visit_provider_access", "modules": ("core/care_group_visits.py",),

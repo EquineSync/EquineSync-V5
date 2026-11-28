@@ -317,6 +317,7 @@ SIGN_IN_CATEGORIES = {
     "account_server_mismatch": "user_or_account_mismatch",
     "docusign_unreachable": "network",
     "userinfo_unavailable": "network",
+    "docusign_host_refused": "base_url_refused",
 }
 SIGN_IN_CHECK_CACHE_SECONDS = 60
 _sign_in_cache: Dict[str, Any] = {}
@@ -352,6 +353,8 @@ def sign_in_check(env: Optional[Mapping[str, str]] = None, timeout: int = 15, *,
     if cached is not None and stamp - _sign_in_cache.get("at", float("-inf")) < SIGN_IN_CHECK_CACHE_SECONDS:
         return {**cached, "cached": True}
     try:
+        if not trusted_base(docusign_base_url(e)):   # every send would be refused: nothing is sent here either
+            raise DocuSignSignInFailed("docusign_host_refused")
         token = access_token(e, timeout=timeout)
     except DocuSignSignInFailed as failure:
         result = _classified(failure.code, failure.missing)
@@ -377,11 +380,30 @@ def sign_in_check(env: Optional[Mapping[str, str]] = None, timeout: int = 15, *,
     return {**result, "cached": False}
 
 
+def trusted_base(base: Any) -> bool:
+    """The bearer token goes only to DocuSign itself, over HTTPS (CodeRabbit on #1668). The host is the one urllib3
+    (what requests connects with) reads, and a base with userinfo, a backslash or whitespace is refused outright:
+    the standard library and urllib3 can read such a URL's host differently."""
+    from urllib3.util import parse_url
+    text = str(base or "")
+    if any(c in text for c in "@\\ \t\r\n"):
+        return False
+    try:
+        parsed, host = urlparse(text), (parse_url(text).host or "").lower()
+    except Exception:  # noqa: BLE001 - unparseable is untrusted
+        return False
+    return (parsed.scheme == "https" and (parsed.hostname or "").lower() == host
+            and (host == "docusign.net" or host.endswith(".docusign.net")))
+
+
 def _session(env: Mapping[str, str]) -> Dict[str, str]:
     from core.document_signing import docusign_base_url
+    base = docusign_base_url(env)
+    if not trusted_base(base):
+        # Checked before the sign-in, so neither it nor the token goes anywhere else (CodeRabbit on #1668).
+        raise DocuSignSignInFailed("docusign_host_refused")
     token = access_token(env)
-    return {"base": f"{docusign_base_url(env)}/v2.1/accounts/{env['DOCUSIGN_ACCOUNT_ID'].strip()}",
-            "auth": f"Bearer {token}"}
+    return {"base": f"{base}/v2.1/accounts/{env['DOCUSIGN_ACCOUNT_ID'].strip()}", "auth": f"Bearer {token}"}
 
 
 def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, timeout: int = 15) -> List[Dict[str, str]]:
@@ -516,7 +538,9 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
                                         reference=texts.reference(text_row), signers=signers)
     contents = {"text": texts.reference(text_row), "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
                 "signers": [{"role": s["role"], "user_id": s["user_id"], "routing_order": s["routing_order"]} for s in signers],
-                "mode": send_mode}
+                "mode": send_mode,
+                # FF-30-R006 F1: the account the envelope is in, so its signed copy is read from that account only.
+                "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     now = _now()
     attempt_id = uuid.uuid4().hex
     key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None}
@@ -557,8 +581,10 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
         if envelopes_found:
             found, extra = envelopes_found[0], [r["envelope_id"] for r in envelopes_found[1:]]
             by_attempt = {u.get("attempt_id"): u.get("contents") for u in uncertain}
-            sent_contents = by_attempt.get(found.get("attempt_id")) or {"text": None, "pdf_sha256": None,
-                                                                        "signers": None, "mode": None}
+            sent_contents = by_attempt.get(found.get("attempt_id")) or {
+                "text": None, "pdf_sha256": None, "signers": None, "mode": None,
+                # Found in this account, so it is in this account.
+                "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     if found is None:
         body = envelope_body(title=title, pdf=pdf_bytes, signers=signers, request_id=doc["id"], attempt_id=attempt_id,
                              sandbox_inbox=sandbox_inbox)

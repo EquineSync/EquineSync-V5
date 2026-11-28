@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { api, fmtDate, fmtTime, money } from "../lib/api";
 import { withMergedHorses } from "../lib/ownerNeeded";
-import { failureKind } from "../lib/readFailure";
+import { readFailure } from "../lib/readFailure";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Stethoscope, Hammer, Calendar, Activity } from "lucide-react";
+import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
+import { RowCorrectionRequests, StaffCorrectionRequestsProvider } from "../components/ClinicalCorrectionRequests";
+import SignInAgain from "../components/SignInAgain";
 
 const UpcomingRow = ({ task, horseLookup, icon: Icon }) => {
   const horseNames = (task.linked_horse_ids || [])
@@ -39,6 +42,9 @@ const Listed = ({ items, failed, what, empty, onRetry, children }) => {
       These {what} aren't available to you.
     </div>
   );
+  // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended. The section says to sign in
+  // again, with no "could not be loaded" and no Try again.
+  if (failed === "signedOut") return <SignInAgain testid={`health-${what.replace(/ /g, "-")}`} />;
   if (failed) return (
     <div role="alert" className="text-equine-clay text-[13px] py-4 flex items-center gap-3 flex-wrap" data-testid={`health-failed-${what.replace(/ /g, "-")}`}>
       These {what} could not be loaded. Check your connection before assuming there are none.
@@ -63,7 +69,16 @@ export default function Health() {
   useEffect(() => {
     let live = true;
     setFailed({});   // a retry shows "Loading…" until each read answers again
-    const fail = (name) => (err) => { if (live) setFailed((f) => ({ ...f, [name]: failureKind(err) })); };
+    // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 is "signedOut", and what that read had shown is cleared, so
+    // a later Try again never shows it again while it reads. A 403 or 404 and a plain failure are as before.
+    const cleared = { vet: () => setVet(undefined), farrier: () => setFarrier(undefined), injuries: () => setInjuries(undefined),
+      upcoming: () => setUpcoming(undefined), horses: () => setHorses({}) };
+    const fail = (name) => (err) => {
+      if (!live) return;
+      const kind = readFailure(err);
+      if (kind === "signedOut") cleared[name]();
+      setFailed((f) => ({ ...f, [name]: kind }));
+    };
     const got = (name, assign) => (r) => { if (!live) return; assign(Array.isArray(r?.data) ? r.data : []); setFailed((f) => ({ ...f, [name]: false })); };
     api.get("/vet-records").then(got("vet", setVet)).catch(fail("vet"));
     api.get("/farrier-history").then(got("farrier", setFarrier)).catch(fail("farrier"));
@@ -93,6 +108,7 @@ export default function Health() {
   }, [attempt]);
 
   return (
+    <StaffCorrectionRequestsProvider>
     <div data-testid="health-page">
       <PageHeader
         eyebrow="Veterinary"
@@ -107,11 +123,18 @@ export default function Health() {
             <Calendar strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
             <h2 className="font-display text-2xl text-equine-ink">Upcoming visits</h2>
           </div>
+          {/* FF-01-R006 (R006-1c-2): a 401 on the visits read clears its count too, so no pill is drawn. */}
+          {failed.upcoming !== "signedOut" && (
           <StatusPill tone={failed.upcoming === "failed" ? "warning" : "info"}>
             {failed.upcoming === "refused" ? "Not available" : failed.upcoming ? "Not loaded"
               : upcoming === undefined ? "Loading" : `${upcoming.length} scheduled`}
           </StatusPill>
+          )}
         </div>
+        {/* FF-01-R006 (R006-1c-2): a 401 on the horse names read says to sign in again where its failure line shows.
+            The lead (27 Nov 2026): when the visits read's sign-in line is shown below, this card does not say it twice.
+            Only the drawing: the two reads' states stay their own. */}
+        {failed.horses === "signedOut" && failed.upcoming !== "signedOut" && <SignInAgain testid="health-horses" />}
         {failed.horses === "refused" && (
           <p role="status" className="text-[12.5px] text-equine-inkMuted mb-2" data-testid="health-refused-horses">
             Horse names aren't available to you, so records below may say "Horse".
@@ -144,12 +167,15 @@ export default function Health() {
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent vet records</h2>
           <Listed items={vet} failed={failed.vet} what="vet records" onRetry={retry}
             empty={<div className="text-equine-inkMuted text-[13px] py-6 text-center">No vet records yet.</div>}>
-          {(vet || []).slice(0, 12).map((v) => (
+          {(vet || []).slice(0, 12).map((v) => isRemoved(v) ? (
+            <div key={v.id} className="py-3 hairline text-[12.5px] text-equine-inkMuted">{REMOVED_LINE}</div>
+          ) : (
             <div key={v.id} className="py-3 hairline">
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-equine-ink">
                     {(horses[v.horse_id]?.name) || v.horse_name || "Horse"} — {v.title}
+                    <CorrectionLabel row={v} />
                   </div>
                   <div className="text-[12.5px] text-equine-inkMuted">
                     {fmtDate(v.date)}{v.vet_name ? ` · ${v.vet_name}` : ""}
@@ -166,6 +192,10 @@ export default function Health() {
                   Follow-up scheduled · {fmtDate(v.follow_up_due)}
                 </div>
               )}
+              {/* FF-06-R008-A: the corrected entry's history, and Correct or Mark where the server allows it. */}
+              <CorrectionHistory row={v} fields={VET_FIELDS} />
+              <CorrectionActions row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
+              <RowCorrectionRequests row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
             </div>
           ))}
           </Listed>
@@ -212,10 +242,12 @@ export default function Health() {
           </h2>
           <Listed items={injuries} failed={failed.injuries} what="injuries" onRetry={retry}
             empty={<div className="text-equine-inkMuted text-[13px] py-6 text-center">No active injuries.</div>}>
-          {(injuries || []).map((i) => (
+          {(injuries || []).map((i) => isRemoved(i) ? (
+            <div key={i.id} className="py-3 hairline text-[12.5px] text-equine-inkMuted">{REMOVED_LINE}</div>
+          ) : (
             <div key={i.id} className="py-3 hairline">
               <div className="flex items-center justify-between mb-1">
-                <div className="text-equine-ink">{i.horse_name} — {i.title}</div>
+                <div className="text-equine-ink">{i.horse_name || horses[i.horse_id]?.name} — {i.title}<CorrectionLabel row={i} /></div>
                 <StatusPill tone={i.status === "resolved" ? "success" : i.status === "improving" ? "warning" : "critical"}>
                   {i.status}
                 </StatusPill>
@@ -224,11 +256,15 @@ export default function Health() {
               {i.rehab_plan && (
                 <div className="text-[12.5px] text-equine-inkMuted mt-1.5">Plan: {i.rehab_plan}</div>
               )}
+              <CorrectionHistory row={i} fields={INJURY_FIELDS} />
+              <CorrectionActions row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
+              <RowCorrectionRequests row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
             </div>
           ))}
           </Listed>
         </Card>
       </div>
     </div>
+    </StaffCorrectionRequestsProvider>
   );
 }

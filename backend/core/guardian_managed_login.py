@@ -49,40 +49,55 @@ def _record_status(record: Dict[str, Any], *, as_of: Optional[date] = None) -> s
     return normalize_minor_status(record.get("minor_status"))
 
 
-def _pipeline(user: Dict[str, Any]) -> list:
+def _source_pipelines(user: Dict[str, Any]):
     from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
     uid = str(user.get("id") or "")
     own_profile = str(user.get("student_profile_id") or "")
     profile_match = [{field: uid} for field in _STUDENT_USER_FIELDS] + ([{"id": own_profile}] if own_profile else [])
     age_fields = {"birthdate": 1, "minor_status": 1, AGE_BASIS_FIELD: 1}
-    return [
+    profiles = [
         {"$match": {"$or": profile_match}},
         {"$project": {"_id": 0, "sid": "$id", **age_fields}},
-        {"$unionWith": {"coll": "riders", "pipeline": [
-            {"$match": {"$or": [{field: uid} for field in _RIDER_USER_FIELDS]}},
-            {"$project": {"_id": 0, "sid": "$student_profile_id", "age": 1, **age_fields}},
-        ]}},
-        {"$lookup": {"from": GUARDIAN_LINK_COLLECTION, "let": {"sid": "$sid"}, "pipeline": [
+    ]
+    riders = [
+        {"$match": {"$or": [{field: uid} for field in _RIDER_USER_FIELDS]}},
+        {"$project": {"_id": 0, "sid": "$student_profile_id", "age": 1, **age_fields}},
+    ]
+    guardian = {"$lookup": {"from": GUARDIAN_LINK_COLLECTION, "let": {"sid": "$sid"}, "pipeline": [
             {"$match": {"$expr": {"$and": [{"$eq": ["$student_profile_id", "$$sid"]}, {"$ne": ["$$sid", None]}]},
                         "status": GUARDIAN_LINK_ACTIVE}},
             {"$limit": 1},
             {"$project": {"_id": 0, "id": 1}},
-        ], "as": "guardian"}},
-        {"$limit": 20},
-    ]
+        ], "as": "guardian"}}
+    return profiles, riders, guardian
+
+
+def _pipeline(user: Dict[str, Any]) -> list:
+    profiles, riders, guardian = _source_pipelines(user)
+    return [*profiles, {"$unionWith": {"coll": "riders", "pipeline": riders}}, guardian, {"$limit": 20}]
 
 
 def _under_13(records: Iterable[Dict[str, Any]], *, as_of: Optional[date]) -> bool:
     return any(_record_status(record, as_of=as_of) == MINOR_STATUS_UNDER_13 for record in records)
 
 
-async def guardian_managed(db, user: Optional[Dict[str, Any]], *, as_of: Optional[date] = None) -> bool:
+async def guardian_managed(db, user: Optional[Dict[str, Any]], *, as_of: Optional[date] = None,
+                           in_transaction: bool = False) -> bool:
     """True when this account is a child's own login that a guardian now manages, so it may not be used."""
     if not user or not under_13_guardian_profiles_enabled():
         return False
     if str(user.get("role") or "").strip().lower() not in CHILD_LOGIN_ROLES or not user.get("id"):
         return False
-    rows = await db[STUDENT_PROFILE_COLLECTION].aggregate(_pipeline(user)).to_list(20)
+    if in_transaction:
+        # MongoDB forbids $unionWith in a transaction. Read the same sources in order,
+        # on the caller's bound session and with the same total bound.
+        profiles, riders, guardian = _source_pipelines(user)
+        rows = await db[STUDENT_PROFILE_COLLECTION].aggregate([*profiles, guardian, {"$limit": 20}]).to_list(20)
+        remaining = 20 - len(rows)
+        if remaining:
+            rows.extend(await db.riders.aggregate([*riders, guardian, {"$limit": remaining}]).to_list(remaining))
+    else:
+        rows = await db[STUDENT_PROFILE_COLLECTION].aggregate(_pipeline(user)).to_list(20)
     if not any(row.get("guardian") for row in rows):
         return False
     return _under_13([user, *rows], as_of=as_of)

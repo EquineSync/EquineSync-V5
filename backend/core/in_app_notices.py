@@ -251,7 +251,7 @@ async def insert_many(db, docs: List[Dict[str, Any]], *, already_routed: bool = 
 
 
 async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upsert: bool = False,
-                     already_routed: bool = False, **kwargs) -> Any:
+                     already_routed: bool = False, notified_guardians=None, **kwargs) -> Any:
     """An upsert that creates a row (``{"$setOnInsert": row}``, ``upsert=True``), routed while C47 is on.
     Any other update is passed through unchanged."""
     row = (update or {}).get("$setOnInsert")
@@ -263,6 +263,16 @@ async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upse
             or set(update) != {"$setOnInsert"}):
         return await _collection(db).update_one(filter, update, upsert=upsert, **kwargs)
     changed, keep, copies = await _decide(db, row, _base(row, filter))
+    # A caller delivering this event to its own verified guardian audience supplies
+    # the guardians who already received it. Never add a different guardian or send
+    # a second copy. The account's own minor policy still decides whether it may read.
+    if notified_guardians is not None and copies:
+        if any(copy["user_id"] not in notified_guardians for copy in copies):
+            return _Result(held=True)
+        if not keep:
+            return _Result(guardian_only=True)
+        copies = []
+        changed = False  # the caller has already fulfilled the guardian copies
     copied, created = await _write_copies(db, copies, kwargs.get("session"))
     result = await _collection(db).update_one(filter, update, upsert=True, **kwargs) if keep else None
     if changed and (created or getattr(result, "upserted_id", None) is not None or (not keep and not copies)):
