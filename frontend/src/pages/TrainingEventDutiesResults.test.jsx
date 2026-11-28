@@ -633,3 +633,80 @@ test.each(["older view", "incomplete receipt"])("FF-17-R011 a %s cannot resolve 
   expect(screen.queryAllByText(/^(Reviewed|Recorded|Published)$/)).toHaveLength(0);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+test("FF-17-R011 another result's open draft and a publication preview cannot interrupt each other", async () => {
+  const robin = { ...entry, id: "en2", rider_id: "r2", rider_name: "Robin", horse_name: "Willow" };
+  answers[base] = { ...event, entries: [entry, robin] };
+  answers[base + "/results"] = { ...results, results: [result,
+    { ...result, entry_id: robin.id, rider_id: robin.rider_id, rider_name: robin.rider_name, horse_name: robin.horse_name }] };
+  open("results");
+  const first = within(await screen.findByRole("region", { name: "Casey · Raven · Jumping" }));
+  const other = within(screen.getByRole("region", { name: "Robin · Willow · Jumping" }));
+  fireEvent.click(first.getByRole("button", { name: /edit review for Casey/i }));
+  fireEvent.change(first.getByLabelText("Feedback"), { target: { value: "Keep this private draft" } });
+  const publication = other.getByRole("button", { name: /^publish/i });
+  expect(publication.disabled).toBe(true);
+  fireEvent.click(publication);
+  expect(screen.queryByRole("region", { name: "Publication preview" })).toBeNull();
+  expect(first.queryByLabelText("Feedback")?.value).toBe("Keep this private draft");
+  expect(screen.queryByText("Save or cancel the open edits before publishing a result.")).not.toBeNull();
+  fireEvent.click(first.getByRole("button", { name: "Cancel edit" }));
+  expect(publication.disabled).toBe(false);
+  fireEvent.click(publication);
+  const edit = first.getByRole("button", { name: /edit review for Casey/i });
+  expect(edit.disabled).toBe(true);
+  expect(first.getByRole("button", { name: /edit result for Casey/i }).disabled).toBe(true);
+  expect(first.getByRole("button", { name: /^publish/i }).disabled).toBe(true);
+  fireEvent.click(edit);
+  expect(first.queryByLabelText("Feedback")).toBeNull();
+  expect(screen.queryByText("Confirm or cancel the open publication before editing another result.")).not.toBeNull();
+  fireEvent.click(other.getByRole("button", { name: "Cancel publication" }));
+  expect(edit.disabled).toBe(false);
+  fireEvent.click(edit);
+  expect(first.queryByLabelText("Feedback")?.value).toBe(result.review.feedback);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([false, true])("FF-17-R011 a result-only frozen copy with both review fields null confirms after response loss=%s", async lost => {
+  const noReview = { ...result, review: null };
+  answers[base + "/results"] = { ...results, results: [noReview] };
+  const recorded = { ...results, results: [{ ...noReview, version: 3, published_is_current: true,
+    published: { at: "2026-12-02T18:00:00Z", record_version: 2, public: {
+      result: noReview.result, review: { feedback: null, next_steps: null },
+    } } }] };
+  api.post.mockImplementationOnce(async () => {
+    answers[base + "/results"] = recorded;
+    if (lost) throw Error("Lost response after commit");
+    return { data: recorded };
+  });
+  open("results");
+  fireEvent.click(await screen.findByRole("button", { name: "Publish result to rider and authorized family…" }));
+  const preview = within(screen.getByRole("region", { name: "Publication preview" }));
+  expect(preview.queryByText("Signed sheet")).not.toBeNull();
+  expect(preview.queryAllByRole("heading", { name: /Feedback|Next steps/ })).toHaveLength(0);
+  fireEvent.click(preview.getByRole("button", { name: "Confirm publishing result to rider and authorized family" }));
+  await act(async () => {});
+  expect(document.activeElement?.textContent).toBe("Published the result to the rider and authorized family.");
+  expect(screen.queryByText("Published")).not.toBeNull();
+  expect(api.get.mock.calls.filter(([url]) => url === base + "/results")).toHaveLength(lost ? 2 : 1);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test.each([null, {}, { feedback: null }])("FF-17-R011 a result-only receipt with incomplete review %j stays unconfirmed", async review => {
+  const noReview = { ...result, review: null };
+  answers[base + "/results"] = { ...results, results: [noReview] };
+  api.post.mockImplementationOnce(async () => {
+    answers[base + "/results"] = { ...results, results: [{ ...noReview, version: 3, published_is_current: true,
+      published: { at: "2026-12-02T18:00:00Z", record_version: 2, public: { result: noReview.result, review } } }] };
+    throw Error("Lost response after commit");
+  });
+  open("results");
+  fireEvent.click(await screen.findByRole("button", { name: "Publish result to rider and authorized family…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm publishing result to rider and authorized family" }));
+  await act(async () => {});
+  expect(screen.queryByText("Publication is unconfirmed. The rider and authorized family may already be able to see this version.")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Check current status" })).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry this publication" })).toBeNull();
+  expect(screen.queryByText("Published")).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
