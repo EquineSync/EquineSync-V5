@@ -627,3 +627,25 @@ def test_a_guardian_copy_replaced_after_a_trainer_opened_it_leaves_that_open_lis
         assert listed[1].get("earlier_copy") == {"kept_at": moms["signed_copy"]["fetched_at"]}
         assert listed[1]["footing"]["ground"] == "lesson"               # what was recorded at that open
     on_mongo(scenario)
+
+
+
+def test_a_trainer_here_by_a_membership_still_holds_a_childs_footing(on_mongo, ds, voids, monkeypatch):
+    # Gus manages his own barn and is a trainer here by a membership. He takes the child's lesson and, with this barn
+    # active, opens on it. His footing holds: the role asked is the one he holds here.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await db.users.insert_one({**user("gus", role="barn_manager"), "barn_id": "barn-home", "full_name": "Gus Guest"})
+        await db.account_memberships.insert_one({
+            "id": "am-gus", "user_id": "gus", "source": "invite", "account_type": "facility", "account_id": BARN,
+            "barn_id": BARN, "role": "trainer", "membership_status": "active", "is_primary": False})
+        await a_lesson(db, trainer_id="gus")
+        gus = await db.users.find_one({"id": "gus"}, {"_id": 0})
+        await active_barn.apply_active_barn(db, gus, BARN)
+        response = await as_this(db, gus, staff_side())
+        assert response.status_code == 200 and response.content == PDF
+        entry = only((await shown(db)).get("opened") or [])
+        assert entry["by"] == person("Gus Guest") and entry["footing"]["ground"] == "lesson" and entry["holds"] is True
+    on_mongo(scenario)
