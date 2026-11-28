@@ -2085,8 +2085,9 @@ def test_shutdown_cancels_the_message_transactions_its_drain_has_no_time_left_fo
 
         return asyncio.run(scenario())
 
-    took = shut_down(earlier_drains_take=0.8, transaction_takes=30)   # the drains before it used all 0.5 s
-    assert events == ["transaction cancelled", "client closed"] and took < 1.5, (events, took)
+    # The drains before it used all 0.5 s: cancelled at once, so shutdown takes their 1 s, not 1 s and 0.5 s more.
+    took = shut_down(earlier_drains_take=1.0, transaction_takes=30)
+    assert events == ["transaction cancelled", "client closed"] and took < 1.3, (events, took)
     took = shut_down(earlier_drains_take=0, transaction_takes=0.2)
     assert events == ["transaction ended", "client closed"] and took < 1, (events, took)
     took = shut_down(earlier_drains_take=0, transaction_takes=30)

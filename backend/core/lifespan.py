@@ -1408,7 +1408,11 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
     async def shutdown_db_client():
         # FF-31-R002 PR A: the message transactions' drain (below) has 10 s from the start of shutdown, not from the
         # end of the other drains (the transactions keep running meanwhile), so shutdown's worst case stays 20 s.
-        drain_messages_by = asyncio.get_running_loop().time() + MESSAGE_DRAIN_SECONDS
+        # Like every step here, its clock never stops shutdown: without one, the drain has its 10 s from its start.
+        try:
+            drain_messages_by = asyncio.get_running_loop().time() + MESSAGE_DRAIN_SECONDS
+        except Exception:
+            drain_messages_by = None
         if group_retry is not None:
             group_retry.cancel()
             await asyncio.gather(group_retry, return_exceptions=True)
@@ -1427,7 +1431,9 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         try:   # FF-31-R002 PR A: message transactions that outlived a cancelled request (core/provider_messaging)
             from core import provider_messaging
             # Those still running once that time is spent (at once, if the drains above used it all) are cancelled.
-            await provider_messaging.drain_transactions(timeout=drain_messages_by - asyncio.get_running_loop().time())
+            left = (MESSAGE_DRAIN_SECONDS if drain_messages_by is None
+                    else drain_messages_by - asyncio.get_running_loop().time())
+            await provider_messaging.drain_transactions(timeout=left)
         except Exception as exc:
             logger.warning("shutdown: message transactions not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")
