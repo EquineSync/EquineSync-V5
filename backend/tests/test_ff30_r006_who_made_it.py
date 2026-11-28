@@ -523,8 +523,8 @@ def test_a_panel_read_makes_no_index(on_mongo, ds, voids, monkeypatch):
 
 
 def test_with_the_startup_index_the_panels_events_read_is_an_index_scan(on_mongo, ds, voids, monkeypatch):
-    # The read the panel makes for each shown lesson, through the index startup makes: only that lesson's events are
-    # examined, not every barn's.
+    # The read the panel makes for each shown lesson, through the index startup makes: only that lesson's
+    # substitution events are examined, not every barn's, nor its other events.
     switched_on(monkeypatch)
 
     async def scenario(db, api):
@@ -535,7 +535,9 @@ def test_with_the_startup_index_the_panels_events_read_is_an_index_scan(on_mongo
             [{"id": f"ev-other-{n}", "barn_id": BARN, "collection": "lessons", "record_id": f"les-other-{n}",
               "event_type": "lesson.substituted", "created_at": T1, "metadata": {}} for n in range(40)]
             + [{"id": f"ev-{n}", "barn_id": BARN, "collection": "lessons", "record_id": "les-1",
-                "event_type": "lesson.substituted", "created_at": at, "metadata": {}} for n, at in enumerate((T1, T2))])
+                "event_type": "lesson.substituted", "created_at": at, "metadata": {}} for n, at in enumerate((T1, T2))]
+            + [{"id": f"ev-moved-{n}", "barn_id": BARN, "collection": "lessons", "record_id": "les-1",
+                "event_type": "lesson.moved", "created_at": T1, "metadata": {}} for n in range(3)])
         plan = await db.command("explain", {"find": "lesson_training_events",
                                             "filter": signed_copy_footing._substitutions_filter("les-1"),
                                             "sort": dict(signed_copy_footing.SUBSTITUTIONS_SORT)},

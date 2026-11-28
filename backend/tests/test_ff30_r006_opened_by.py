@@ -18,7 +18,7 @@ from core import audit, lesson_openings
 from core.signed_copy_readers import READ_ACTION
 from test_docusign_sending import BARN, ds, on_mongo, user  # noqa: F401 - fixtures
 from test_ff30_r006_child_rider_trainers import (CHILD, RIDER, a_lesson, a_place, an_agreement, opens,
-                                                 the_childs_agreement)
+                                                 the_childs_agreement, when)
 from test_ff30_r006_f1c_readers import nothing_named, staff_side, switched_on
 from test_ff30_r006_signed_copies import CERT, PDF
 from test_ff30_r006_who_made_it import TIED, only, panel, person, shown
@@ -150,6 +150,21 @@ def test_a_trainer_who_opened_and_then_cancelled_the_lesson_is_still_listed_and_
         entry = only(answer.get("opened") or [])
         assert entry["by"] == person("Trina") and entry["holds"] is False
         assert entry["footing"]["ground"] == "lesson" and entry["footing"]["found"] is True
+    on_mongo(scenario)
+
+
+def test_a_footing_still_holds_when_a_nearer_lesson_was_booked_after_the_open(on_mongo, ds, voids, monkeypatch):
+    # The open rested on the only lesson then on record. A nearer one booked since does not make the first stop
+    # holding: whether it holds is asked of every lesson that is a ground today, not only the nearest.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db, start_time=when(5))
+        assert (await opened(db))["metadata"].get("footing", {}).get("record_id") == "les-1"
+        await db.lessons.insert_one({"id": "les-2", "barn_id": BARN, "rider_id": "r-teen", "trainer_id": "trina",
+                                     "start_time": when(1), "duration_min": 45})
+        assert only((await shown(db)).get("opened") or [])["holds"] is True
     on_mongo(scenario)
 
 
