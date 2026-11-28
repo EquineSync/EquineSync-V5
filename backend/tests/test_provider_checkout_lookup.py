@@ -544,9 +544,9 @@ def test_an_unpaid_session_binds_only_by_inference_from_stored_facts(monkeypatch
         if case == "since_after_the_claim":
             await db.users.update_one({"id": "vet"}, {"$set": {
                 "stripe_connect_created_at": (claim + timedelta(minutes=1)).isoformat()}})
-        if case == "since_equal_to_the_claim":  # the same instant, written by another helper: not "before"
-            await db.users.update_one({"id": "vet"}, {"$set": {
-                "stripe_connect_created_at": claim.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")}})
+        if case == "since_equal_to_the_claim":  # the same instant at another offset: not "before", compared as
+            await db.users.update_one({"id": "vet"}, {"$set": {  # instants (as strings it would read as earlier)
+                "stripe_connect_created_at": claim.astimezone(timezone(timedelta(hours=-5))).isoformat()}})
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
@@ -649,7 +649,8 @@ def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destinatio
         delivery = await db.provider_billing_events.find_one({"id": "evt_done"})
         if case == "confirmed":
             assert stored["status"] == "paid" and delivery["processing_status"] == "ok"
-            assert stored.get("settlement_status") == ("settled" if rail == "bank_transfer" else stored.get("settlement_status"))
+            if rail == "bank_transfer":
+                assert stored["settlement_status"] == "settled"
             return
         assert stored["status"] == "open" and "paid_at" not in stored
         if rail == "card":
@@ -684,6 +685,29 @@ def test_only_the_session_the_lookup_bound_is_confirmed_against_stripe(monkeypat
         assert (await c.post(WEBHOOK, json=done)).status_code == 200
         paid = await db.provider_invoices.find_one({"id": row["id"]})
         assert (paid["status"], paid["stripe_payment_intent_id"]) == ("paid", "pi_later")
+    run(check, monkeypatch)
+
+
+def test_a_marker_that_names_no_session_is_still_confirmed_against_stripe(monkeypatch):
+    """A lookup-bound invoice whose marker names no session (written before markers named one) is read again, never
+    passed over: a payment Stripe sent elsewhere does not settle it."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        session = fake.sessions[-1]
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        await db.provider_invoices.update_one({"id": row["id"]}, {"$unset": {"checkout_lookup_bind.session_id": ""}})
+        fake.pay(session)
+        fake.intents["pi_test_1"]["transfer_data"] = {"destination": "acct_someone_else"}
+        done = _event("evt_done", "checkout.session.completed", session, row, payment_status="paid",
+                      payment_intent=session["payment_intent"])
+        assert (await c.post(WEBHOOK, json=done)).status_code == 200
+        assert (await db.provider_invoices.find_one({"id": row["id"]}))["status"] == "open"
+        delivery = await db.provider_billing_events.find_one({"id": "evt_done"})
+        assert "invoice_destination_requires_reconciliation" in delivery["summary"]
     run(check, monkeypatch)
 
 
@@ -1020,6 +1044,7 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
         assert "does not release a provider invoice yet" in detail["next_step"]
         assert "paid or expired" not in detail["next_step"]
         assert "stays pending until the settle step" not in detail["next_step"]  # the session is not paid
+        assert "inferred from stored data" in detail["next_step"]  # an inferred bind is answered as one again
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
         await _unchanged(db, row, stored)
     run(check, monkeypatch)
@@ -1045,6 +1070,9 @@ def test_a_lookup_again_after_binding_a_paid_session_says_it_stays_pending_witho
         assert "stays pending until the settle step" in detail["next_step"]
         assert "once the session is paid" not in detail["next_step"]
         assert "was paid when it was bound" in detail["next_step"]
+        # Answered as the bind was: a complete session gets no expiry note, and Stripe's record no inference note.
+        assert "does not release a provider invoice yet" not in detail["next_step"]
+        assert "inferred from stored data" not in detail["next_step"]
     run(check, monkeypatch)
 
 
