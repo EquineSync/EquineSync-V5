@@ -478,8 +478,11 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
     """The 409 answer to a lookup of a checkout an earlier lookup bound: that lookup's row, and the
     deliveries of the session's events received before now that are not recorded as applied. A session that
     was paid when it was bound is answered as the bind was (Q33 on #1670). A row from before rows kept the
-    session's payment status is answered as one that may be paid, never as one still to be paid."""
-    unknown = "session_payment_status" not in row
+    session's payment status is answered as one that may be paid, never as one still to be paid, unless its
+    session had expired. An unpaid one is answered by its session's status at the bind."""
+    # A row from before rows kept the payment status may be paid, unless its session had expired: an expired
+    # session was never paid (the eighth independent review).
+    unknown = "session_payment_status" not in row and row.get("session_status") != "expired"
     paid = row.get("session_payment_status") == "paid"
     if resend is None:
         step = ("The webhook record could not be read, so deliveries of its events that may not have been applied "

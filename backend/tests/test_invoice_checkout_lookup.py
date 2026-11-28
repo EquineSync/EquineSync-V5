@@ -167,7 +167,7 @@ def test_switched_off_the_lookup_is_absent_and_a_lost_reply_stays_held(monkeypat
     asyncio.run(scenario(check, monkeypatch))
 
 
-@pytest.mark.parametrize("status", ["open", "complete", "expired", "not_recorded"])
+@pytest.mark.parametrize("status", ["open", "complete", "expired", "not_recorded", "expired_row_without_payment_status"])
 def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     """CodeRabbit on #1714 and the seventh independent review: a lookup again answers from the bind's row, whose
     statuses are the session's when it was bound. An open, unpaid session may since have been paid or expired; a
@@ -176,9 +176,15 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     from core import invoice_checkout_lookup as lookup_mod
     row = {"lookup_id": "lk_1", "session_id": "cs_1", "session_payment_status": "unpaid",
            "session_expires_at": 1_700_000_000}
-    if status != "not_recorded":
+    if status == "expired_row_without_payment_status":  # a row from before rows kept the payment status
+        row.pop("session_payment_status")
+        row["session_status"] = "expired"
+    elif status != "not_recorded":
         row["session_status"] = status
     step = lookup_mod.already_bound(row, [])["next_step"]
+    if status == "expired_row_without_payment_status":  # the eighth review: an expired session was never paid
+        status = "expired"
+        assert "may already be paid" not in step and lookup_mod.SETTLE_NOT_BUILT not in step, step
     want = {"open": "was open and unpaid when it was bound, so it may since have been paid or expired;",
             "complete": "was complete but not yet paid when it was bound (a bank transfer), so it may since have "
                         "settled or been returned;",

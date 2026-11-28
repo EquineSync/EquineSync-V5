@@ -342,8 +342,6 @@ _UNPAID_AT_BIND = {
              "this attempt held, resend its events from Stripe."),
     "complete": ("was complete but not yet paid when it was bound (a bank transfer), so it may since have settled "
                  "or been returned; if the invoice still shows this attempt held, resend its events from Stripe."),
-    "expired": ("had already expired unpaid when it was bound; once an expiry releases a provider invoice, resend "
-                "its expiry event from Stripe."),
     None: ("was not paid when it was bound, so it may since have been paid; if the invoice still shows this attempt "
            "held, resend its events from Stripe."),
 }
@@ -367,6 +365,9 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
         step = ("No unapplied delivery of its events is on record here; its payment webhooks finish the attempt. The "
                 "session was paid when it was bound; if the invoice still shows this attempt held, resend its events "
                 "from Stripe.")
+    elif row.get("session_status") == "expired":  # no payment webhook comes (the eighth independent review)
+        step = ("No unapplied delivery of its events is on record here. The session had already expired unpaid when "
+                "it was bound, so no payment will finish the attempt.")
     else:
         step = ("No unapplied delivery of its events is on record here; its payment webhooks finish the attempt. The "
                 "session " + _UNPAID_AT_BIND.get(row.get("session_status"), _UNPAID_AT_BIND[None]))
@@ -402,8 +403,9 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
                 "unpaid and stays processing until checkout.session.async_payment_succeeded settles it, or "
                 "checkout.session.async_payment_failed marks it returned.")
     elif status == "expired":
-        text = ("The session is recorded on the invoice. Stripe reports it expired; once an expiry releases a "
-                "provider invoice, resend its expiry event from Stripe.")
+        # The provider webhook ignores an expiry and the ledger answers its resend as a duplicate, so nothing is
+        # asked of the operator here (the eighth independent review); PR 4's release must act without it.
+        text = "The session is recorded on the invoice. Stripe reports it expired, so no payment will finish the attempt."
     else:
         text = (f"The session is recorded on the invoice. Stripe reports it {status}, and no unapplied delivery of its "
                 "events is on record here; if the invoice still shows this attempt held, resend its events from "

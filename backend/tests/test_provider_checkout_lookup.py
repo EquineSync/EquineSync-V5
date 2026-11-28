@@ -1013,13 +1013,14 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     want = {"open": "was open and unpaid when it was bound, so it may since have been paid;",
             "complete": "was complete but not yet paid when it was bound (a bank transfer), so it may since have "
                         "settled or been returned;",
-            "expired": "had already expired unpaid when it was bound; once an expiry releases a provider invoice, "
-                       "resend its expiry event from Stripe.",
+            "expired": "had already expired unpaid when it was bound, so no payment will finish the attempt.",
             "not_recorded": "was not paid when it was bound, so it may since have been paid;"}[status]
     assert want in step, step
     assert "once the session is paid" not in step
     if status in ("complete", "expired"):
         assert "may since have been paid;" not in step, step
+    if status == "expired":  # the eighth review: no payment webhook comes, and a resent expiry is a duplicate today
+        assert "its payment webhooks finish the attempt" not in step and "resend its expiry event" not in step, step
     assert (plookup.NO_EXPIRY_RELEASE in step) == (status in ("open", "expired")), step
 
 
@@ -1269,7 +1270,9 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_held(monkeypatch
         if verdict == "bound":
             ends = datetime.fromtimestamp(session["expires_at"], tz=timezone.utc) + timedelta(days=30)
             assert ends.strftime("%d %b %Y %H:%M UTC") in body["next_step"]
-            assert "once an expiry releases a provider invoice, resend its expiry event" in body["next_step"]
+            # The eighth review: the provider webhook ignores an expiry, so a resent one is answered as a duplicate.
+            assert "Stripe reports it expired, so no payment will finish the attempt." in body["next_step"]
+            assert "resend its expiry event" not in body["next_step"]
             assert "does not release a provider invoice yet" in body["next_step"]
             stored = await db.provider_invoices.find_one({"id": row["id"]})
             assert stored["stripe_checkout_session_id"] == session["id"] and stored["financial_effect"] is None
