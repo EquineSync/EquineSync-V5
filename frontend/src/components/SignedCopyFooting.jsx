@@ -9,26 +9,27 @@ import { readFailure } from "../lib/readFailure";
 // record and say no more than it does. Only the management of the request's barn is answered; nothing is asked until
 // the panel is opened.
 export const TITLE = "Trainers who can open the signed copy";
-export const NOBODY = "No trainer can open this signed copy now.";
+export const NOBODY = "No trainer has a lesson, standing place or training agreement on record that lets them open "
+  + "this signed copy now.";
 export const NOT_RECORDED = "not recorded";
 export const NO_NAME = "name not available";
-export const LEFT = "no longer at this barn";
+export const LEFT = "not a current member of this barn";
 export const CANNOT_READ = "This couldn't be read right now. Try again in a moment.";
 export const NOT_AVAILABLE = "This is no longer available.";
 export const DOES_NOT_APPLY = {
   not_kept: "There is no signed copy to open yet.",
   adult: "This list is for a child's agreement. An adult's agreement is opened by the rider's own trainer, through their "
-    + "client link. That is not shown here.",
+    + "client link, and, when it names a horse, by the horse's own trainers. They are not shown here.",
   lease: "This list is for a child's agreement that names no horse. A lease is opened by the horse's own trainers. "
     + "They are not shown here.",
 };
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const KIND_WORD = { lesson: "lessons", standing_place: "standing places", agreement: "training agreements" };
-// How a lesson was made: the words before the person's name.
+// How a lesson was made: the words before the person's name. A place filled from the waiting list is said apart
+// (madeWords): the date is when the place was filled, the person is who put the rider on the list.
 const MADE = {
   booked: "Booked by",
   approved_request: "Approved by",
-  waiting_list: "Placed from the waiting list; put on the list by",
   calendar_import: "Imported from a calendar by",
   placed: "Placed by",
 };
@@ -45,6 +46,24 @@ export const whoWords = (lead, who, after = "") => (who?.recorded
   ? `${lead} ${personWords(who.by)}${onDate(who.at)}${after}`
   : `${lead}: ${NOT_RECORDED}${after}`);
 
+const madeWords = (made) => {
+  if (made?.how !== "waiting_list") return `${whoWords(MADE[made?.how] || MADE.booked, made, AFTER[made?.how] || "")}.`;
+  const listed = made.recorded ? personWords(made.by) : `: ${NOT_RECORDED}`;
+  return `Placed from the waiting list${onDate(made.at)}. Put on the list by${made.recorded ? " " : ""}${listed}.`;
+};
+
+// What was done to a lesson since it was made, where its row keeps who did it.
+export const changeWords = (change) => {
+  if (change.kind === "substituted") {
+    const parts = [change.rider && "rider", change.trainer && "trainer"].filter(Boolean).join(" and ");
+    return `This lesson has a substitute ${parts}. ${whoWords("Last substitution by", change)}.`;
+  }
+  if (change.kind === "moved") {
+    return `${change.times > 1 ? `Its time has been changed ${change.times} times. ` : ""}${whoWords("Time last changed by", change)}.`;
+  }
+  return `${whoWords("Completion undone by", change)}.`;
+};
+
 export const tieWords = (tie) => {
   if (tie?.kind === "lesson") return "Tied to the child by the lesson itself, which names the child. It was set when the lesson was made.";
   if (tie?.kind === "agreement") return "Tied to the child by the agreement, which names the child.";
@@ -55,7 +74,7 @@ export const tieWords = (tie) => {
 export const groundWords = (ground) => {
   if (ground.kind === "lesson") {
     return [`Lesson on ${fmtDateTime(ground.starts_at)}${ground.rider_name ? ` with ${ground.rider_name}` : ""}`,
-      `${whoWords(MADE[ground.made?.how] || MADE.booked, ground.made, AFTER[ground.made?.how] || "")}.`];
+      madeWords(ground.made)];
   }
   if (ground.kind === "standing_place") {
     const day = WEEKDAYS[ground.weekday] ? `${WEEKDAYS[ground.weekday]}s` : "Every week";
@@ -73,7 +92,7 @@ export default function SignedCopyFooting({ doc }) {
   // Why the read didn't answer (lib/readFailure): "signedOut" (401), "refused" (403/404) or "failed".
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
-  // What was read belongs to the row it was read for: a fresh read of the list closes the panel and asks again.
+  // What was read belongs to the row it was read for: a fresh read of the list closes the panel. Opening it reads again.
   useEffect(() => { setOpen(false); setAnswer(null); setFailure(""); }, [doc]);
   // Only a kept copy can be opened, so only a kept copy has anyone to list.
   if (doc?.signed_copy_status !== "kept") return null;
@@ -82,6 +101,7 @@ export default function SignedCopyFooting({ doc }) {
   const read = async () => {
     setBusy(true);
     setFailure("");
+    setAnswer(null);                         // never the last answer beside "Reading…"
     try {
       const { data } = await api.get(`/document-signatures/requests/${doc.id}/trainer-grounds`);
       setAnswer(data);
@@ -121,6 +141,7 @@ export default function SignedCopyFooting({ doc }) {
                     <li key={`${ground.kind}-${g}`} className="border-l-2 border-equine-hairline pl-2">
                       <div className="font-medium">{what}</div>
                       <div>{made}</div>
+                      {(ground.changed || []).map((change) => <div key={change.kind}>{changeWords(change)}</div>)}
                       <div>{tieWords(ground.tie)}</div>
                     </li>
                   );

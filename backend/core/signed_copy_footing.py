@@ -14,7 +14,10 @@ trainer of the barn, the records its own grounds rest on; this module only says 
 
 * a lesson: when it starts, who rides, who made it (``created_by_user_id``, kept since #1745) and how. How follows the
   record and says no more than it does: an import names the importer, a place filled from the waiting list names
-  whoever put the rider on the list, an approved request names the approver;
+  whoever put the rider on the list, an approved request names the approver. And what was done to it since, where
+  the row keeps it: a substitution (the rule gives the lesson to the substitute rider and trainer, so a substitution
+  can be what made the ground), a change of time (a lesson that took place can be moved into the future), a
+  completion undone;
 * a standing place: the opening's weekday and time, held from, and who made the place;
 * a training agreement: in force from and until, who proposed it, who accepted it. No money and none of its terms;
 * the tie: the rider record (who added it, and when), or the lesson itself, or the agreement naming the child.
@@ -72,14 +75,40 @@ async def _how(db, barn_id: str, lesson: Dict[str, Any]) -> str:
     return APPROVED_REQUEST if approved else BOOKED
 
 
+def _last_move(lesson: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The last change of this lesson's time, as its reschedule history keeps it."""
+    history = lesson.get("reschedule_history")
+    last = history[-1] if isinstance(history, list) and history else None
+    return last if isinstance(last, dict) else None
+
+
 def _ids(fact: Dict[str, Any]) -> List[Any]:
-    """The user ids one of the rule's records names as a maker."""
+    """The user ids one of the rule's records names as a maker, or as who changed it since."""
     from core import child_rider_trainers as rule
     record, tie = fact["record"], fact["tie"]
     found = [(tie.get("rider") or {}).get("created_by")] if tie["kind"] == rule.BY_RIDER_RECORD else []
     if fact["kind"] == rule.AGREEMENT:
         return found + [fact["version"].get("reviewed_by"), fact["version"].get("accepted_by")]
+    if fact["kind"] == rule.LESSON:
+        found += [record.get("substituted_by_user_id"), (_last_move(record) or {}).get("by_user_id"),
+                  record.get("reopened_by_user_id")]
     return found + [record.get("created_by_user_id")]
+
+
+def _changes(people: Dict[str, Dict[str, Any]], lesson: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """What was done to a lesson since it was made, where its row keeps who did it."""
+    found: List[Dict[str, Any]] = []
+    rider, trainer = bool(lesson.get("substitute_rider_id")), bool(lesson.get("substitute_trainer_id"))
+    if rider or trainer:                                             # the row keeps the last substitution only
+        found.append({"kind": "substituted", "rider": rider, "trainer": trainer,
+                      **_who(people, lesson.get("substituted_by_user_id"), lesson.get("substituted_at"))})
+    moved = _last_move(lesson)
+    if moved is not None:
+        found.append({"kind": "moved", "times": len(lesson["reschedule_history"]),
+                      **_who(people, moved.get("by_user_id"), moved.get("at"))})
+    if lesson.get("reopened_by_user_id") or lesson.get("reopened_at"):
+        found.append({"kind": "reopened", **_who(people, lesson.get("reopened_by_user_id"), lesson.get("reopened_at"))})
+    return found
 
 
 def _tie(people: Dict[str, Dict[str, Any]], tie: Dict[str, Any]) -> Dict[str, Any]:
@@ -95,10 +124,14 @@ async def _ground(db, barn_id: str, people: Dict[str, Dict[str, Any]], fact: Dic
     from core import child_rider_trainers as rule
     record, tie = fact["record"], _tie(people, fact["tie"])
     if fact["kind"] == rule.LESSON:
-        rider = (fact["tie"].get("rider") or {}).get("full_name") or record.get("rider_name") or None
+        # Who rides: the tying rider record's name; else the name the row keeps for the rider it now has (with a
+        # substitute, the substitute's, never the rider it was booked for).
+        kept = record.get("substitute_rider_name") if record.get("substitute_rider_id") else record.get("rider_name")
+        rider = (fact["tie"].get("rider") or {}).get("full_name") or kept or None
         made = {"how": await _how(db, barn_id, record),
                 **_who(people, record.get("created_by_user_id"), record.get("created_at"))}
-        return {"kind": rule.LESSON, "starts_at": record.get("start_time"), "rider_name": rider, "made": made, "tie": tie}
+        return {"kind": rule.LESSON, "starts_at": record.get("start_time"), "rider_name": rider, "made": made,
+                "changed": _changes(people, record), "tie": tie}
     if fact["kind"] == rule.PLACE:
         opening = fact["opening"]
         made = {"how": PLACED, **_who(people, record.get("created_by_user_id"), record.get("created_at"))}
