@@ -117,6 +117,45 @@ def test_the_barn_board_and_the_dashboard_count_leave_out_a_fenced_horse(client,
     assert client.get("/api/dashboard/summary", headers=h("mgr_other")).json()["stall_rest"] == 2
 
 
+def _more_incidents(db):
+    now = datetime.now(timezone.utc).isoformat()
+    db.incidents.insert_many([{"id": "i_yard", "barn_id": BARN, "title": "Gate broken", "occurred_at": now},
+                              {"id": "i_closed", "barn_id": BARN, "horse_id": "h_open", "status": "closed", "title": "Old",
+                               "occurred_at": now}])
+
+
+def test_the_dashboard_summary_counts_no_open_incident_on_a_fenced_horse(client, db, monkeypatch):
+    """FD-27, with CARE_DASHBOARD_INCIDENT_FENCE_ENABLED on: the summary's open-incident count leaves out a horse whose
+    owner removed the reader, as the barn board's incident list does. An incident that names no horse, and a closed
+    one, count as before."""
+    monkeypatch.setenv("CARE_DASHBOARD_INCIDENT_FENCE_ENABLED", "true")
+    now = datetime.now(timezone.utc).isoformat()
+    db.incidents.insert_many([{"id": "i_yard", "barn_id": BARN, "title": "Gate broken", "occurred_at": now},
+                              {"id": "i_closed", "barn_id": BARN, "horse_id": "h_open", "status": "closed", "title": "Old",
+                               "occurred_at": now}])
+    removed = client.get("/api/dashboard/summary", headers=h("mgr_removed"))
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["open_incidents"] == 2   # i_open and i_yard; never i_fenced
+    assert client.get("/api/dashboard/summary", headers=h("mgr_other")).json()["open_incidents"] == 3
+
+
+def test_with_the_switch_off_the_dashboard_summary_counts_open_incidents_as_before(client, db, monkeypatch):
+    monkeypatch.delenv("CARE_DASHBOARD_INCIDENT_FENCE_ENABLED", raising=False)
+    _more_incidents(db)
+    removed = client.get("/api/dashboard/summary", headers=h("mgr_removed"))
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["open_incidents"] == 3   # as on main: i_fenced, i_open and i_yard
+    assert client.get("/api/dashboard/summary", headers=h("mgr_other")).json()["open_incidents"] == 3
+
+
+@pytest.mark.parametrize("value,on", [("true", True), (" On ", True), ("1", True), ("YES", True), ("0", False),
+                                      ("false", False), ("", False), ("off", False), ("enabled", False)])
+def test_the_incident_fence_switch_reads_only_an_explicit_on(value, on):
+    from routes.dashboard import INCIDENT_FENCE_ENV, incident_fence_enabled
+    assert incident_fence_enabled({INCIDENT_FENCE_ENV: value}) is on
+    assert incident_fence_enabled({}) is False
+
+
 def test_community_help_routes_to_the_current_trainer(client, db):
     from core import community_help
     from core.db import db as app_db

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone, timedelta
 import math
+import os
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 
@@ -16,6 +17,15 @@ from core import barn_scope, billing_access, invoice_aging
 from core.account_route_context import resolve_read_facility_barn_id
 from core.billing_projection import MAX_CENTS, enrich_invoices
 from core.trainer_billing_authority import program_bound
+
+
+# FD-27 (#1700): off unless CARE_DASHBOARD_INCIDENT_FENCE_ENABLED. With it on, the summary's open-incident count leaves
+# out a horse whose owner removed the reader, as the barn board's incident list and the stall-rest count already do.
+INCIDENT_FENCE_ENV = "CARE_DASHBOARD_INCIDENT_FENCE_ENABLED"
+
+
+def incident_fence_enabled(env=None) -> bool:
+    return ((os.environ if env is None else env).get(INCIDENT_FENCE_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _now_utc() -> datetime:
@@ -207,7 +217,10 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         }) if missed_ids else 0
 
         pending_sr = await db.service_requests.count_documents({"barn_id": barn_id, "status": "pending"})
-        open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"}})
+        # FD-27, with CARE_DASHBOARD_INCIDENT_FENCE_ENABLED on: an open incident on a horse whose owner removed the
+        # reader is not counted, as the barn board's incident list and the stall-rest count above. Off: as before.
+        incident_fence = await fence_clause(db, user, "horse_id", barn_id) if incident_fence_enabled() else {}
+        open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"}, **incident_fence})
         # Lessons today, on the barn's own day too (it matched the written date against the UTC date). A lesson's start
         # is stored as it was sent: a UTC instant from the Lessons form, the barn's wall time with or without its
         # offset from elsewhere. So its written date can be a day off the barn's: the read takes a few days either side
