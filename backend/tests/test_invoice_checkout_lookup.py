@@ -27,6 +27,9 @@ from privileged_session_support import proven_verdict
 from routes.admin_billing_actions import build_router as build_admin_router
 from routes.barn_invoice_payments import build_router as webhook_router
 from test_designated_adult_payers import accept, invoice, scenario
+# Q33's sentence for a session paid at the bind, exactly: the one for a session that may have been paid since
+# shares its words (CodeRabbit on #1714).
+from core.invoice_checkout_lookup import SETTLE_NOT_BUILT as PAID_Q33  # noqa: E402
 
 LOOKUP = "/api/admin/billing/invoices/{}/checkout-lookup"
 BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "role": "admin", "barn_id": "primary"}
@@ -489,7 +492,7 @@ def test_an_event_answered_before_the_bind_is_named_and_applies_when_resent(monk
         assert "from its Dashboard for 15 days after the event was created" in body["next_step"]
         assert "`stripe events resend` for 30" in body["next_step"]
         # Q33 on #1670: until the settle step exists, a paid bind says what happens if its event cannot be resent.
-        assert "stays pending until the settle step" in body["next_step"]
+        assert PAID_Q33 in body["next_step"]
         async with _hooks(db) as hook:  # Stripe resends the event it was answered for
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=done)).status_code == 200
         paid = await db.invoices.find_one({"id": row["id"]})
@@ -1474,7 +1477,7 @@ def test_a_lookup_whose_answer_was_lost_answers_again_without_binding(monkeypatc
         # The session was paid when it was bound (Q33 on #1670): the answer says the invoice stays pending until the
         # settle step exists if the payment event can no longer be resent, as the bind's own answer did.
         assert entry["session_payment_status"] == "paid"
-        assert "stays pending until the settle step" in detail["next_step"]
+        assert PAID_Q33 in detail["next_step"]
         # Answered from the earlier lookup's row: Stripe is not read, nothing is bound or recorded again.
         assert len(fake.list_calls) == 1 and len(sink) == audited
         assert await db.billing_actions.count_documents({}) == 1
@@ -1506,7 +1509,7 @@ def test_a_lookup_again_on_a_row_that_kept_no_payment_status_does_not_call_it_un
         step = detail["next_step"]
         assert "payment status was not recorded" in step and "may already be paid" in step
         assert "once the session is paid or expired" not in step
-        assert "stays pending until the settle step" in step
+        assert PAID_Q33 in step
     asyncio.run(scenario(check, monkeypatch))
 
 

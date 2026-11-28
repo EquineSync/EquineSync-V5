@@ -25,6 +25,9 @@ from fastapi import FastAPI
 from motor.motor_asyncio import AsyncIOMotorClient
 
 import routes.service_provider_payments as spp
+# Q33's sentence for a session paid at the bind, exactly: the one for a session that may have been paid since
+# shares its words (CodeRabbit on #1714).
+from core.invoice_checkout_lookup import SETTLE_NOT_BUILT as PAID_Q33  # noqa: E402
 from audit_test_support import capture_audit
 from privileged_session_support import proven_verdict
 from routes.admin_billing_actions import build_router as build_admin_router
@@ -551,7 +554,7 @@ def test_a_paid_session_binds_on_stripes_own_record(monkeypatch, case):
             assert stored["checkout_lookup_bind"]["destination_basis"] == "stripe"
             assert body["action"]["destination_basis"] == "stripe"
             # Until Q33's settle step exists, a paid bind says what happens if its payment event cannot be resent.
-            assert "stays pending until the settle step" in body["next_step"]
+            assert PAID_Q33 in body["next_step"]
             return
         assert (r.json()["verdict"], r.json()["bound"]) == ("mismatch", False)
         expected = {"other_destination": "destination", "other_fee": "fee", "other_amount": "amount",
@@ -1486,12 +1489,12 @@ def test_a_lookup_again_after_binding_a_paid_session_says_it_stays_pending_witho
         capture_audit(monkeypatch, [])
         first = await _lookup(db, row)
         assert first.status_code == 200 and first.json()["verdict"] == "bound", first.text
-        assert "stays pending until the settle step" in first.json()["next_step"]
+        assert PAID_Q33 in first.json()["next_step"]
         again = await _lookup(db, row)
         assert again.status_code == 409, again.text
         detail = again.json()["detail"]
         assert detail["action"]["session_payment_status"] == "paid" and detail["events_to_resend"] == []
-        assert "stays pending until the settle step" in detail["next_step"]
+        assert PAID_Q33 in detail["next_step"]
         assert "once the session is paid" not in detail["next_step"]
         assert "was paid when it was bound" in detail["next_step"]
         # Answered as the bind was: a complete session gets no expiry note, and Stripe's record no inference note.
