@@ -20,8 +20,8 @@ TEST_ORIGIN = "https://equinesync-api-app-development.onrender.com"
 
 CASES = {
     "two-barn-member": ("Member", "Switch between the two designated barns (FF-01-R001, FF-01-R005, FF-12-R008, FF-04-R002)"),
-    "change-account": ("Change", "Change a disposable account (FF-04-R009, FF-02-R007)"),
-    "close-account": ("Close", "Close a separate disposable account (FF-04-R014, FF-43-R002)"),
+    "change-account": ("Change", "Use the disposable account for identity and settings changes"),
+    "close-account": ("Close", "Use a separate eligible account for the closure walk"),
     "horse-owner": ("Owner", "Sign in as the horse's owner (FF-18-R004)"),
     "owned-horse": ("Horse", "Walk ownership with the horse's own account (FF-18-R004)"),
     "groom": ("Groom", "Select the groom for a hand-over (FF-22-R008)"),
@@ -193,9 +193,19 @@ class Walk:
             data = None
         return Reply(response.status_code, data)
 
-    def get_object(self, path, token, barn=None):
+    def get_object(self, path, token, barn=None, *, participant=""):
         reply = self.request("GET", path, token=token, barn=barn)
-        require(reply.ok() and isinstance(reply.data, dict), "the app could not confirm " + path.split("/")[0])
+        # These are our own route names. Keep IDs, query strings, server detail
+        # and response bodies out of diagnostics and the public roster.
+        route = path
+        if path.startswith("horses/"):
+            route = "horses/{id}"
+        elif path.startswith("quick-add-receipts/"):
+            route = "quick-add-receipts/quick_add_horse/{request_id}"
+        subject = f" for the {participant}" if participant else ""
+        outcome = f"HTTP {reply.status}" if reply.status else "no confirmed response"
+        require(reply.ok(), f"GET /api/{route}{subject} returned {outcome}")
+        require(isinstance(reply.data, dict), f"GET /api/{route}{subject} returned an incomplete record")
         return reply.data
 
     def check_person(self, actor, token, barn=None):
@@ -206,7 +216,7 @@ class Walk:
                 and account.get("minor_status") == "adult" and not account.get("platform_role")
                 and (not email or str(account.get("email", "")).lower() == email.lower()),
                 "the designated adult identity could not be confirmed")
-        require(account.get("role") in {"trainer", "horse_owner", "groom"}, "unexpected account role")
+        require(account.get("role") in ("trainer", "horse_owner", "groom"), "unexpected account role")
         require(not barn or account.get("barn_id") == barn, "the app returned a different barn")
         previous = self.progress.steps.get("person/" + actor)
         require(previous in (None, account["id"]), "this identity differs from the previously verified account")
@@ -216,12 +226,15 @@ class Walk:
 
     def signup(self, actor, email, password):
         name = self.rows[ACTORS[actor]]["name"]
-        if actor == "TRAINER":
-            profile_type = "horse_trainer"
+        profile_type = "horse_trainer" if actor == "TRAINER" else "horse_owner"
+        if actor == "REFERRER":
+            profile_type = self.setting("REFERRER_PROFILE")
+            require(profile_type in ("horse_owner", "horse_trainer"),
+                    "select an approved horse_owner or horse_trainer signup profile for the referrer")
+        if profile_type == "horse_trainer":
             profile = {"display_name": name, "facility_affiliation": "Walk fixture independent",
                        "service_area": "Walk fixture area", "role_type": "independent"}
         else:
-            profile_type = "horse_owner"
             profile = {"horse_name": "Walk fixture Horse", "horse_relationship": "owner"}
         step = "signup/" + actor
         require(step not in self.progress.steps, "signup was attempted; verify the account before continuing")
@@ -272,14 +285,16 @@ class Walk:
         require(manager, "supply the designated facility manager's session")
         me = self.get_object("auth/me", manager, barn)
         require(valid_id(me.get("id")) and me.get("barn_id") == barn
-                and me.get("role") in {"admin", "barn_owner", "barn_manager"}, "management scope could not be confirmed")
+                and me.get("role") in ("admin", "barn_owner", "barn_manager"), "management scope could not be confirmed")
         name = self.rows[ACTORS[actor]]["name"]
         candidates = self.request("GET", "invites", token=manager, barn=barn)
         require(candidates.ok(), "the facility invitation list is unavailable")
         invites = need_rows(candidates.data, "invitation")
         matching = [r for r in invites if r.get("full_name") == name or str(r.get("email", "")).lower() == recipient.lower()]
         require(len(matching) <= 1, "multiple invitations need manual review")
-        step = command_key("invite", barn, actor, me["id"])
+        # The on-server receipt belongs to the sending manager. Our local
+        # intent belongs to this recipient and facility across manager changes.
+        step = command_key("invite", barn, actor)
         if not matching:
             require("invite" in self.operations, "invitation delivery requires approval")
             require(step not in self.progress.steps, "the previous invitation needs confirmation")
@@ -312,8 +327,10 @@ class Walk:
         role = FACILITY_ROLES[actor]
         if person:
             home = person.me.get("home_barn_id") or person.me.get("barn_id")
-            if person.me.get("barn_id") == barn or any(isinstance(r, dict) and r.get("barn_id") == barn
-                                                        for r in person.me.get("barns", [])):
+            choices = need_rows(person.me.get("barns", []), "barn switcher")
+            require(all(isinstance(r.get("barn_id"), str) and isinstance(r.get("role"), str) for r in choices),
+                    "the app returned an unreadable barn membership")
+            if person.me.get("barn_id") == barn or any(r["barn_id"] == barn for r in choices):
                 scoped = self.check_person(actor, person.token, barn)
                 require(scoped.id == person.id and scoped.me["role"] == role, "unexpected membership role or identity")
                 return scoped
@@ -359,6 +376,7 @@ class Walk:
         matches = [h for h in horses if h.get("name") == name]
         key = command_key("horse", owner.id, barn, name)
         previous = self.progress.steps.get(key)
+        require(previous != "mismatch", "the action reference belongs to different input; review it in the app")
         if matches:
             require(len(matches) == 1 and matches[0].get("owner_id") == owner.id and matches[0].get("barn_id") == barn,
                     "the matching horse is ambiguous or has a different owner or facility")
@@ -376,6 +394,8 @@ class Walk:
                     horse_id = response.object().get("id")
                 elif response.status and response.status < 500:
                     detail = response.object().get("detail")
+                    if response.status == 409 and isinstance(detail, dict) and detail.get("code") == "quick_add_mismatch":
+                        self.progress.remember(key, "mismatch")
                     require(response.status == 409 and isinstance(detail, dict) and detail.get("code") == "quick_add_pending",
                             "horse creation was refused; review the original action")
             if not valid_id(horse_id):
@@ -399,10 +419,11 @@ class Walk:
                 "the referral needs separate accounts and a trainer in their own private workspace")
         def discover():
             views = []
-            for person in (referrer, trainer):
-                view = self.get_object("me/referrals", person.token)
+            for person, label in ((referrer, "referrer"), (trainer, "trainer")):
+                view = self.get_object("me/referrals", person.token, participant=label)
                 items = need_rows(view.get("items"), "referral")
-                require(all(valid_id(r.get("id"), REFERRAL_ID) and r.get("you_are") in {"referrer", "referee"}
+                require(all(valid_id(r.get("id"), REFERRAL_ID) and r.get("you_are") in ("referrer", "referee")
+                            and isinstance(r.get("status"), str)
                             for r in items), "the referral history is incomplete")
                 views.append(view)
             source, target = views

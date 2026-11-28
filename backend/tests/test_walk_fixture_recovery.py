@@ -153,3 +153,47 @@ def test_owner_referrer_402_is_reported_without_asking_for_code_claim_or_payment
     row = case(tmp_path, "trainer-referral")
     assert row["id"] is None and "402" in row["status"]
     assert set(calls) <= {("GET", "/api/auth/me"), ("GET", "/api/me/referrals")}
+
+
+def test_signup_permission_does_not_nominate_a_new_identity(tmp_path):
+    attempts = []
+    def login(request):
+        attempts.append(request.url.path)
+        return httpx.Response(401, json={"detail": "Invalid credentials"})
+    env = config(WALK_FIXTURE_APPROVED_OPERATIONS="signup", WALK_FIXTURE_CHANGE_EMAIL=uuid4().hex + "@example.com",
+                 WALK_FIXTURE_CHANGE_PASSWORD=uuid4().hex)
+    execute(["--apply"], tmp_path, env, login)
+    assert attempts == ["/api/auth/login"]
+    assert case(tmp_path, "change-account")["id"] is None
+
+
+def test_simultaneous_apply_refuses_second_process_before_any_http(tmp_path):
+    api = OwnerAPI()
+    env = config(WALK_FIXTURE_OWNER_TOKEN=api.token)
+    second_results, second_calls = [], []
+    def overlap(request):
+        if not second_results:
+            def second_api(probe):
+                second_calls.append(probe.url.path)
+                return httpx.Response(503)
+            second_results.append(fresh_process(["--apply"], tmp_path, env, second_api))
+        return api.handle(request)
+    fresh_process(["--apply"], tmp_path, env, overlap)
+    assert second_results == [1]
+    assert second_calls == []
+    assert case(tmp_path, "owned-horse")["id"] == HORSE
+
+
+def test_progress_refuses_same_display_name_with_different_authenticated_id(tmp_path):
+    api = OwnerAPI()
+    api.horses = [api.horse]
+    env = config(WALK_FIXTURE_OWNER_TOKEN=api.token)
+    fresh_process(["--apply"], tmp_path, env, api.handle)
+    assert case(tmp_path, "horse-owner")["id"] == api.actor["id"]
+    api.actor["id"] = str(uuid4())
+    api.horse["owner_id"] = api.actor["id"]
+    api.seen.clear()
+    fresh_process(["--apply"], tmp_path, env, api.handle)
+    assert not case(tmp_path, "horse-owner")["id"]
+    assert not case(tmp_path, "owned-horse")["id"]
+    assert all(path == "/api/auth/me" for _, path in api.seen)
