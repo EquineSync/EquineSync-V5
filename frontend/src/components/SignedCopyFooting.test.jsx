@@ -450,3 +450,23 @@ test("on an adult's agreement the list of who can open it does not apply, and wh
   expect(screen.getByText(DOES_NOT_APPLY.adult)).toBeInTheDocument();
   expect(openedBy()).toHaveTextContent("Trina opened the signed agreement on DT(2026-11-25T10:00:00+00:00). On a client link with the rider.");
 });
+
+test("with no opens in the answer there is no Opened by part, and a footing the words do not know is not guessed at", async () => {
+  answering(answers([trainer([lesson()])]));
+  await show();
+  await openPanel();
+  expect(screen.queryByRole("region", { name: OPENED_TITLE })).toBeNull();
+});
+
+test("a horse footing with no known way it held, and a tie of no known kind, say only what is known", async () => {
+  answering(answers([], { opened: [
+    anOpen({ footing: { ground: "horse", found: true, horse_name: "Star", by: null } }),
+    anOpen({ footing: { ground: "lesson", found: true, starts_at: "2026-12-01T16:00:00+00:00", tie: {} } }),
+  ] }));
+  await show();
+  await openPanel();
+  const items = Array.from(openedBy().querySelectorAll("li")).map((li) => li.textContent);
+  expect(items[0]).toBe("Trina opened the signed agreement on DT(2026-11-25T10:00:00+00:00). On the horse \"Star\".");
+  expect(items[1]).toBe("Trina opened the signed agreement on DT(2026-11-25T10:00:00+00:00). "
+    + "On a lesson on DT(2026-12-01T16:00:00+00:00).");
+});

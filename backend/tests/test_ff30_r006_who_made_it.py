@@ -494,16 +494,19 @@ async def events_indexes(db):
 def test_startup_makes_the_substitution_events_index_in_a_step_of_its_own():
     # Lead, 28 Nov 2026 22:05Z: "move _index_substitutions out of the request path into core/lifespan's startup block
     # (one _ensure_index_on_keys line in a step of its own), so a manager's first panel view never starts an index
-    # build." Its own step, beside the other lesson indexes: a failure costs only speed, so it is logged and never
-    # stops a boot. The keys are the ones the panel reads the events by.
+    # build." Its own step, beside the other lesson indexes: a failure costs only speed, so it is logged (its type and
+    # code, never its message, which can name the database) and never stops a boot. The keys are the ones the panel
+    # reads the events by.
     import inspect
     from core import lifespan, signed_copy_footing
     assert getattr(signed_copy_footing, "EVENTS_INDEX", None) == EVENTS_KEYS
     assert ('            try:\n'
             '                await _ensure_index_on_keys(db.lesson_training_events, '
             '[("record_id", 1), ("event_type", 1), ("created_at", 1)])\n'
-            '            except Exception:\n'
-            '                logger.exception("substitution-events index creation failed') in inspect.getsource(lifespan)
+            '            except Exception as exc:  # noqa: BLE001 - its type and code only: a message can name the database\n'
+            '                code = getattr(exc, "code", None)\n'
+            '                logger.warning("substitution-events index creation failed: %s%s; the panel\'s reads stay correct, only slower",\n'
+            '                               type(exc).__name__, f" (code {code})" if code is not None else "")\n') in inspect.getsource(lifespan)
 
 
 def test_a_panel_read_makes_no_index(on_mongo, ds, voids, monkeypatch):

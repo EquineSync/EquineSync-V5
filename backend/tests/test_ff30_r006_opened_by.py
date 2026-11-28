@@ -12,9 +12,11 @@ and another barn get the 404.
 
 Real Mongo; the child's kept agreement and seeds are the SC-3 tests' (test_ff30_r006_child_rider_trainers).
 """
+import httpx
 import pytest
+from fastapi import FastAPI
 
-from core import audit, lesson_openings, trainer_clients
+from core import active_barn, audit, lesson_openings, trainer_authority, trainer_clients
 from core.signed_copy_readers import READ_ACTION
 from test_docusign_sending import BARN, ds, on_mongo, user  # noqa: F401 - fixtures
 from test_ff30_r006_child_rider_trainers import (CHILD, RIDER, a_lesson, a_place, an_agreement, opens,
@@ -305,7 +307,9 @@ def test_opens_of_another_request_or_in_another_barn_or_by_no_trainer_are_not_li
             {**mine, "id": "other-barn", "barn_id": "barn-elsewhere"},
             {**mine, "id": "a-guardian", "metadata": {**row["metadata"], "reader": "guardian"}},
             {**mine, "id": "another-action", "action": "document_request.signed_copy.listed"},
-            {**mine, "id": "a-refusal", "outcome": "denied"}])
+            {**mine, "id": "a-refusal", "outcome": "denied"},
+            {**mine, "id": "another-resource", "resource_type": "horse_document"},
+            {**mine, "id": "an-earlier-copy", "metadata": {**row["metadata"], "copy_request_id": "an-earlier-copy"}}])
         assert [entry["at"] for entry in (await shown(db)).get("opened") or []] == [row["ts"]]
     on_mongo(scenario)
 
@@ -407,4 +411,120 @@ def test_a_client_link_that_still_holds_is_not_marked_when_the_horse_would_let_t
         assert (await opened(db))["metadata"].get("footing", {}).get("ground") == "client_link"
         horses.add("h-1")                                          # the horse is on her roster now, too
         assert only((await shown(db)).get("opened") or [])["holds"] is True
+    on_mongo(scenario)
+
+
+
+# ---------- the first independent review's findings ----------
+
+async def as_this(db, person, path):
+    """The staff route as this signed-in person (the user as the request sees it, after its active barn)."""
+    from routes.document_signatures import build_router
+    app = FastAPI()
+    app.include_router(build_router(get_current_user=lambda: person, db=db, include_webhook=False), prefix="/api")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        return await client.get(path)
+
+
+def test_a_trainer_from_another_barn_is_asked_whether_their_link_holds_in_the_role_they_hold_here(on_mongo, ds,
+                                                                                                    monkeypatch):
+    # Gus manages his own barn and is a trainer here, by a membership. With this barn active he opens on his client
+    # link, as a trainer. Whether that still holds is asked in the role he holds here, not his home role.
+    switched_on(monkeypatch)
+    a_roster(monkeypatch, set())
+
+    async def scenario(db, api):
+        await trainers(db)
+        await db.users.insert_one({**user("gus", role="barn_manager"), "barn_id": "barn-home", "full_name": "Gus Guest"})
+        await db.account_memberships.insert_one({
+            "id": "am-gus", "user_id": "gus", "source": "invite", "account_type": "facility", "account_id": BARN,
+            "barn_id": BARN, "role": "trainer", "membership_status": "active", "is_primary": False})
+        await adult_kept(db, api, monkeypatch)
+        await a_client_link(db, trainer="gus")
+        gus = await db.users.find_one({"id": "gus"}, {"_id": 0})
+        await active_barn.apply_active_barn(db, gus, BARN)
+        assert (gus["barn_id"], gus["role"]) == (BARN, "trainer")
+        response = await as_this(db, gus, staff_side())
+        assert response.status_code == 200 and response.content == PDF
+        entry = only((await shown(db)).get("opened") or [])
+        assert entry["by"] == person("Gus Guest") and entry["footing"] == {"ground": "client_link", "found": True}
+        assert entry["holds"] is True
+    on_mongo(scenario)
+
+
+def test_a_footing_the_panel_cannot_read_is_not_said_to_hold_and_a_misshapen_tie_does_not_stop_the_panel(
+        on_mongo, ds, voids, monkeypatch):
+    # Rows this code never writes: a ground it has not, and a tie that is not one. The first reads "footing not
+    # recorded" and says nothing about holding; the second is said without a tie. (A row whose metadata is not a
+    # mapping is never read: the query asks for its reader.)
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        row = await opened(db)
+        mine = {key: value for key, value in row.items() if key != "id"}
+        await db.audit_log.delete_many({"id": row["id"]})
+        await db.audit_log.insert_many([
+            {**mine, "id": "a-ground-of-its-own", "ts": "2026-11-28T10:00:00+00:00",
+             "metadata": {**row["metadata"], "footing": {"ground": "a-ground-of-its-own", "record_id": "x"}}},
+            {**mine, "id": "a-tie-that-is-not-one", "ts": "2026-11-28T09:00:00+00:00",
+             "metadata": {**row["metadata"], "footing": {"ground": "lesson", "record_id": "les-1", "tie": "rider"}}}])
+        listed = (await shown(db)).get("opened") or []
+        assert [entry["at"] for entry in listed] == ["2026-11-28T10:00:00+00:00", "2026-11-28T09:00:00+00:00"]
+        assert listed[0]["footing"] is None and listed[0]["holds"] is None
+        assert listed[1]["footing"] == {"ground": "lesson", "found": True, "starts_at": (
+            await db.lessons.find_one({"id": "les-1"}))["start_time"], "tie": {}}
+    on_mongo(scenario)
+
+
+def test_a_childs_footing_no_longer_holds_once_the_agreement_names_a_horse(on_mongo, ds, voids, monkeypatch):
+    # A child's agreement that names a horse is opened through the horse only: the child's grounds no longer decide
+    # it, so a footing on one of them no longer holds, though the lesson is still to come.
+    switched_on(monkeypatch)
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        await opened(db)
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"horse_id": "h-1"}})
+        answer = await shown(db)
+        assert answer["why"] == "lease"
+        assert only(answer.get("opened") or [])["holds"] is False
+    on_mongo(scenario)
+
+
+def test_a_horse_footing_no_longer_holds_once_the_agreement_names_another_horse(on_mongo, ds, monkeypatch):
+    switched_on(monkeypatch)
+    a_roster(monkeypatch, {"h-1", "h-2"})
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
+
+    async def scenario(db, api):
+        await trainers(db)
+        await adult_kept(db, api, monkeypatch, horse_id="h-1")
+        await opened(db)
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"horse_id": "h-2"}})
+        assert only((await shown(db)).get("opened") or [])["holds"] is False
+    on_mongo(scenario)
+
+
+def test_where_a_horses_assigned_trainer_counts_an_open_on_the_assignment_holds_while_it_stands(on_mongo, ds,
+                                                                                                monkeypatch):
+    # C72 Q2: the barn's plain trainer assignment on the horse record counts only where trainer_authority says so.
+    switched_on(monkeypatch)
+    a_roster(monkeypatch, set())
+    monkeypatch.setattr(trainer_authority, "ASSIGNMENT_COUNTS", True)
+
+    async def scenario(db, api):
+        await trainers(db)
+        await db.horses.insert_one({"id": "h-1", "barn_id": BARN, "name": "Star", "trainer_id": "trina"})
+        await adult_kept(db, api, monkeypatch, horse_id="h-1")
+        row = await opened(db)
+        assert row["metadata"].get("footing") == {"ground": "horse", "record_id": "h-1", "by": "assignment"}
+        entry = only((await shown(db)).get("opened") or [])
+        assert entry["footing"] == {"ground": "horse", "found": True, "horse_name": "Star", "by": "assignment"}
+        assert entry["holds"] is True
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"trainer_id": "tom"}})
+        assert only((await shown(db)).get("opened") or [])["holds"] is False
     on_mongo(scenario)
