@@ -94,10 +94,13 @@ def test_the_dashboard_counts_missed_medication_only_by_the_day_it_was_recorded(
     monkeypatch.delenv(doses.ENV)   # the count is not behind the dose switch
     import routes.dashboard as dashboard
     monkeypatch.setattr(dashboard, "_now_utc", lambda: NOON)
+    # FF-01-R003: "today" is the barn's own day. This barn stores no zone, so that is core.barn_clock's default (New
+    # York): 05:00Z on the 11th to 05:00Z on the 12th.
     _task_on(db, "bute-today", "medication", "2026-11-11T08:00:00+00:00")
-    _task_on(db, "bute-last-night", "medication", "2026-11-10T23:30:00+00:00")   # recorded after midnight
+    # Due at 11:30 pm on the 10th by the barn's clock, recorded at 12:15 am: after the barn's midnight.
+    _task_on(db, "bute-last-night", "medication", "2026-11-11T04:30:00+00:00")
     _task_on(db, "hay-today", "feed", "2026-11-11T08:00:00+00:00")
-    for task_id, at in (("bute-today", "2026-11-11T08:10:00+00:00"), ("bute-last-night", "2026-11-11T00:15:00+00:00"),
+    for task_id, at in (("bute-today", "2026-11-11T08:10:00+00:00"), ("bute-last-night", "2026-11-11T05:15:00+00:00"),
                         ("hay-today", "2026-11-11T08:10:00+00:00")):
         skipped = client.post(f"/api/tasks/{task_id}/skip", headers=people["groom"],
                               json={"client_completion_id": f"dw-{task_id}", "refused": True, "reason": "would not",

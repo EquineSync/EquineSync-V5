@@ -17,6 +17,7 @@ fields below land in our collections.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
@@ -24,10 +25,11 @@ from typing import Any, Optional, Tuple
 
 import stripe
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from core import billing_workspace
 from core import subscription_payment_ledger as ledger
-from core.dunning import sync_dunning_state
+from core.dunning import _as_dict, _debt_client, record_billing_barn, sync_dunning_state
 from core.entitlements import normalize_plan_code, plan_by_code
 from core.entitlements import CANONICAL_PLAN_CODES  # its own line: a test pins the text of the line above
 from core.stripe_client import stripe_client
@@ -65,6 +67,8 @@ REPLAY_STATUSES = {
 }
 
 DEFAULT_STALE_LOCK_SECONDS = 60
+# Stripe never moves a subscription out of these.
+_ENDED_SUBSCRIPTION_STATUSES = {"canceled", "cancelled", "incomplete_expired"}
 SUMMARY_MAX_CHARS = 500
 
 # 13 handler groups / 15 event types. The last four record per-payment facts
@@ -497,7 +501,6 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
             )
     else:
         # 2. Fresh delivery — insert claim row.
-        from pymongo.errors import DuplicateKeyError
         try:
             await db.billing_events.insert_one({
                 "id": event_id,
@@ -934,6 +937,13 @@ def _retrieve_stripe_payment_intent(stripe_payment_intent_id: str):
     return stripe_client().v1.payment_intents.retrieve(stripe_payment_intent_id)
 
 
+def _read_fee_payment_intent(stripe_payment_intent_id: str):
+    """A dispute's read of its payment intent, which most disputes reach (#960). The short client, on a thread: the app
+    is one process, so a hung Stripe would otherwise hold every request. A timeout is a blip: Stripe sends the event
+    again."""
+    return _debt_client().v1.payment_intents.retrieve(stripe_payment_intent_id)
+
+
 # ----------------------------------------------------------------------
 # Per-event handlers — each returns (barn_id, summary_parts_tuple)
 # ----------------------------------------------------------------------
@@ -1308,6 +1318,24 @@ async def _h_checkout_session_completed(db, event):
     stripe_subscription_id = session.get("subscription")
     plan_tier_code = normalize_plan_code(metadata.get("plan_tier_code"))
     billing_cycle = metadata.get("billing_cycle")
+    if metadata.get("dunning_fee_for") and (session.get("mode") or "") == "payment":
+        # #960: a Checkout carrying only the reinstatement fee, for a barn with a live plan.
+        from core.dunning import record_fee_checkout_completed
+        pi_id = _ref_id(session.get("payment_intent"))
+        if pi_id:
+            # Ties a later refund or chargeback of this payment to its barn: it has no invoice to go by.
+            await db.payments.update_one(
+                {"stripe_payment_intent_id": pi_id},
+                {"$set": {"barn_id": barn_id, "dunning_fee_for": metadata["dunning_fee_for"],
+                          "amount_cents": session.get("amount_total") or 0, "currency": session.get("currency"),
+                          "status": "succeeded", "updated_at": _now_iso()},
+                 "$setOnInsert": {"id": pi_id, "stripe_payment_intent_id": pi_id, "created_at": _now_iso()}},
+                upsert=True,
+            )
+            await _record_fee_paid(db, pi_id, barn_id, metadata["dunning_fee_for"], session.get("amount_total"),
+                                   event.get("created"), stripe_checkout_session_id=session.get("id"))
+        await record_fee_checkout_completed(db, metadata["dunning_fee_for"])
+        return barn_id, ("dunning_fee_checkout_completed", metadata["dunning_fee_for"])
     if not stripe_subscription_id and (session.get("mode") or "") == "payment":
         raise _NotSubscriptionEvent("one-time checkout; handled by its own endpoint")
     if not (barn_id and stripe_subscription_id and plan_tier_code):
@@ -1338,6 +1366,7 @@ async def _h_checkout_session_completed(db, event):
         # non-manager attached to a facility before the fix.
         barn_id = await billing_workspace.billing_barn_for(
             db, existing.get("barn_id") or barn_id, existing.get("owner_user_id") or metadata.get("owner_user_id"))
+        await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
         if barn_id != existing.get("barn_id"):
             return barn_id, ("checkout_replay_not_repointed", stripe_subscription_id)
         if await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
@@ -1397,6 +1426,7 @@ async def _h_checkout_session_completed(db, event):
         **_recurring_money_fields(stripe_sub),
     }
     await db.subscriptions.insert_one(sub_doc)
+    await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
     if await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
         await db.barns.update_one(
             {"id": barn_id},
@@ -1507,20 +1537,47 @@ async def _h_subscription_created(db, event):
     if raw_amount is not None:
         set_doc["amount_cents"] = raw_amount
     set_doc.update(_recurring_money_fields(obj))  # P01-F
-    await db.subscriptions.update_one(
-        {"stripe_subscription_id": stripe_subscription_id},
-        {
-            "$set": set_doc,
-            "$setOnInsert": {
-                "id": stripe_subscription_id,
-                "owner_user_id": metadata.get("owner_user_id"),
-                "billing_cycle": metadata.get("billing_cycle"),
-                "pending_emails": [],
-                "created_at": _now_iso(),
-            },
-        },
-        upsert=True,
-    )
+    # Stripe's ended statuses are terminal and its events are not ordered: a "created" that arrives after the end
+    # is an old snapshot (#960 finding 1), as a late update is. It must not bring the plan back, repoint the barn,
+    # or touch the dunning of a debt that ended owing. The rule is in the write, not in a check on the row read at
+    # the top of this handler, because the plan can end between that read and this write.
+    incoming_status = (obj.get("status") or "").strip().lower()
+    still_open = ({} if incoming_status in _ENDED_SUBSCRIPTION_STATUSES
+                  else {"status": {"$nin": sorted(_ENDED_SUBSCRIPTION_STATUSES)}})
+    row_filter = {"stripe_subscription_id": stripe_subscription_id, **still_open}
+    if existing:
+        # A row was read: update it, never insert. No match means it ended meanwhile.
+        landed = (await db.subscriptions.update_one(row_filter, {"$set": set_doc})).matched_count == 1
+    else:
+        try:
+            await db.subscriptions.update_one(
+                row_filter,
+                {
+                    "$set": set_doc,
+                    "$setOnInsert": {
+                        "id": stripe_subscription_id,
+                        "owner_user_id": metadata.get("owner_user_id"),
+                        "billing_cycle": metadata.get("billing_cycle"),
+                        "pending_emails": [],
+                        "created_at": _now_iso(),
+                    },
+                },
+                upsert=True,
+            )
+            landed = True
+        except DuplicateKeyError:
+            # No row was read and one is there now: the unique index on stripe_subscription_id (core/lifespan.py)
+            # turned the insert away. Either the plan was stored and ended in between, which the filter refused; or
+            # another first delivery for this plan (its "updated" often arrives with its "created") inserted the
+            # row at the same moment, and it is live. MongoDB retries such an insert itself only for a filter that
+            # is the key alone, which this one is not. So the write is made again as a plain update under the same
+            # rule: it lands on a live row and not on an ended one (independent review, 13 Nov 2026).
+            landed = (await db.subscriptions.update_one(row_filter, {"$set": set_doc})).matched_count == 1
+    if not landed:
+        logger.warning("subscription %s has ended; a late %r created event is ignored",
+                       stripe_subscription_id, incoming_status)
+        return barn_id, ("subscription_created_after_end_ignored", stripe_subscription_id)
+    await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
     # Codex round-3 #4: also stamp barn pointer + entitlements snapshot so an
     # out-of-order `customer.subscription.created` (arrived before our
     # checkout.session.completed) still produces a consistent barn record.
@@ -1660,11 +1717,13 @@ async def _h_subscription_updated(db, event):
                 },
                 upsert=True,
             )
+        await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
         await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
         await sync_dunning_state(db, subscription_id=stripe_subscription_id, status=obj.get("status"))
         return barn_id, ("subscription_updated_bootstrapped", stripe_subscription_id, plan_tier_code)
 
     # ---------- Existing local row: standard update path ----------
+    incoming_status = (obj.get("status") or "").strip().lower()
     new_raw_amount = (items[0].get("price") or {}).get("unit_amount")
     set_doc = {
         "barn_id": barn_id,
@@ -1688,15 +1747,22 @@ async def _h_subscription_updated(db, event):
     # as ended. The condition is the write's own, not a read before it: the plan's end (Stripe's deleted event,
     # handled meanwhile) can land after this handler read the row, and must not be written over. An event that
     # reports the end again is still stored, as before (independent money review of the re-point change, 17 Nov
-    # 2026).
-    still_open = (
-        {} if (obj.get("status") or "").strip().lower() in barn_plan.STAYS
-        else {"status": {"$nin": sorted(barn_plan.STAYS)}}
-    )
+    # 2026; CodeRabbit, #960). Stripe's ended statuses are terminal, so such an update is a stale event; stored, it
+    # would also restart the dunning clock of a settled or ended-owing debt (#960 review). The ended states are
+    # this handler's own set, which reads both spellings of cancelled and so covers ``core.barn_plan.STAYS``. This
+    # write is the only place the rule is asked, so it has one answer.
+    still_open = ({} if incoming_status in _ENDED_SUBSCRIPTION_STATUSES
+                  else {"status": {"$nin": sorted(_ENDED_SUBSCRIPTION_STATUSES)}})
+    if not still_open:
+        # #960: an end stored here owes its end check until it has run (core.dunning.mark_end_check_pending).
+        from core.dunning import mark_end_check_pending
+        await mark_end_check_pending(db, stripe_subscription_id)
     stored = await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id, **still_open}, {"$set": set_doc},
     )
     if still_open and not getattr(stored, "matched_count", 1):
+        logger.warning("subscription %s has ended; a %r update for it is ignored",
+                       stripe_subscription_id, incoming_status)
         return barn_id, ("plan_already_ended", stripe_subscription_id)
     summary_parts = ["subscription_updated", stripe_subscription_id]
     # Entitlements refresh on price change. The event's price is already stored (above), so if this step fails
@@ -1763,6 +1829,8 @@ async def _h_subscription_deleted(db, event):
         raise _MetadataMissing(retryable=False, reason="no local subscription to cancel")
     barn_id = local.get("barn_id")
     from core.barn_plan import LEFT_FIELD
+    from core.dunning import mark_end_check_pending
+    await mark_end_check_pending(db, stripe_subscription_id)   # #960: before the ended write, cleared by the check
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id},
         {"$set": {
@@ -1790,6 +1858,9 @@ async def _h_subscription_deleted(db, event):
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
     # FF-35-R006: an ended subscription no longer holds its barn read-only.
     await sync_dunning_state(db, subscription_id=stripe_subscription_id, status="canceled")
+    # #960: a past-due subscription that ends still owes unless its invoices and fee are already settled.
+    from core.dunning import record_subscription_ended
+    await record_subscription_ended(db, stripe_subscription_id)
     if barn_id:
         await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:deleted", account_id=barn_id,
                             source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED,
@@ -1933,6 +2004,9 @@ async def _h_invoice_paid(db, event):
             {"$addToSet": {"pending_emails": "payment_succeeded"},
              "$set": {"last_event_at": _now_iso()}},
         )
+    # #960: paying an ended subscription's balance or its reinstatement fee is the way out of its debt.
+    from core.dunning import record_invoice_paid
+    await record_invoice_paid(db, obj, subscription_id=sub_id)
     return barn_id, ("invoice_paid", iid)
 
 
@@ -2095,6 +2169,78 @@ async def _subscription_account_for_payment(db, payment_intent_id: Optional[str]
     return None
 
 
+_STRIPE_BLIPS = (stripe.error.APIConnectionError, stripe.error.RateLimitError, stripe.error.APIError)
+
+
+async def _record_fee_paid(db, pi_id: Optional[str], barn_id: Optional[str], fee_for: str, amount: Optional[int],
+                           created: Optional[int], **refs) -> None:
+    """A fee-only payment's fact, once under its payment intent. Called on the session, and again from its refund
+    or chargeback in case that webhook was lost, so a reversal always has a payment to reverse."""
+    if pi_id and barn_id and amount:
+        await ledger.record(db, key=f"stripe:fee_paid:{pi_id}", account_id=barn_id, source=ledger.SOURCE_STRIPE,
+                            kind=ledger.KIND_FEE_PAID, at=_ts_to_iso(created), amount_cents=amount,
+                            refs={"stripe_payment_intent_id": pi_id, "dunning_fee_for": fee_for, **refs})
+
+
+async def _fee_payment_figures(db, pi_id: Optional[str]) -> Optional[dict]:
+    """What a fee payment was, for recovering its fact from a dispute when the Checkout's webhook was lost: the
+    payment intent's amount received and its time. None when the fact is already recorded (nothing to recover, and
+    Stripe is not asked), or the intent has no amount received. A blip is raised for Stripe to send the event again;
+    any other failure is logged and nothing is recovered, so the dispute's figures are never recorded as the
+    payment's."""
+    if not pi_id:
+        return None
+    if await getattr(db, ledger.COLLECTION).find_one({"_id": f"stripe:fee_paid:{pi_id}"}, {"_id": 1}) is not None:
+        return None
+    try:
+        intent = _as_dict(await asyncio.to_thread(_read_fee_payment_intent, pi_id))
+    except _STRIPE_BLIPS as error:
+        raise _TransientStripeError(type(error).__name__) from error
+    except Exception as error:
+        logger.warning("a disputed fee payment's figures could not be read (%s); its payment fact is not recovered "
+                       "from the dispute", type(error).__name__)
+        return None
+    amount = intent.get("amount_received")
+    if not amount:
+        return None
+    return {"amount": amount, "created": intent.get("created")}
+
+
+# What the log line starts with when Stripe refuses our key while a disputed payment is looked up. The dispute is then
+# acknowledged without its fee record (see _reinstatement_fee_payment), so this code, with the dispute and the payment
+# intent beside it, is what a person searches the logs for to enter that record by hand once the key works.
+DISPUTE_FEE_LOOKUP_AUTH_REFUSED = "dispute_fee_lookup_auth_refused"
+
+
+async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optional[dict], *,
+                                     dispute_id: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+    """The (barn, ended subscription) a fee-only Checkout's payment belongs to, or (None, None) for any other
+    charge. #960: it has no invoice to tie it back. Our payment row says so, else a charge's own metadata, which
+    Stripe copies from the payment intent; a dispute has none of its own (``metadata`` None), so that is read
+    from the payment intent. A blip (``_STRIPE_BLIPS``) is raised for Stripe to send the event again, or the dispute
+    would be lost. Anything else goes on as a dispute that isn't a fee: Stripe having no such intent is a charge from
+    elsewhere, and a key it refuses needs fixing before any retry could help, so that one is logged as an error under
+    ``DISPUTE_FEE_LOOKUP_AUTH_REFUSED`` with the dispute (``dispute_id``) and the payment intent (lead, 22 Nov 2026:
+    raising here would have Stripe resend every such event for days)."""
+    row = await db.payments.find_one({"stripe_payment_intent_id": pi_id}, {"_id": 0, "barn_id": 1, "dunning_fee_for": 1}) if pi_id else None
+    if row and row.get("dunning_fee_for"):
+        return row.get("barn_id"), row["dunning_fee_for"]
+    if metadata is None and pi_id:
+        try:
+            metadata = _as_dict(await asyncio.to_thread(_read_fee_payment_intent, pi_id)).get("metadata") or {}
+        except _STRIPE_BLIPS as error:
+            raise _TransientStripeError(type(error).__name__) from error
+        except (stripe.error.AuthenticationError, stripe.error.PermissionError) as error:
+            logger.error("%s: Stripe refused our key on a disputed payment (%s); handled as another charge. "
+                         "dispute=%s payment_intent=%s", DISPUTE_FEE_LOOKUP_AUTH_REFUSED, type(error).__name__, dispute_id, pi_id)
+        except Exception as error:
+            logger.warning("a disputed payment could not be read (%s); handled as another charge", type(error).__name__)
+    metadata = metadata or {}
+    if metadata.get("dunning_fee_for") and metadata.get("barn_id"):
+        return metadata["barn_id"], metadata["dunning_fee_for"]
+    return None, None
+
+
 async def _h_invoice_payment_paid(db, event):
     """From basil onward a charge no longer names its invoice; this event is
     the link from a subscription invoice to the payment intent that paid it."""
@@ -2120,13 +2266,18 @@ async def _h_invoice_payment_paid(db, event):
 async def _h_charge_refunded(db, event):
     obj = (event.get("data") or {}).get("object") or {}
     pi_id = _ref_id(obj.get("payment_intent"))
-    barn_id = await _subscription_account_for_payment(db, pi_id, _ref_id(obj.get("invoice")))
+    barn_id, fee_for = await _subscription_account_for_payment(db, pi_id, _ref_id(obj.get("invoice"))), None
+    if not barn_id:
+        barn_id, fee_for = await _reinstatement_fee_payment(db, pi_id, obj.get("metadata") or {})
     if not barn_id:
         raise _NotSubscriptionEvent("refund of a charge that did not pay a subscription")
+    if fee_for:
+        await _record_fee_paid(db, pi_id, barn_id, fee_for, obj.get("amount"), obj.get("created"))
     refunded = obj.get("amount_refunded") or 0
     await ledger.record(db, key=f"stripe:refund:{obj.get('id')}:{refunded}", account_id=barn_id,
                         source=ledger.SOURCE_STRIPE, kind=ledger.KIND_REFUNDED, at=_ts_to_iso(event.get("created")),
-                        amount_cents=refunded, refs={"stripe_charge_id": obj.get("id"), "stripe_payment_intent_id": pi_id})
+                        amount_cents=refunded, refs={"stripe_charge_id": obj.get("id"), "stripe_payment_intent_id": pi_id,
+                                                     **({"dunning_fee_for": fee_for} if fee_for else {})})
     if pi_id:
         # Stripe's running total in its own field: refunded_amount_cents is the
         # admin refund path's $inc-guarded total (admin_billing_actions.py).
@@ -2138,7 +2289,9 @@ async def _h_charge_refunded(db, event):
 async def _h_charge_dispute(db, event):
     obj = (event.get("data") or {}).get("object") or {}
     pi_id = _ref_id(obj.get("payment_intent"))
-    barn_id = await _subscription_account_for_payment(db, pi_id, None)
+    barn_id, fee_for = await _subscription_account_for_payment(db, pi_id, None), None
+    if not barn_id:
+        barn_id, fee_for = await _reinstatement_fee_payment(db, pi_id, None, dispute_id=obj.get("id"))
     if not barn_id:
         # FF-34-R005: a chargeback on an invoice, package or provider payment is Finance's case,
         # matched to our own recorded payment (core/chargeback_intake.py); off, acknowledged as before.
@@ -2146,15 +2299,23 @@ async def _h_charge_dispute(db, event):
         if chargeback_intake.enabled() and obj.get("object") == "dispute":
             return await chargeback_intake.handle(db, event)
         raise _NotSubscriptionEvent("dispute on a charge that did not pay a subscription")
+    if fee_for:
+        # The payment's own figures, never the dispute's: a Dispute's amount is what is disputed (it can be part of
+        # the payment) and its created is when it was opened (CodeRabbit, 15 Nov 2026).
+        paid = await _fee_payment_figures(db, pi_id)
+        if paid:
+            await _record_fee_paid(db, pi_id, barn_id, fee_for, paid["amount"], paid["created"])
     closed = (event.get("type") or "").endswith(".closed")
     kind = ledger.KIND_DISPUTE_CLOSED if closed else ledger.KIND_DISPUTED
     await ledger.record(db, key=f"stripe:dispute:{obj.get('id')}:{'closed' if closed else 'created'}", account_id=barn_id,
                         source=ledger.SOURCE_STRIPE, kind=kind, at=_ts_to_iso(event.get("created")),
                         amount_cents=obj.get("amount"),
                         # The payment it disputes, so the fact can follow a plan that moves to its barn
-                        # (core.barn_plan): a dispute names no subscription or invoice of its own.
+                        # (core.barn_plan): a dispute names no subscription or invoice of its own. And, when the
+                        # payment was a reinstatement fee, the subscription the fee was for (#960).
                         refs={"stripe_dispute_id": obj.get("id"), "status": obj.get("status"), "reason": obj.get("reason"),
-                              **({"stripe_payment_intent_id": pi_id} if pi_id else {})})
+                              **({"stripe_payment_intent_id": pi_id} if pi_id else {}),
+                              **({"dunning_fee_for": fee_for} if fee_for else {})})
     if pi_id:
         await db.payments.update_one({"stripe_payment_intent_id": pi_id},
                                      {"$set": {"stripe_dispute_status": obj.get("status"), "stripe_disputed_at": _now_iso()}})
@@ -2180,10 +2341,20 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
     if not obj or obj.get("id") != stripe_subscription_id:
         raise HTTPException(status_code=404, detail="Subscription not found at Stripe.")
     synthetic = {"type": "customer.subscription.updated", "data": {"object": obj}}
+    before = await _resolve_subscription_local(db, stripe_subscription_id) or {}
     try:
         barn_id, summary = await _h_subscription_updated(db, synthetic)
     except _MetadataMissing as ex:
         raise HTTPException(status_code=409, detail=f"Subscription cannot be tied to a barn: {ex.reason}")
+    # #960: an ended subscription resynced (its deleted webhook lost) gets the same invoice-facts check, but
+    # only a cancel this resync is first to see (or one already marked): forward-only, a row cancelled
+    # locally before #960 stays legacy.
+    # A row whose end was stored and whose check has not run (a check that failed after the ended write) runs it
+    # too: core.dunning.END_CHECK_PENDING, which a legacy row never carries (CodeRabbit, 15 Nov 2026).
+    if ((before.get("status") or "").strip().lower() not in _ENDED_SUBSCRIPTION_STATUSES
+            or before.get("dunning_ended_owing") or before.get("dunning_end_check_pending")):
+        from core.dunning import record_subscription_ended
+        await record_subscription_ended(db, stripe_subscription_id)
     row = await _resolve_subscription_local(db, stripe_subscription_id) or {}
     return {
         "barn_id": barn_id,
