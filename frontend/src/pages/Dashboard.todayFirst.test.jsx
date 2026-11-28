@@ -183,7 +183,7 @@ test("Today first: the day's work comes before the setup card, the proof panel a
   });
   await show();
   const after = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-  const today = screen.getByText("Today · Care and Lessons");
+  const today = screen.getByText("Today · Feed, Medications, Lessons, Stall Rest");
   const care = screen.getByTestId("upcoming-care-card");
   const attention = screen.getByText("Attention · Alerts");
   // R003-3: the viewer's own day is part of Today, before setup and readiness.
@@ -202,15 +202,18 @@ test("Today first: the day's work comes before the setup card, the proof panel a
 });
 
 // FF-01-R003 (the lead, 28 Nov 2026): the heading over the four tiles has "to say what the tiles count", and the tiles
-// are not widened. They count today's feed still to do, medications due, lessons and horses on stall rest: the day's
-// care and lessons, as counts. They were headed "Right Now" and "Immediate Tasks", and they are neither.
-test("the heading over the four tiles says what they count: today's care and lessons", async () => {
+// are not widened. They count today's feed still to do, medications due, lessons and horses on stall rest, and the
+// heading names those four. They were headed "Right Now" and "Immediate Tasks", and they are neither. Not "Care"
+// either (the lead's ruling): "care is wider than feed, medications and stall rest (turnout and stall tasks are care
+// too), so a row of zeros under "Care" would over-claim again".
+test("the heading over the four tiles names the four things they count", async () => {
   summary = { total_horses: 2, feed_pending: 3, feed_today_total: 5, meds_due: 2, meds_missed: 0, lessons_today: 4,
     stall_rest: 1, active_injuries: 0 };
   await show();
-  const heading = screen.getByText("Today · Care and Lessons");
+  const heading = screen.getByText("Today · Feed, Medications, Lessons, Stall Rest");
   expect(screen.queryByText(/Right Now/)).toBeNull();
   expect(screen.queryByText(/Immediate Tasks/)).toBeNull();
+  expect(screen.queryByText(/Care and Lessons/)).toBeNull();
   const after = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
   const next = screen.getByText("Daily Care · Workflows");
   // The same four tiles, each with its own label and its own figure from the summary.
@@ -224,6 +227,20 @@ test("the heading over the four tiles says what they count: today's care and les
     expect(tile).toHaveTextContent(label);
     expect(within(tile).getByText(value)).toBeInTheDocument();
   }
+});
+
+// The lead (28 Nov 2026): "Let the heading wrap; that is better than a short heading that is not true." A test here has
+// no layout, so this holds only the two classes the wrap rests on: the shared eyebrow keeps its text on one line
+// (whitespace-nowrap), so this heading's own words carry whitespace-normal, and the "Open Today" link beside them
+// keeps its width (shrink-0) so the words wrap, not the link. The widths themselves are checked by eye.
+test("the heading's words may wrap and the Open Today link beside them keeps its width", async () => {
+  await show();
+  const heading = screen.getByText("Today · Feed, Medications, Lessons, Stall Rest");
+  expect(heading).toHaveClass("whitespace-normal");
+  const row = heading.closest(".section-eyebrow");
+  const link = within(row).getByRole("link", { name: /Open Today/ });
+  expect(link).toHaveAttribute("href", "/today");
+  expect(link).toHaveClass("shrink-0");
 });
 
 test("the readiness panel's header makes no green ready claim from finished setup steps (the tiles are R003-2)", () => {
