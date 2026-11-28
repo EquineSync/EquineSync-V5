@@ -198,14 +198,19 @@ async def require_sender_for_minors(db, actor: Dict[str, Any], doc: Dict[str, An
 
 ATTACHMENT_NOT_CLAIMABLE = "An attachment was not found, not finished uploading, or already sent"
 # FF-31-R002 PR A: the commit's answer was lost and the message is not (yet) in the store, so the commit may still have
-# applied: the sender is told to look before sending again, never that the message failed. Its send command stays
-# pending (core.communication_commands), so the receipt says "not yet confirmed" until the message is found.
+# applied: the sender is told to check before sending again, never that the message failed. Its send command stays
+# pending (core.communication_commands), so the receipt says "not yet confirmed" until the message is found. The
+# composer keeps the draft on a 503, and its next Send press reads the receipt instead of sending
+# (frontend/src/hooks/useCommunicationDraft.js), which completes the draft once the message is found.
 MESSAGE_SEND_UNKNOWN = {"code": OUTCOME_UNKNOWN,
-                        "message": "We couldn't confirm this message was sent. Check Messages before sending it again."}
+                        "message": "We couldn't confirm this message was sent. Press Send to check before sending it "
+                                   "again."}
 # A database error before the commit, or a commit the server aborted: nothing was stored. The send command is declined
-# as any refused send is, so the draft can be sent again.
+# as any refused send is, so the draft can be sent again: the composer's next Send press reads the receipt, which says
+# nothing was stored and frees the draft, and the press after that sends it.
 MESSAGE_NOT_SENT = {"code": OUTCOME_NOT_SENT,
-                    "message": "This message wasn't sent: it couldn't be stored just now. Try again in a moment."}
+                    "message": "This message wasn't sent: it couldn't be stored just now. Press Send to check, then "
+                               "send it again."}
 # Another unfinished transaction holds one of the files (a send in progress, or a process that died holding it, which
 # the server ends after the transaction's lifetime, 60 s by default). Nothing was stored.
 ATTACHMENT_BUSY = {"code": OUTCOME_BUSY,

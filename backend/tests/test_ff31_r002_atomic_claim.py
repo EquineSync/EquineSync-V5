@@ -45,11 +45,12 @@ BACKEND = Path(__file__).resolve().parents[1]
 BARN = "barn_r002a"
 PDF = {"filename": "schedule.pdf", "mime_type": "application/pdf", "byte_size": 1234}
 UNKNOWN = {"code": "message_send_unknown",
-           "message": "We couldn't confirm this message was sent. Check Messages before sending it again."}
+           "message": "We couldn't confirm this message was sent. Press Send to check before sending it again."}
 BUSY = {"code": "attachment_busy",
         "message": "One of these files is still held by a send that hasn't finished. Try again in a minute."}
 NOT_SENT = {"code": "message_not_sent",
-            "message": "This message wasn't sent: it couldn't be stored just now. Try again in a moment."}
+            "message": "This message wasn't sent: it couldn't be stored just now. "
+                       "Press Send to check, then send it again."}
 ATTEMPTS, PAUSES = 4, (0.05, 0.15, 0.4)
 NOT_STORED_RECEIPT = {"state": "rejected",
                       "message": "This send didn't go through and nothing was stored. Start a new send to try again."}
@@ -653,11 +654,19 @@ def test_a_send_that_loses_a_file_during_the_send_stores_nothing_and_frees_what_
         return original(self, filter, update, *args, **kwargs)
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", rival_first)
-    refused = _send(client, admin, [won, lost], subject="Loser")
+    refused = _send(client, admin, [won, lost], subject="Loser", request_id=f"r2a-rival-{rival}")
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", original)
 
     assert refused.status_code == 422
     assert refused.json()["detail"] == "An attachment was not found, not finished uploading, or already sent"
+    # Refused inside the transaction, it is declined as any refusal is: no "not stored" reason, today's receipt.
+    command = db.message_send_commands.find_one({"actor_id": "r2a_admin"}, {"_id": 0})
+    assert {k: command.get(k) for k in ("state", "status_code", "reason")} == {
+        "state": "rejected", "status_code": 422, "reason": None}
+    assert client.get(f"/api/messages/send-receipts/r2a-rival-{rival}", headers=admin).json() == {
+        "state": "rejected",
+        "message": "The send was declined. Review the current recipient and guardian requirements before sending "
+                   "again."}
     # The partial claim of ``won`` was never committed, so no release write was needed.
     assert [c[2] for c in calls] == [True] and set(calls[0][1]) == {"message_id", "barn_id"}
     assert db.messages.count_documents({"subject": "Loser"}) == 0
@@ -1003,23 +1012,34 @@ def test_where_transactions_are_unavailable_the_send_answers_not_sent_and_stores
         client, replica_set, monkeypatch, caplog):
     """A standalone MongoDB refuses transactions before anything is written: the send says it wasn't sent, its command
     is declined so the draft can be sent again, the files stay free, and the error's class and code are logged, never
-    its text."""
+    its text. The refusal is made where such a server makes it, on the wire, once the driver has started the
+    transaction: every command carrying one (the claim, then the abort, whose error the driver ignores) is answered
+    with code 20, so the driver's own transaction state and the app's abort run as they would there."""
+    import pymongo.pool
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     att = _confirmed(client, admin)
-    original = motor.motor_asyncio.AsyncIOMotorCollection.update_many
+    original = pymongo.pool.command
+    refused = []
+    reply = {"ok": 0, "errmsg": "Transaction numbers are only allowed on a replica set member or mongos", "code": 20,
+             "codeName": "IllegalOperation"}
 
-    def standalone(self, filter, update, *args, **kwargs):
-        if self.name == "message_attachments" and kwargs.get("session") is not None:
-            raise OperationFailure("Transaction numbers are only allowed on a replica set member or mongos", code=20)
-        return original(self, filter, update, *args, **kwargs)
+    def standalone(conn, dbname, spec, *args, **kwargs):
+        # A command in a transaction carries ``autocommit: false``; a retryable write outside one isn't refused (the
+        # driver sends no transaction number to a standalone at all).
+        if spec.get("autocommit") is False:
+            refused.append((next(iter(spec)), bool(spec.get("startTransaction"))))
+            raise OperationFailure(reply["errmsg"], code=20, details=reply)
+        return original(conn, dbname, spec, *args, **kwargs)
 
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", standalone)
+    monkeypatch.setattr(pymongo.pool, "command", standalone)
     with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
         answered = _send(client, admin, [att], subject="Standalone", request_id="r2a-standalone")
-    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_many", original)
+    monkeypatch.setattr(pymongo.pool, "command", original)
 
+    # The claim started the transaction and was refused; the app's abort was sent and refused too.
+    assert refused == [("update", True), ("abortTransaction", False)], refused
     assert answered.status_code == 503
     assert answered.json()["detail"] == NOT_SENT
     assert db.messages.count_documents({"subject": "Standalone"}) == 0
@@ -1762,12 +1782,14 @@ def test_a_background_decline_whose_try_ran_out_in_flight_may_still_have_landed(
     from core import communication_commands
     monkeypatch.setattr(communication_commands, "DECLINE_LATER_SECONDS", 0.3, raising=False)
     finished = threading.Event()
-    _HELD_OPERATIONS.append(finished)  # the database is not cleared before this operation has finished
     original = pymongo.collection.Collection._update_retryable
 
     def applied_then_late(self, criteria, document, *args, **kwargs):
         if self.name != "message_send_commands" or criteria.get("_id") != key:
             return original(self, criteria, document, *args, **kwargs)
+        # Registered once the write has started, so the database is not cleared under it; a write that never starts
+        # (its call cancelled while still queued for a worker thread) leaves nothing for the teardown to wait for.
+        _HELD_OPERATIONS.append(finished)
         try:
             result = original(self, criteria, document, *args, **kwargs)  # applied on the server
             time.sleep(2)  # its answer comes back after the decline's wait (0.3 s, and 1 s past it) has run out
@@ -2077,8 +2099,9 @@ def test_a_transaction_that_fails_after_its_request_was_cancelled_logs_its_error
     _hold_in_the_driver(monkeypatch, watch, "claim", taken_while_cancelled)
     _watch_the_transaction_session(monkeypatch, watch)
     with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
-        with pytest.raises(BaseException):
+        with pytest.raises(BaseException) as raised:
             _send(client, admin, [att], subject="Taken", request_id="r2a-taken")
+        assert "CancelledError" in type(raised.value).__name__
         assert _wait_for(lambda: "session ended" in watch["events"]), watch
         assert watch["events"][:2] == ["claim started", "claim finished"], watch
         assert _wait_for(lambda: any("ended after its request was cancelled" in r.getMessage() for r in caplog.records))
@@ -2150,8 +2173,8 @@ def test_a_request_cancelled_between_tries_is_declined_as_nothing_stored(client,
 
 
 def test_a_refusal_whose_code_is_not_text_is_declined_as_any_refusal():
-    """Every refused send runs the reason check, whichever way the switch is set: a refusal detail whose ``code`` is not
-    a string (an unhashable one, say) is declined exactly as before, with no reason and no error."""
+    """Every refused send runs the reason check: a refusal detail whose ``code`` is not a string (an unhashable one,
+    say) is declined exactly as before, with no reason and no error."""
     from fastapi import HTTPException as Refusal
     from core import communication_commands as commands
 
@@ -2388,9 +2411,10 @@ def test_a_message_stored_with_its_files_still_records_its_outcomes_and_notice(c
     assert calls == [("outcomes", stored["id"]), ("notice", stored["id"])], calls
 
 
-def test_a_message_without_attachments_is_stored_as_before(client, replica_set, monkeypatch):
-    """A pin of unchanged behaviour: no files, no transaction, one plain insert."""
-    db = replica_set
+def test_a_message_without_attachments_is_stored_as_before(client, isolated_app_database, monkeypatch):
+    """A pin of unchanged behaviour: no files, no transaction, one plain insert, on any server (a standalone too, which
+    is why this test doesn't ask for a replica set)."""
+    db = isolated_app_database
     _seed(db)
     admin = _headers("r2a_admin", "admin")
     calls = _record_writes(monkeypatch)
@@ -2408,12 +2432,12 @@ def test_a_refused_send_is_declined_with_the_usual_receipt(client, isolated_app_
     db = isolated_app_database
     _seed(db)
     admin = _headers("r2a_admin", "admin")
-    refused = _send(client, admin, ["att-that-does-not-exist"], subject="Refused", request_id="r2a-refused-off")
+    refused = _send(client, admin, ["att-that-does-not-exist"], subject="Refused", request_id="r2a-refused")
     assert refused.status_code == 422
     command = db.message_send_commands.find_one({"actor_id": "r2a_admin"}, {"_id": 0})
     assert {k: command.get(k) for k in ("state", "status_code", "reason", "resource_id")} == {
         "state": "rejected", "status_code": 422, "reason": None, "resource_id": None}
     assert set(command) == {"barn_id", "actor_id", "fingerprint", "state", "status_code"}
-    assert client.get("/api/messages/send-receipts/r2a-refused-off", headers=admin).json() == {
+    assert client.get("/api/messages/send-receipts/r2a-refused", headers=admin).json() == {
         "state": "rejected",
         "message": "The send was declined. Review the current recipient and guardian requirements before sending again."}

@@ -49,8 +49,9 @@ Most backend tests need a real, reachable MongoDB, and it must be a replica
 set. A send with files stores its files' claim and the message in one
 transaction (FF-31-R002, `_store_with_attachments` in
 `backend/core/provider_messaging.py`); a standalone server refuses that, so the
-send answers 503 and stores nothing, and the transaction tests are skipped
-locally. CI starts a single-node `mongo:7` replica set
+send answers 503 and stores nothing. On a standalone the transaction tests are
+skipped locally, but other tests that send a file fail outright (for example
+`backend/tests/test_tasks_comms_e4.py:103-104` expects 200). CI starts a single-node `mongo:7` replica set
 (`.github/workflows/ci.yml:195-199`) and makes it primary with
 `backend/scripts/ci_mongo_replica.py` (`ci.yml:235-236`). Locally, do the same
 with Docker:
@@ -62,6 +63,14 @@ python backend/scripts/ci_mongo_replica.py
 
 # subsequent runs (the container already exists and keeps its replica-set config)
 docker start mongo-dev
+```
+
+A `mongo-dev` container made earlier as a standalone (without `--replSet`)
+can't be turned into a member in place. Remove it first, which deletes its
+data, then run the two first-time commands above:
+
+```bash
+docker rm -f mongo-dev
 ```
 
 The script can be run again safely: it accepts a set that is already initiated,
