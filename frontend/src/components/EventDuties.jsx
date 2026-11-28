@@ -4,18 +4,27 @@ import EventStaffChoices from "./EventStaffChoices";
 import { words } from "./EventSectionPage";
 import { Attendance, attendanceLabel, DutyPlan, placedRiders } from "./EventDutyPlan";
 
-const record = v => v != null && typeof v === "object" && !Array.isArray(v);
+import { isRecord, isText, isTextList } from "../hooks/useWidgetRead";
+
+const agreementsOK = rows => isRecord(rows) && Object.values(rows).every(a => isRecord(a) &&
+  ["whole_event", "sections"].includes(a.scope) && isTextList(a.sections) &&
+  (a.fee_terms_version == null || Number.isInteger(a.fee_terms_version)));
 const sectionsOK = data => Array.isArray(data.sections) && data.sections.every(s => s && typeof s.key === "string" && typeof s.title === "string");
 const itemOK = item => item && typeof item.id === "string" && typeof item.label === "string" && ["open", "done", "not_done"].includes(item.status);
 export function validDuties(data, event) {
   if (data?.event_id !== event.id || !Number.isInteger(data.version) || !["none", "sections", "whole_event"].includes(data.attendance_rule) || !sectionsOK(data)) return false;
-  if (event.can_manage) return record(data.agreements) && data.sections.every(s => typeof s.enabled === "boolean" && Array.isArray(s.items) && s.items.every(itemOK));
-  return record(data.my_agreements) && Array.isArray(data.my_duties) && data.my_duties.every(i => itemOK(i) && typeof i.rider_id === "string");
+  if (event.can_manage) return agreementsOK(data.agreements) &&
+    (data.fee_terms == null || (typeof data.fee_terms.reference === "string" && Number.isInteger(data.fee_terms.version))) &&
+    data.sections.every(s => typeof s.enabled === "boolean" && Array.isArray(s.items) && s.items.every(i => itemOK(i) && isText(i.evidence) &&
+      (i.assignee == null || (isRecord(i.assignee) && (typeof i.assignee.rider_id === "string" || typeof i.assignee.user_id === "string")))));
+  return agreementsOK(data.my_agreements) && Array.isArray(data.my_duties) &&
+    data.my_duties.every(i => itemOK(i) && typeof i.rider_id === "string" && typeof i.section === "string");
 }
 export function dutyFields(data, event) {
   if (event.can_manage) return data;
   return { event_id: data.event_id, version: data.version, attendance_rule: data.attendance_rule,
-    sections: data.sections.map(({ key, title }) => ({ key, title })), my_duties: data.my_duties,
+    sections: data.sections.map(({ key, title }) => ({ key, title })),
+    my_duties: data.my_duties.map(({ id, rider_id, section, label, status }) => ({ id, rider_id, section, label, status })),
     my_agreements: Object.fromEntries(Object.entries(data.my_agreements).map(([id, a]) => [id, { scope: a.scope, sections: a.sections }])) };
 }
 const itemPath = id => "/duties/items/" + encodeURIComponent(id);

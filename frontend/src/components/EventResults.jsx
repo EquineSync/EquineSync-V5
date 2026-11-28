@@ -7,11 +7,14 @@ const measures = { placing: ["Placing", 1, 10000, "1"], class_size: ["Class size
 const sources = { show_office_results: "Show office results", official_results_page: "Official results page", trainer_observed: "Trainer observation" };
 const outcomes = ["completed", "eliminated", "retired", "did_not_start"];
 const text = v => v == null || typeof v === "string";
-const allowed = (key, outcome) => key !== "class_size" && outcome === "did_not_start" ? false : key !== "placing" || outcome === "completed";
+function allowed(key, outcome) {
+  if (key === "placing") return outcome === "completed";
+  return key === "class_size" || outcome !== "did_not_start";
+}
 export function validResults(data, event) {
   return data?.event_id === event.id && text(data.note) && Array.isArray(data.results) && data.results.every(r =>
     typeof r?.entry_id === "string" && [r.rider_name, r.horse_name, r.division, r.review?.feedback, r.review?.next_steps].every(text) &&
-    (!event.can_manage || Number.isInteger(r.version)) && r.result && outcomes.includes(r.result.outcome) &&
+    (event.can_manage ? Number.isInteger(r.version) : typeof r.published_at === "string" && Boolean(r.published_at.trim())) && r.result && outcomes.includes(r.result.outcome) &&
     [r.result.source?.kind, r.result.source?.reference].every(text) &&
     Object.keys(measures).every(key => r.result[key] == null || Number.isFinite(r.result[key])));
 }
@@ -55,14 +58,15 @@ function ReviewForm({ row, write, close }) {
   </form>;
 }
 
-function Record({ row, entry, manage, write }) {
+function Record({ row, entry, entryDivision, manage, write }) {
   const [editing, setEditing] = useState("");
-  const name = row?.rider_name || entry?.rider_name || "Rider";
+  const subject = row || entry;
+  const name = [subject?.rider_name || "Rider", subject?.horse_name, row ? row.division : entryDivision].filter(Boolean).join(" · ");
   const result = row?.result;
   const status = !manage ? "Published" : row?.published ? (row.published_is_current ? "Published" : "Changes since publication") : row?.review ? "Reviewed" : "Recorded";
   const close = () => setEditing("");
-  return <Card>
-    <h2 className="font-display text-xl">{[name, row?.horse_name || entry?.horse_name, row?.division].filter(Boolean).join(" · ")}</h2>
+  return <Card role="region" aria-label={name}>
+    <h2 className="font-display text-xl">{name}</h2>
     {result && <>
       <StatusPill>{status}</StatusPill>
       <p>{words(result.outcome)}</p>
@@ -87,6 +91,7 @@ export default function EventResults({ event, data, write }) {
     {data.note && <p>{data.note}</p>}
     {data.results.length === 0 && <p>{event.can_manage ? "No actual results recorded." : "No published results are available."}</p>}
     {data.results.map(row => <Record key={row.entry_id} row={row} entry={entries.find(e => e.id === row.entry_id)} manage={event.can_manage} write={write} />)}
-    {entries.filter(e => !data.results.some(r => r.entry_id === e.id)).map(entry => <Record key={entry.id} entry={entry} manage write={write} />)}
+    {entries.filter(e => !data.results.some(r => r.entry_id === e.id)).map(entry => <Record key={entry.id} entry={entry}
+      entryDivision={event.divisions?.find(d => d.id === entry.division_id)?.name} manage write={write} />)}
   </>;
 }

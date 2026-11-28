@@ -13,6 +13,29 @@ export const words = value => typeof value === "string" ? value.replaceAll("_", 
 export const wallTime = value => value?.replace("T", " ") || "Not set";
 const available = answer => typeof answer?.available === "boolean" ? answer : null;
 
+const versionConflicts = new Set(["trip_changed", "duties_changed", "result_changed", "itinerary_changed",
+  "stabling_changed", "estimate_changed", "fee_terms_changed"]);
+const refusals = {
+  agreement_in_use: "Unassign this rider’s duties before withdrawing the agreement.",
+  attendance_not_agreed: "This rider has not agreed to attend this part of the event.",
+  attendance_not_asked: "This event does not ask for attendance.",
+  duty_in_use: "An assigned or recorded duty prevents this plan change. Review the duties in that section.",
+  duty_recorded: "This duty already has an outcome.",
+  duty_unassigned: "Assign this duty before recording its outcome.",
+  event_cancelled: "This event is cancelled.",
+  event_not_running: "Results can be recorded only for an event that ran.",
+  event_not_started: "The event has not started. Results can be recorded after it starts.",
+  family_accepts_terms: "Only the family can accept the work-fee terms.",
+  horse_loaded: "Record unloading before removing this horse from the trip.",
+  no_result: "Record the result first.",
+  not_entered: "Only an entered pair can have a result.",
+  observation_not_correctable: "Choose a current observation of the same kind and horse.",
+  section_off: "This duty section is switched off.",
+  too_many_observations: "The trip has reached its observation limit.",
+  trip_cancelled: "This trip is cancelled.",
+  trip_departed: "The trip has departed. Record subsequent changes as observations.",
+};
+
 // Each section reads the server's own switch, event permission and view in that order.
 function Read({ path, pick, scope, label, children }) {
   const [read, retry] = useWidgetRead(path, pick, scope.requestConfig);
@@ -72,8 +95,14 @@ function Section({ base, event, spec, scope }) {
       const status = error?.response?.status;
       if (status >= 400 && status < 500) ids.delete(key);
       if (status === 409) {
-        setSaved(null); refresh(value => value + 1);
-        setNotice({ message: "This event changed. Review the latest details before trying again." });
+        const code = error.response.data?.detail?.code;
+        if (versionConflicts.has(code)) {
+          setSaved(null); refresh(value => value + 1);
+          setNotice({ message: "This event changed. Review the latest details before trying again." });
+        } else {
+          const message = Object.hasOwn(refusals, code) ? refusals[code] : "This change could not be applied. Review the details before trying again.";
+          setNotice({ message });
+        }
       } else if (status === 422) {
         const explanation = error.response.data?.detail;
         setNotice({ message: typeof explanation === "string" ? explanation : "Check the values and try again." });
