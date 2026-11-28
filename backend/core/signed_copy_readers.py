@@ -87,7 +87,8 @@ def _child_footing(fact: Dict[str, Any]) -> Dict[str, Any]:
 def _as_recorded(footing: Any) -> Optional[Dict[str, Any]]:
     """The footing as the open's required row keeps it: ids and fixed kinds only, whatever it was built from (the
     lead, 28 Nov 2026: "no names, no free text, nothing about a child beyond the ids the row already carries"). None,
-    which the panel reads as "footing not recorded", where it cannot say which record let the trainer in."""
+    which the panel reads as "footing not recorded", where it cannot name the record that let the trainer in, or, for
+    a child's ground, what tied it to the child."""
     from core import child_rider_trainers as rule
     if not isinstance(footing, dict):
         return None

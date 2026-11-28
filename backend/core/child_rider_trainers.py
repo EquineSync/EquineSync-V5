@@ -251,9 +251,10 @@ async def qualifies(db, *, barn_id: Any, student_profile_id: Any, trainer_id: An
 
 
 async def first_record(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> Optional[Dict[str, Any]]:
-    """The record this trainer is this child's own trainer on now, or None: what ``qualifies`` asks, then the grounds in
-    its order (a lesson still to come, a standing place, an agreement in force), the first record found, with what
-    ties it to the child. A trainer's open records it (#1747 PR 2), so the open and its record are one answer."""
+    """The record this trainer is this child's own trainer on now, or None: the checks ``_asked`` makes, then the
+    grounds in their order (a lesson still to come, a standing place, an agreement in force), the first record found,
+    with what ties it to the child. A trainer's open records it (#1747 PR 2), so the open and its record are one
+    answer; ``qualifies`` is its yes or no."""
     riders = await _asked(db, barn_id, student_profile_id, trainer_id)
     if riders is None:
         return None
@@ -266,8 +267,9 @@ async def first_record(db, *, barn_id: Any, student_profile_id: Any, trainer_id:
 
 
 async def records_now(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any, limit: int) -> List[Dict[str, Any]]:
-    """Every record this trainer is this child's own trainer on now, up to ``limit`` of each kind: what ``qualifies``
-    asks, then each ground. For the barn's management, to say whether a footing recorded at an open still holds."""
+    """Every record this trainer is this child's own trainer on now, up to ``limit`` of each kind: the checks
+    ``_asked`` makes, then each ground. For the barn's management, to say whether a footing recorded at an open still
+    holds."""
     riders = await _asked(db, barn_id, student_profile_id, trainer_id)
     if riders is None:
         return []

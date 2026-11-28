@@ -38,9 +38,11 @@ account that no longer exists has no name. No user id is returned.
 **Opened by** (#1747 PR 2; the lead, 28 Nov 2026). Every open of this signed copy by a trainer, newest first: who,
 when, which part, and the footing the open rested on, which the open itself recorded in its required audit row
 (core/signed_copy_readers.open_part). They are read here from those rows, not through the audit route. A footing is
-said as its record is now (read by its id; ``found: False`` where it is gone), and ``holds`` says whether that record
-is still among the trainer's grounds today (core/child_rider_trainers.records_now). An open recorded before footings
-were (``footing`` absent) has ``footing: None`` and ``holds: None``.
+said as its record is now (read by its id; ``found: False`` where it is gone), and ``holds`` says whether it is still
+among the trainer's grounds today, asked of that ground: a child's ground among the records the rule finds now
+(core/child_rider_trainers.records_now), for someone who is a trainer here and while the child's grounds decide the
+copy; the horse or the rider's link by signed_copy_readers.still_holds. An open recorded before footings were, or one
+whose footing the panel cannot read, has ``footing: None`` and ``holds: None``.
 
 Only the management of the request's barn reads it (``signed_copy_readers.manages``: the same test the reader rule
 makes). Everyone else, and the switch being off, get ``NotFound``: the one 404 that names nothing.
@@ -317,8 +319,8 @@ async def _opened(db, request: Dict[str, Any], copy: Dict[str, Any], people: Dic
         elif footing.get("ground") in (readers.HORSE, readers.CLIENT_LINK):
             holds = await readers.still_holds(db, request=request, footing=footing,
                                               user={"id": trainer_id, "role": roles.get(trainer_id)})
-        elif not child_decides:
-            holds = False
+        elif not child_decides or (roles.get(trainer_id) or "").strip().lower() != "trainer":
+            holds = False                                 # the child's grounds open for a trainer here, as at the open
         else:
             if trainer_id not in held:
                 facts = await rule.records_now(db, barn_id=barn_id, student_profile_id=child, trainer_id=trainer_id,
