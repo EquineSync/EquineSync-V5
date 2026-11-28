@@ -640,7 +640,7 @@ function SubscriptionBillingWorkspace() {
                   person who sees only their own plan has no plan list (and none of its words) on the page. Said
                   here, before the buttons, exactly where the buttons are. Each button names its own cycle. */}
               {cycleButtons && <PurchaseTerms here testid="subscription-resume-terms"
-                className="text-[12.5px] text-equine-inkMuted leading-relaxed mt-2" linkClassName="underline text-equine-lavenderDeep" />}
+                className="text-[12.5px] text-equine-inkMuted leading-relaxed mt-2" linkClassName="underline text-equine-ink" />}
             </div>
             <div className="flex flex-wrap gap-2">
               {nativeShell && webSourcedInShell && (
@@ -954,7 +954,7 @@ function SubscriptionBillingWorkspace() {
       </p>
       {/* Terms 4.8 (#1594): said above the cards, before a plan is chosen. Each card has its own cycles. */}
       <PurchaseTerms here testid="subscription-plan-grid-terms"
-        className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" linkClassName="underline text-equine-lavenderDeep" />
+        className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" linkClassName="underline text-equine-ink" />
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-plan-grid">
         {openPlans
           .map((plan) => (
@@ -1046,7 +1046,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
                     </span>
                     {/* Terms 4.8 (#1594): beside each button, before it is pressed. */}
                     <PurchaseTerms cycle={cycle} here testid={`subscription-own-pay-terms-${cycle}`}
-                      className="basis-full text-[12.5px] text-equine-inkMuted leading-relaxed" linkClassName="underline text-equine-lavenderDeep" />
+                      className="basis-full text-[12.5px] text-equine-inkMuted leading-relaxed" linkClassName="underline text-equine-ink" />
                   </div>
                 );
               })}
