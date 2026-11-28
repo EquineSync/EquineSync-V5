@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Download } from "lucide-react";
 import { StatusPill } from "./Primitives";
 import SignInAgain from "./SignInAgain";
@@ -31,6 +31,8 @@ export default function SignedCopyStatus({ doc, side = "owner" }) {
   const [busy, setBusy] = useState("");
   // Why the last download didn't answer (lib/readFailure): "signedOut" (401), "refused" (403/404) or "failed".
   const [failure, setFailure] = useState("");
+  // What the last download said belongs to the row it was read from: a fresh read of the list decides again.
+  useEffect(() => { setFailure(""); }, [doc]);
   const label = SIGNED_COPY_LABEL[doc?.signed_copy_status];
   if (!label) return null;
   // FF-01-R006: a 401 means the sign-in has ended. Clear what was shown and say the one line every screen says.
