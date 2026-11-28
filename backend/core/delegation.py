@@ -148,7 +148,10 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
     now = _now().isoformat()
     offered = acceptance_enabled()  # FF-04-R004: an offer, until the person it names accepts it
     # #1761: stored in UTC, so every reader's text comparison agrees with the moments the window names.
-    start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+    try:
+        start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+    except OverflowError:  # a moment whose UTC time falls outside the dates Python can hold
+        raise HTTPException(422, "Dates must be within the supported range") from None
     row = {
         "id": f"dlg_{uuid.uuid4().hex[:24]}", "barn_id": user.get("barn_id"), "status": "pending" if offered else "active",
         "from_user_id": user.get("id"), "from_name": user.get("full_name"), "from_role": user.get("role"),
