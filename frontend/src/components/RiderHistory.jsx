@@ -11,6 +11,7 @@ const labels = {
   faults: "Faults", trainer_rating: "Trainer rating", outcome: "Outcome",
 };
 const label = key => Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : (key ? key.replaceAll("_", " ") : "Not recorded");
+const recordLabel = piece => `${piece.title || label(piece.kind)} · ${piece.date || "Date unknown"}`;
 const source = piece => [label(piece.source?.kind), piece.source?.reference].filter(Boolean).join(" · ");
 const measurements = ["outcome", "placing", "class_size", "score", "time_seconds", "faults", "trainer_rating"];
 const textList = value => Array.isArray(value) && isTextList(value);
@@ -48,7 +49,7 @@ function Comparison({ data }) {
         ...group.fields.filter(key => measurements.includes(key)).map(key => [label(key), p => valueOf(p, key)])];
       return <div key={caption} className="overflow-x-auto mb-4"><table className="w-full text-left">
         <caption className="text-left font-semibold py-2">{caption}</caption>
-        <thead><tr><th scope="col">Recorded detail</th>{group.pieces.map(p => <th key={p.key} scope="col">{p.title || label(p.kind)}</th>)}</tr></thead>
+        <thead><tr><th scope="col">Recorded detail</th>{group.pieces.map(p => <th key={p.key} scope="col" aria-label={recordLabel(p)}>{p.title || label(p.kind)}</th>)}</tr></thead>
         <tbody>{rows.map(([name, render]) => <tr key={name} className="border-t border-equine-hairline">
           <th scope="row" className="py-2">{name}</th>{group.pieces.map(p => <td key={p.key}>{render(p)}</td>)}
         </tr>)}</tbody>
@@ -76,7 +77,7 @@ function Pieces({ data, riderId, base, staff, config, onExpiry }) {
           <label className="inline-flex gap-2 items-center">
             <input type="checkbox" checked={selected.includes(piece.key)} disabled={selected.length === 2 && !selected.includes(piece.key)}
               onChange={() => toggle(piece.key)} />
-            {piece.title || label(piece.kind)} · {piece.date || "Date unknown"}
+            {recordLabel(piece)}
           </label>
           <p>{piece.discipline || "Discipline not recorded"} · {label(piece.kind)}</p>
           <p>Source · {source(piece)}</p>
