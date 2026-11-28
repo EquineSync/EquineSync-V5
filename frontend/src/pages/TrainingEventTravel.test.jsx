@@ -629,7 +629,10 @@ test.each(["trip_departed", "trip_cancelled", "event_cancelled"])("FF-17-R004 a 
   } else {
     expect(screen.queryByRole("button", { name: "Cancel First trailer" })).toBeNull();
     if (code === "trip_departed") expect(screen.queryByText("Departure recorded")).not.toBeNull();
-    else expect(screen.queryByRole("button", { name: "Record observation for First trailer" })).toBeNull();
+    else {
+      expect(screen.queryByRole("button", { name: "Record observation for First trailer" })).toBeNull();
+      expect(document.activeElement?.textContent).toBe("The trip was cancelled when you submitted this change. Any unsaved form entries were cleared.");
+    }
   }
   expect(api.post).toHaveBeenCalledTimes(1);
 });
@@ -681,5 +684,26 @@ test("FF-17-R004 a departure refusal cannot restore an unconfirmed non-departed 
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await act(async () => {});
   expect(screen.queryByText("Departure recorded")).not.toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("FF-17-R004 a later departure retraction restores the current action without misreporting why the earlier change failed", async () => {
+  const corrected = { ...logistics, trips: [{ ...trip, version: trip.version + 1,
+    observations: [{ id: "o1", kind: "departed", at: "2026-12-01T08:01", corrected_by: "o2" },
+      { id: "o2", kind: "departed", at: "2026-12-01T08:01", retracted: true }],
+    status: { ...trip.status, departed: false } }] };
+  api.post.mockImplementationOnce(async () => {
+    answers[base + "/logistics"] = corrected;
+    throw { response: { status: 409, data: { detail: { code: "trip_departed" } } } };
+  });
+  open("transport");
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel First trailer" }));
+  fireEvent.change(screen.getByLabelText("Reason for cancellation"), { target: { value: "Carrier unavailable" } });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+  await act(async () => {});
+  expect(api.get.mock.calls.filter(([path]) => path === base + "/logistics")).toHaveLength(2);
+  expect(screen.queryByText("Departure not recorded")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Cancel First trailer" })?.disabled).toBe(false);
+  expect(document.activeElement?.textContent).toBe("A recorded departure prevented your earlier change. Any unsaved form entries were cleared.");
   expect(api.post).toHaveBeenCalledTimes(1);
 });
