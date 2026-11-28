@@ -271,6 +271,11 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                         # A barn expiry releases the invoice, so its lost event is asked for (the twelfth review).
                         if fn.startswith("again") and not any(re.search(r"\bexpired\b", s) for s in asking):
                             wrong.append((case, "an open session asked about again is not asked for its expiry event"))
+                    # Past its expiry time, an open session may still have been completed first: the barn's answer
+                    # says so, as the provider's does (the fourteenth review), beside what follows if it was paid.
+                    if (fn == "bind" and status == "open" and expires == past and not resend
+                            and "unless it was completed first" not in low):
+                        wrong.append((case, "an open session past its expiry time said to be released whatever came first"))
                     if status == "complete" and payment == "unpaid" and kept:
                         if "bank transfer" not in low or "returned" not in low:
                             wrong.append((case, "a bank transfer still to settle is not named as one"))

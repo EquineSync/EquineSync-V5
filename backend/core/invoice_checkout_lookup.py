@@ -543,7 +543,7 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
                 "already applied is answered as a duplicate): " + ", ".join(r["id"] for r in resend) + ".")
     elif status == "open" and isinstance(expires, int) and expires <= now.timestamp():
         text = ("The session is recorded on the invoice. Stripe still lists it open, but its expiry time has passed; "
-                "when Stripe sends its expiry event, the invoice is released.")
+                "unless it was completed first, Stripe expires it and its expiry event releases the invoice.")
     elif status == "open":
         when = (datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%d %b %Y %H:%M UTC")
                 if isinstance(expires, int) else "its expiry time")

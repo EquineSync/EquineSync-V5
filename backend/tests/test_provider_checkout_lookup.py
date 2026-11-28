@@ -193,7 +193,11 @@ def run(callback, monkeypatch, *, features="provider_checkout_lookup"):
 
     async def go():
         mongo = _direct_motor(url, serverSelectionTimeoutMS=3000)
-        _loopback_members(await mongo.admin.command("hello"))  # before anything is seeded or dropped
+        try:  # before anything is seeded or dropped; a refused Mongo closes its client (the fourteenth review)
+            _loopback_members(await mongo.admin.command("hello"))
+        except BaseException:
+            mongo.close()
+            raise
         db = mongo["equinesync_provider_lookup_" + uuid4().hex[:12]]
         try:
             actors = {"owner": {"id": "owner", "barn_id": "barn", "role": "horse_owner", "minor_status": "adult",
