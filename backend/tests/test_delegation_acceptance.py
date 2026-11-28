@@ -172,6 +172,13 @@ def test_an_offer_is_answered_once(client, isolated_app_database, monkeypatch):
         assert r.status_code == 409, (first, second, r.text)
         assert r.json()["detail"] == "This offer has already been answered or withdrawn"
         assert _row(db, offered["id"]) == settled
+    # Answered, and then past its end: still reported as answered, not as lapsed.
+    offered = _offer(client).json()
+    assert _respond(client, offered["id"], "decline").status_code == 200
+    db.delegations.update_one({"id": offered["id"]},
+                              {"$set": {"ends_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()}})
+    r = _respond(client, offered["id"], "accept")
+    assert r.status_code == 409 and r.json()["detail"] == "This offer has already been answered or withdrawn", r.text
 
 
 def test_an_answer_that_loses_to_a_withdrawal_changes_nothing(client, isolated_app_database, monkeypatch):
