@@ -144,6 +144,36 @@ test("what each substitution did to the rider and the trainer is said in words",
     .toBeInTheDocument();
 });
 
+test("a booked rider or trainer put back is said in words, alone or beside a substitution", async () => {
+  answering(answers([trainer([
+    { ...lesson(), changed: [{ kind: "substituted", rider: "restored", trainer: null, ...who("Mia Manager", "2026-11-21") }] },
+    { ...lesson(), changed: [{ kind: "substituted", rider: null, trainer: "restored", ...who("Mia Manager", "2026-11-22") }] },
+    { ...lesson(), changed: [{ kind: "substituted", rider: "substituted", trainer: "restored", ...who("Mia Manager", "2026-11-23") }] },
+    { ...lesson(), changed: [{ kind: "substituted", rider: "restored", trainer: "restored", ...who("Mia Manager", "2026-11-24") }] },
+    { ...lesson(), changed: [{ kind: "substitutions_incomplete", rider: null, trainer: "substituted", ...who("Max Manager", "2026-11-25") }] },
+  ])]));
+  await show();
+  await openPanel();
+  expect(screen.getByText("The booked rider was put back by Mia Manager on D(2026-11-21).")).toBeInTheDocument();
+  expect(screen.getByText("The booked trainer was put back by Mia Manager on D(2026-11-22).")).toBeInTheDocument();
+  expect(screen.getByText("The rider was substituted and the booked trainer was put back by Mia Manager on D(2026-11-23)."))
+    .toBeInTheDocument();
+  expect(screen.getByText("The booked rider was put back and the booked trainer was put back by Mia Manager on D(2026-11-24)."))
+    .toBeInTheDocument();
+  expect(screen.getByText("Not every substitution of this lesson is on record. It now has a substitute trainer. "
+    + "The last substitution was made by Max Manager on D(2026-11-25).")).toBeInTheDocument();
+});
+
+test("earlier edits of a place's opening past the ones shown are counted", async () => {
+  const place = (count) => ({ kind: "standing_place", weekday: 0, start: "09:00", held_from: "2026-01-05",
+    made: { how: "placed", ...who("Trina") }, changed: [{ kind: "earlier_opening_edits", count }], tie: riderTie() });
+  answering(answers([trainer([place(1), place(4)])]));
+  await show();
+  await openPanel();
+  expect(screen.getByText("1 earlier edit of its opening is on record and not shown.")).toBeInTheDocument();
+  expect(screen.getByText("4 earlier edits of its opening are on record and not shown.")).toBeInTheDocument();
+});
+
 test("when a substitution is missing from the record, the panel says so and says what the lesson now has", async () => {
   answering(answers([trainer([
     { ...lesson(), changed: [{ kind: "substitutions_incomplete", rider: "substituted", trainer: "substituted", ...who("Max Manager", "2026-11-25") }] },
@@ -275,6 +305,17 @@ test("a read still running when the row is read afresh is not shown for the new 
   await act(async () => { late({ data: answers([trainer([lesson()])]) }); });
   expect(screen.queryByRole("heading", { name: "Trina" })).toBeNull();
   expect(screen.getByText(NOBODY)).toBeInTheDocument();
+});
+
+test("a read that ends the sign-in after the row was read afresh does not end the new row's panel", async () => {
+  let late;
+  api.get.mockReturnValueOnce(new Promise((resolve, reject) => { late = reject; }));
+  const view = render(<SignedCopyFooting doc={KEPT} />);
+  await openPanel();                                   // reads; not answered yet
+  await act(async () => { view.rerender(<SignedCopyFooting doc={{ ...KEPT }} />); });
+  await act(async () => { late({ response: { status: 401 } }); });
+  expect(screen.queryByTestId("signed-copy-footing-r1-read-signed-out")).toBeNull();
+  expect(screen.getByRole("button", { name: TITLE })).toBeInTheDocument();
 });
 
 test("an older read that fails after a newer one answered changes nothing", async () => {

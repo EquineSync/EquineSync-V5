@@ -240,6 +240,34 @@ def test_a_substitution_left_at_the_screens_defaults_puts_the_booked_rider_back_
     on_mongo(scenario)
 
 
+def test_a_trainer_put_back_and_a_trainer_replaced_by_another_are_each_said(on_mongo, ds, voids, monkeypatch):
+    # Booked with Tom. Ted is made the trainer; Tom is put back; Ted again; then Trina in Ted's place. Each says what it
+    # did to the trainer the lesson had just before it.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_manager(db)
+        await db.users.insert_one(user("ted", role="trainer"))
+        t3, t4 = "2026-11-24T09:00:00+00:00", "2026-11-25T09:00:00+00:00"
+        await a_lesson(db, trainer_id="tom", created_by_user_id="mgr", created_at=MADE,
+                       **a_substitution("max", t4, substitute_rider_id="r-teen", substitute_trainer_id="trina"))
+        await substituted(db, T1, "max", rider="r-teen", trainer="ted")
+        await substituted(db, T2, "mgr", rider="r-teen", trainer="tom")
+        await substituted(db, t3, "max", rider="r-teen", trainer="ted")
+        await substituted(db, t4, "max", rider="r-teen", trainer="trina")
+        assert only(only((await shown(db))["trainers"])["grounds"]).get("changed") == [
+            {"kind": "substituted", "rider": None, "trainer": "substituted", "by": person("Max Manager"), "at": T1,
+             "recorded": True},
+            {"kind": "substituted", "rider": None, "trainer": "restored", "by": person("Mia Manager"), "at": T2,
+             "recorded": True},
+            {"kind": "substituted", "rider": None, "trainer": "substituted", "by": person("Max Manager"), "at": t3,
+             "recorded": True},
+            {"kind": "substituted", "rider": None, "trainer": "substituted", "by": person("Max Manager"), "at": t4,
+             "recorded": True}]
+    on_mongo(scenario)
+
+
 def test_a_substitution_of_the_rider_and_the_trainer_at_once_is_one_line(on_mongo, ds, voids, monkeypatch):
     switched_on(monkeypatch)
 
@@ -304,8 +332,8 @@ def test_when_a_substitution_is_missing_from_the_record_the_panel_says_so(on_mon
     on_mongo(scenario)
 
 
-def test_a_substitution_with_no_event_on_record_is_shown_from_the_row_as_the_last_only(on_mongo, ds, voids,
-                                                                                       monkeypatch):
+def test_a_substitution_with_no_event_on_record_is_said_to_be_missing_from_the_record(on_mongo, ds, voids,
+                                                                                     monkeypatch):
     switched_on(monkeypatch)
 
     async def scenario(db, api):
@@ -413,6 +441,55 @@ def test_each_standing_place_is_shown_with_who_made_it_so_it_can_be_checked_afte
         assert ground["made"] == {"how": "placed", "by": person("Trina"), "at": MADE, "recorded": True}
         assert ground["tie"]["kind"] == "rider_record"
         assert ground.get("changed") == []
+    on_mongo(scenario)
+
+
+def test_an_edit_of_the_opening_made_before_the_place_is_not_shown(on_mongo, ds, voids, monkeypatch):
+    # An edit before the place was made cannot have touched it: the place was made inside the opening's dates as they
+    # then stood. Only what was done since is shown.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_manager(db)
+        await a_place(db)
+        await db[lesson_openings.COMMITMENTS].update_one({"id": "lsc-1"}, {"$set": {"created_at": MADE}})
+        log = [{"request_id": "rq-1", "op": "change_opening", "by_user_id": "max", "at": "2026-11-10T08:00:00+00:00",
+                "body_hash": "h1"},
+               {"request_id": "rq-2", "op": "change_opening", "by_user_id": "mgr", "at": "2026-11-24T08:00:00+00:00",
+                "body_hash": "h2"}]
+        await db[lesson_openings.OPENINGS].update_one({"id": "op-1"}, {"$set": {"request_log": log}})
+        assert only(only((await shown(db))["trainers"])["grounds"]).get("changed") == [
+            {"kind": "opening_edited", "by": person("Mia Manager"), "at": "2026-11-24T08:00:00+00:00", "recorded": True}]
+    on_mongo(scenario)
+
+
+def test_past_ten_edits_of_the_opening_the_earlier_ones_are_counted(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_place(db)
+        log = [{"request_id": f"rq-{n}", "op": "change_opening", "by_user_id": "mgr",
+                "at": f"2026-11-{n + 1:02d}T08:00:00+00:00", "body_hash": f"h{n}"} for n in range(12)]
+        await db[lesson_openings.OPENINGS].update_one({"id": "op-1"}, {"$set": {"request_log": log}})
+        changed = only(only((await shown(db))["trainers"])["grounds"]).get("changed")
+        assert changed[0] == {"kind": "earlier_opening_edits", "count": 2}
+        assert [c["at"] for c in changed[1:]] == [entry["at"] for entry in log[2:]]
+    on_mongo(scenario)
+
+
+def test_an_index_on_the_same_keys_made_by_hand_does_not_stop_the_panel(on_mongo, ds, voids, monkeypatch):
+    # MongoDB refuses a second index on the same keys under another name. One made by hand or by Atlas serves the
+    # read as well, so the panel leaves it and answers (as core/lifespan does for its own indexes).
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await db.lesson_training_events.create_index([("record_id", 1), ("event_type", 1), ("created_at", 1)],
+                                                     name="made_by_hand")
+        await a_lesson(db, created_by_user_id="trina", created_at=MADE)
+        assert [t["name"] for t in (await shown(db))["trainers"]] == ["Trina"]
     on_mongo(scenario)
 
 
