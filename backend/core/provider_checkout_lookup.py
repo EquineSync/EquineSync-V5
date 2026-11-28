@@ -56,6 +56,7 @@ PR 4), and the next step says so. Behind FINANCE_FEATURES=checkout_lookup.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -134,7 +135,10 @@ def differs(session: Dict[str, Any], *, charge: Optional[Dict[str, Any]], intent
     return out
 
 
-METADATA_KEY = "provider_connect_account_id"  # the destination a checkout names on its session (Q34, point 4)
+# The destination a checkout names on its session (Q34, point 4). The one definition: the checkout that writes it
+# imports this name (Q35 on #1670), so the reader and the writer cannot drift apart.
+METADATA_KEY = "provider_connect_account_id"
+_ACCOUNT_ID = re.compile(r"acct_[A-Za-z0-9_]+")  # the shape of a Connected Account id
 STRIPE, SESSION_METADATA, INFERRED = "stripe", "session_metadata", "inferred"  # how a bound destination is known
 
 
@@ -157,7 +161,11 @@ def destination(session: Dict[str, Any], *, account: Optional[str], stored_accou
     * A session with a PaymentIntent: Stripe's own record. Its destination must be today's payee account and, when
       the invoice stores one, that account; the account recorded is the one Stripe shows. A session Stripe reports
       paid is judged on its PaymentIntent only: one that names none differs (`payment_intent_missing`).
-    * A session that names its destination in its metadata (METADATA_KEY): compared directly, the same way.
+    * A session that names its destination in its metadata (METADATA_KEY), Q35 on #1670: unpaid, it is compared
+      directly, the same way, and is not an inference; with no stored account it shows which account the lost
+      checkout named. Paid, Stripe's record governs, and a named account that is not the PaymentIntent's
+      destination differs (`destination_metadata_differs`). A value that is not an account id differs
+      (`destination_metadata_unreadable`), never falling back to the inference.
     * Otherwise Stripe shows no destination, and a bind rests on an inference from stored facts: today's payee
       account must be the invoice's stored one, and stored data must show it unchanged since the claim. Onboarding
       writes a payee's account only when the row has none, and stamps `stripe_connect_created_at`
@@ -167,11 +175,17 @@ def destination(session: Dict[str, Any], *, account: Optional[str], stored_accou
         return ["payee_account_missing"], None, None
     if intent is None and session.get("payment_status") == "paid":
         return ["payment_intent_missing"], None, None
+    meta = session.get("metadata") or {}
+    named = meta.get(METADATA_KEY) if METADATA_KEY in meta else None
+    if METADATA_KEY in meta and not (isinstance(named, str) and _ACCOUNT_ID.fullmatch(named)):
+        return ["destination_metadata_unreadable"], None, None
     known = None
     if intent is not None:
         known, basis = (intent.get("transfer_data") or {}).get("destination"), STRIPE
-    elif (session.get("metadata") or {}).get(METADATA_KEY):
-        known, basis = session["metadata"][METADATA_KEY], SESSION_METADATA
+        if named is not None and named != known:
+            return ["destination_metadata_differs"], None, None
+    elif named is not None:
+        known, basis = named, SESSION_METADATA
     if known is not None or intent is not None:
         if known != account:
             return ["destination"], None, None
