@@ -91,6 +91,79 @@ test("the return refuses an unconfirmed session", () => {
   expect(leaveAndReturn()).toBeNull();
 });
 
+// #1727: a Back re-confirms the session, and a browser shows the shell the returned entry before that starts.
+// After a Back the query waits for a session confirmed since that Back; until then it is neither handed back
+// nor used up, and every guard above still holds.
+const back = () => window.dispatchEvent(new PopStateEvent("popstate"));
+const leave = () => noteSearchLocation("entry-b");
+const atKeptEntry = (user = morgan) => takeSearchForReturn({ entryKey: "entry-a", user });
+const reconfirm = (user = morgan) => { sessionIdentity.beginValidation(); sessionIdentity.set(user); };
+
+test("after a Back, the session from before the Back is not handed the query, and the confirmed one is", () => {
+  keep(); leave(); back();
+  expect(atKeptEntry()).toBeNull();
+  reconfirm();
+  expect(atKeptEntry()).toBe("Valencia");
+  expect(atKeptEntry()).toBeNull();
+});
+
+test("after a Back, a session still being confirmed is not handed the query and does not use it up", () => {
+  keep(); leave(); back();
+  sessionIdentity.beginValidation();
+  expect(atKeptEntry()).toBeNull();
+  sessionIdentity.set(morgan);
+  expect(atKeptEntry()).toBe("Valencia");
+});
+
+test("each Back waits for its own confirmation", () => {
+  keep(); leave(); back(); reconfirm();
+  back();
+  expect(atKeptEntry()).toBeNull();
+  reconfirm();
+  expect(atKeptEntry()).toBe("Valencia");
+});
+
+test.each([
+  ["a cleared session", () => tokens.clear()],
+  ["another active barn", () => activeBarn.set("barn-oak")],
+  ["another active barn and back again", () => { activeBarn.set("barn-oak"); activeBarn.set("barn-cedar"); }],
+  ["another confirmed person", () => sessionIdentity.set({ id: "riley", barn_id: "barn-cedar" })],
+  ["the same person confirmed in another home barn", () => sessionIdentity.set({ id: "morgan", barn_id: "barn-elm" })],
+  ["sign-out and sign-in again as the same person", () => { tokens.clear(); tokens.set({ token: "access-2", refresh_token: "refresh-2" }); sessionIdentity.set(morgan); }],
+])("%s while the query waits after a Back drops it", (_name, change) => {
+  keep(); leave(); back();
+  expect(atKeptEntry()).toBeNull();
+  change();
+  reconfirm();
+  expect(atKeptEntry()).toBeNull();
+});
+
+test.each([
+  ["another person", { id: "riley", barn_id: "barn-cedar" }],
+  ["another home barn", { id: "morgan", barn_id: "barn-elm" }],
+])("after a Back and its confirmation the return itself still refuses %s", (_name, user) => {
+  keep(); leave(); back(); reconfirm();
+  expect(atKeptEntry(user)).toBeNull();
+  expect(atKeptEntry()).toBeNull();
+});
+
+test("after a Back and its confirmation the return still refuses an active barn that changed with no signal", () => {
+  keep(); leave(); back(); reconfirm();
+  localStorage.setItem("equine_active_barn", "barn-oak");
+  expect(atKeptEntry()).toBeNull();
+});
+
+test("after a Back and its confirmation another entry gets nothing, and that does not use it up", () => {
+  keep(); leave(); back(); reconfirm();
+  expect(takeSearchForReturn({ entryKey: "entry-c", user: morgan })).toBeNull();
+  expect(atKeptEntry()).toBe("Valencia");
+});
+
+test("after a Back and its confirmation a page that was never left gets nothing", () => {
+  keep(); back(); reconfirm();
+  expect(atKeptEntry()).toBeNull();
+});
+
 test("a page leaving takes it", () => {
   keep();
   window.dispatchEvent(new Event("pagehide"));
