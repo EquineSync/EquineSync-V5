@@ -124,7 +124,8 @@ async def _access(db, barn_id: str, uid: str, cut: set) -> Dict[str, List[Dict[s
     for g in await _find(db, billing.GRANTS, {"barn_id": barn_id, "grantor_user_id": uid, "status": "active"}, cut):
         given.append(_item("trainer_billing_grant", g, "trainer billing actions", PAUSED, ENDS,
                            grantee_user_id=g.get("grantee_user_id")))
-    # FF-04-R004: an offer not yet answered is listed too (an account end ends it), marked with its status.
+    # FF-04-R004: an offer not yet answered is listed too while its end is ahead, as an active delegation is (an
+    # account end ends it), marked with its status.
     live = {"barn_id": barn_id, "status": {"$in": list(delegation.OPEN_STATUSES)}, "ends_at": {"$gt": now}}
     offer = lambda g: {"status": "pending"} if g.get("status") == "pending" else {}  # noqa: E731
     for g in await _find(db, delegation.COLLECTION, {**live, "to_user_id": uid}, cut):

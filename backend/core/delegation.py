@@ -12,9 +12,14 @@ new delegation is an offer. It is stored ``pending`` and grants nothing until
 the person it names accepts it (``respond``), which makes it ``active``, the
 only status that grants anything; declining makes it ``declined``. Only that
 person answers, and only once. An offer nobody answered lapses at its
-``ends_at``. The delegator or a manager can withdraw one before it is answered.
-With the switch off, a delegation is ``active`` at once, as before. Rows that
-are ``active`` when the switch comes on stay ``active``.
+``ends_at``. The delegator or a manager can withdraw one before it is answered,
+and a withdrawal ends whatever is still open. With the switch on, a new
+delegation's window is stored in UTC, because the readers that grant compare
+the ``ends_at`` text with the time now in UTC.
+With the switch off, a delegation is ``active`` at once and keeps the offset
+it was given in, as before; an offer left from a time the switch was on can
+still be withdrawn. Rows that are ``active`` when the switch comes on stay
+``active``.
 """
 from __future__ import annotations
 
@@ -139,6 +144,8 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
         raise HTTPException(422, f"A delegation runs at most {MAX_DAYS} days; renew it if it must go on")
     now = _now().isoformat()
     offered = acceptance_enabled()  # FF-04-R004: an offer, until the person it names accepts it
+    if offered:  # stored in UTC, so the readers' text comparison agrees with the moment its end falls
+        start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
     row = {
         "id": f"dlg_{uuid.uuid4().hex[:24]}", "barn_id": user.get("barn_id"), "status": "pending" if offered else "active",
         "from_user_id": user.get("id"), "from_name": user.get("full_name"), "from_role": user.get("role"),
@@ -170,13 +177,15 @@ async def respond(db, user: Dict[str, Any], delegation_id: str, *, decision: str
     now = moment.isoformat()
     if decision == "accept":
         changes: Dict[str, Any] = {"status": "active", "accepted_at": now}
-    else:
+    elif decision == "decline":
         changes = {"status": "declined", "declined_at": now,
                    "decline_reason": (reason or "").strip()[:1000] or None}
+    else:
+        raise HTTPException(422, "Answer accept or decline")
     # Written only while the row is still pending: an answer or withdrawal saved since it was read wins.
     result = await access_update(db, COLLECTION, {"id": delegation_id, "status": "pending"}, {"$set": changes},
                                  final_result={"id": delegation_id, "status": changes["status"]})
-    if getattr(result, "matched_count", 1) != 1:
+    if result.matched_count != 1:
         raise HTTPException(409, "This delegation is not awaiting an answer")
     return await db[COLLECTION].find_one({"id": delegation_id}, {"_id": 0})
 
@@ -188,18 +197,19 @@ async def revoke(db, user: Dict[str, Any], delegation_id: str, *, reason: str) -
     role = (user.get("role") or "").strip().lower()
     if row.get("from_user_id") != user.get("id") and role not in {"admin", "barn_manager"}:
         raise HTTPException(403, "Only the delegator or a manager revokes a delegation")
-    # FF-04-R004: with the switch on, an offer not yet answered can be withdrawn too, and the revoke is written only
-    # while the row holds the status it was read with, so an answer saved since then wins.
+    # FF-04-R004: an offer not yet answered can be withdrawn too, with the switch on or off (one can be left from a
+    # time it was on). With it on, the revoke is written only while the row is still open: an acceptance saved since
+    # the read is ended with it, and a decline saved since then wins.
     offers = acceptance_enabled()
-    if row.get("status") not in (OPEN_STATUSES if offers else ("active",)):
+    if row.get("status") not in OPEN_STATUSES:
         raise HTTPException(409, "Delegation is not active")
     if not (reason or "").strip():
         raise HTTPException(422, "A reason is required")
     now = _now().isoformat()
-    match = {"id": delegation_id, "status": row.get("status")} if offers else {"id": delegation_id}
+    match = {"id": delegation_id, "status": {"$in": list(OPEN_STATUSES)}} if offers else {"id": delegation_id}
     result = await access_update(db, COLLECTION, match, {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": user.get("id"),
                                                                      "revoked_by_name": user.get("full_name"), "revoke_reason": reason.strip()[:1000]}}, final_result={"id":delegation_id,"status":"revoked"})
-    if offers and getattr(result, "matched_count", 1) != 1:
+    if offers and result.matched_count != 1:
         raise HTTPException(409, "This delegation changed before it could be revoked; nothing was changed")
     return await db[COLLECTION].find_one({"id": delegation_id}, {"_id": 0})
 
