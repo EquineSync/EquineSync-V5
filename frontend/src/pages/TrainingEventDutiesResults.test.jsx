@@ -58,16 +58,17 @@ test("FF-17-R011 a human-sourced actual result shows its review and requires del
   expect(screen.queryByText(/Steady round/)).not.toBeNull();
   expect(screen.queryByText(/Practice corners/)).not.toBeNull();
   expect(api.post).not.toHaveBeenCalled();
-  const start = screen.queryByRole("button", { name: "Publish result, feedback and next steps to family…" });
+  const start = screen.queryByRole("button", { name: "Publish result, feedback and next steps to rider and authorized family…" });
   expect(start).not.toBeNull();
   fireEvent.click(start);
   expect(api.post).not.toHaveBeenCalled();
   const preview = within(screen.getByRole("region", { name: "Publication preview" }));
+  expect(preview.queryByText("The rider and authorized family will see the saved result, feedback and next steps for Casey · Raven · Jumping.")).not.toBeNull();
   expect(preview.queryByText("Signed sheet")).not.toBeNull();
   expect(preview.queryByText("Steady round")).not.toBeNull();
   expect(preview.queryByText("Practice corners")).not.toBeNull();
   expect(preview.queryByText("Published information cannot be unpublished.")).not.toBeNull();
-  const button = preview.getByRole("button", { name: "Confirm publishing result, feedback and next steps to family" });
+  const button = preview.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" });
   fireEvent.click(button); fireEvent.click(button);
   expect(button).toBeDisabled();
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -78,7 +79,7 @@ test("FF-17-R011 a human-sourced actual result shows its review and requires del
   const saved = { ...results, results: [{ ...result, version: 3, published: { at: "2026-12-02T18:00:00Z", record_version: 2, public: { result: result.result, review: result.review } }, published_is_current: true }] };
   answers[base + "/results"] = saved;
   await act(async () => finish({ data: saved }));
-  await waitFor(() => expect(screen.queryByText("Published the result, feedback and next steps to the rider’s family.")).toHaveFocus());
+  await waitFor(() => expect(screen.queryByText("Published the result, feedback and next steps to the rider and authorized family.")).toHaveFocus());
   expect(api.post.mock.calls.map(call => call[0])).toEqual([base + "/entries/en1/publish-result"]);
   expect(api.put).not.toHaveBeenCalled();
   expect(api.patch).not.toHaveBeenCalled();
@@ -87,13 +88,13 @@ test("FF-17-R011 a human-sourced actual result shows its review and requires del
 
 test("FF-17-R011 the family's published copy has no staff editing, source inference or publish control", async () => {
   answers[base + "/results"] = { ...results, results: [{ entry_id: "en1", rider_name: "Casey", horse_name: "Raven", division: "Jumping",
-    result: { ...result.result, source: null }, review: { feedback: "Shown to family", next_steps: "Corners" }, published_at: "2026-12-02T18:00:00Z",
+    result: { ...result.result, source: null }, review: { feedback: "Shown to rider and authorized family", next_steps: "Corners" }, published_at: "2026-12-02T18:00:00Z",
     internal_note: "Unpublished follow-up" }] };
   open("results", false);
-  await screen.findByText("Shown to family");
+  await screen.findByText("Shown to rider and authorized family");
   expect(screen.queryByRole("button", { name: /^publish|^edit result|^record result|^edit review|^add review|^confirm publishing/i })).toBeNull();
   expect(screen.queryByText(/Unpublished follow-up/)).toBeNull();
-  expect(screen.queryByText(/Source not recorded/i)).not.toBeNull();
+  expect(screen.queryByText(/Source unavailable in this view/i)).not.toBeNull();
   expect(screen.queryByText(/Signed sheet|show office results|trainer observation/i)).toBeNull();
   for (const name of ["Result source", "Source reference", "Feedback", "Next steps"])
     expect(screen.queryByRole("textbox", { name })).toBeNull();
@@ -301,24 +302,27 @@ test.each(["duties", "results"])("FF-17 an ended sign-in while writing %s clears
     fireEvent.click(screen.getByRole("button", { name: "Save duty plan" }));
   } else {
     await screen.findByText("Signed sheet");
-    fireEvent.click(screen.getByRole("button", { name: "Publish result, feedback and next steps to family…" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to family" }));
+    fireEvent.click(screen.getByRole("button", { name: "Publish result, feedback and next steps to rider and authorized family…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" }));
   }
   await waitFor(() => expect(screen.queryByRole("link", { name: "Sign in again" })?.getAttribute("href")).toBe("/login"));
   expect(screen.queryAllByText(/Put away tack|Signed sheet|Steady round|Practice corners|Spring clinic/)).toHaveLength(0);
 });
 
 test("FF-17-R011 a failed publication can be explicitly retried with the same request ID", async () => {
-  const confirmed = { ...result, version: 3, published: { at: "2026-12-02T18:00:00Z", record_version: 2 }, published_is_current: true };
+  const confirmed = { ...result, version: 3, published: { at: "2026-12-02T18:00:00Z", record_version: 2,
+    public: { result: result.result, review: result.review } }, published_is_current: true };
   api.post.mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce({ data: { ...results, results: [confirmed] } });
   open("results");
-  fireEvent.click(await screen.findByRole("button", { name: "Publish result, feedback and next steps to family…" }));
-  const publish = screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to family" });
+  fireEvent.click(await screen.findByRole("button", { name: "Publish result, feedback and next steps to rider and authorized family…" }));
+  const publish = screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" });
   fireEvent.click(publish);
-  await waitFor(() => expect(screen.queryByText(/change could not be confirmed/i)).toHaveFocus());
-  expect(screen.queryByText("Published the result, feedback and next steps to the rider’s family.")).toBeNull();
-  fireEvent.click(publish);
-  await waitFor(() => expect(screen.queryByText("Published the result, feedback and next steps to the rider’s family.")).toHaveFocus());
+  await waitFor(() => expect(document.activeElement?.textContent).toBe("Publication is unconfirmed. The rider and authorized family may already be able to see this version."));
+  expect(screen.queryByText("Published the result, feedback and next steps to the rider and authorized family.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Cancel publication" })).toBeNull();
+  const retry = await screen.findByRole("button", { name: "Retry this publication" });
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.queryByText("Published the result, feedback and next steps to the rider and authorized family.")).toHaveFocus());
   expect(api.post.mock.calls.map(call => call[1].request_id)).toEqual([api.post.mock.calls[0][1].request_id, api.post.mock.calls[0][1].request_id]);
 });
 
@@ -415,14 +419,14 @@ test.each([
   answers[base + "/results"] = { ...results, results: [{ ...result, review }] };
   open("results");
   await screen.findByText("Signed sheet");
-  const start = screen.queryByRole("button", { name: "Publish " + contents + " to family…" });
+  const start = screen.queryByRole("button", { name: "Publish " + contents + " to rider and authorized family…" });
   expect(start).not.toBeNull();
   fireEvent.click(start);
   expect(screen.queryByRole("region", { name: "Publication preview" })).not.toBeNull();
-  expect(screen.queryByRole("button", { name: "Confirm publishing " + contents + " to family" })).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Confirm publishing " + contents + " to rider and authorized family" })).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Cancel publication" }));
   expect(screen.queryByRole("region", { name: "Publication preview" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Publish " + contents + " to family…" })).toHaveFocus();
+  expect(screen.queryByRole("button", { name: "Publish " + contents + " to rider and authorized family…" })).toHaveFocus();
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -435,7 +439,7 @@ test("FF-17-R011 a changed saved version requires a new preview before publishin
   fireEvent.change(screen.getByLabelText("Feedback"), { target: { value: "Unsaved feedback" } });
   expect(screen.queryAllByRole("button", { name: /publish/i })).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
-  const start = screen.queryByRole("button", { name: "Publish result, feedback and next steps to family…" });
+  const start = screen.queryByRole("button", { name: "Publish result, feedback and next steps to rider and authorized family…" });
   expect(start).not.toBeNull();
   fireEvent.click(start);
   const updated = { ...result, version: 3, review: { feedback: "Updated saved feedback" } };
@@ -443,11 +447,11 @@ test("FF-17-R011 a changed saved version requires a new preview before publishin
   expect(screen.queryByRole("region", { name: "Publication preview" })).toBeNull();
   expect(document.activeElement?.textContent).toBe("The saved result changed. Review the current version before publishing.");
   expect(screen.queryAllByRole("button", { name: /^confirm publishing/i })).toHaveLength(0);
-  fireEvent.click(screen.getByRole("button", { name: "Publish result and feedback to family…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Publish result and feedback to rider and authorized family…" }));
   const preview = within(screen.getByRole("region", { name: "Publication preview" }));
   expect(preview.queryByText("Updated saved feedback")).not.toBeNull();
   expect(preview.queryByText(/Unsaved feedback|Practice corners/)).toBeNull();
-  fireEvent.click(preview.getByRole("button", { name: "Confirm publishing result and feedback to family" }));
+  fireEvent.click(preview.getByRole("button", { name: "Confirm publishing result and feedback to rider and authorized family" }));
   expect(write.mock.calls[0]?.slice(0,3)).toEqual(["post", "/entries/en1/publish-result", { version: 3 }]);
 });
 
@@ -515,4 +519,92 @@ test("FF-17-R011 an already published result without the comparison flag does no
   await act(async () => {});
   expect(screen.queryByText("Published")).not.toBeNull();
   expect(screen.queryByText("Signed sheet")).not.toBeNull();
+});
+
+test.each([null, " ", "Rider"])("FF-17-R011 the result's withheld rider name (%p) leaves records readable and blocks publication", async name => {
+  answers[base + "/results"] = { ...results, results: [{ ...result, rider_name: name }] };
+  open("results");
+  await screen.findByText("Signed sheet");
+  expect(screen.queryAllByRole("button", { name: /^publish/i })).toHaveLength(0);
+  expect(screen.queryByText("Publication is unavailable because the recipient cannot be identified from this result.")).not.toBeNull();
+  expect(screen.queryByText(/Casey/)).toBeNull();
+});
+
+test("FF-17-R011 two matching names identify the exact rider and entry in each publication preview", async () => {
+  answers[base] = { ...event, entries: [entry, { ...entry, rider_id: "r2", id: "en2" }] };
+  const rows = [result, { ...result, entry_id: "en2" }].map((row, i) => ({ ...row, rider_id: "r" + (i + 1) }));
+  answers[base + "/results"] = { ...results, results: rows };
+  open("results");
+  await screen.findAllByText("Signed sheet");
+  for (const [index, row] of rows.entries()) {
+    const name = "Casey · Raven · Jumping · Rider " + row.rider_id + " · Entry " + row.entry_id;
+    const card = screen.queryByRole("region", { name });
+    expect(card).not.toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Publish result, feedback and next steps to rider and authorized family…" }));
+    const preview = within(card).getByRole("region", { name: "Publication preview" });
+    expect(within(preview).queryByText("The rider and authorized family will see the saved result, feedback and next steps for " + name + ".")).not.toBeNull();
+    expect(preview.textContent).not.toContain("Entry " + rows[1 - index].entry_id);
+    fireEvent.click(within(preview).getByRole("button", { name: "Cancel publication" }));
+  }
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([false, true])("FF-17-R011 a committed publication with a lost response recovers the frozen version, including after a later draft (%s)", async laterDraft => {
+  const frozen = { result: result.result, review: result.review };
+  const committed = { ...result, version: laterDraft ? 4 : 3, published: { at: "2026-12-02T18:00:00Z", record_version: 2, public: frozen },
+    published_is_current: !laterDraft, review: laterDraft ? { feedback: "Later private edit", next_steps: null } : result.review };
+  api.post.mockImplementationOnce(async () => {
+    answers[base + "/results"] = { ...results, results: [committed] };
+    throw Error("Lost response after commit");
+  });
+  open("results");
+  await screen.findByText("Signed sheet");
+  fireEvent.click(screen.getByRole("button", { name: "Publish result, feedback and next steps to rider and authorized family…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" }));
+  await act(async () => {});
+  expect(api.get.mock.calls.filter(([url]) => url === base + "/results")).toHaveLength(2);
+  expect(document.activeElement?.textContent).toBe("Published the result, feedback and next steps to the rider and authorized family.");
+  expect(screen.queryByText(laterDraft ? "Changes since publication" : "Published")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Cancel publication" })).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("FF-17-R011 an unreadable reconciliation keeps publication unconfirmed until the saved copy can be verified", async () => {
+  api.post.mockImplementationOnce(async () => {
+    answers[base + "/results"] = { results: "unreadable" };
+    throw Error("Response lost");
+  });
+  open("results");
+  await screen.findByText("Signed sheet");
+  fireEvent.click(screen.getByRole("button", { name: "Publish result, feedback and next steps to rider and authorized family…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" }));
+  await act(async () => {});
+  expect(screen.queryByText("Publication is unconfirmed. The rider and authorized family may already be able to see this version.")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).not.toBeNull();
+  expect(screen.queryAllByText(/^(Reviewed|Recorded|Published)$/)).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "Cancel publication" })).toBeNull();
+  answers[base + "/results"] = { ...results, results: [{ ...result, version: 3, published_is_current: true,
+    published: { at: "2026-12-02T18:00:00Z", record_version: 2, public: { result: result.result, review: result.review } } }] };
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await act(async () => {});
+  expect(document.activeElement?.textContent).toBe("Published the result, feedback and next steps to the rider and authorized family.");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test.each([2, 3])("FF-17-R011 a different frozen snapshot at version %s cannot confirm or replay the earlier publication", async version => {
+  api.post.mockImplementationOnce(async () => {
+    answers[base + "/results"] = { ...results, results: [{ ...result, version: 4, published_is_current: false,
+      published: { at: "2026-12-02T18:00:00Z", record_version: version, public: { result: result.result,
+        review: { feedback: "Different feedback", next_steps: null } } } }] };
+    throw Error("Response lost");
+  });
+  open("results");
+  await screen.findByText("Signed sheet");
+  fireEvent.click(screen.getByRole("button", { name: "Publish result, feedback and next steps to rider and authorized family…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" }));
+  await act(async () => {});
+  expect(document.activeElement?.textContent).toBe("This result changed. Publication of the version you submitted could not be verified. Review the current result.");
+  expect(screen.queryByText("Published the result, feedback and next steps to the rider and authorized family.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry this publication" })).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
