@@ -152,7 +152,8 @@ def _require_billing_action(user: Dict[str, Any], key: str) -> None:
     ``execute`` set while it is on. That is the founder alone on the money
     actions, the financial repairs, the policy changes and the batches, and SA BA
     on the KYC review and reminders. A role the row records only as eligible for
-    a later D-04 delegation (BA on the money actions) runs nothing."""
+    a later D-04 delegation (BA on the money actions, PA BA on five repairs)
+    runs nothing."""
     _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
 
 

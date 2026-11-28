@@ -1406,7 +1406,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         own retries stop after three days. This reads the purchase's Checkout
         Session and PaymentIntent from Stripe and applies the state the
         webhooks would have applied: activated on a paid session, failed on a
-        failed intent, otherwise reported unchanged. Platform billing roles only;
+        failed intent, otherwise reported unchanged. Platform billing roles only
+        (the founder alone with IDENTITY_FEATURES=platform_role_matrix on);
         audited; a real Stripe read, never a webhook replay."""
         billing_access.require_not_minor(user)
         # FF-42-R001 H3: the platform billing set while IDENTITY_FEATURES=platform_role_matrix is off; the founder

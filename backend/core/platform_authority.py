@@ -265,7 +265,7 @@ H2 = frozenset({
 })
 
 # H3: the companion document's money-action, financial-repair, financial-policy-and-batch and KYC-and-reminder
-# groups. A row's ``eligible`` roles (BA on the money actions; PA BA on four repairs) run nothing: only ``execute`` is
+# groups. A row's ``eligible`` roles (BA on the money actions; PA BA on five repairs) run nothing: only ``execute`` is
 # asked, until a recorded D-04 delegation exists (ADM-031).
 H3 = frozenset({
     # Money actions (rule 3, F-PM-3)

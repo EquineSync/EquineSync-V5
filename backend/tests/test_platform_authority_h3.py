@@ -11,8 +11,10 @@ for every platform role, a barn admin with no platform role, and no one.
 What "runs" means here: the caller gets past the gate to the handler's next step, its step-up, and is then answered
 exactly as the founder is at the same made-up target, in words that are not a gate's; a batch's pass runs once. A
 refused caller gets its gate's own status and words, never reaches the step-up or the pass, and every 403 on an audited
-router leaves an audited denial. The policy and KYC writes are also run against seeded targets, so an allowed caller's
-write takes effect and a refused caller's leaves the target as it was."""
+router leaves an audited denial. An allowed role without a privileged session is refused by the gate's session check
+(D-03), and each gate asks the table with its own route's key. The provider fee tier, the barn platform fee and the KYC
+override and review are also run against seeded targets, so an allowed caller's write takes effect and a refused
+caller's leaves the target as it was."""
 from __future__ import annotations
 
 import csv
@@ -31,7 +33,7 @@ for p in (BACKEND, BACKEND / "tests"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from privileged_session_support import proven_verdict  # noqa: E402
+from privileged_session_support import proven_verdict, refused_verdict  # noqa: E402
 from test_onboarding_recovery_commands import run_db  # noqa: E402
 from test_platform_authority_h1 import H1  # noqa: E402
 from test_platform_authority_h2 import H2  # noqa: E402
@@ -91,9 +93,11 @@ PASSES = {
     "POST /api/admin/billing/dunning/tick": "dunning",
     "POST /api/admin/billing/kyc/reminders/run": "kyc_reminders",
     CARE_REMINDERS_RUN: "care_reminders",
+    PROVIDER_INVOICES_RUN: "provider_invoices",  # counted at the pass's service-plan step, its first module call
 }
-# The routers whose routes don't audit their own 403s today (APG-00 F-06-4, P01-E2's to classify): a refusal there
-# leaves no denial row, with the switch on or off. H3 doesn't change that.
+# The routers whose routes don't audit their own 403s today (APG-00 F-06-4): a refusal there leaves no denial row,
+# with the switch on or off. The matrix records their audit as P01-E3's (the provider-invoice run) and P01-E5's (the
+# trainer-package resync), after P01-H. H3 doesn't change that.
 UNAUDITED = {PROVIDER_INVOICES_RUN, TRAINER_RESYNC}
 
 # A valid body for each route that takes one, so the body is never what refuses a caller.
@@ -168,7 +172,7 @@ def test_h3_enforces_exactly_its_22_rows():
 
 
 def test_an_eligible_role_runs_nothing_until_a_delegation_exists(monkeypatch):
-    """D-04: billing admins are eligible on the money actions, and platform and billing admins on four repairs, for
+    """D-04: billing admins are eligible on the money actions, and platform and billing admins on five repairs, for
     a later recorded delegation (ADM-031). No delegation exists, so with the switch on none of them runs the route."""
     pa = _pa()
     monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
@@ -295,7 +299,7 @@ def _detail(response):
 
 def _patch(monkeypatch, seen):
     """Audit rows, the step-up and the batches' passes, recorded."""
-    from core import privileged_session, provider_care_reminders, provider_kyc
+    from core import privileged_session, provider_care_reminders, provider_kyc, service_plan_invoices
     from routes import admin_billing_actions
 
     async def record(**kwargs):
@@ -323,6 +327,10 @@ def _patch(monkeypatch, seen):
             return {"stats": {"ran": 1}}
         return run
 
+    def service_plans_enabled():  # the provider-invoice pass's first module call: counted, and the plans left off
+        seen["passes"].append("provider_invoices")
+        return False
+
     monkeypatch.setattr("core.audit.record", record)
     monkeypatch.setattr("core.audit.record_required", record_required)
     monkeypatch.setattr("core.audit.record_denial", record_denial)
@@ -331,6 +339,7 @@ def _patch(monkeypatch, seen):
     monkeypatch.setattr(admin_billing_actions, "run_dunning_tick", stand_in("dunning"))
     monkeypatch.setattr(provider_kyc, "run_provider_kyc_reminder_tick", stand_in("kyc_reminders"))
     monkeypatch.setattr(provider_care_reminders, "run_reminder_pass", stand_in("care_reminders"))
+    monkeypatch.setattr(service_plan_invoices, "enabled", service_plans_enabled)
 
 
 def _switch(monkeypatch, on: bool):
@@ -504,6 +513,115 @@ def test_the_kyc_detail_offers_the_resync_only_to_a_reader_who_may_run_it(_requi
                     if r.json().get("resync_enabled") is not want:
                         wrong.append((role, feature or "feature off", "resync_enabled", r.json().get("resync_enabled"),
                                       "want", want))
+
+    run_db(check)
+    assert not wrong, wrong
+
+
+# ---------------------------------------------------------------- the session, the keys and the minor check
+
+
+SESSIONS = (("no privileged session", None, "no_verdict"), ("a revoked one", "revoked", "revoked"))
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
+@pytest.mark.parametrize("key", H3)
+def test_each_h3_gate_still_asks_for_the_privileged_session(_require_mongo, monkeypatch, key, on):
+    """D-03: a role the route lets run it is still refused without an ok privileged session, by the session check, with
+    its status, words and code, a denial row of its own, and no pass run. On every route but the care reminders that
+    refusal comes from the gate, before the step-up is asked; the care-reminder run checks the session inside its
+    step-up, as it does today."""
+    from core.privileged_session import HEADER, REFUSALS
+
+    _switch(monkeypatch, on)
+    seen = {"records": [], "denials": [], "step_ups": [], "passes": []}
+    _patch(monkeypatch, seen)
+    run = sorted(_pa().AUTHORITY[key].execute if on else frozenset(_today(key)) - {"ops_admin"})
+    wrong = []
+
+    async def check(db):
+        who = _Who()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            for n, (role, (label, state, code)) in enumerate(((r, s) for r in run for s in SESSIONS), start=1):
+                user = _user(role, barn_admin=False, n=n)
+                if state is None:
+                    user.pop("_privileged_session")
+                else:
+                    user["_privileged_session"] = refused_verdict(state)
+                await db.users.insert_one(dict(user))
+                who.user = user
+                step_ups, passes, denials = len(seen["step_ups"]), len(seen["passes"]), len(seen["denials"])
+                r = await _call(c, key)
+                got = (r.status_code, _detail(r), r.headers.get(HEADER))
+                want = (REFUSALS[code][0], REFUSALS[code][1], code)
+                if got != want:
+                    wrong.append((role, label, "refused as", want, "got", got))
+                elif seen["passes"][passes:]:
+                    wrong.append((role, label, "refused, but the pass ran"))
+                elif key != CARE_REMINDERS_RUN and seen["step_ups"][step_ups:]:
+                    wrong.append((role, label, "refused only at the step-up, not by the gate"))
+                elif not any(kind == "gate" and str(message).endswith(f"[{code}]")
+                             for kind, message in seen["denials"][denials:]):
+                    wrong.append((role, label, "refused without the session check's own denial row"))
+
+    run_db(check)
+    assert not wrong, wrong
+
+
+ROUTE_FILES = ("routes/admin_billing_actions.py", "routes/service_provider_payments.py",
+               "routes/trainer_billing_packages.py", "routes/provider_care_reminders.py")
+# The one H3 key a handler other than its own asks: the KYC detail's resync_enabled asks the resync's gate.
+OTHER_ASKERS = {KYC_RESYNC: {"GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"}}
+
+
+def test_each_h3_route_asks_the_table_with_its_own_key():
+    """Rows with the same roles today (refund and void, say) would hide a gate wired to the wrong key until one row
+    changed, or a delegation named one of them; so each key must be asked by its own route's handler, read from the
+    source: the code between a route's decorator and the next one."""
+    asked: Dict[str, set] = {}
+    for rel in ROUTE_FILES:
+        source = (BACKEND / rel).read_text(encoding="utf-8")
+        for part in re.split(r"\n(?=[ \t]*@router\.(?:get|post|put|patch|delete)\()", source):
+            m = re.match(r'[ \t]*@router\.(get|post|put|patch|delete)\("([^"]+)"', part)
+            if not m:
+                continue
+            route = f"{m.group(1).upper()} /api{m.group(2)}"
+            for key in re.findall(r'(?:_require_billing_action\(user, |platform_authority\.roles\(\s*)'
+                                  r'"((?:GET|POST|PUT|PATCH|DELETE) /api/[^"]+)"', part):
+                asked.setdefault(key, set()).add(route)
+    wrong = {key: sorted(asked.get(key, set())) for key in H3
+             if asked.get(key, set()) != {key} | OTHER_ASKERS.get(key, set())}
+    assert not wrong, wrong
+
+
+MINOR_CHECKED = (PROVIDER_INVOICES_RUN, TRAINER_RESYNC)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
+@pytest.mark.parametrize("key", MINOR_CHECKED)
+def test_a_minor_is_refused_by_the_billing_check_before_the_role_gate(_require_mongo, monkeypatch, key, on):
+    """The two routes that check for a minor account do it first, as today: a minor is told billing isn't available,
+    whether or not they hold a role the gate lets in, never a gate's words."""
+    from core.billing_access import REFUSAL
+
+    _switch(monkeypatch, on)
+    seen = {"records": [], "denials": [], "step_ups": [], "passes": []}
+    _patch(monkeypatch, seen)
+    wrong = []
+
+    async def check(db):
+        who = _Who()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            for n, role in enumerate((None, "support_admin", "super_admin"), start=1):
+                user = {**_user(role, barn_admin=False, n=n), "minor_status": "minor"}
+                await db.users.insert_one(dict(user))
+                who.user = user
+                passes = len(seen["passes"])
+                r = await _call(c, key)
+                if (r.status_code, _detail(r)) != (403, REFUSAL) or seen["passes"][passes:]:
+                    wrong.append((role or "no platform role", r.status_code, _detail(r)))
 
     run_db(check)
     assert not wrong, wrong
