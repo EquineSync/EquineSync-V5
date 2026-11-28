@@ -208,7 +208,18 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
 
         pending_sr = await db.service_requests.count_documents({"barn_id": barn_id, "status": "pending"})
         open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"}})
-        lessons_today = await db.lessons.count_documents({"barn_id": barn_id, "start_time": {"$regex": f"^{_now_utc().date().isoformat()}"}})
+        # Lessons today, on the barn's own day too (it matched the written date against the UTC date). A lesson's start
+        # is stored as it was sent: a UTC instant from the Lessons form, the barn's wall time with or without its
+        # offset from elsewhere. So its written date can be a day off the barn's: the read takes a few days either side
+        # by the written date and each start's own barn-local day decides, as core/rider_ride_entries reads a ride's
+        # lessons. The same lessons as before otherwise: this barn's, whatever their status, with no fence.
+        from core.lesson_allowance import lesson_day
+        local_day = today_start.astimezone(zone).date()
+        lesson_starts = await db.lessons.find(
+            {"barn_id": barn_id, "start_time": {"$gte": (local_day - timedelta(days=2)).isoformat(),
+                                                 "$lt": (local_day + timedelta(days=3)).isoformat()}},
+            {"_id": 0, "start_time": 1}).to_list(5000)
+        lessons_today = sum(1 for row in lesson_starts if lesson_day(row.get("start_time"), zone) == local_day)
 
         # FD-2026-10-02-41: billing figures are for the barn's staff. Every other
         # account, a rider's or a minor's included, reads zero here. Resolve the

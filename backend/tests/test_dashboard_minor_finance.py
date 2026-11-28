@@ -1,5 +1,6 @@
 """Provider-free route regression for the dashboard's FD41 financial boundary."""
 import asyncio
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -41,6 +42,13 @@ class Collection:
             # Nobody is removed in this fixture.
             return Cursor([])
         assert query["barn_id"] == "barn-a"
+        if self.name == "lessons":
+            # FF-01-R003: the summary reads the lesson starts from two days before the barn's day to three after, by
+            # the written date, and counts those on the day. One lesson: noon, barn time, on the day it asked about.
+            assert projection == {"_id": 0, "start_time": 1}
+            day = date.fromisoformat(query["start_time"]["$gte"]) + timedelta(days=2)
+            assert query["start_time"]["$lt"] == (day + timedelta(days=3)).isoformat()
+            return Cursor([{"start_time": f"{day.isoformat()}T12:00:00"}])
         if self.name == "invoices":
             if "credit_for_invoice_id" in query:
                 assert query["status"] == "credit"
