@@ -11,8 +11,8 @@ for every platform role, a barn admin with no platform role, and no one.
 What "runs" means here: the caller gets past the gate to the handler's next step, its step-up, and is then answered
 exactly as the founder is at the same made-up target, in words that are not a gate's; a batch's pass runs once. A
 refused caller gets its gate's own status and words, never reaches the step-up or the pass, and every 403 on an audited
-router leaves an audited denial. An allowed role without a privileged session is refused by the gate's session check
-(D-03), and each gate asks the table with its own route's key. The provider fee tier, the barn platform fee and the KYC
+router leaves an audited denial. An allowed role without a privileged session is refused by the session check (D-03):
+the gate's own, or on the care reminders the step-up's, as today. Each gate asks the table with its own route's key. The provider fee tier, the barn platform fee and the KYC
 override and review are also run against seeded targets, so an allowed caller's write takes effect and a refused
 caller's leaves the target as it was."""
 from __future__ import annotations
@@ -93,7 +93,7 @@ PASSES = {
     "POST /api/admin/billing/dunning/tick": "dunning",
     "POST /api/admin/billing/kyc/reminders/run": "kyc_reminders",
     CARE_REMINDERS_RUN: "care_reminders",
-    PROVIDER_INVOICES_RUN: "provider_invoices",  # counted at the pass's service-plan step, its first module call
+    PROVIDER_INVOICES_RUN: "provider_invoices",  # counted at the pass's service-plan step (its recurring and reminder steps run for real, on the test database)
 }
 # The routers whose routes don't audit their own 403s today (APG-00 F-06-4): a refusal there leaves no denial row,
 # with the switch on or off. The matrix records their audit as P01-E3's (the provider-invoice run) and P01-E5's (the
@@ -327,7 +327,7 @@ def _patch(monkeypatch, seen):
             return {"stats": {"ran": 1}}
         return run
 
-    def service_plans_enabled():  # the provider-invoice pass's first module call: counted, and the plans left off
+    def service_plans_enabled():  # the provider-invoice pass's service-plan step: counted, and the plans left off
         seen["passes"].append("provider_invoices")
         return False
 
@@ -575,24 +575,56 @@ ROUTE_FILES = ("routes/admin_billing_actions.py", "routes/service_provider_payme
 OTHER_ASKERS = {KYC_RESYNC: {"GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"}}
 
 
+def _asked_keys(handler) -> set:
+    """The table keys a handler's own calls ask with: ``_require_billing_action(user, key)`` and
+    ``platform_authority.roles(key, ...)``, positional or by keyword, read from the syntax tree (so a comment or the
+    spacing can't stand in for a call)."""
+    import ast
+
+    keys = set()
+    for node in ast.walk(handler):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id == "_require_billing_action":
+            position, name = 1, "key"
+        elif (isinstance(func, ast.Attribute) and func.attr == "roles" and isinstance(func.value, ast.Name)
+              and func.value.id == "platform_authority"):
+            position, name = 0, "key"
+        else:
+            continue
+        arg = node.args[position] if len(node.args) > position else next(
+            (k.value for k in node.keywords if k.arg == name), None)
+        keys.add(arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else repr(arg))
+    return keys
+
+
 def test_each_h3_route_asks_the_table_with_its_own_key():
     """Rows with the same roles today (refund and void, say) would hide a gate wired to the wrong key until one row
     changed, or a delegation named one of them; so each key must be asked by its own route's handler, read from the
-    source: the code between a route's decorator and the next one."""
+    source's syntax tree: each function decorated ``@router.<method>(path)`` and the calls inside it."""
+    import ast
+
     asked: Dict[str, set] = {}
     for rel in ROUTE_FILES:
-        source = (BACKEND / rel).read_text(encoding="utf-8")
-        for part in re.split(r"\n(?=[ \t]*@router\.(?:get|post|put|patch|delete)\()", source):
-            m = re.match(r'[ \t]*@router\.(get|post|put|patch|delete)\("([^"]+)"', part)
-            if not m:
+        tree = ast.parse((BACKEND / rel).read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            route = f"{m.group(1).upper()} /api{m.group(2)}"
-            for key in re.findall(r'(?:_require_billing_action\(user, |platform_authority\.roles\(\s*)'
-                                  r'"((?:GET|POST|PUT|PATCH|DELETE) /api/[^"]+)"', part):
-                asked.setdefault(key, set()).add(route)
+            for deco in fn.decorator_list:
+                if (isinstance(deco, ast.Call) and isinstance(deco.func, ast.Attribute)
+                        and isinstance(deco.func.value, ast.Name) and deco.func.value.id == "router"
+                        and deco.func.attr in ("get", "post", "put", "patch", "delete") and deco.args
+                        and isinstance(deco.args[0], ast.Constant)):
+                    route = f"{deco.func.attr.upper()} /api{deco.args[0].value}"
+                    for key in _asked_keys(fn):
+                        asked.setdefault(key, set()).add(route)
     wrong = {key: sorted(asked.get(key, set())) for key in H3
              if asked.get(key, set()) != {key} | OTHER_ASKERS.get(key, set())}
     assert not wrong, wrong
+    # Nothing asks with a key that isn't a literal, or that isn't a row the switch decides.
+    assert not {key for key in asked if not key.startswith(("GET ", "POST ", "PUT ", "PATCH ", "DELETE "))}, asked
+    assert set(asked) <= set(_pa().ENFORCED), sorted(set(asked) - set(_pa().ENFORCED))
 
 
 MINOR_CHECKED = (PROVIDER_INVOICES_RUN, TRAINER_RESYNC)
