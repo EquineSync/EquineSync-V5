@@ -1190,6 +1190,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         async with refusal_writes_nothing():  # its checks, then one transaction that a refusal aborts
             doc = await _prepare_lesson(body, request, user)
             overlaps, _ = await _insert_lesson_fenced(user, doc)
+        # The insert has committed. A direct booking is the one way to make a lesson that kept no record of who made
+        # it; an approved request, a group join and a calendar import keep their own. So management can read it where
+        # it reads the rest of the audit trail.
+        await audit.record(action="lesson.created", user=user, request=request, resource_type="lesson",
+                           resource_id=doc["id"], outcome="success", status_code=200,
+                           metadata={"rider_id": doc.get("rider_id"), "trainer_id": doc.get("trainer_id")})
         from core import lesson_notices
         await lesson_notices.deliver_safely(db, doc["id"], doc.get("barn_id"))
         # A trainer's own booking is deliberate (lead ruling 3 Nov): overlaps are reported for a warning, not refused,
@@ -1230,7 +1236,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import lesson_leases
         await lesson_leases.check(db, rider=rider, horse_id=body.horse_id, start_time=body.start_time)  # C68
         await _stamp_trainer_identity(db, user, doc)
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
+        # Who made this lesson: the signed-in person whose act builds the row. Every lesson is built here (a direct
+        # booking, an approved request, a group join, a calendar import), so every new lesson keeps its maker. The
+        # trainer above is who teaches it, which is not always who made it (founder SC-3t, 28 Nov 2026).
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by_user_id": user.get("id")})
         stamp_barn(user, doc)
         students = await _students_for_subjects(
             user=user,
