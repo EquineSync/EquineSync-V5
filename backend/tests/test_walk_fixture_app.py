@@ -11,16 +11,18 @@ from urllib.parse import parse_qs
 from uuid import uuid4
 
 import httpx
+import pytest
 
 
-def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path, monkeypatch, caplog, capsys):
+@pytest.mark.parametrize("birthdate_required", [True, False], ids=["age-required", "manual-accept-no-birthdate"])
+def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path, monkeypatch, caplog, capsys, birthdate_required):
     import resend
     from scripts import walk_fixtures
 
     caplog.set_level(logging.INFO)
     monkeypatch.setenv("PAYWALL_GATE_ROLES", "")  # owner policy remains at its normal default
     monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "false")
-    monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required")
+    monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required" if birthdate_required else "")
     monkeypatch.setenv("PROVIDER_FEATURES", "referrals")
     monkeypatch.setenv("RESEND_API_KEY", uuid4().hex)
     secrets = []
@@ -36,7 +38,8 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
         return "walk-" + uuid4().hex + "@example.com"
 
     env = {"WALK_FIXTURE_REFERRER_PROFILE": "horse_trainer",
-           "WALK_FIXTURE_APPROVED_OPERATIONS": "signup,invite,accept,referral",
+           "WALK_FIXTURE_ALLOWED_EMAIL_DOMAINS": "example.com",
+           "WALK_FIXTURE_APPROVED_OPERATIONS": "signup,invite,accept,referral,horse",
            "WALK_FIXTURE_NEW_ACTORS": "CHANGE,CLOSE,MEMBER,OWNER,GROOM,REFERRER,TRAINER"}
     for slot, tag in [("BARN", "First"), ("SECOND_BARN", "Second")]:
         name = "Walk fixture " + tag
@@ -88,6 +91,7 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
 
     # Each invocation can consume only invitation tokens from synthetic delivery
     # already received. No link is followed; the lead supplies just its token.
+    manually_accepted = set()
     for _ in range(4):
         apply()
         before_retry, sent = counts(), len(mail)
@@ -101,7 +105,14 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
                 match = re.search(r"accept-invite\?token=([A-Za-z0-9_-]+)", html)
                 assert match is not None, "Synthetic invite mail contained no acceptance token"
                 slot = "SECOND_BARN" if "Walk fixture Second" in subject else "BARN"
-                env[f"WALK_FIXTURE_{actor}_{slot}_INVITE_TOKEN"] = match.group(1)
+                if birthdate_required:
+                    env[f"WALK_FIXTURE_{actor}_{slot}_INVITE_TOKEN"] = match.group(1)
+                elif (actor, slot) not in manually_accepted:
+                    # The app's normal acceptance form omits birthdate with the flag off.
+                    response = client.post("/api/invites/accept", json={"token": match.group(1),
+                        "password": env[f"WALK_FIXTURE_{actor}_PASSWORD"], "full_name": "Walk fixture " + actor.title()})
+                    assert response.is_success, (actor, slot, response.status_code)
+                    manually_accepted.add((actor, slot))
 
     rows = json.loads((tmp_path / "walk-fixtures.json").read_text())["fixtures"]
     cases = {r["case"]: r for r in rows}
@@ -109,6 +120,9 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
     for key in sorted(required):
         assert cases[key]["id"], (key, cases[key]["status"])
     assert cases["change-account"]["id"] != cases["close-account"]["id"]
+    if not birthdate_required:
+        for key in ("two-barn-member", "groom", "change-account", "close-account"):
+            assert "birth date" in cases[key]["status"].lower() and "held" not in cases[key]["status"].lower()
     # Independently inspect the app as each recipient. A populated roster or a
     # successful POST alone cannot establish a switch, owner, role or referral.
     def session(actor):
@@ -140,13 +154,19 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
     assert [h["id"] for h in horse_list if h["name"] == "Walk fixture Horse"] == [horse["id"]]
     groom = get("auth/me", {**session("GROOM"), "X-Active-Barn": first})
     assert (groom["id"], groom["role"], groom["barn_id"]) == (cases["groom"]["id"], "groom", first)
+    if not birthdate_required:
+        assert not groom.get("birthdate") and not groom.get("minor_status")
     directory = get("staff-portal/staff-directory", {"Authorization": "Bearer " + env["WALK_FIXTURE_BARN_TOKEN"],
                                                    "X-Active-Barn": first})
     assert [r["role"] for r in directory["items"] if r["id"] == groom["id"]] == ["groom"]
     for actor in ("CHANGE", "CLOSE"):
         actor_session = session(actor)
         person = get("auth/me", actor_session)
-        assert person["id"] == cases[actor.lower() + "-account"]["id"] and person["minor_status"] == "adult"
+        assert person["id"] == cases[actor.lower() + "-account"]["id"]
+        if birthdate_required:
+            assert person["minor_status"] == "adult"
+        else:
+            assert not person.get("birthdate") and not person.get("minor_status")
         if actor == "CLOSE":
             preview = get("account/deletion-check", actor_session)
             assert preview["decision"] == "allow"
@@ -155,8 +175,7 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
     for actor, side in (("REFERRER", "referrer"), ("TRAINER", "referee")):
         headers = session(actor)
         person = get("auth/me", headers)
-        if actor == "TRAINER":
-            assert (person["role"], person["workspace"]) == ("trainer", "private")
+        assert (person["role"], person["workspace"]) == ("trainer", "private")
         referral_people.append(person["id"])
         items = get("me/referrals", headers)["items"]
         match = [r for r in items if r["id"] == cases["trainer-referral"]["id"]]
@@ -165,7 +184,10 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
     assert len(set(referral_people)) == 2
     expected = counts()
     assert expected["POST", "/api/horses"] == 1
-    assert expected["POST", "/api/invites/accept"] >= 3
+    if birthdate_required:
+        assert expected["POST", "/api/invites/accept"] >= 3
+    else:
+        assert len(manually_accepted) == 4 and expected["POST", "/api/invites/accept"] == 0
     assert expected["POST", "/api/me/referral"] == 1
     assert expected["POST", "/api/auth/signup"] >= 2
     assert not any(method == "DELETE" or "/admin/" in path for method, path in calls)
@@ -178,3 +200,36 @@ def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path
     caplog.clear()  # retain the boolean verdict without replaying sensitive captured text on failure
     secrets.extend(value for key, value in env.items() if key.endswith(("_PASSWORD", "_EMAIL", "_TOKEN")))
     assert not any(value in output for value in secrets), "Synthetic credential appeared in fixture output"
+
+
+@pytest.mark.parametrize("label", ["Change", "Close"])
+def test_unpaid_selfserve_owner_settings_and_deletion_routes(client, monkeypatch, label):
+    """Settings and Your Data call these reads. My Profile directs email changes to support."""
+    import resend
+    monkeypatch.setenv("PROVIDER_FEATURES", "referrals")
+    monkeypatch.setenv("PAYWALL_GATE_DISABLED", "0")
+    monkeypatch.setenv("PAYWALL_GATE_ROLES", "")
+    monkeypatch.setenv("IDENTITY_FEATURES", "")
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "false")
+    monkeypatch.setenv("RESEND_API_KEY", uuid4().hex)
+    monkeypatch.setattr(resend.Emails, "send", lambda message: {"id": str(uuid4())})
+    response = client.post("/api/auth/signup", json={
+        "profile_type": "horse_owner", "profile": {"horse_name": "Walk fixture Horse", "horse_relationship": "owner"},
+        "full_name": "Walk fixture " + label, "email": uuid4().hex + "@example.com", "password": uuid4().hex,
+        "phone": "555-0100", "country": "US", "state": "KY", "accept_terms": True, "accept_privacy": True})
+    assert response.is_success
+    auth = {"Authorization": "Bearer " + response.json()["token"]}
+    def read(path):
+        reply = client.get("/api/" + path, headers=auth)
+        assert reply.status_code == 200, (path, reply.status_code)
+        return reply.json()
+    me = read("auth/me")
+    assert (me["role"], me["workspace"]) == ("horse_owner", "private")
+    assert not me.get("birthdate") and not me.get("minor_status")
+    # Positive paywall control for this very session, alongside the exempt settings reads.
+    assert client.get("/api/me/referrals", headers=auth).status_code == 402
+    assert read("account/context")["active_context"]
+    decision = read("account/deletion-check")
+    assert decision["decision"] == "allow"
+    assert all(decision[key] == [] for key in ("plans_to_cancel", "facility_plans", "store_subscriptions"))
+    assert read("account/deletion-preview")["sections"]

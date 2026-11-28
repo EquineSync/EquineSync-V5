@@ -73,7 +73,8 @@ def fresh_process(args, directory, env, handler, *, kill_at=None):
 
 
 def config(**more):
-    return {"WALK_FIXTURE_BARN_ID": BARN, "WALK_FIXTURE_SECOND_BARN_ID": SECOND, **more}
+    return {"WALK_FIXTURE_BARN_ID": BARN, "WALK_FIXTURE_SECOND_BARN_ID": SECOND,
+            "WALK_FIXTURE_ALLOWED_EMAIL_DOMAINS": "example.com", "WALK_FIXTURE_APPROVED_OPERATIONS": "horse", **more}
 
 
 def read_rows(directory):
@@ -166,7 +167,7 @@ def test_list_uses_only_existing_sessions_and_pure_reads(tmp_path):
     assert set(api.seen) <= {("GET", "/api/auth/me"), ("GET", "/api/horses"), ("GET", "/api/horses/" + HORSE)}
     assert case(tmp_path, "owned-horse")["id"] == HORSE
     calls = []
-    execute(["--list"], tmp_path, config(WALK_FIXTURE_OWNER_EMAIL=uuid4().hex, WALK_FIXTURE_OWNER_PASSWORD=uuid4().hex),
+    execute(["--list"], tmp_path, config(WALK_FIXTURE_OWNER_EMAIL=uuid4().hex + "@example.com", WALK_FIXTURE_OWNER_PASSWORD=uuid4().hex),
             lambda r: calls.append(r) or httpx.Response(500))
     assert calls == []
 

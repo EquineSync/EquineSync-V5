@@ -116,7 +116,7 @@ def test_local_unpaid_owner_and_private_trainer_referral_access(client, monkeypa
     assert statuses == {"horse_owner": 402, "horse_trainer": 200}
 
 
-@pytest.mark.parametrize("profile", ["", "barn_manager"], ids=["omitted", "unsupported"])
+@pytest.mark.parametrize("profile", ["", "barn_manager", "horse_owner"], ids=["omitted", "unsupported", "not-a-trainer"])
 def test_new_referrer_needs_explicit_supported_signup_profile(tmp_path, profile):
     env = config(WALK_FIXTURE_REFERRER_EMAIL=uuid4().hex + "@example.com", WALK_FIXTURE_REFERRER_PASSWORD=uuid4().hex,
                  WALK_FIXTURE_REFERRER_PROFILE=profile, WALK_FIXTURE_NEW_ACTORS="REFERRER",
