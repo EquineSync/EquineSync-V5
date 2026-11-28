@@ -39,3 +39,15 @@ def test_decision_handler_steps_up_before_any_database_access():
     step_up = body.index("        privileged_session.enforce_step_up(user)\n")  # a code line, not a comment
     first_db = min(i for i in (body.find("db["), body.find("db.")) if i != -1)
     assert step_up < first_db
+
+
+def test_both_credential_writes_are_on_the_central_step_up_inventory_as_access_changes():
+    """The decision joined the inventory by the Founder's decision of 25 Oct 2026; the reopen by the lead's ruling of
+    24 Nov 2026 (#1706). `enforce` then refuses a stale step-up on either path whatever entry point reaches it."""
+    from core import privileged_session as ps
+    for path in ("/api/admin/provider-credentials/{credential_id}/decision",
+                 "/api/admin/provider-credentials/{credential_id}/reopen"):
+        assert ("POST", path) in ps.STEP_UP_ACTIONS, path
+        assert ps.STEP_UP_CLASS[("POST", path)] == "access_change", path
+    assert ps.requires_step_up("POST", "/api/admin/provider-credentials/pcred_x/reopen")
+    assert not ps.requires_step_up("GET", "/api/admin/provider-credentials/pcred_x")

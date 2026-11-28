@@ -920,7 +920,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 try:
                     from core.account_lifecycle import finish_removals_of_deleted_accounts
                     removal_counts = await finish_removals_of_deleted_accounts(db)
-                    if removal_counts.get("removed") or removal_counts.get("gmail_revoked"):
+                    if (removal_counts.get("removed") or removal_counts.get("gmail_revoked")
+                            or removal_counts.get("credentials_closed")):
                         logger.info("Deletion removal retry sweep: %s", removal_counts)
                     if removal_counts.get("failed"):
                         runtime_state.mark_job_failure("deletion_removal_retry")
