@@ -7,9 +7,9 @@ delegation; declining makes it ``declined``. Only that person answers, and only 
 at its ``ends_at``. The delegator or a manager can withdraw one before it is answered. An ended account and a departed
 member of staff end the offers they gave or received, as they end ``active`` ones.
 
-With the switch on, a new delegation's window is stored in UTC, so the readers that compare its ``ends_at`` text agree
-with the moment its end falls. With the switch off, a delegation is ``active`` at once and keeps the offset it was given
-in, and the respond route answers 404 to a signed-in caller with a valid body. (The route exists with the switch off,
+A new delegation's window is stored in UTC whatever the switch says (#1761), so the readers that compare its
+``ends_at`` text agree with the moment its end falls. With the switch off, a delegation is ``active`` at once, and the
+respond route answers 404 to a signed-in caller with a valid body. (The route exists with the switch off,
 so it answers 401 and 422 as any route does, and is listed in the API schema.) An offer left ``pending`` from a time the switch
 was on can still be withdrawn with it off. Delegations that are already ``active`` when the switch comes on stay
 ``active``.
@@ -489,8 +489,9 @@ def test_with_the_switch_off_a_delegation_is_active_at_once_and_there_is_no_answ
     granted = r.json()
     assert granted["status"] == "active" and "offered_at" not in granted
     zone = timezone(timedelta(hours=-5))
-    kept = _offer(client, ends_at=(datetime.now(timezone.utc) + timedelta(hours=3)).astimezone(zone).isoformat())
-    assert kept.json()["ends_at"].endswith("-05:00"), kept.text  # stored as given, as today
+    end = datetime.now(timezone.utc) + timedelta(hours=3)
+    sent = _offer(client, ends_at=end.astimezone(zone).isoformat())
+    assert sent.json()["ends_at"] == end.isoformat(), sent.text  # #1761: stored in UTC whatever the switch
     assert _listing(client, GROOM)["active_for_me"] == [CAP]
     assert all("lapsed" not in d for d in _listing(client, GROOM)["delegations"])
     assert _audited(db, granted["id"]) == ["delegation.granted"]
