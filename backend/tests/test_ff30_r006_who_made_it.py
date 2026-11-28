@@ -842,8 +842,8 @@ def test_asked_directly_the_panel_refuses_with_the_switch_off_and_anyone_who_is_
 @pytest.mark.parametrize("agreement", ["an-adults", "a-childs-lease"])
 def test_for_an_agreement_the_childs_grounds_do_not_decide_it_says_so_in_words(on_mongo, ds, voids, monkeypatch,
                                                                                agreement):
-    # An adult's agreement and a lease rest on other facts (the horse's roster, a client link). The panel does not
-    # explain those; it says that it does not apply, and why.
+    # An adult's agreement and a lease rest on other facts (the horse's roster, a client link). The grounds part does
+    # not explain those; it says that it does not apply, and why. Who opened it is listed beside (#1747 PR 2): none.
     switched_on(monkeypatch)
 
     async def scenario(db, api):
@@ -854,7 +854,7 @@ def test_for_an_agreement_the_childs_grounds_do_not_decide_it_says_so_in_words(o
             await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"horse_id": "h-1"}})
             await a_lesson(db, created_by_user_id="trina", created_at=MADE)
         body = await shown(db)
-        assert body == {"applies": False, "why": "adult" if agreement == "an-adults" else "lease"}
+        assert body == {"applies": False, "why": "adult" if agreement == "an-adults" else "lease", "opened": []}
     on_mongo(scenario)
 
 
