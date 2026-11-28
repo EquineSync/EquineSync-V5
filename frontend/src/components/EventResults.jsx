@@ -1,0 +1,92 @@
+import React, { useState } from "react";
+import { Card, StatusPill } from "./Primitives";
+import { words } from "./EventSectionPage";
+
+const measures = { placing: ["Placing", 1, 10000, "1"], class_size: ["Class size", 1, 10000, "1"],
+  score: ["Score", 0, 100000, "any"], time_seconds: ["Time (seconds)", 0, 86400, "any"], faults: ["Faults", 0, 1000, "any"] };
+const sources = { show_office_results: "Show office results", official_results_page: "Official results page", trainer_observed: "Trainer observation" };
+const outcomes = ["completed", "eliminated", "retired", "did_not_start"];
+const text = v => v == null || typeof v === "string";
+const allowed = (key, outcome) => key !== "class_size" && outcome === "did_not_start" ? false : key !== "placing" || outcome === "completed";
+export function validResults(data, event) {
+  return data?.event_id === event.id && text(data.note) && Array.isArray(data.results) && data.results.every(r =>
+    typeof r?.entry_id === "string" && [r.rider_name, r.horse_name, r.division, r.review?.feedback, r.review?.next_steps].every(text) &&
+    (!event.can_manage || Number.isInteger(r.version)) && r.result && outcomes.includes(r.result.outcome) &&
+    [r.result.source?.kind, r.result.source?.reference].every(text) &&
+    Object.keys(measures).every(key => r.result[key] == null || Number.isFinite(r.result[key])));
+}
+
+function ResultForm({ entry, row, write, close }) {
+  const [version] = useState(row?.version || 0);
+  const initial = row?.result || {};
+  const [outcome, setOutcome] = useState(initial.outcome || "completed");
+  const [kind, setKind] = useState(initial.source?.kind || "");
+  const [reference, setReference] = useState(initial.source?.reference || "");
+  const [values, setValues] = useState(() => Object.fromEntries(Object.keys(measures).map(key => [key, initial[key] ?? ""])));
+  async function save(e) {
+    e.preventDefault();
+    const numbers = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value === "" || !allowed(key, outcome) ? null : Number(value)]));
+    if (await write("put", "/entries/" + encodeURIComponent(entry.id) + "/result", { version, outcome, source: { kind, reference }, ...numbers }, "Result saved.")) close();
+  }
+  return <form className="space-y-3 mt-4" onSubmit={save}>
+    <div className="grid gap-3 sm:grid-cols-2"><label>Result outcome<select value={outcome} onChange={e => setOutcome(e.target.value)}>{outcomes.map(o => <option key={o} value={o}>{words(o)}</option>)}</select></label>
+      <label>Result source<select required value={kind} onChange={e => setKind(e.target.value)}><option value="">Choose the recorded source</option>
+        {Object.entries(sources).map(([k,v]) => <option key={k} value={k}>{v}</option>)}</select></label></div>
+    <label>Source reference<input maxLength={2000} required value={reference} onChange={e => setReference(e.target.value)} /></label>
+    <div className="grid gap-3 sm:grid-cols-3">{Object.entries(measures).filter(([k]) => allowed(k,outcome)).map(([key,[label,min,max,step]]) =>
+      <label key={key}>{label}<input type="number" min={min} max={max} step={step} value={values[key]} onChange={e => setValues({ ...values, [key]: e.target.value })} /></label>)}</div>
+    <button type="submit" className="btn-primary">Save result</button>{" "}<button type="button" onClick={close}>Cancel edit</button>
+  </form>;
+}
+
+function ReviewForm({ row, write, close }) {
+  const [version] = useState(row.version);
+  const [feedback, setFeedback] = useState(row.review?.feedback || "");
+  const [next, setNext] = useState(row.review?.next_steps || "");
+  async function save(e) {
+    e.preventDefault();
+    if (await write("put", "/entries/" + encodeURIComponent(row.entry_id) + "/review",
+      { version, feedback: feedback || null, next_steps: next || null }, "Review saved.")) close();
+  }
+  return <form onSubmit={save} className="space-y-3">
+    <label>Feedback<textarea value={feedback} maxLength={2000} onChange={e => setFeedback(e.target.value)} /></label>
+    <label>Next steps<textarea value={next} maxLength={2000} onChange={e => setNext(e.target.value)} /></label>
+    <button type="submit" className="btn-primary">Save review</button>{" "}<button type="button" onClick={close}>Cancel edit</button>
+  </form>;
+}
+
+function Record({ row, entry, manage, write }) {
+  const [editing, setEditing] = useState("");
+  const name = row?.rider_name || entry?.rider_name || "Rider";
+  const result = row?.result;
+  const status = !manage ? "Published" : row?.published ? (row.published_is_current ? "Published" : "Changes since publication") : row?.review ? "Reviewed" : "Recorded";
+  const close = () => setEditing("");
+  return <Card>
+    <h2 className="font-display text-xl">{[name, row?.horse_name || entry?.horse_name, row?.division].filter(Boolean).join(" · ")}</h2>
+    {result && <>
+      <StatusPill>{status}</StatusPill>
+      <p>{words(result.outcome)}</p>
+      {result.source?.kind && result.source?.reference ? <><p>{sources[result.source.kind] || words(result.source.kind)}</p><p>{result.source.reference}</p></> : <p>Source not recorded</p>}
+      <dl className="flex flex-wrap gap-4">{Object.entries(measures).filter(([key]) => result[key] != null).map(([key,[label]]) =>
+        <div key={key}><dt>{label}</dt><dd>{result[key]}</dd></div>)}</dl>
+      {row.review?.feedback && <div><h3 className="font-semibold">Feedback</h3><p>{row.review.feedback}</p></div>}
+      {row.review?.next_steps && <div><h3 className="font-semibold">Next steps</h3><p>{row.review.next_steps}</p></div>}
+    </>}
+    {manage && entry && (!editing ? <div className="flex flex-wrap gap-3 mt-3">
+      <button type="button" className="btn-secondary" onClick={() => setEditing("result")}>{row ? "Edit result" : "Record result"} for {name}</button>
+      {row && <button type="button" className="btn-secondary" onClick={() => setEditing("review")}>{row.review ? "Edit review" : "Add review"} for {name}</button>}
+      {row && !row.published_is_current && <button className="btn-primary" type="button"
+        onClick={() => write("post", "/entries/" + encodeURIComponent(row.entry_id) + "/publish-result", { version: row.version }, "Result published.")}>Publish result</button>}
+    </div> : editing === "result" ? <ResultForm {...{ entry, row, write, close }} /> : <ReviewForm {...{ row, write, close }} />)}
+  </Card>;
+}
+export default function EventResults({ event, data, write }) {
+  const entries = event.can_manage && event.status !== "cancelled" ? (event.entries || []).filter(e => e.state === "entered") : [];
+  return <>
+    {event.discipline && <p>Discipline · {event.discipline}</p>}
+    {data.note && <p>{data.note}</p>}
+    {data.results.length === 0 && <p>{event.can_manage ? "No actual results recorded." : "No published results are available."}</p>}
+    {data.results.map(row => <Record key={row.entry_id} row={row} entry={entries.find(e => e.id === row.entry_id)} manage={event.can_manage} write={write} />)}
+    {entries.filter(e => !data.results.some(r => r.entry_id === e.id)).map(entry => <Record key={entry.id} entry={entry} manage write={write} />)}
+  </>;
+}
