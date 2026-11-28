@@ -46,7 +46,7 @@ def _words(*names):
 # an amount when it holds any of these (lead, #1700, 24 Nov 06:56Z: any numeral or number word withholds the line):
 # - a digit, fraction or numeral the model wrote, in any script ("2", "10mg", "1/4th", "\u215c", "\uff12", "\u4e8c"), or a
 #   number word from "zero" or "nought" to "trillions", plural or commonly misspelt ("sevens", "ninteen"), a Roman
-#   numeral of two letters or more ("ii", "iv"), run
+#   numeral of two letters or more but "iv" ("ii", "xvii", "iij"), run
 #   together, glued to a unit or a suffix ("twentyfive", "fivehundred", "twoml", "twofold", "twobute", "butetwo"),
 #   a long one glued to any word ("twentysomething"), spelled a letter at a time ("s-e-v-e-n", "t w o", "(t)(w)(o)")
 #   or broken by marks, accents or a line-break hyphen ("twen-ty", "t\u200bwo", "tw\u00f3"): the line is read again
@@ -54,10 +54,10 @@ def _words(*names):
 #   Cyrillic or Greek look-alike, a small capital, another script), or a symbol glued to a letter ("f|ve"),
 #   withholds the line too; a Latin letter that doesn't decompose ("\u00f8", "\u00e6", "\u0142") is read as its plain
 #   letter. The only exception is a clock time with a two-digit hour right after a whole time word ("the 07:00
-#   feed", "in by 21:00") in a quiet line: no unit, no giving verb, no medicine and nothing mixed, diluted or in water in it. A stall
-#   number, a date, a year, an ordinal, "at 5" and "8 am" all count, so many ordinary questions are hidden ("is the
-#   hay net in stall 4?"), on purpose: a missed dose costs more than a hidden question, and every recorded
-#   source is shown exactly. A number the model put outside a string is withheld too;
+#   feed", "in by 21:00") in a quiet line: no unit, no giving verb, no medicine and nothing mixed, diluted or in
+#   water in it. A stall number, a date, a year, an ordinal, "at 5" and "8 am" all count, so many ordinary questions
+#   are hidden ("is the hay net in stall 4?"), on purpose: a missed dose costs more than a hidden question, and
+#   every recorded source is shown. A number the model put outside a string is withheld too;
 # - "a"/"an"/"another" before a measuring unit, within five words ("a small to medium scoop"), whatever the verb
 #   ("toss her a flake", "is a scoop appropriate?"), unless the line asks which form ("a tablet or a paste", "as a
 #   flake"; "a scoop or so" and "a flake or a bit more" are amounts), what a measure holds ("how much does a scoop
@@ -81,10 +81,10 @@ def _words(*names):
 # Short frequencies are read as "daily" first ("/day", "every other day", "t.i.d."). Only ". ? !" end a sentence, not a
 # newline or a period after a known abbreviation ("a tsp. daily"), and a sentence after one starts after punctuation
 # ("How much Equioxx? Half."); a medicine or ration anywhere in the line counts for every sentence in it. Not caught,
-# and owed before the switch goes on: a one-letter Roman numeral ("she gets i tab", "give v mL"), pinned in the tests
-# as a known limit. ("Give her a bute" and "she gets ii tabs" are caught since the twenty-fourth and twenty-fifth
-# reviews.) A fraction at the end of a clause counts ("is it a quarter?"), and a feed counts as a ration ("half the
-# chaff").
+# and owed before the switch goes on: a one-letter Roman numeral and "iv", also intravenous ("she gets i tab", "give v
+# mL", "she gets iv tabs"), pinned in the tests as known limits. ("Give her a bute" and "she gets ii tabs" are caught
+# since the twenty-fourth and twenty-fifth reviews.) A count word at the end of a clause counts ("is it a quarter?",
+# "is it a couple?", "half or whole"), and a feed counts as a ration ("half the chaff").
 _UNITS = _words(
     'ml mls millilitre millilitres milliliter milliliters cc ccs mg mgs milligram milligrams mcg mcgs microgram '
     'micrograms µg ug gm gms gram grams kg kgs kilo kilos kilogram kilograms lb lbs pound pounds oz ounce ounces '
@@ -116,6 +116,7 @@ _NUMBER_WORDS = _words('zero one two three four five six seven eight nine ten el
                        'sixteen seventeen eighteen nineteen twenty thirty forty fourty fifty sixty seventy eighty ninety '
                        'ninty hundred thousand million dozen tens twos sixes nil ninteen tweleve hundered nintey twelth')
 # (a plural or ordinal of a longer one, "thousands", "sevens", "zeroth", is read by _spelled below)
+_HANDING = _words('give gives giving given gave administer administers administered')   # "give her a bute tonight"
 _GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills put puts use '
                  'uses hang hangs administer administers administered mix mixes top get gets getting receive receives '
                  'receiving need needs have has take takes provide provides provided providing serve serves served serving supply '
@@ -148,7 +149,12 @@ _MEDICINES = _words('bute banamine equioxx previcox omeprazole gastrogard ulcerg
                      'antihistamines hydroxyzine cetirizine ventipulmin clenbuterol panacur fenbendazole strongid pyrantel '
                      'moxidectin zimecterin praziquantel equimax eqvalan oxibendazole gentamicin ceftiofur naxcel '
                      'metronidazole rifampin oxytocin lasix furosemide sedative sedatives tranquilizer tranquiliser '
-                     'vaccine vaccines painkiller painkillers')   # "reduce
+                     'vaccine vaccines painkiller painkillers danilon equipalazone finadyne domosedan sedalin equest '
+                     'metformin buscopan baytril enrofloxacin acetazolamide dantrolene famotidine methylprednisolone '
+                     'excede gastroguard ulcerguard bannamine')
+# A note sent to the model is read for these as well; a model line is not ("is she a legend?", "the quest for hay")
+_NOTE_MEDICINES = _MEDICINES | _words('legend quest drug drugs nsaid nsaids vit tms')
+_MEDICINE_CODES = re.compile(r'\bb[ -]?12\b')   # vitamin B12   # "reduce
 # her bute", "lower her Equioxx"
 _FEEDS = _words('chaff pulp beet oats oat pellets pellet alfalfa lucerne haylage mash mashes bran concentrate concentrates '
                 'balancer balancers sweetfeed cereal barley corn linseed flax muesli nuts molasses')   # "half the chaff"
@@ -172,7 +178,7 @@ _WEAK_NUMBERS = _words('second eleventh twelfth thirteenth fourteenth fifteenth 
 _NUMBER_WORDS = _NUMBER_WORDS | _WEAK_NUMBERS | _words('billion trillion nought naught twelfths thirtieth fortieth '
                                                         'fiftieth sixtieth seventieth eightieth ninetieth hundredths '
                                                         'thousandth millionth billionth')   # rare enough to count alone
-_ROMAN = _words('ii iii iv vi vii viii ix xi xii xiii xiv xv xvi xx')   # "she gets ii tabs"; not "i" or "v"
+_ROMAN = re.compile(r'(?=[ivxj]{2})x{0,3}(?:ix|iv|v?i{0,3}j?)')   # "ii", "xvii", "iij"; not "i", "v" or "iv"
 _FRACTIONS = _words('half quarter third fourth fifth sixth seventh eighth ninth tenth halves quarters thirds fourths '
                     'fifths sixths sevenths eighths ninths tenths twelfths')
 _DURATIONS = _words('hour hours minute minutes second seconds day days night nights week weeks month months year years '
@@ -196,7 +202,8 @@ _SMALL = _words('bit little touch slightly over tad smidge')   # "a flake or a b
 _PHRASE_BREAKS = _words('or and of the a an to in on with for at by from is are was were be')
 _LONGEST = 8000   # longer than any model line, even after NFKD: withheld unread
 _A_GIVEN = _A_UNITS | (_UNITS - _VAGUE - _words('dose doses unit units measure measures cent percent bag bags bucket '
-                                               'buckets bin bins can cans tub tubs bottle bottles amount amounts '
+                                               'buckets bin bins can cans tub tubs bottle bottles amount amounts net nets '
+                                               'haynet haynets '
                                                'quantity quantities'))   # "an amount of grain" still counts
 _MORE = _words('more less extra additional higher larger bigger greater heavier stronger smaller')   # a change
 # A word spelled out a letter at a time ("i.u.", "t.i.d.", "s-e-v-e-n") is read joined. Each letter must stand alone,
@@ -227,6 +234,7 @@ _WHOLE_DOSES = _words('dose doses ration rations')   # "give the full dose"
 _MEDICINE_ONLY = _words('single')   # a count only beside a medicine: "a single bute", not "a single dose recorded"
 _OBJECT_WORDS = _words('her him them it each every the horse mare gelding pony')   # "give her scoop of grain"
 _GLUED = _words('fold ish x times')   # "twofold", "twox", "twotimes"
+_REST_LONGEST = max(len(word) for word in _UNITS | _GLUED | _CHANGED_BROAD)
 # The squeezed copy joins a word written with marks or spaces inside it ("twen-ty", "t w o", "s\u2013e\u2013v\u2013e\u2013n",
 # "(t)(w)(o)"); it is read as well as the line, so it can only withhold more.
 _HYPHEN_BREAK = re.compile(r'(?<=[a-z])-[ \t]*\n[ \t]*(?=[a-z])')
@@ -250,9 +258,9 @@ def _spelled(word):
                 if word.startswith(part, k) and (k or part not in _JOINERS):   # a run starts with a number: not "apt"
                     end = k + len(part)
                     reached[end] = max(reached.get(end, 0), min(reached[k] + 1, 2))
-    rests = [word[k:] for k in reached if k]   # what follows a run: "two" + "aspirin", though "a" is a part too
-    long_number = any(word.startswith(number) and len(word) > len(number) for number in _LONG_NUMBERS)
-    return bool(rests) and (reached.get(len(word), 0) > 1 or long_number
+    rests = [word[k:] for k in reached if k and len(word) - k <= _REST_LONGEST]   # "two" + "aspirin"; linear: a
+    long_number = any(word.startswith(number) and len(word) > len(number) for number in _LONG_NUMBERS)   # unit is short
+    return len(reached) > 1 and (reached.get(len(word), 0) > 1 or long_number
                             or any(rest in _UNITS or rest in _GLUED or rest in _CHANGED_BROAD for rest in rests))
 
 
@@ -273,7 +281,7 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
         previous_end = match.end()
         joined = match.end() < len(sentence) and sentence[match.end()] == '-'
         word = match.group(1) or match.group(2)
-        tokens.append((word in _NUMBER_WORDS or word in _ROMAN or _spelled(word) or _glued_to_medicine(word), word, joined))
+        tokens.append((word in _NUMBER_WORDS or (word != 'iv' and _ROMAN.fullmatch(word)) or _spelled(word) or _glued_to_medicine(word), word, joined))
     words = [token[1] for token in tokens]
     if len(tokens) < 2 and not any(token[0] for token in tokens):
         return False                                                              # one word that isn't a number
@@ -293,6 +301,7 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
                 or (at(k) in _NAMED_MEAL_LEADS and at(k + 1) in _NAMED_MEALS)
                 or (at(k) == 'with' and any(at(k + d) in _MEALS or at(k + d) in _NAMED_MEALS for d in (1, 2, 3))))
 
+    handing = any(word in _HANDING for word in words)
     giving = any(word in _GIVING or (word in _FEED and (at(i + 1) in _FEED_OBJECTS or (i + 1 < len(tokens) and tokens[i + 1][0])))
                  for i, word in enumerate(words))
     frequency = any(period_at(i) for i in range(len(words)))
@@ -353,8 +362,8 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
                 if at(i + 2) in _DURATIONS and at(i + 3) not in ('s', 'worth', 'supply', 'of', 'dose', 'ration'):
                     continue                                                      # half an hour, half a day
                 return True                                                       # half a bute
-            if word in _FRACTIONS and (at(i + 1) == '' or i + 1 in apart):
-                return True                                                       # is it a quarter?; the plan says half;
+            if word != 'second' and (at(i + 1) == '' or i + 1 in apart or (word in _FRACTIONS and at(i + 1) == 'or')):
+                return True                                                       # is it a quarter?; a couple?; half or whole
             if (at(i - 1) in _WEAK_LEADS or at(i + 1) == 'of' or i in apart
                     or (at(i - 1) in ('a', 'an') and (i == 1 or i - 1 in apart))):
                 return True                                                       # cut in half; a couple of bute; bute: half
@@ -392,7 +401,7 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
                 return True                                                       # a sachet is usual; bute is a sachet; is a gram enough?
             if at(j) in _A_GIVEN and (giving or recommending):
                 return True                                                       # give a scoop; give a bolus; we recommend a tablet
-            if giving and frequency and at(j) not in _DURATIONS:
+            if handing and frequency and at(j) not in _DURATIONS:
                 return True                                                       # give her a bute tonight; an Equioxx daily
             if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and at(j + 1) in _OF:
                 return True                                                       # a pound of pulp, a dose of bute
@@ -474,8 +483,9 @@ def _withhold_strings(value, counter=None):
     """Every string a model wrote, wherever it sits: lists and objects are walked, other values kept. Each line
     withheld adds one to counter[0], so the reader is told how many, never the lines."""
     if isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
-        if isinstance(value, str) and not names_an_amount(value) and not _copies_a_notice(value):
-            return value
+        if isinstance(value, str) and (value == MEDICATION_NOT_SENT
+                                       or (not names_an_amount(value) and not _copies_a_notice(value))):
+            return value                                                          # the not-sent marker, as it is
         if counter is not None:
             counter[0] += 1
         return WITHHELD                                                           # a number outside a string counts too
@@ -488,46 +498,48 @@ def _withhold_strings(value, counter=None):
 
 def _copies_a_notice(text):
     """A model line that copies this lane's own notice would read as one, without the AI label; it is withheld too."""
-    return WITHHELD in text or MEDICATION_NOT_SENT in text
+    return WITHHELD in text
 
 
-# The first guard, for free text (the twenty-fifth review): with the switch on, a sentence that names a medication, in
-# any note, photo observation or detail sent to the model, is replaced before sending. The horse's own name is left
-# alone (a horse may be called Ace). The medication list is a word list, so a name it doesn't know is still sent.
+# The first guard, for free text (the twenty-fifth and twenty-sixth reviews): with the switch on, a note, photo
+# observation or detail sent to the model that names a medication is not sent at all, since its dose may sit anywhere
+# in it ("Banamine 10 mL if colicky; repeat 5 mL after 12 h"). The horse's own name is never read as one (a horse may
+# be called Ace). The medication list is a word list, so a name it doesn't know is still sent.
 MEDICATION_NOT_SENT = '[Not sent to this checklist: a line that names a medication. Record medication from its own source.]'
-_CLAUSE_END = re.compile(r'(?<=[?!;\n])|(?<=\.)(?=\s|$)')   # "2.5 g" stays one clause
+_NOTE_LONGEST = 16000   # the selection's own limit: a longer note is refused as too large before anything is sent
+_SHORT_UNITS = _words('g gm gms mg mcg ml mls cc l iu kg tab tabs x')   # "2gbute", "10mlbanamine"
 
 
-def names_a_medication(text):
+def names_a_medication(text, ignore=frozenset()):
     if not isinstance(text, str) or not text:
         return False
+    if _MEDICINE_CODES.search(text.lower()):
+        return True
     text = unicodedata.normalize('NFKD', text).lower()   # "Pr\u00e9vicox"; a mark inside a name is squeezed out below
     squeezed = _SPACED_LETTERS.sub(lambda match: match.group(0).replace(' ', ''),
                                    _MARK_IN_WORD.sub('', _HYPHEN_BREAK.sub('', text)))
-    words = set(_LETTERS.findall(text)) | set(_LETTERS.findall(squeezed))
-    return any(word in _MEDICINES or (word.endswith('s') and word[:-1] in _MEDICINES) or _glued_to_medicine(word)
+    words = (set(_LETTERS.findall(text)) | set(_LETTERS.findall(squeezed))) - ignore
+    return any(word in _NOTE_MEDICINES or (word.endswith('s') and word[:-1] in _NOTE_MEDICINES) or _glued_to_medicine(word)
+               or any(word.startswith(unit) and word[len(unit):] in _MEDICINES for unit in _SHORT_UNITS)
                for word in words)
 
 
-def without_medication(text):
-    """The text with each clause that names a medication replaced, once for a run of them; the rest as written."""
-    kept, dropped = [], False
-    for clause in _CLAUSE_END.split(text):
-        if names_a_medication(clause):
-            if not dropped:
-                kept.append(clause[:len(clause) - len(clause.lstrip())] + MEDICATION_NOT_SENT)
-            dropped = True
-        else:
-            kept.append(clause)
-            dropped = False
-    return ''.join(kept)
+def without_medication(text, ignore=frozenset()):
+    """The marker in place of a note that names a medication; any other note as written. A note longer than the
+    selection allows is left for that check to refuse, unread."""
+    if len(text) > _NOTE_LONGEST:
+        return text
+    return MEDICATION_NOT_SENT if names_a_medication(text, ignore) else text
 
 
-def medication_free(clean):
-    """A cleaner for what is sent: the given one first (a minor's name withheld), then without medication."""
+def medication_free(clean, horse_name=None):
+    """A cleaner for what is sent: the given one first (a minor's name withheld), then without medication. The horse's
+    own name is not read as a medication."""
+    ignore = frozenset(_LETTERS.findall(unicodedata.normalize('NFKD', horse_name or '').lower()))
+
     def cleaned(value, *args):
         value = clean(value, *args)
-        return without_medication(value) if isinstance(value, str) else value
+        return without_medication(value, ignore) if isinstance(value, str) else value
     return cleaned
 
 
@@ -692,7 +704,7 @@ class Checklists:
         if body.photo_job_id:
             photo = await photo_evidence(self.db, actor, body.photo_job_id, body.photo_output_version)
         clean = redactor(await barn_minor_names(self.db, actor))
-        send = medication_free(clean) if source_gaps_enabled() else clean   # the first guard, for free text
+        send = medication_free(clean, current['horse_name']) if source_gaps_enabled() else clean   # first guard, free text
         original = {'schema': SCHEMA, 'horse_context': {'id': horse_id, 'name': clean(current['horse_name'], None), 'is_photo_identification': False},
             'source_version': current['source_version'], 'sources': withheld_fields([available[key] for key in body.source_ids], send),
             'photo': withheld_fields(photo, send), 'supplied_details': send(body.supplied_details, None),

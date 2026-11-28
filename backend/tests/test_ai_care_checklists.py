@@ -421,18 +421,64 @@ def test_with_the_switch_on_a_medication_named_in_a_note_is_not_sent(monkeypatch
     db, actor, extractor, c = setup()
     db.horses.rows[0]['feed_plan'] = 'Equioxx 1 tablet daily in the AM feed; bute 2 g if lame. Legacy: 2 scoops each morning'
     feeding = db.horse_care_profiles.rows[0]['feeding']
-    feeding['prep_instructions'] = 'Soak the beet pulp. Mix Bute 2 g and Vitamin E 2000 IU into the AM feed.'
-    feeding['staff_only_warnings'] = 'On Previcox 1 daily, so watch her appetite.'
+    feeding['prep_instructions'] = 'Soak the beet pulp.'
+    feeding['sensitivities'] = 'Dusty hay makes her cough.'
+    feeding['staff_only_warnings'] = 'Banamine 10 mL if colicky; repeat 5 mL after 12 h.'
     feeding['horse_preferences'] = 'Likes carrots. Adequan IM monthly.'
     _job, view, _body = prepare(c, supplied_details='She had banamine at 6. Give 7.5 g bute daily. Hay is wet.')
     sent = extractor.calls[0]['text']
     shown = json.dumps(view['original']['sources'])   # the sources as the panel shows them: as the checklist read them
-    assert care.MEDICATION_NOT_SENT in shown and 'Mix Bute' not in shown and 'Soak the beet pulp.' in shown
-    for words in ('Equioxx', 'bute', 'Bute', 'Vitamin E', 'Previcox', 'banamine', '2000 IU', 'Adequan', '7.'):
-        assert words not in sent, words
-    for kept in ('Soak the beet pulp.', 'Legacy: 2 scoops each morning', 'Hay is wet.', 'Likes carrots.'):
+    assert care.MEDICATION_NOT_SENT in shown and 'Banamine' not in shown and 'Soak the beet pulp.' in shown
+    for words in ('Equioxx', 'bute', 'Banamine', 'banamine', 'Adequan', 'Legacy', '5 mL', '7.5', 'Likes carrots', 'Hay is wet'):
+        assert words not in sent, words   # a note that names a medication is not sent at all: its dose may be anywhere in it
+    for kept in ('Soak the beet pulp.', 'Dusty hay makes her cough.'):
         assert kept in sent, kept
-    assert sent.count(care.MEDICATION_NOT_SENT) == 5   # one for each run of medication lines
+    assert sent.count(care.MEDICATION_NOT_SENT) == 4   # one for each note that names a medication
+
+
+@pytest.mark.parametrize('note', ['Banamine 10 mL if colicky; repeat 5 mL after 12 h.', 'Bute: 2 g AM; 1 g PM. Soak hay.',
+                                  'Equioxx\n1 tablet daily with the AM feed', 'Meds (see vet sheet):\n- 2 g AM\n- 1 g PM',
+                                  'Bute 2 g, then 1 g tomorrow; 0.5 g on day 3'],
+                         ids=['after-a-semicolon', 'after-a-colon', 'on-the-next-line', 'in-a-list', 'later-in-the-sentence'])
+def test_a_dose_anywhere_in_a_note_that_names_a_medication_is_not_sent(note):
+    assert care.without_medication(note) == care.MEDICATION_NOT_SENT
+
+
+@pytest.mark.parametrize('name', ['Danilon 1 sachet', 'Equipalazone', 'Finadyne 10 mL', 'Domosedan', 'Sedalin', 'Equest',
+                                  'metformin', 'Buscopan', 'Baytril', 'enrofloxacin', 'acetazolamide', 'dantrolene', 'Legend',
+                                  'famotidine', 'methylprednisolone', 'Excede', 'Quest', 'Drugs: 2 g', 'NSAIDs',
+                                  'Vit E 2000 IU', 'B12 1 mL weekly', 'TMS twice daily', 'Gastroguard', 'Ulcerguard',
+                                  'Bannamine', '2gbute', 'Give 10mlbanamine'])
+def test_more_medication_names_are_read(name):
+    assert care.names_a_medication(name) is True
+
+
+@pytest.mark.parametrize('note', ['Ace is turned out with Bella', 'Ace hates the clippers'])
+def test_the_horses_own_name_is_not_read_as_a_medication(note):
+    send = care.medication_free(lambda value, _limit: value, horse_name='Ace')
+    assert send(note, None) == note
+    assert send('Ace gets bute when lame', None) == care.MEDICATION_NOT_SENT
+
+
+def test_the_medication_filter_reads_a_long_note_quickly():
+    """A note has no length limit of its own (the selection's 16000 characters are counted after it), so one long
+    run-together word must not cost more than a line's worth of reading."""
+    import time
+    for note in ('ace' + 'two' * 2600, 'ace' + 'two' * 5300, 'hay ' * 3990, 'ace' + 'two' * 40000):
+        started = time.perf_counter()
+        care.without_medication(note)
+        assert time.perf_counter() - started < 0.25, len(note)
+    assert care.without_medication('ace' + 'two' * 5300) == care.MEDICATION_NOT_SENT
+
+
+def test_a_note_too_long_to_read_is_refused_and_nothing_is_sent(monkeypatch):
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = setup()
+    db.horses.rows[0]['feed_plan'] = 'ace' + 'two' * 6000
+    context = c.get(ROOT + '/context').json()
+    response = c.post(ROOT + '/prepare', json={'request_id': 'care-request-long', 'source_version': context['source_version'],
+                                               'source_ids': ['profile:feeding', 'legacy:feeding']})
+    assert response.status_code == 422 and 'too large' in response.text and extractor.calls == []
 
 
 def test_a_medication_in_a_photos_observations_is_not_sent_either():
@@ -442,6 +488,8 @@ def test_a_medication_in_a_photos_observations_is_not_sent_either():
                                              {'text': 'Hay net is hung', 'uncertainties': []}]}
     sent = withheld_fields(photo, clean)
     gone = care.MEDICATION_NOT_SENT
+    counter = [0]   # shown back on the read as the marker, not as an amount, and not counted
+    assert care.withhold_photo({'photo': sent}, counter)['photo']['observations'][0]['text'] == gone and counter == [0]
     assert sent['observations'] == [{'text': gone, 'uncertainties': [gone]}, {'text': gone, 'uncertainties': [gone, gone]},
                                     {'text': 'Hay net is hung', 'uncertainties': []}]
     assert sent['job_id'] == 'p'
@@ -460,10 +508,10 @@ def test_with_the_switch_off_a_note_is_sent_as_written(monkeypatch):
 # AMOUNTS. The first guard above is why they are a second line of defence, not the only one.
 # "Give her a bute" and "she gets ii tabs" were the others; both are caught now (see AMOUNTS). A one-letter Roman numeral
 # is left, since "i" is a pronoun and "v" a letter.
-KNOWN_LIMITS = ['She gets i tab', 'Give v mL']
+KNOWN_LIMITS = ['She gets i tab', 'Give v mL', 'She gets iv tabs']   # "iv" is also intravenous
 
 
-@pytest.mark.parametrize('text', KNOWN_LIMITS, ids=['roman-i', 'roman-v'])
+@pytest.mark.parametrize('text', KNOWN_LIMITS, ids=['roman-i', 'roman-v', 'roman-iv'])
 def test_the_known_limits_are_not_caught_yet(text):
     assert care.names_an_amount(text) is False
 
@@ -715,7 +763,14 @@ AMOUNTS = [
     'Does she get extra beet pulp in winter?', 'Bute: ii', 'She gets ii tabs', 'She gets iii tabs', 'Tabs iii?',
     'Is it ii or iii?', 'Give her a small amount of grain', 'An amount of grain is usual.', 'Cut the oats in half',
     'Is a dose of bute recorded?', 'Give a small quantity of oil', 'Cut it by a third now?', "Is it half a week's supply?",
-    'Give her a bit of hay', 'Give her a nice big Equioxx']
+    'Give her a bit of hay', 'Give her a nice big Equioxx',
+    # the twenty-sixth review: count words at the end of a clause, more Roman numerals
+    'Is it a couple?', 'Should it be a few?', 'Is it several?', 'The legacy plan says several.', 'Is it half or whole?',
+    'Bute: xix', 'She gets xvii tabs', 'Bute: xxv', 'Tabs iij',
+    # the same rules away from the end of a clause, where the clause-end rule doesn't decide them
+    'Is she on several now?', 'Give a couple now', 'Carrots: several now', 'Carrots: a couple now',
+    'The usual is a dozen now', 'Carrots? Several now', 'Equioxx is due. Maybe several now', 'Equioxx tablet/day',
+    'Is it twentysomethingorotherish?']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -730,7 +785,7 @@ WITHHELD_ON_PURPOSE = ['Which of the 2 units is she in?', 'Which of the two feed
     'Turn out with 2 horses after lunch', 'Keep her in for 2 days?', 'Is the rug on hook 2?',
     'Does she need 2 handlers for clipping?', 'Has she been in for 3 days?', 'Up to 2 horses per paddock?',
     'Is hay given at 5 each evening?', 'Is the 7:30 feed done?', 'Is she in at 5.20?',
-    'Should she get a rug tonight?', 'Is half of the hay soaked?', 'Is she in the paddock 2?',
+    'Give her a treat tonight', 'Is half of the hay soaked?', 'Is she in the paddock 2?',
     'Hay: is the net hung at 5?', 'Is the hay net hung at 5 sharp?', 'Is the vet due at 3 on Tuesday?',
     'Is the hay net refilled at 7.30?', 'Start turnout at 7.30?', 'Is the 2nd feed at 12.30?',
     'Give her the 2024 hay', 'Was she on it daily in 2024?', 'Stall 4 or stall 5?', 'Stall 4 L-wing',
@@ -772,7 +827,11 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Is the full dose recorded?', 'Is she atoned?', 'Is the tenant here?', 'Is it pointed?', 'Lower her hay net?',
     'Is she a bit lame?', 'Is there a fork in the track?', 'Is she in the lot by the barn?', 'Is she tender in front?',
     'Is she by herself?', 'Is it plan a or b?', 'Is she bothered by flies?',
-    'Is she halfway down the field?', 'Is she firstly in?', 'Is she the fourth horse out?',
+    'Is she halfway down the field?', 'Is she firstly in?', 'Is she the fourth horse out?', 'Is a hay net used?',
+    'Is the hay given in a net?', 'Does she have a slow feeder net?', 'Is she given hay in a haynet?',
+    'Use a hay net or loose hay?', 'Does she need a rug at night?', 'Does she need a companion at turnout each morning?',
+    'Does she have a fly mask on in the morning?', 'Is she on IV fluids?', 'Check her IV line.',
+    'Should she get a rug tonight?',
     # the twenty-fifth review: the lane's own question, and words that only begin like a number or a unit
     'Is an amount recorded for the evening feed?', 'Does the legacy plan state an amount?',
     'An amount is missing for the evening feed.', 'Is a quantity recorded?', 'Is she tense when clipped?',
@@ -936,9 +995,9 @@ def test_the_count_is_of_the_lines_withheld():
                                    'conflicts': ['Is hay soaked?']}, counter)
     assert shown['items'][0]['questions'] == [WITHHELD] and shown['conflicts'] == ['Is hay soaked?']
     assert counter == [1]
-    copied = care.withhold_amounts({'conflicts': [WITHHELD, care.MEDICATION_NOT_SENT]}, counter)   # copies of a notice
-    assert copied['conflicts'] == [WITHHELD, WITHHELD] and counter == [3]
-    counter[0] = 1
+    copied = care.withhold_amounts({'conflicts': [WITHHELD, care.MEDICATION_NOT_SENT]}, counter)
+    assert copied['conflicts'] == [WITHHELD, care.MEDICATION_NOT_SENT] and counter == [2]   # a copied amount notice is
+    counter[0] = 1   # withheld and counted; the not-sent marker is this lane's own words and is shown as it is
     photo = care.withhold_photo({'photo': {'observations': [{'text': 'Bucket holds 2 scoops', 'uncertainties': ['maybe']}]}},
                                 counter)
     assert photo['photo']['observations'][0]['text'] == WITHHELD and counter == [2]
