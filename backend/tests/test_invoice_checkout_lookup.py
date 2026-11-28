@@ -1334,6 +1334,30 @@ def test_a_lookup_whose_answer_was_lost_answers_again_without_binding(monkeypatc
     asyncio.run(scenario(check, monkeypatch))
 
 
+def test_a_lookup_again_on_a_row_that_kept_no_payment_status_does_not_call_it_unpaid(monkeypatch):
+    """A bind row written before rows kept the session's payment status (CodeRabbit on #1714): a lookup again says
+    the status was not recorded and the session may already be paid, gives the settle-step sentence (Q33 on #1670),
+    and does not speak of the session as one still to be paid."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        fake.sessions[0].update(status="complete", payment_status="paid", payment_intent="pi_paid")
+        capture_audit(monkeypatch, [])
+        first = await _lookup(db, row)
+        assert first.status_code == 200 and first.json()["verdict"] == "bound", first.text
+        await db.billing_actions.update_many({}, {"$unset": {"session_payment_status": ""}})
+        again = await _lookup(db, row)
+        assert again.status_code == 409, again.text
+        detail = again.json()["detail"]
+        assert detail["events_to_resend"] == [] and "session_payment_status" not in detail["action"]
+        step = detail["next_step"]
+        assert "payment status was not recorded" in step and "may already be paid" in step
+        assert "once the session is paid or expired" not in step
+        assert "stays pending until the settle step" in step
+    asyncio.run(scenario(check, monkeypatch))
+
+
 @pytest.mark.parametrize("case", ["unconfirmed", "unreadable"])
 def test_a_lookup_again_after_a_bind_says_what_it_could_read(monkeypatch, case):
     async def check(c, db, actors, actor):
