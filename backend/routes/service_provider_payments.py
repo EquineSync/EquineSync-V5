@@ -234,7 +234,7 @@ async def log_provider_billing_action(
         "created_at": _iso(_now()),
         **metadata,
     }
-    await db.provider_billing_actions.insert_one(entry)
+    await db.provider_billing_actions.insert_one(dict(entry))  # #1756: a copy, so the row answered has no ObjectId _id
     await audit.record(
         action=f"provider_invoice.{action}", user=user, request=request,
         resource_type="provider_invoice", resource_id=invoice_id,
