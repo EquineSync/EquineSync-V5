@@ -3,6 +3,7 @@ import { AlertTriangle, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import SentAgreementText from "../components/SentAgreementText";
+import SignedCopyStatus from "../components/SignedCopyStatus";
 
 const STATUS_TONE = {
   draft: "neutral",
@@ -186,6 +187,7 @@ function DocumentCard({ doc, liveSigningEnabled, contexts }) {
         )}
       </div>
       {doc.sent_text_available && <SentAgreementText doc={doc} />}
+      <SignedCopyStatus doc={doc} />
     </Card>
   );
 }
