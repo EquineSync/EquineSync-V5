@@ -975,7 +975,15 @@ AMOUNTS = [
     'Does she need her heavyweight rug when it drops into the thirties?', 'Rug her if it drops into the forties overnight?',
     'Is she in her twenties?', 'Is it in the fifties overnight?', 'Is fly spray needed in the sixties?',
     'Give Equioxx o.d.', 'Bute od', 'Add a sprinkling of salt to her feed.', 'Add a dusting of salt to her feed.',
-    'Add a hint of garlic to her feed.']
+    'Add a hint of garlic to her feed.',
+    # the thirty-second review: a number word before a tack word (a defect), and "a" before a dose unit after a colon or
+    # at the end of a question (a phrasing, lead 15:51Z)
+    'Does she need two sheets tonight?', 'Should she wear two sheets tonight?', 'Put three pads under her saddle?',
+    'Use four pads on the hoof?', 'Use two pads of gauze on the wound?', 'If colicky: a cc IV', 'If colicky: a tab',
+    'Before clipping: a cc IV', 'Bute: a tab', 'Is the Equioxx dose a tab?', 'Is the dose a cc?', 'Equioxx dose: a tab?',
+    # the same rules with a word after the unit, where the new end-of-sentence rule doesn't decide them
+    'Is it a couple scoops now?', 'Feed her a bolus now', 'A bolus is usual.', 'Keep her on a bolus today.',
+    'We recommend a bolus today.', 'Drop a bolus now']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -1137,7 +1145,8 @@ WRITINGS = [   # (name, how a number word or its digits is written)
     ('braille-blank-inside', lambda word, digits: word[:1] + '\u2800' + word[1:]),
     ('look-alike-letter', lambda word, digits: _look_alike(word)),
 ]
-LINES = [('question', 'Is it {}?'), ('plan', 'The legacy plan says {} for her.'), ('ask', 'Ask the manager whether it is {} or not.')]
+LINES = [('question', 'Is it {}?'), ('plan', 'The legacy plan says {} for her.'), ('ask', 'Ask the manager whether it is {} or not.'),
+         ('tack', 'Does she need {} sheets tonight?')]
 FRACTION_WRITINGS = [('vulgar-half', '\u00bd'), ('vulgar-third', '\u2153'), ('slash-half', '1/2'),
                      ('fraction-slash-half', '1\u20442'), ('decimal-half', '0.5'), ('half', 'half'),
                      ('a-quarter', 'a quarter'), ('run-together-half', 'halfa'), ('spaced-half', 'h a l f'),

@@ -409,7 +409,8 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
             return True                                                           # single scoop?; double flake
         if word == 'halfway' and giving:
             return True                                                           # fill the haynet halfway
-        if is_number and (at(i + 1) in _TACK or (word == 'quarters' and at(i - 1) in ('her', 'his', 'its', 'hind'))):
+        if is_number and word in _WEAK_NUMBERS and (at(i + 1) in _TACK or (word == 'quarters' and at(i - 1) in ('her', 'his',
+                                                                                                     'its', 'hind'))):
             continue                                                              # a quarter sheet; half chaps; her quarters
         if is_number:
             if word not in _WEAK_NUMBERS:
@@ -465,7 +466,10 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
                 return True                                                       # another bute; a loading dose; make it a double
             question = at(i - 1) in _QUESTION_LEADS and (i == 1 or i - 1 in apart)
             linked = (any(at(j + d) in _ENOUGH for d in (1, 2, 3)) if question
-                      else i == 0 or at(i - 1) in _LINKS or at(i - 1) in _CHANGES_NARROW or at(i - 1) in _CUTS)
+                      else i == 0 or i in apart   # "If colicky: a cc IV"
+                      or at(i - 1) in _LINKS or at(i - 1) in _CHANGES_NARROW or at(i - 1) in _CUTS)
+            if at(j) in _A_GIVEN and at(j + 1) == '' and not form:
+                return True                                                       # is the dose a cc?; Bute: a tab
             if (at(j) in _A_UNITS or at(j) in _A_GIVEN) and not choice and linked:
                 return True                                                       # a sachet is usual; bute is a sachet; is a gram enough?
             if at(j) in _A_GIVEN and (giving or recommending):
