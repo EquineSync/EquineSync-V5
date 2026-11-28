@@ -81,6 +81,19 @@ test.each([403, 404])("a refusal (%s) says the copy is no longer available and t
   expect(screen.getByText("Signed copy kept")).toBeInTheDocument();
 });
 
+test("a fresh read of the list decides again after a refusal", async () => {
+  openProtectedFile.mockRejectedValueOnce({ response: { status: 404 } });
+  const row = doc({ signed_copy_status: "kept", signed_copy_can_open: true });
+  const { rerender } = render(<SignedCopyStatus doc={row} />);
+  await click("Download the signed agreement (PDF)");
+  rerender(<SignedCopyStatus doc={row} />);                       // the same row again: what the download said stands
+  expect(screen.getByRole("alert")).toHaveTextContent(NOT_AVAILABLE);
+  expect(buttons()).toHaveLength(0);
+  rerender(<SignedCopyStatus doc={doc({ signed_copy_status: "kept", signed_copy_can_open: true })} />);   // read again
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(buttons()).toHaveLength(2);
+});
+
 test("a failure with no answer from the server asks to try again and keeps the downloads", async () => {
   openProtectedFile.mockRejectedValueOnce(new Error("Network Error"));
   render(<SignedCopyStatus doc={doc({ signed_copy_status: "kept", signed_copy_can_open: true })} />);

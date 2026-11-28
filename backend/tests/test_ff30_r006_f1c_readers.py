@@ -3,8 +3,8 @@ COMMS_FEATURES=docusign_signed_copies + signature_webhook_gate.
 
 Founder SC-2 (2026-11-22T10:56:19Z): "the signers, the issuing barn's management, trainers, and a verified guardian of
 a minor's agreement". SC-2r (2026-11-22T10:59:55Z): "yes, that horse's or rider's own trainers". The copy is served as
-bytes by the API, never a link; everyone else gets a 404 that names nothing; every read writes an audit row with ids
-only.
+bytes by the API, never a link; everyone else gets a 404 that names nothing; every read writes one audit row, which
+holds ids and the hash about the agreement and, like every audit row, who acted.
 
 Real Mongo. Every signed copy here is kept by the real check (docusign_signed_copies.fetch_and_verify) against the
 signed-copy tests' DocuSign fake, into a store that keeps what it is given and reads it back.
