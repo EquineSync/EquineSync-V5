@@ -73,6 +73,7 @@ from notifications import (
 from routes.notification_reads import build_router as build_notification_reads_router
 from routes.broadcast_audiences import build_router as build_broadcast_audiences_router
 from routes.broadcasts import build_router as build_broadcasts_router
+from routes.message_summary import build_router as build_message_summary_router
 from routes.public_leads import build_router as build_public_leads_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
@@ -372,6 +373,13 @@ api_router.include_router(build_horse_moves_router(
     get_current_user=get_current_user,
 ), dependencies=PAYWALL_DEPS)
 
+# FF-06-R008-B: the owner side asks for a clinical correction, behind HLC_FEATURES=clinical_corrections.
+from routes.clinical_correction_requests import build_router as build_clinical_correction_requests_router  # noqa: E402
+api_router.include_router(build_clinical_correction_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-13: training programs and horse enrollment, behind TRAINING_FEATURES=programs.
 from routes.training_programs import build_router as build_training_programs_router  # noqa: E402
 api_router.include_router(build_training_programs_router(
@@ -655,6 +663,11 @@ api_router.include_router(
 )
 api_router.include_router(
     build_broadcasts_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-01-R003 (R003-3): the operating center's messages to you not yet acknowledged.
+api_router.include_router(
+    build_message_summary_router(db, get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 
@@ -1312,9 +1325,10 @@ api_router.include_router(build_admin_billing_router(
 
 # Platform-admin refund/void/credit authority (FD-OPS-024, platform tier) —
 # routes/admin_billing_actions.py. Deliberately a separate router/file from
-# routes/admin_billing.py: that one is read-only observability gated by the
-# barn-scoped `admin:access` capability; this one moves real money and is
-# gated by the platform-role system instead (see that module's docstring).
+# routes/admin_billing.py: that one is read-only observability gated by a
+# platform role and, while IDENTITY_FEATURES=platform_role_matrix is off, the
+# barn-scoped `admin:access` capability too; this one moves real money and is
+# gated by the platform-role system alone (see that module's docstring).
 api_router.include_router(build_admin_billing_actions_router(
     db=db,
     get_current_user=get_current_user,

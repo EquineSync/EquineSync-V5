@@ -533,6 +533,7 @@ def test_official_save_lane_1_creates_inventory_only_after_human_review():
                 "name": "Senior feed",
                 "category": "feed",
                 "quantity": 4,
+                "current_quantity_verified": True,   # FF-05-R007: the reviewer counted it
                 "unit": "bag",
                 "storage_location": "Feed room",
                 "source_confidence": 0.88,
@@ -626,6 +627,7 @@ def test_official_save_blocks_low_confidence_uncorrected_and_duplicate_inventory
                 "name": "Senior feed",
                 "category": "feed",
                 "quantity": 4,
+                "current_quantity_verified": True,   # FF-05-R007: the reviewer counted it
                 "unit": "bag",
                 "storage_location": "Feed room",
                 "source_confidence": "low",
@@ -647,6 +649,7 @@ def test_official_save_blocks_low_confidence_uncorrected_and_duplicate_inventory
                 "name": "Senior feed",
                 "category": "feed",
                 "quantity": 4,
+                "current_quantity_verified": True,   # FF-05-R007: the reviewer counted it
                 "unit": "bag",
                 "storage_location": "Feed room",
                 "source_confidence": 0.9,

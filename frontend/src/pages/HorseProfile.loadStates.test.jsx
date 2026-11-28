@@ -303,3 +303,45 @@ test("C54 quick entry: an order saved from the Medications tab is listed there a
   expect(screen.getByText("5 g · once")).toBeInTheDocument();
   expect(screen.getByText("Bute")).toBeInTheDocument();   // the orders already there stay
 });
+
+test("FF-06-R008-A: the Health and Injuries tabs show each entry's label, history and Correct, and a removed one as one line", async () => {
+  serve({
+    "/horses/h-1": () => Promise.resolve({ data: HORSE }),
+    "/vet-records": () => Promise.resolve({ data: [
+      { id: "v1", horse_id: "h-1", title: "Lameness re-check", date: "2026-11-03", vet_name: "Dr Ames", correction_state: "corrected", can_correct: true,
+        corrections: [{ kind: "corrected", corrected_at: "2026-11-03", before: { title: "Lameness exam" }, after: { title: "Lameness re-check" } }] },
+      { id: "w1", horse_id: "h-1", correction_state: "wrong_horse" }] }),
+    "/injuries": () => Promise.resolve({ data: [{ id: "i1", horse_id: "h-1", title: "Heel cut", status: "active", correction_state: "corrected",
+      can_correct: true, corrections: [{ kind: "corrected", corrected_at: "2026-11-04", before: { severity: "mild" }, after: { severity: "moderate" } }] }] }),
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-health"));
+  expect(await screen.findByTestId("correction-label-v1")).toHaveTextContent("Corrected");
+  expect(screen.getByTestId("correct-v1")).toBeInTheDocument();
+  expect(screen.getByTestId("correction-history-toggle-v1")).toBeInTheDocument();
+  expect(screen.getByText("An entry was removed: recorded on the wrong horse.")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("tab-injuries"));
+  expect(await screen.findByTestId("correction-label-i1")).toHaveTextContent("Corrected");
+  expect(screen.getByTestId("correct-i1")).toBeInTheDocument();
+  expect(screen.getByTestId("correction-history-toggle-i1")).toBeInTheDocument();
+});
+
+test("FF-06-R008-B: the Health and Injuries tabs show each entry's open correction request beside it", async () => {
+  serve({
+    "/horses/h-1": () => Promise.resolve({ data: HORSE }),
+    "/vet-records": () => Promise.resolve({ data: [{ id: "v1", horse_id: "h-1", title: "Lameness exam", date: "2026-11-02", vet_name: "Dr Ames", can_correct: true }] }),
+    "/injuries": () => Promise.resolve({ data: [{ id: "i1", horse_id: "h-1", title: "Heel cut", status: "active", can_correct: true }] }),
+    "/clinical-correction-requests": () => Promise.resolve({ data: { requests: [
+      { id: "ccr_1", collection: "vet_records", record_id: "v1", kind: "typed_wrong", changes: { title: "Lameness re-check" }, reason: "The invoice",
+        status: "pending", can_decide: true, requested_by_name: "Owner O", requested_as: "owner", attachments: [] },
+      { id: "ccr_2", collection: "injuries", record_id: "i1", kind: "marking", state: "duplicate", reason: "Entered twice",
+        status: "pending", can_decide: true, requested_by_name: "Owner O", requested_as: "owner", attachments: [] }] } }),
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-health"));
+  expect(await screen.findByTestId("correction-requests-v1")).toHaveTextContent("Title: Lameness re-check");
+  fireEvent.click(screen.getByTestId("tab-injuries"));
+  expect(await screen.findByTestId("correction-requests-i1")).toHaveTextContent("Mark it as duplicate");
+});

@@ -31,7 +31,13 @@ const query = (text = "Daisy") => fireEvent.change(screen.getByTestId("global-se
 const row = () => screen.queryByRole("button", { name: /Daisy/ });
 const result = title => ({ data: [{ id: title, name: title }] });
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
-const populate = title => api.get.mockImplementation(path => Promise.resolve(path === "/horses" ? result(title) : { data: [] }));
+// R004-2 (lead, 22 Nov 2026, RQ5): a trainer reads horses, the day's work and documents (never /owners or /riders,
+// whose pages refuse a trainer). Each read's own empty shape.
+const EMPTY = { "/horses": [], "/tasks/today": { groups: {} },
+  "/feature-modules/health-documents": { records: [] }, "/feature-modules/forms-signatures": { records: [] } };
+const empty = path => (path in EMPTY ? EMPTY[path] : []);
+const READS = Object.keys(EMPTY).length;
+const populate = title => api.get.mockImplementation(path => Promise.resolve(path === "/horses" ? result(title) : { data: empty(path) }));
 const realTimeout = window.setTimeout;
 
 beforeEach(() => {
@@ -79,7 +85,7 @@ test("A2-U01 silent identity clearing removes settled rows before the mutator re
   expect(screen.getByTestId("global-search")).toHaveValue("Daisy");
   expect(screen.getByTestId("global-search-unavailable")).toBeInTheDocument();
   await tick();
-  expect(api.get).toHaveBeenCalledTimes(3);
+  expect(api.get).toHaveBeenCalledTimes(READS);
 });
 
 test("A2-U02 token clear hides settled rows even when identity version and credential comparison stay equal", async () => {
@@ -92,7 +98,7 @@ test("A2-U02 token clear hides settled rows even when identity version and crede
   expect(sessionIdentity.credentialsCurrent()).toBe(true);
   expect(visibleAtReturn).toBe(false);
   await tick();
-  expect(api.get).toHaveBeenCalledTimes(3);
+  expect(api.get).toHaveBeenCalledTimes(READS);
 });
 
 test.each(["selected barn", "confirmed home barn", "actor", "confirmation version", "validation", "invalidation"])("A2-U03 %s change invalidates settled rows for unchanged query", async kind => {
@@ -116,10 +122,10 @@ test.each(["selected barn", "confirmed home barn", "actor", "confirmation versio
   await tick();
   if (["validation", "invalidation"].includes(kind)) {
     expect(row()).not.toBeInTheDocument();
-    expect(api.get).toHaveBeenCalledTimes(3);
+    expect(api.get).toHaveBeenCalledTimes(READS);
   } else {
     expect(row()).toHaveTextContent("Daisy current");
-    expect(api.get).toHaveBeenCalledTimes(6);
+    expect(api.get).toHaveBeenCalledTimes(2 * READS);
   }
 });
 
@@ -130,7 +136,7 @@ test("A2-U04 ordinary token rotation and redundant signals preserve rows without
     tokens.set({}); activeBarn.clear();
   });
   expect(row()).toBe(before);
-  await tick(); expect(api.get).toHaveBeenCalledTimes(3);
+  await tick(); expect(api.get).toHaveBeenCalledTimes(READS);
   expect(screen.queryByTestId("global-search-unavailable")).not.toBeInTheDocument();
   expect(screen.getByTestId("global-search-results").outerHTML).not.toContain("synthetic-rotated");
 });
@@ -140,7 +146,7 @@ test("A2-U05 a context change at179ms cancels the old dispatch and gives the new
   act(() => activeBarn.set("barn-b"));
   await tick(1); expect(api.get).not.toHaveBeenCalled();
   await tick(178); expect(api.get).not.toHaveBeenCalled();
-  await tick(1); expect(api.get.mock.calls).toEqual([["/horses"], ["/owners"], ["/riders"]]);
+  await tick(1); expect(api.get.mock.calls).toEqual(Object.keys(EMPTY).map(path => [path]));
 });
 
 test.each(["resolve", "reject"])("A2-U06 late old-context %s cannot install rows or error in the new context", async outcome => {
@@ -200,7 +206,8 @@ test.each(["loading", "missing identity", "missing token", "different actor", "c
 
 test("A2-U11 same actor React authorization change clears prior rows without trusting object reference", async () => {
   const view = await settled();
-  mockAuth.user.role = "rider";
+  // R004-2: a role that still searches horses (a rider no longer does: /horses/:id refuses a rider).
+  mockAuth.user.role = "groom";
   view.rerender(shell());
   expect(row()).not.toBeInTheDocument();
   populate("Daisy renewed"); await tick(); expect(row()).toHaveTextContent("Daisy renewed");
@@ -232,7 +239,7 @@ test("A2-U14 nested transition before the consumer listener observes final autho
   try {
     await settled(); let visibleAtReturn;
     act(() => { activeBarn.set("barn-b"); visibleAtReturn = Boolean(row()); });
-    expect(visibleAtReturn).toBe(false); await tick(); expect(api.get).toHaveBeenCalledTimes(3);
+    expect(visibleAtReturn).toBe(false); await tick(); expect(api.get).toHaveBeenCalledTimes(READS);
     expect(screen.getByTestId("global-search-unavailable")).toBeInTheDocument();
   } finally { unsubscribe(); }
 });
@@ -280,7 +287,7 @@ test("A2-U18 a prior partial-failure status is cleared for the next context", as
 test("A2-U19 StrictMode setup-cleanup-setup retains one working subscription and no timer leak", async () => {
   const view = render(<React.StrictMode>{shell()}</React.StrictMode>);
   query(); await tick(); expect(row()).toHaveTextContent("Daisy old");
-  expect(api.get).toHaveBeenCalledTimes(3);
+  expect(api.get).toHaveBeenCalledTimes(READS);
   expect(mockSubscriptions).toHaveLength(2);
   expect(mockSubscriptions[0]).toHaveBeenCalledTimes(1);
   expect(mockSubscriptions[1]).not.toHaveBeenCalled();

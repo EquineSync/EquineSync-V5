@@ -25,6 +25,8 @@ jest.mock("../components/FounderWalkthrough", () => ({
   __esModule: true, default: () => null, walkthroughSeen: () => true,
 }));
 jest.mock("../components/FacilityReadinessPanel", () => () => null);
+// R003-3: the viewer's own day reads its own sources (its tests are in components/dashboard); this file is the care read.
+jest.mock("../components/dashboard/TodayForYou", () => () => null);
 jest.mock("../components/dashboard/SetupConciergeCard", () => () => null);
 
 const START = "2026-10-21T12:00:00.000Z";
@@ -94,7 +96,7 @@ test("initial care failure is unavailable, with a bounded GET-only retry that re
   // FF-01-R003 (AC003): open care visits, however old, filtered by the server before its limit.
   expect(api.get.mock.calls).toEqual([["/tasks", {
     _expectedUser: "synthetic-manager", _expectedBarn: "synthetic-barn-a",
-    params: { categories: "vet,farrier,rehab", open_only: true, end: "2026-10-28T12:00:00.000Z", limit: 200 },
+    params: { categories: "vet,farrier,rehab", open_only: true, order: "urgency", end: "2026-10-28T12:00:00.000Z", limit: 200 },
   }]]);
   jest.setSystemTime(new Date(LATER));
   await act(async () => retry.resolve(response([visit("recovered")])));

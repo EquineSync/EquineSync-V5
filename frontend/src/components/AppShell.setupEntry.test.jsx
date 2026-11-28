@@ -56,10 +56,25 @@ afterEach(() => {
   }
 });
 
-const searchRequests = () => api.get.mock.calls.filter(([path]) =>
-  ["/horses", "/owners", "/riders"].includes(path));
+// R004-2 (lead, 22 Nov 2026, RQ5): each role reads only the record sources whose pages it can open, and a failure
+// names what that role searches. A role with none searches pages only, and nothing "could not be searched".
+const STAFF_READS = ["/horses", "/tasks/today", "/feature-modules/health-documents", "/feature-modules/forms-signatures"];
+const FAMILY_READS = ["/my-lessons", "/owner-portal/documents"];
+const SEARCH_READS = new Set([...STAFF_READS, ...FAMILY_READS, "/owners", "/riders", "/owner/upcoming", "/document-signatures/requests"]);
+const EXPECTED = {
+  barn_manager: [["/horses", "/owners", "/tasks/today", "/feature-modules/health-documents", "/feature-modules/forms-signatures",
+    "/document-signatures/requests"], "Could not search horses, people, work or documents. Try again."],
+  trainer: [STAFF_READS, "Could not search horses, work or documents. Try again."],
+  groom: [STAFF_READS, "Could not search horses, work or documents. Try again."],
+  working_student: [STAFF_READS, "Could not search horses, work or documents. Try again."],
+  horse_owner: [["/my-lessons", "/owner/upcoming", "/owner-portal/documents"], "Could not search work or documents. Try again."],
+  parent: [FAMILY_READS, "Could not search work or documents. Try again."],
+  rider: [FAMILY_READS, "Could not search work or documents. Try again."],
+};
+const searchRequests = () => api.get.mock.calls.filter(([path]) => SEARCH_READS.has(path));
 
-async function searchSetupWithRejectedEntities() {
+async function searchSetupWithRejectedEntities(role) {
+  const [reads, copy] = EXPECTED[role] || [[], null];
   fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Setup" } });
   await act(async () => { jest.advanceTimersByTime(179); });
   expect(searchRequests()).toEqual([]);
@@ -67,9 +82,9 @@ async function searchSetupWithRejectedEntities() {
 
   // Async act settles the real mocked rejections and Promise.allSettled state update.
   await act(async () => { jest.advanceTimersByTime(1); });
-  expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent(
-    "Could not search horses, owners or riders. Try again.");
-  expect(searchRequests()).toEqual([["/horses"], ["/owners"], ["/riders"]]);
+  if (copy) expect(screen.getByTestId("global-search-unavailable")).toHaveTextContent(copy);
+  else expect(screen.queryByTestId("global-search-unavailable")).not.toBeInTheDocument();
+  expect(searchRequests()).toEqual(reads.map((path) => [path]));
 }
 
 
@@ -84,7 +99,7 @@ test("a completed manager can open Setup from the real sidebar and page search w
   expect(screen.getByTestId("location")).toHaveTextContent("/setup/facility");
   fireEvent.click(screen.getByRole("link", { name: "Dashboard", exact: true }));
   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/manager");
-  await searchSetupWithRejectedEntities();
+  await searchSetupWithRejectedEntities("barn_manager");
   fireEvent.click(screen.getByRole("button", { name: /^Setup Open workspace page Page$/ }));
   expect(screen.getByTestId("location")).toHaveTextContent("/setup/facility");
   expect(api.post).not.toHaveBeenCalled();
@@ -102,7 +117,7 @@ test.each(["admin", "barn_owner"])("%s retains exactly one existing Setup entry"
 test.each(["trainer", "groom", "working_student", "horse_owner", "parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s gains no Setup sidebar or search entry", async (role) => {
   open(role);
   expect(screen.queryByRole("link", { name: "Setup", exact: true, hidden: true })).not.toBeInTheDocument();
-  await searchSetupWithRejectedEntities();
+  await searchSetupWithRejectedEntities(role);
   expect(screen.queryByRole("button", { name: /^Setup Open workspace page Page$/ })).not.toBeInTheDocument();
   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/manager");
   expect(api.post).not.toHaveBeenCalled();

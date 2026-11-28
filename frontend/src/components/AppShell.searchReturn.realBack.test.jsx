@@ -41,6 +41,11 @@ const view = () => render(<BrowserRouter><AuthProvider><Routes><Route element={<
 </Route></Routes></AuthProvider></BrowserRouter>);
 const box = () => screen.getByTestId("global-search");
 
+// R004-2: a trainer also searches the day's work and documents; those reads answer objects, each with its real empty
+// shape, so the AC004 journey runs with every source answering.
+const EMPTY_OBJECTS = { "/tasks/today": { groups: {} }, "/feature-modules/health-documents": { records: [] },
+  "/feature-modules/forms-signatures": { records: [] } };
+const emptyAnswer = (path) => ({ data: path in EMPTY_OBJECTS ? EMPTY_OBJECTS[path] : [] });
 beforeEach(() => {
   localStorage.clear(); tokens.clear(); sessionIdentity.set(null);
   tokens.set({ token: "access-morgan", refresh_token: "refresh-morgan" });
@@ -49,7 +54,7 @@ beforeEach(() => {
   jest.spyOn(api, "get").mockImplementation(async (path) => {
     if (path === "/auth/me") return { data: me };
     if (path === "/horses") return { data: [{ id: "h-cedar", name: "Valencia", breed: "Andalusian" }] };
-    return { data: [] };
+    return emptyAnswer(path);
   });
 });
 afterEach(() => { jest.restoreAllMocks(); document.documentElement.style.visibility = ""; tokens.clear(); sessionIdentity.set(null); });
@@ -59,7 +64,10 @@ async function openValencia() {
   view();
   expect(await screen.findByText("Home page")).toBeVisible();
   fireEvent.focus(box()); fireEvent.change(box(), { target: { value: "Valencia" } });
-  fireEvent.click(await screen.findByRole("button", { name: /Valencia\s*Andalusian/ }));
+  const valencia = await screen.findByRole("button", { name: /Valencia\s*Andalusian/ });
+  // Every source answered, so nothing reads as "could not be searched".
+  expect(screen.queryByTestId("global-search-unavailable")).not.toBeInTheDocument();
+  fireEvent.click(valencia);
   expect(await screen.findByText("Horse page")).toBeVisible();
   expect(box()).toHaveValue("");
 }
@@ -112,7 +120,7 @@ test("A2 through a real Back: a barn chosen while the session is being re-confir
   api.get.mockImplementation(async (path) => {
     if (path === "/auth/me") { await held; return { data: me }; }
     if (path === "/horses") return { data: [{ id: "h-cedar", name: "Valencia", breed: "Andalusian" }] };
-    return { data: [] };
+    return emptyAnswer(path);
   });
   act(() => { window.history.back(); });
   expect(await screen.findByText("Loading…")).toBeVisible();

@@ -122,6 +122,11 @@ The pilot closes only when every RF19 journey has passed with evidence, producti
 4. Record the rollback action in the ticket and audit trail: what was disabled, when, by whom, and the participant impact.
 5. Reverse a migration only with the founder's approval and only through the migration runner's documented reverse path; never by hand in the database.
 
+**A reinstatement fee paid and later refunded or charged back does not reopen the debt.** The barn stays lifted and nothing re-restricts it (#960, lead rulings; the founder may change either). What the ledger does depends on how the fee was paid:
+
+- **On a fee-only Checkout:** the reversal is recorded without counting against continuous membership.
+- **On any invoice it shares with the plan** (a plan Checkout, or a pending fee billed on a renewal): the fee shares one charge with the plan, so the reversal can't be told from the plan's own. It counts against continuous membership, even a refund of only the fee. A chargeback there really is a membership reversal.
+
 ## 7b. Barn credit: a returned overpayment (`FINANCE_FEATURES=barn_credit`)
 
 Off unless the switch names it. When a payment whose excess became the payer's barn credit comes back unpaid, a billing person records the return with `POST /api/invoices/{id}/barn-credit-surplus-returned`. There is no screen for barn credit yet.

@@ -161,6 +161,42 @@ async def grant_for_signature_request(db, user: Dict[str, Any], grant_id: str, s
     return row
 
 
+async def _signed_copy_verified(db, request_doc: Dict[str, Any]) -> bool:
+    """FF-30-R006 F1b (lead FQ-1, 22 Nov 2026): with the signed-copies switch on, a lease starts only on a verified
+    signed copy: the request's own, or for a minor's agreement the counted guardian copy's. A minor's request is never
+    sent itself (resolve_signers refuses it: minor_goes_to_guardians), so its counted guardian copy is the only one it
+    rests on (lead and HLC, 23 Nov). Off, always true."""
+    from core import docusign_signed_copies as copies
+    if not copies.enabled():
+        return True
+    if (request_doc.get(copies.FIELD) or {}).get("state") == copies.VERIFIED:
+        return True
+    from core import guardian_envelopes
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+    row_id = (request_doc.get(guardian_envelopes.CONSENT_FIELD) or {}).get("row_id")
+    if not row_id:
+        return False
+    counted = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+        {"id": row_id, "barn_id": request_doc.get("barn_id"), guardian_envelopes.PARENT_FIELD: request_doc.get("id")},
+        {"_id": 0, copies.FIELD: 1})
+    return ((counted or {}).get(copies.FIELD) or {}).get("state") == copies.VERIFIED
+
+
+async def start_linked_lease(db, request_id: str) -> None:
+    """FF-07-R002: a completed lease agreement starts its lease. Read after the status (and any guardian settlement) is
+    written, so it sees the request as stored; repeated events change nothing. Moved here from
+    routes/document_signatures.py (FF-30-R006 F1b), unchanged, so the signed-copy check can start a lease too."""
+    from core import guardian_envelopes
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+    stored = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    if stored and stored.get(guardian_envelopes.PARENT_FIELD):
+        # A guardian's copy of a minor's agreement: its request (settled just before this) names the lease.
+        stored = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"id": stored[guardian_envelopes.PARENT_FIELD], "barn_id": stored.get("barn_id")}, {"_id": 0})
+    if stored and stored.get("leasee_grant_id"):
+        await start_from_signed_request(db, stored)
+
+
 async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
     """FF-07-R002: a completed lease envelope starts the lease it was made for (founder, 31 Oct 2026). Safe to call on
     every webhook event: anything but a completed, linked lease agreement is ignored, and a lease already started,
@@ -180,6 +216,8 @@ async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
         return False
     if not row.get("awaiting_agreement"):
         return False
+    if not await _signed_copy_verified(db, request_doc):
+        return False       # FF-30-R006 F1b: started once the signed copy is verified, by the check itself
     try:
         started = await grants.mark_agreement_in_effect(
             db, grant_row=row, actor=None,
@@ -213,6 +251,34 @@ async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
         except Exception:  # noqa: BLE001
             log.warning("lease started but its notice failed", exc_info=True)
     return True
+
+
+async def lease_start_unfinished(db, request_id: str) -> bool:
+    """FF-30-R006 (CodeRabbit on #1690; lead, 24 Nov 2026): true while the lease this request's agreement put in
+    effect still has its lessee missing from the horse: a start of it is between its two writes, or stopped there.
+    True only where a retried start would finish it (HLC's read, 24 Nov 2026): the request and the lease are checked
+    as start_from_signed_request checks them, up to its "started by this agreement already" branch, and the horse as
+    leasee_grants.ensure_lessee_on_horse, which that branch calls, would act. Reads only. A guardian's copy is looked
+    up through its request, as start_linked_lease does."""
+    from core import guardian_envelopes
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+    stored = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    if stored and stored.get(guardian_envelopes.PARENT_FIELD):
+        stored = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"id": stored[guardian_envelopes.PARENT_FIELD], "barn_id": stored.get("barn_id")}, {"_id": 0})
+    if not stored or not stored.get("leasee_grant_id"):
+        return False
+    status = stored.get("local_status") or stored.get("status")
+    if stored.get("document_type") != LEASE_DOCUMENT_TYPE or status != "completed":
+        return False
+    row = await db[grants.COLLECTION].find_one({"id": stored["leasee_grant_id"], "grant_type": grants.GRANT_TYPE,
+                                                "barn_id": stored.get("barn_id")}, {"_id": 0})
+    if not row or row.get("grantee_user_id") != stored.get("subject_user_id"):
+        return False
+    agreement = row.get("agreement") or {}
+    if agreement.get("kind") != "docusign" or agreement.get("request_id") != stored.get("id"):
+        return False
+    return await grants.lessee_missing_from_horse(db, row)
 
 
 async def linked_copy(db, grant_row: Dict[str, Any]) -> Optional[Dict[str, Any]]:

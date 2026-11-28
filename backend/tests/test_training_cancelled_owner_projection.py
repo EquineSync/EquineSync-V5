@@ -185,7 +185,9 @@ def test_structured_cancellation_does_not_rewrite_or_withdraw_an_independent_pub
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             assert (await client.post("/api/training/training/share", headers=headers["trainer"], json={"owner_visible": True})).status_code == 200
             before = await client.get("/api/owner-updates", headers=headers["owner"])
-            assert before.status_code == 200 and before.json() == [published]
+            # FF-11-R005: the owner reads the owner's copy (no author, publisher or barn ids).
+            owner_copy = {k: published[k] for k in ("id", "horse_id", "kind", "body", "status", "visibility", "published_at")}
+            assert before.status_code == 200 and before.json() == [owner_copy]
             assert (await client.post("/api/training/training/cancel", headers=headers["trainer"], json={"reason": "PRIVATE CANCELLATION REASON"})).status_code == 200
             after = await client.get("/api/owner-updates", headers=headers["owner"])
             assert after.status_code == 200 and after.json() == before.json()

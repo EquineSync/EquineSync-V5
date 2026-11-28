@@ -119,6 +119,19 @@ HOLDS: Dict[str, Dict] = {
     "horse_provider_assignments": {"message": "A provider holds a grant on this profile", "open": {"status": "active"}},
     "custodian_removal_requests": {"message": "A custodian's removal is open on this profile", "open": {"status": {"$in": ["pending_owner_approval", "blocked_account_standing", "approving"]}}},
     "safety_stops": {"message": "A safety stop is active on this profile", "field": "subject_id", "open": {"status": {"$in": ["active", "hard_stop"]}}},
+    # FF-06-R007: a request waiting on the duplicate could never be decided or withdrawn once it is merged away. The
+    # merge's own transaction refuses it too (routes/horses.merge_horse), after meeting a save on the horse's serial.
+    "horse_identity_requests": {"message": "This profile has a change request waiting for the owner", "open": {"status": "pending"}},
+    # FF-06-R008-B: a correction request waiting on the duplicate is about an entry a merge moves, and it was asked of the
+    # people who may correct it as it stood; decided, withdrawn or unresolved ones are records of what was asked and stay.
+    # Matched by the horse alone ("barn": None): a request keeps the barn that entered its entry, which a move leaves
+    # behind, and a horse id names one horse. With its switch off nobody can decide or withdraw it (its routes are
+    # 404), so the refusal says that and never to end it first ("switch", "while_off"; the lead, 24 Nov 2026). The
+    # merge's own transaction reads it again (routes/horses.merge_horse), after meeting a save on the horse's serial.
+    "clinical_correction_requests": {"message": "This profile has a correction request waiting for a decision",
+                                     "barn": None, "open": {"status": "pending"}, "switch": "clinical_corrections",
+                                     "while_off": "correction requests are switched off here, so it can't be decided "
+                                                  "or withdrawn until they're back on."},
 }
 # Held on both profiles, a person has to end one: a clinical or training call.
 ACTIVE_ON_BOTH: Dict[str, Tuple[str, Dict]] = {
@@ -131,7 +144,7 @@ RUNNING_MONEY: Dict[str, str] = {"recurring_charges": "horse_id", "provider_recu
 OPEN_TRANSFER_STATES: Tuple[str, ...] = ("pending", "approved")
 STAYS: Tuple[str, ...] = (
     "audit_log", "horse_ledger_audit", "horse_ledger_alert_events", "horse_lifecycle_events", "horse_corrections", "horse_life_facts",
-    "care_plan_changes", "horse_passports", "horse_identity_requests", "horse_merges", "horse_merge_runs", "horse_merge_move_items", "sync_conflicts", "horse_transfer_archives", "custodian_removal_requests",
+    "care_plan_changes", "horse_passports", "horse_identity_requests", "horse_identity_serials", "horse_merges", "horse_merge_runs", "horse_merge_move_items", "sync_conflicts", "horse_transfer_archives", "custodian_removal_requests",
     "lease_agreement_copies", "document_requests", "document_templates", "digital_forms", "invoices", "invoice_issued_documents",
     "invoice_quick_items", "provider_invoices", "trainer_invoice_drafts", "dispute_cases", "board_moves", "billing_responsibilities",
     *RUNNING_MONEY, "provider_payer_designations", "provider_visits", "horse_provider_visit_entries",

@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone, timedelta
 import math
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from core import barn_scope, billing_access, invoice_aging
 from core.account_route_context import resolve_read_facility_barn_id
@@ -126,6 +126,24 @@ async def _withheld_summary(db, barn_id: str, visibility: Dict[str, Any]) -> Dic
 def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
     router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
+    @router.get("/readiness")
+    async def readiness(account_id: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-01-R003 (R003-2b): readiness by area, each from its own source, for the barn's setup roles."""
+        from core import facility_readiness
+        from core.permissions import require_setup_role
+        require_setup_role(user)
+        barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
+        # As the summary: a person whose place in this barn ended, was suspended or was rejected reads nothing of it,
+        # whatever role the account still carries (routes/pulse._left_this_barn). No row at all is not that.
+        from routes import pulse
+        if await pulse._left_this_barn(db, user, barn_id):
+            from core.account_context import resolve_active_context
+            context = await resolve_active_context(db, user, requested_account_id=barn_id)
+            if not context.get("active_context"):
+                raise HTTPException(403, "Readiness is not available to you")
+        from core.billing_access import is_minor_account
+        return await facility_readiness.readiness(db, barn_id, minor=is_minor_account(user))
+
     @router.get("/summary")
     async def dashboard(account_id: Optional[str] = None, as_of_date: Optional[date] = None, user=Depends(get_current_user)):
         """Engine-derived dashboard counts. Feed/meds/lesson counts come from
@@ -159,7 +177,9 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         from core.horse_scope import fence_clause   # FD-27: a horse whose owner removed the reader is not counted
         stall_rest = await db.horses.count_documents({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]},
                                                       **await fence_clause(db, user, "id", barn_id)})
-        active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]}})
+        from core.clinical_corrections import NOT_MARKED   # FF-06-R008-A: an injury marked as never real isn't counted
+        active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]},
+                                                             **NOT_MARKED})
 
         feed_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
                   "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}}

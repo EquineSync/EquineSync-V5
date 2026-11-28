@@ -6,7 +6,8 @@ import { StaffSuppliesCard } from "../components/RecurringSuppliesCard";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ArrivalEntryLink } from "./HorseStays";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useParams, useSearchParams, Link } from "react-router-dom";
+import { useLocation, useParams, useSearchParams, Link } from "react-router-dom";
+import useHashLanding from "../hooks/useHashLanding";
 import { api, fmtDate, money, activeBarn } from "../lib/api";
 import { Card, StatusPill } from "../components/Primitives";
 import BackLink from "../components/BackLink";
@@ -34,6 +35,8 @@ import ProviderRecommendationsPanel from "../components/ProviderRecommendationsP
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import RiderRideEntriesPanel from "../components/RiderRideEntriesPanel";
 import MedicationOrderEntry from "../components/MedicationOrderEntry";
+import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
+import { RowCorrectionRequests, StaffCorrectionRequestsProvider } from "../components/ClinicalCorrectionRequests";
 
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
 const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
@@ -83,6 +86,24 @@ function HorseProfileBody({id,user}) {
   const [tab, setTab] = useState("Overview");
   // FF-06-R009: the tab is part of the address, replaced in place so Back still returns to where the page was opened from.
   // The address chooses the tab (the effect below), so a navigation the draft guard holds back changes nothing.
+  // FF-07-R009 (lead L1): Share Passport opens the reviewed share in Ledger access, and the page lands on it there.
+  // Each following of the link is a new navigation, so the share opens again even after it was closed.
+  const { hash, key: navigation } = useLocation();
+  const sharing = hash === "#share-passport" ? navigation : null;
+  const [shareTarget, setShareTarget] = useState(false);   // the panel says the share (or what it says instead) is there
+  // Once the link has landed, the page stays landed for that navigation: the share closed and opened again with the
+  // panel's own button, or a new panel, moves nothing, and a share opened isn't opened again. A failed read is no
+  // landing to keep: Try again lands on what it brings, the share it opens included.
+  const [shareLandedFor, setShareLandedFor] = useState(null);
+  const [shareOpenedFor, setShareOpenedFor] = useState(null);
+  useEffect(() => {
+    if (!sharing || !shareTarget) return;
+    if (shareTarget !== "failed") setShareLandedFor(sharing);
+    if (shareTarget === "share") setShareOpenedFor(sharing);
+  }, [sharing, shareTarget]);
+  const shareLanded = Boolean(sharing) && shareLandedFor === sharing;
+  const shareOpened = Boolean(sharing) && shareOpenedFor === sharing;
+  useHashLanding(tab === "Ledger access" && (Boolean(shareTarget) || shareLanded), ["share-passport"]);
   const chooseTab = (t) => {
     const next = new URLSearchParams(query);
     if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
@@ -202,6 +223,13 @@ function HorseProfileBody({id,user}) {
 
       {horse.id === id && <div className="mb-6"><LifeEventsPanel horseId={id} /></div>}
 
+      {/* Admin and barn managers may always share a horse at their barn; a trainer only the horses assigned to them,
+          which the Ledger access tab's own Share Passport button knows (core/horse_ledger_grants.grantor_role). */}
+      {["admin", "barn_manager"].includes(user?.role) && <div className="mb-3">
+        <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-lilac"
+          data-testid="horse-share-passport-link">Share Passport</Link>
+      </div>}
+
       {/* Tabs — the strip scrolls sideways at any width where the tabs don't fit; ≥44px hit targets.
           shrink-0 keeps each tab as wide as its label: tap-44 sets a min-width, which replaces the flex default
           and would let a full strip squeeze the tabs to 44px and print their labels over each other. */}
@@ -266,8 +294,17 @@ function HorseProfileBody({id,user}) {
       {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={[m.dosage, m.frequency, m.route].filter(Boolean).join(" · ")} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
-      {tab === "Health" && <List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => <Row title={v.title} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)} />} />}
-      {tab === "Injuries" && <List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => <Row title={i.title} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>} />} />}
+      {/* FF-06-R008-A: each entry's label and history, and Correct or Mark where the server allows it. */}
+      {tab === "Health" && <StaffCorrectionRequestsProvider><List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => isRemoved(v) ? <Row title={REMOVED_LINE} /> : <Row title={<>{v.title}<CorrectionLabel row={v} /></>} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)}>
+        <CorrectionHistory row={v} fields={VET_FIELDS} />
+        <CorrectionActions row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
+        <RowCorrectionRequests row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
+      </Row>} /></StaffCorrectionRequestsProvider>}
+      {tab === "Injuries" && <StaffCorrectionRequestsProvider><List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => isRemoved(i) ? <Row title={REMOVED_LINE} /> : <Row title={<>{i.title}<CorrectionLabel row={i} /></>} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>}>
+        <CorrectionHistory row={i} fields={INJURY_FIELDS} />
+        <CorrectionActions row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
+        <RowCorrectionRequests row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
+      </Row>} /></StaffCorrectionRequestsProvider>}
       {tab === "Wellness" && <List items={wellness} failed={failedLists.wellness} onRetry={retry} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
       {tab === "Training" && <>
         {/* FF-13-R001 (D1): the horse's training programs, and End for whoever may end one; hidden while programs are off. */}
@@ -291,7 +328,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
         <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
-      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable /></Card>}
+      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} shareOpened={shareOpened} onShareTarget={setShareTarget} /></Card>}
       {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} showUnavailable /></Card>}
     </div>
   );
@@ -304,13 +341,16 @@ const Mini = ({ label, value, accent, small }) => (
   </div>
 );
 
-const Row = ({ title, sub, right }) => (
-  <div className="flex items-center justify-between py-4 hairline gap-4">
-    <div className="flex-1 min-w-0">
-      <div className="text-equine-ivory text-[14.5px]">{title}</div>
-      <div className="text-equine-inkMuted text-[12.5px] mt-0.5 truncate">{sub}</div>
+const Row = ({ title, sub, right, children }) => (
+  <div className="py-4 hairline">
+    <div className="flex items-center justify-between gap-4">
+      <div className="flex-1 min-w-0">
+        <div className="text-equine-ivory text-[14.5px]">{title}</div>
+        <div className="text-equine-inkMuted text-[12.5px] mt-0.5 truncate">{sub}</div>
+      </div>
+      <div className="text-equine-silver/80 text-[13px]">{right}</div>
     </div>
-    <div className="text-equine-silver/80 text-[13px]">{right}</div>
+    {children}
   </div>
 );
 

@@ -23,6 +23,10 @@ jest.mock("../components/FounderWalkthrough", () => ({ __esModule: true, default
 const START = "2026-10-21T12:00:00.000Z";
 const task = (id, status, scheduled_at, extra = {}) => ({ id, title: `Synthetic ${id}`, category: "farrier", status, scheduled_at, ...extra });
 let items;
+let matching;   // the server's count of every open visit of the same read, when it gives one
+// R003-3: the barn's day, with one task assigned to the manager viewing.
+const TODAY = { timezone: "UTC", local_date: "2026-10-21", groups: { due_now: [
+  { id: "mine", title: "Synthetic mine", status: "due", scheduled_at: START, assignee_user_id: "synthetic-manager" }] } };
 const settle = async () => { await act(async () => {}); };
 
 beforeEach(() => {
@@ -31,12 +35,22 @@ beforeEach(() => {
   jest.setSystemTime(new Date(START));
   mockActor = { id: "synthetic-manager", role: "barn_manager", barn_id: "synthetic-barn" };
   items = [];
+  matching = undefined;
   api.get.mockImplementation((path) => {
-    if (path === "/tasks") return Promise.resolve({ data: { items } });
+    if (path === "/tasks") return Promise.resolve({ data: { items, ...(matching === undefined ? {} : { matching }) } });
     if (path === "/dashboard/summary") return Promise.resolve({ data: { total_horses: 2 } });
     if (path === "/onboarding/steps") return Promise.resolve({ data: { steps: [] } });
     if (path === "/onboarding/progress") return Promise.resolve({ data: { completed: false, percent: 40, steps: {} } });
     if (path === "/subscriptions/me") return Promise.resolve({ data: {} });
+    // R003-2b: the readiness panel reads each area's own source; here nothing is configured.
+    if (path === "/dashboard/readiness") return Promise.resolve({ data: { as_of: START, areas: {
+      billing: { state: "unavailable", words: "Payout setup not finished", source: "stripe_connect", as_of: START },
+      documents: { state: "unavailable", words: "Not set up", source: "docusign", as_of: START },
+      permissions: { state: "unavailable", words: "Not tracked yet", source: "platform", as_of: START } }, counts: {} } });
+    // R003-3: the viewer's own day.
+    if (path === "/tasks/today") return Promise.resolve({ data: TODAY });
+    if (path === "/lessons") return Promise.resolve({ data: [] });
+    if (path === "/messages/unread-summary") return Promise.resolve({ data: { count: 0, latest: [], as_of: START } });
     throw new Error(`Unexpected GET ${path}`);
   });
 });
@@ -67,7 +81,40 @@ test("AC003: a visit overdue by its own rule shows as needing action, before an 
 test("AC003: the care read asks the server for open vet, farrier and rehab visits up to a week ahead, with no lower date bound", async () => {
   await show();
   const [, config] = api.get.mock.calls.find(([path]) => path === "/tasks");
-  expect(config.params).toEqual({ categories: "vet,farrier,rehab", open_only: true, end: "2026-10-28T12:00:00.000Z", limit: 200 });
+  expect(config.params).toEqual({ categories: "vet,farrier,rehab", open_only: true, order: "urgency", end: "2026-10-28T12:00:00.000Z", limit: 200 });
+});
+
+// R003-2a (lead, 22 Nov 2026): "The "and N more" line on the care card". The server counts every open visit of the
+// same read (fence included); the card shows four and says how many more there are.
+test("the card says how many more open visits there are than it shows", async () => {
+  items = ["a", "b", "c", "d", "e", "f"].map((id, n) => task(id, "scheduled", `2026-10-2${2 + n}T13:00:00.000Z`));
+  matching = 9;
+  await show();
+  const card = screen.getByTestId("upcoming-care-card");
+  expect(card.querySelectorAll("[data-testid^='care-visit-']")).toHaveLength(4);
+  expect(within(card).getByTestId("care-visits-more")).toHaveTextContent("and 5 more open visits");
+});
+
+test("no 'more' line when every open visit is shown", async () => {
+  items = [task("a", "scheduled", "2026-10-22T13:00:00.000Z")];
+  matching = 1;
+  await show();
+  expect(screen.queryByTestId("care-visits-more")).toBeNull();
+});
+
+test("no 'more' line when the server gives no count: the card never guesses one", async () => {
+  items = ["a", "b", "c", "d", "e", "f"].map((id, n) => task(id, "scheduled", `2026-10-2${2 + n}T13:00:00.000Z`));
+  matching = undefined;
+  await show();
+  expect(screen.queryByTestId("care-visits-more")).toBeNull();
+});
+
+test("one more is said in the singular", async () => {
+  items = ["a", "b", "c", "d", "e"].map((id, n) => task(id, "scheduled", `2026-10-2${2 + n}T13:00:00.000Z`));
+  matching = 5;
+  await show();
+  expect(screen.getByTestId("care-visits-more")).toHaveTextContent("and 1 more open visit");
+  expect(screen.getByTestId("care-visits-more")).not.toHaveTextContent("visits");
 });
 
 test("an overdue visit comes first even when it was booked after one that is due now, and both before upcoming", async () => {
@@ -121,6 +168,14 @@ test("Today first: the day's work comes before the setup card, the proof panel a
     if (path === "/onboarding/progress") return Promise.resolve({ data: { completed: false, percent: 40, steps: {},
       owner_needed: [{ horse_id: "h1", name: "Synthetic horse" }] } });
     if (path === "/subscriptions/me") return Promise.resolve({ data: {} });
+    // R003-2b: the readiness panel reads each area's own source; here nothing is configured.
+    if (path === "/dashboard/readiness") return Promise.resolve({ data: { as_of: START, areas: {
+      billing: { state: "unavailable", words: "Payout setup not finished", source: "stripe_connect", as_of: START },
+      documents: { state: "unavailable", words: "Not set up", source: "docusign", as_of: START },
+      permissions: { state: "unavailable", words: "Not tracked yet", source: "platform", as_of: START } }, counts: {} } });
+    if (path === "/tasks/today") return Promise.resolve({ data: TODAY });
+    if (path === "/lessons") return Promise.resolve({ data: [] });
+    if (path === "/messages/unread-summary") return Promise.resolve({ data: { count: 0, latest: [], as_of: START } });
     throw new Error(`Unexpected GET ${path}`);
   });
   await show();
@@ -128,10 +183,15 @@ test("Today first: the day's work comes before the setup card, the proof panel a
   const today = screen.getByText("Right Now · Immediate Tasks");
   const care = screen.getByTestId("upcoming-care-card");
   const attention = screen.getByText("Attention · Alerts");
+  // R003-3: the viewer's own day is part of Today, before setup and readiness.
+  const mine = screen.getByTestId("today-for-you");
+  expect(within(mine).getByTestId("assigned-task-mine")).toHaveTextContent("Due now");
+  expect(after(today, mine)).toBe(true);
   for (const later of [screen.getByTestId("setup-checklist-card"), screen.getByTestId("facility-proof-snapshot"),
     screen.getByTestId("facility-readiness-panel")]) {
     expect(after(today, later)).toBe(true);
     expect(after(care, later)).toBe(true);
+    expect(after(mine, later)).toBe(true);
   }
   const ownerNeeded = screen.getByTestId("dashboard-owner-needed");
   expect(after(attention, ownerNeeded)).toBe(true);
