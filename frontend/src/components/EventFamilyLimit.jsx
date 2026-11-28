@@ -33,8 +33,7 @@ function LimitForm({ riderId, budget, version, write, close }) {
 export default function EventFamilyLimit({ riderId, name, budget, version, editing, setEditing, write }) {
   return <section className="mt-4 space-y-2">
     <p>{budget ? "Family limit · " + eventMoney(budget.max_cents) : "No family limit is set."}</p>
-    <p>For a child’s limit</p>
-    <p>This limit is shared by {name}'s family. Any guardian of {name} can see it and change it.</p>
+    <p>If {name} is a child, this limit is shared by {name}'s family and any guardian of {name} can see it and change it.</p>
     {budget?.share_with_trainer && <p>This limit is currently shared with staff who have training-management access at this barn.</p>}
     {editing === riderId ? <LimitForm {...{ riderId, budget, version, write }} close={() => setEditing(null)} />
       : <button type="button" className="btn-secondary" disabled={editing !== null} onClick={() => setEditing(riderId)}>

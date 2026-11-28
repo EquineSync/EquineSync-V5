@@ -8,11 +8,18 @@ const list = (items, rule) => Array.isArray(items) && items.every(item => item &
 const text = v => v == null || typeof v === "string";
 const textFields = (row, keys) => keys.every(key => text(row[key]));
 const horseRow = h => typeof h.horse_id === "string" && Number.isInteger(h.order);
-export function validTransport(data, event) {
+function consistentTrip(trip, refusal) {
+  if (!refusal || refusal.suffix.split("/")[2] !== encodeURIComponent(trip.id)) return true;
+  if (trip.version < refusal.version) return false;
+  if (refusal.code === "trip_cancelled") return trip.cancelled === true;
+  // A later correction can legitimately retract a recorded departure.
+  return trip.version > refusal.version || trip.status?.departed === true;
+}
+export function validTransport(data, event, tripRefusal) {
   const observed = status => typeof status?.departed === "boolean" && typeof status?.arrived === "boolean";
   return data?.event_id === event.id && list(data.trips, t =>
     [t.id, t.kind, t.direction, t.label].every(k => typeof k === "string") && text(t.planned_departure_at) && text(t.planned_arrival_at) &&
-    (event.can_manage ? Number.isInteger(t.version) && textFields(t, ["notes", "responsible_user_id"]) &&
+    (event.can_manage ? Number.isInteger(t.version) && consistentTrip(t, tripRefusal) && textFields(t, ["notes", "responsible_user_id"]) &&
       list(t.load, horseRow) && list(t.checklist, c => typeof c.id === "string" && typeof c.label === "string" && typeof c.done === "boolean" &&
         textFields(c, ["horse_id", "responsible_user_id"])) &&
       list(t.observations, o => typeof o.id === "string" && typeof o.kind === "string" && textFields(o, ["at", "note", "horse_id"])) && observed(t.status) && Array.isArray(t.status.horses_loaded)
