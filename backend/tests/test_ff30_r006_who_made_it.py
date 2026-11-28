@@ -10,7 +10,10 @@ One read, `GET /api/document-signatures/requests/{id}/trainer-grounds`, for the 
 is built from the records the rule itself rests on (core/child_rider_trainers hands them back), so what it lists is
 what the rule opens. Real Mongo; the agreement is the minor's kept one the SC-3 tests use.
 """
+import logging
+
 import pytest
+from pymongo.errors import OperationFailure
 
 from core import child_rider_trainers, lesson_openings
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
@@ -446,20 +449,23 @@ def test_each_standing_place_is_shown_with_who_made_it_so_it_can_be_checked_afte
 
 def test_an_edit_of_the_opening_made_before_the_place_is_not_shown(on_mongo, ds, voids, monkeypatch):
     # An edit before the place was made cannot have touched it: the place was made inside the opening's dates as they
-    # then stood. Only what was done since is shown.
+    # then stood. Only what was done since is shown. One made at the same moment as the place is shown: the records
+    # cannot say which came first.
     switched_on(monkeypatch)
 
     async def scenario(db, api):
         await the_childs_agreement(db, api, monkeypatch, rider=TIED)
         await a_manager(db)
-        await a_place(db)
+        await a_place(db, starts_on="2026-11-23")
         await db[lesson_openings.COMMITMENTS].update_one({"id": "lsc-1"}, {"$set": {"created_at": MADE}})
         log = [{"request_id": "rq-1", "op": "change_opening", "by_user_id": "max", "at": "2026-11-10T08:00:00+00:00",
                 "body_hash": "h1"},
-               {"request_id": "rq-2", "op": "change_opening", "by_user_id": "mgr", "at": "2026-11-24T08:00:00+00:00",
-                "body_hash": "h2"}]
+               {"request_id": "rq-2", "op": "change_opening", "by_user_id": "max", "at": MADE, "body_hash": "h2"},
+               {"request_id": "rq-3", "op": "change_opening", "by_user_id": "mgr", "at": "2026-11-24T08:00:00+00:00",
+                "body_hash": "h3"}]
         await db[lesson_openings.OPENINGS].update_one({"id": "op-1"}, {"$set": {"request_log": log}})
         assert only(only((await shown(db))["trainers"])["grounds"]).get("changed") == [
+            {"kind": "opening_edited", "by": person("Max Manager"), "at": MADE, "recorded": True},
             {"kind": "opening_edited", "by": person("Mia Manager"), "at": "2026-11-24T08:00:00+00:00", "recorded": True}]
     on_mongo(scenario)
 
@@ -479,18 +485,82 @@ def test_past_ten_edits_of_the_opening_the_earlier_ones_are_counted(on_mongo, ds
     on_mongo(scenario)
 
 
-def test_an_index_on_the_same_keys_made_by_hand_does_not_stop_the_panel(on_mongo, ds, voids, monkeypatch):
-    # MongoDB refuses a second index on the same keys under another name. One made by hand or by Atlas serves the
-    # read as well, so the panel leaves it and answers (as core/lifespan does for its own indexes).
+EVENTS_KEYS = [("record_id", 1), ("event_type", 1), ("created_at", 1)]   # how the panel reads substitution events
+
+
+async def events_indexes(db):
+    """Each index on the lesson events, by name: its keys in order."""
+    return {info["name"]: list(dict(info["key"]).items())
+            for info in await db.lesson_training_events.list_indexes().to_list(50)}
+
+
+async def no_events_index(db):
+    """Drop any index on the keys the panel reads the events by. conftest clears rows between tests, not indexes, so
+    one made by an earlier test (or by the panel itself) would otherwise still be there."""
+    for name, keys in (await events_indexes(db)).items():
+        if keys == EVENTS_KEYS:
+            await db.lesson_training_events.drop_index(name)
+
+
+def footing_log(caplog):
+    return [record.getMessage() for record in caplog.records if record.name == "core.signed_copy_footing"]
+
+
+def test_the_panel_makes_the_events_index_when_none_exists(on_mongo, ds, voids, monkeypatch, caplog):
+    # The panel reads each shown lesson's substitution events by lesson. Where no index on those keys exists, a read
+    # with a lesson to show makes one, and logs nothing.
     switched_on(monkeypatch)
 
     async def scenario(db, api):
         await the_childs_agreement(db, api, monkeypatch, rider=TIED)
-        await db.lesson_training_events.create_index([("record_id", 1), ("event_type", 1), ("created_at", 1)],
-                                                     name="made_by_hand")
+        await no_events_index(db)
+        await a_lesson(db, created_by_user_id="trina", created_at=MADE)
+        assert EVENTS_KEYS not in (await events_indexes(db)).values()
+        assert [t["name"] for t in (await shown(db))["trainers"]] == ["Trina"]
+        assert EVENTS_KEYS in (await events_indexes(db)).values()
+    with caplog.at_level(logging.WARNING, logger="core.signed_copy_footing"):
+        on_mongo(scenario)
+    assert footing_log(caplog) == []
+
+
+def test_an_index_on_the_same_keys_made_by_hand_does_not_stop_the_panel(on_mongo, ds, voids, monkeypatch, caplog):
+    # MongoDB refuses a second index on the same keys under another name. Where one exists, made by hand or by Atlas,
+    # the panel makes no other, logs nothing and answers (as core/lifespan does for its own indexes).
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await no_events_index(db)
+        await db.lesson_training_events.create_index(EVENTS_KEYS, name="made_by_hand")
+        before = await events_indexes(db)
         await a_lesson(db, created_by_user_id="trina", created_at=MADE)
         assert [t["name"] for t in (await shown(db))["trainers"]] == ["Trina"]
-    on_mongo(scenario)
+        assert await events_indexes(db) == before
+        await no_events_index(db)                                   # no hand-made index is left for later tests
+    with caplog.at_level(logging.WARNING, logger="core.signed_copy_footing"):
+        on_mongo(scenario)
+    assert footing_log(caplog) == []
+
+
+def test_when_the_events_index_cannot_be_made_the_panel_still_answers_and_the_log_says_why(on_mongo, ds, voids,
+                                                                                         monkeypatch, caplog):
+    # An index is for speed. If it cannot be made (here the database user may not create indexes), the panel answers
+    # without it, and the log names the error and its code. Never the error's message, which can name the database.
+    switched_on(monkeypatch)
+
+    async def cannot_make(collection, keys):
+        raise OperationFailure("not authorized on equinesync to execute command { createIndexes: ... }", code=13)
+
+    monkeypatch.setattr("core.lifespan._ensure_index_on_keys", cannot_make)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db, created_by_user_id="trina", created_at=MADE)
+        assert [t["name"] for t in (await shown(db))["trainers"]] == ["Trina"]
+    with caplog.at_level(logging.WARNING, logger="core.signed_copy_footing"):
+        on_mongo(scenario)
+    assert footing_log(caplog) == [
+        "signed_copy_footing: the substitution events index was not made: OperationFailure (code 13)"]
 
 
 def test_a_standing_place_shows_each_edit_of_its_opening(on_mongo, ds, voids, monkeypatch):
