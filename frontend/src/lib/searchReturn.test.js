@@ -164,6 +164,29 @@ test("after a Back and its confirmation a page that was never left gets nothing"
   expect(atKeptEntry()).toBeNull();
 });
 
+test("a Back whose session cannot be read drops the query", () => {
+  keep(); leave();
+  const version = jest.spyOn(sessionIdentity, "version").mockImplementation(() => { throw new Error("unreadable"); });
+  try { back(); } finally { version.mockRestore(); }
+  reconfirm();
+  expect(atKeptEntry()).toBeNull();
+});
+
+test("after a Back, a return whose session cannot be read gets nothing and uses the query up", () => {
+  keep(); leave(); back(); reconfirm();
+  const get = jest.spyOn(sessionIdentity, "get").mockImplementation(() => { throw new Error("unreadable"); });
+  try { expect(atKeptEntry()).toBeNull(); } finally { get.mockRestore(); }
+  expect(atKeptEntry()).toBeNull();
+});
+
+test("with no Back, a return under an unconfirmed session uses the query up, as before", () => {
+  keep();
+  sessionIdentity.beginValidation();
+  expect(leaveAndReturn()).toBeNull();
+  sessionIdentity.set(morgan);
+  expect(atKeptEntry()).toBeNull();
+});
+
 test("a page leaving takes it", () => {
   keep();
   window.dispatchEvent(new Event("pagehide"));
