@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core.auth import create_token
+from routes import dashboard
 
 BARN = "barn_fd27b"
 USERS = {"mgr_removed": "barn_manager", "mgr_other": "barn_manager", "tr_old": "trainer", "tr_now": "trainer"}
@@ -16,6 +17,14 @@ USERS = {"mgr_removed": "barn_manager", "mgr_other": "barn_manager", "tr_old": "
 
 def h(user):
     return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}"}
+
+
+@pytest.fixture(autouse=True)
+def one_instant(monkeypatch):
+    """The seed and the summary read one instant, so the barn's midnight can never fall between them (as in
+    test_dashboard_summary_follows_visibility_policy)."""
+    now = dashboard._now_utc()
+    monkeypatch.setattr(dashboard, "_now_utc", lambda: now)
 
 
 @pytest.fixture
@@ -29,7 +38,7 @@ def db(isolated_app_database):
         {"id": "h_fenced", "barn_id": BARN, "name": "Fenced", "status": "stall_rest",
          "removed_custodian_user_ids": ["mgr_removed"]},
         {"id": "h_open", "barn_id": BARN, "name": "Open", "status": "stall_rest"}])
-    now = datetime.now(timezone.utc)
+    now = dashboard._now_utc()
     for tid, horses, when in (("t_fenced", ["h_fenced"], now), ("t_open", ["h_open"], now),
                               ("t_both", ["h_open", "h_fenced"], now), ("t_yard", [], now),
                               ("t_fenced_old", ["h_fenced"], now - timedelta(days=2))):
@@ -118,7 +127,7 @@ def test_the_barn_board_and_the_dashboard_count_leave_out_a_fenced_horse(client,
 
 
 def _more_incidents(db):
-    now = datetime.now(timezone.utc).isoformat()
+    now = dashboard._now_utc().isoformat()
     db.incidents.insert_many([{"id": "i_yard", "barn_id": BARN, "title": "Gate broken", "occurred_at": now},
                               {"id": "i_closed", "barn_id": BARN, "horse_id": "h_open", "status": "closed", "title": "Old",
                                "occurred_at": now}])
@@ -155,8 +164,9 @@ def test_the_summary_counts_no_feed_task_of_a_fenced_horse(client, db):
 
 
 def _medication_tasks(db):
-    now = datetime.now(timezone.utc)
-    for tid, horses in (("m_fenced", ["h_fenced"]), ("m_open", ["h_open"]), ("m_yard", [])):
+    now = dashboard._now_utc()
+    for tid, horses in (("m_fenced", ["h_fenced"]), ("m_open", ["h_open"]), ("m_both", ["h_open", "h_fenced"]),
+                        ("m_yard", [])):
         db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "title": tid, "category": "medication",
                              "status": "scheduled", "priority": "standard", "scheduled_at": now.isoformat(),
                              "window_start": now.isoformat(), "window_end": (now + timedelta(hours=1)).isoformat(),
@@ -166,17 +176,23 @@ def _medication_tasks(db):
 
 def test_the_summary_counts_no_medication_due_for_a_fenced_horse(client, db):
     _medication_tasks(db)
-    assert summary(client, "mgr_removed")["meds_due"] == 2   # m_open and m_yard
-    assert summary(client, "mgr_other")["meds_due"] == 3
+    assert summary(client, "mgr_removed")["meds_due"] == 2   # m_open and m_yard; never m_fenced or m_both
+    assert summary(client, "mgr_other")["meds_due"] == 4
+
+
+def _missed_doses(db, now, task_ids):
+    for tid in task_ids:
+        db.task_completions.insert_one({"id": "c_" + tid, "tenant_id": "default", "barn_id": BARN, "task_id": tid,
+                                        "outcome": "refused" if tid != "m_yard" else "skipped",
+                                        "completed_at": now.isoformat()})
 
 
 def test_the_summary_counts_no_missed_dose_of_a_fenced_horse(client, db):
-    now = _medication_tasks(db)
-    for tid in ("m_fenced", "m_open"):
-        db.task_completions.insert_one({"id": "c_" + tid, "tenant_id": "default", "barn_id": BARN, "task_id": tid,
-                                        "outcome": "refused", "completed_at": now.isoformat()})
-    assert summary(client, "mgr_removed")["meds_missed"] == 1
-    assert summary(client, "mgr_other")["meds_missed"] == 2
+    """A dose on a task with no horse still counts; one on a task that names the fenced horse, alone or with another,
+    doesn't (the review at f7c48250: over-fencing was not pinned)."""
+    _missed_doses(db, _medication_tasks(db), ("m_fenced", "m_open", "m_both", "m_yard"))
+    assert summary(client, "mgr_removed")["meds_missed"] == 2   # m_open and m_yard
+    assert summary(client, "mgr_other")["meds_missed"] == 4
 
 
 def test_the_summary_counts_no_active_injury_of_a_fenced_horse(client, db):
@@ -196,12 +212,19 @@ def test_the_summary_wellness_reads_no_fenced_horse(client, db):
 
 
 def test_the_summary_counts_stay_the_same_for_a_reader_fenced_from_nothing(client, db):
-    """No fence anywhere in the barn: every count is as before (here, as for the reader fenced from nothing)."""
-    db.horses.update_one({"id": "h_fenced"}, {"$unset": {"removed_custodian_user_ids": ""}})
-    removed, other = summary(client, "mgr_removed"), summary(client, "mgr_other")
-    for key in ("total_horses", "feed_today_total", "feed_pending", "meds_due", "meds_missed", "stall_rest",
-                "active_injuries", "open_incidents", "lessons_today", "avg_wellness"):
-        assert removed[key] == other[key], key
+    """No fence anywhere in the barn: every count is as before, and the same for both readers, with a record of every
+    kind seeded (the review at f7c48250: it compared mostly zeros)."""
+    _missed_doses(db, _medication_tasks(db), ("m_fenced", "m_open", "m_both", "m_yard"))
+    _more_incidents(db)
+    db.injuries.insert_many([{"id": "inj_fenced", "barn_id": BARN, "horse_id": "h_fenced", "status": "active"},
+                             {"id": "inj_open", "barn_id": BARN, "horse_id": "h_open", "status": "active"}])
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"wellness_score": 20}, "$unset": {"removed_custodian_user_ids": ""}})
+    db.horses.update_one({"id": "h_open"}, {"$set": {"wellness_score": 80}})
+    expected = {"total_horses": 2, "feed_today_total": 4, "feed_pending": 4, "meds_due": 4, "meds_missed": 4,
+                "stall_rest": 2, "active_injuries": 2, "open_incidents": 3, "avg_wellness": 50}
+    for user in ("mgr_removed", "mgr_other"):
+        body = summary(client, user)
+        assert {key: body[key] for key in expected} == expected, user
 
 
 def test_community_help_routes_to_the_current_trainer(client, db):
