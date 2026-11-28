@@ -697,13 +697,14 @@ def test_an_unpaid_session_binds_only_by_inference_from_stored_facts(monkeypatch
 
 
 @pytest.mark.parametrize("case", ["names_todays_account", "names_another_account", "differs_from_the_stored_account",
-                                  "paid_and_names_stripes_destination", "paid_and_names_another_account",
-                                  "not_an_account_id", "no_stored_account"])
+                                  "account_replaced_since", "paid_and_names_stripes_destination",
+                                  "paid_and_names_another_account", "not_an_account_id", "no_stored_account"])
 def test_a_session_that_names_its_destination_is_compared_directly(monkeypatch, case):
     """Q35 on #1670: a session that carries its destination in its metadata (`provider_connect_account_id`) is
     compared directly. Unpaid, it binds when the account named is today's payee account and the invoice's stored
     one where there is one; that is not an inference, and with no account stored the metadata shows which account
-    the lost checkout named. Paid, Stripe's record governs, and metadata that differs from the PaymentIntent's
+    the lost checkout named. Naming the stored account is not enough: if the payee's account was replaced since,
+    it stays held. Paid, Stripe's record governs, and metadata that differs from the PaymentIntent's
     destination stays held. A value that is not an account id stays held: there is no fall back to the inference,
     which here would bind (the provider's account was made long before the claim)."""
     async def check(c, world):
@@ -717,6 +718,8 @@ def test_a_session_that_names_its_destination_is_compared_directly(monkeypatch, 
         session["metadata"]["provider_connect_account_id"] = named
         if case == "differs_from_the_stored_account":  # today's account is the one named, not the one stored
             await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"payee_connect_account_id": "acct_old"}})
+        if case == "account_replaced_since":  # the one named and stored is the account the payee had then, not today's
+            await db.users.update_one({"id": "vet"}, {"$set": {"stripe_connect_account_id": "acct_replacement"}})
         if case.startswith("paid_"):
             fake.pay(session)
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
@@ -734,6 +737,7 @@ def test_a_session_that_names_its_destination_is_compared_directly(monkeypatch, 
             assert "inferred from stored data" not in body["next_step"]
             return
         expected = {"names_another_account": "destination", "differs_from_the_stored_account": "payee_account_changed",
+                    "account_replaced_since": "destination",
                     "paid_and_names_another_account": "destination_metadata_differs",
                     "not_an_account_id": "destination_metadata_unreadable"}[case]
         assert (body["verdict"], [s["differs"] for s in body["sessions"]]) == ("mismatch", [[expected]])
