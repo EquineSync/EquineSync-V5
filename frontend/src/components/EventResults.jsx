@@ -72,10 +72,12 @@ function verifyPublication(row) {
     retryLabel: "Retry this publication",
     verify(data) {
       const current = data.results.find(candidate => candidate.entry_id === row.entry_id);
-      if (current?.published?.record_version === row.version) {
-        return current.published.at && publicDetails(current.published.public) === submitted ? "confirmed" : "changed";
-      }
-      return current?.version === row.version ? "unconfirmed" : "changed";
+      if (!current) return "changed";
+      const receipt = current.published;
+      if (current.version < row.version || (receipt && (!Number.isInteger(receipt.record_version) ||
+        typeof receipt.at !== "string" || !receipt.at.trim() || !receipt.public?.result || !receipt.public.review))) return "reread";
+      if (receipt?.record_version === row.version) return publicDetails(receipt.public) === submitted ? "confirmed" : "changed";
+      return current.version === row.version ? "unconfirmed" : "changed";
     },
   };
 }
@@ -87,12 +89,14 @@ function publicationContents(review) {
   return "result";
 }
 
-const resultName = row => [row.rider_name?.trim() || "Rider", row.horse_name, row.division].filter(Boolean).join(" · ");
+const resultName = row => [row.rider_name?.trim() || "Rider", row.horse_name, row.division]
+  .filter(Boolean).map(part => part.trim().replace(/\s+/g, " ")).join(" · ");
 
 function Record({ row, entry, entryDivision, manage, write, duplicateName }) {
   const headingId = useId();
   const namedRider = row?.rider_name?.trim();
-  const identifiable = namedRider && namedRider !== "Rider" && (!duplicateName || (row.rider_id && row.entry_id));
+  const identifiable = namedRider && namedRider.toLowerCase() !== "rider" &&
+    (!duplicateName || (typeof row.rider_id === "string" && row.rider_id.trim() && row.entry_id.trim()));
   const [editing, setEditing] = useState("");
   const [publicationVersion, setPublicationVersion] = useState(null);
   const startButton = useRef(null);
@@ -156,7 +160,7 @@ function Record({ row, entry, entryDivision, manage, write, duplicateName }) {
 export default function EventResults({ event, data, write }) {
   const names = new Map();
   for (const row of data.results) {
-    const name = resultName(row);
+    const name = resultName(row).toLowerCase();
     names.set(name, (names.get(name) || 0) + 1);
   }
   const entries = event.can_manage && event.status !== "cancelled" ? (event.entries || []).filter(e => e.state === "entered") : [];
@@ -164,7 +168,7 @@ export default function EventResults({ event, data, write }) {
     {event.discipline && <p>Discipline · {event.discipline}</p>}
     {data.note && <p>{data.note}</p>}
     {data.results.length === 0 && <p>{event.can_manage ? "No actual results recorded." : "No published results are available."}</p>}
-    {data.results.map(row => <Record key={row.entry_id} row={row} duplicateName={names.get(resultName(row)) > 1} entry={entries.find(e => e.id === row.entry_id)} manage={event.can_manage} write={write} />)}
+    {data.results.map(row => <Record key={row.entry_id} row={row} duplicateName={names.get(resultName(row).toLowerCase()) > 1} entry={entries.find(e => e.id === row.entry_id)} manage={event.can_manage} write={write} />)}
     {entries.filter(e => !data.results.some(r => r.entry_id === e.id)).map(entry => <Record key={entry.id} entry={entry}
       entryDivision={event.divisions?.find(d => d.id === entry.division_id)?.name} manage write={write} />)}
   </>;

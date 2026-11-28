@@ -64,12 +64,12 @@ function FocusOutcome({ children }) {
 function VerifyChange({ data, recovery, settle, busy, reread }) {
   const state = recovery.verify(data);
   useLayoutEffect(() => {
-    if (state !== "unconfirmed") settle(data, state);
+    if (state === "confirmed" || state === "changed") settle(data, state);
   }, [data, state, settle]);
-  if (state !== "unconfirmed") return null;
+  if (state === "confirmed" || state === "changed") return null;
   return <fieldset disabled={busy} className="flex flex-wrap gap-3">
     <button type="button" className="btn-secondary" onClick={reread}>Check current status</button>
-    <button type="button" className="btn-primary" onClick={recovery.repeat}>{recovery.retryLabel}</button>
+    {state === "unconfirmed" && <button type="button" className="btn-primary" onClick={recovery.repeat}>{recovery.retryLabel}</button>}
   </fieldset>;
 }
 
