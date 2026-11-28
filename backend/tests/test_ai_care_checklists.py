@@ -504,9 +504,20 @@ def test_a_dose_anywhere_in_a_note_that_names_a_medication_is_not_sent(note):
                                   # the thirtieth review: endings on a listed name, and more names
                                   'Banamined 10 cc at 6 pm if colicky', 'Tranqed for clipping last time, 2 mL',
                                   'B12s monthly, 5 mL IM', 'Equioxxing her daily', 'Dexa 10 mL if hives', 'Isox 10 tabs BID',
-                                  'Cartrophen 5 mL weekly', 'Gentocin 10 mL', 'Equell 1 tube'])
+                                  'Cartrophen 5 mL weekly', 'Gentocin 10 mL', 'Equell 1 tube',
+                                  # the thirty-first review
+                                  'Banamine\u2122 10 mL IV if colicky', 'Previcox\u2122 1 tab daily', 'Metacam\u2120',
+                                  'Buting 1 g at night when sore', 'Banaming 10 mL', 'Sedating with 1 mL before clipping',
+                                  'Cydectin', 'Dectomax', 'Butequine', 'Suxibuzone', 'Bactrim', 'Noromectin', 'Eraquell',
+                                  'Chorulon', 'Depo-Provera', 'Cosequin', 'Butex2 daily', 'Banaminex1 if colicky'])
+
 def test_more_medication_names_are_read(name):
     assert care.names_a_medication(name) is True
+
+
+@pytest.mark.parametrize('note', ['Grass hay, supplemented with alfalfa', 'Rug off if drenched by rain'])
+def test_an_ordinary_word_that_only_begins_like_a_class_of_medication_is_not_one(note):
+    assert care.names_a_medication(note) is False
 
 
 @pytest.mark.parametrize('name,note', [('Legend', 'Legend 4 mL IV monthly'), ("Doc's Ace", 'Ace 2 mL IV before clipping')])
@@ -959,7 +970,12 @@ AMOUNTS = [
     'The legacy plan says tweny mL.', 'Is it fifity?', 'Is it sixtey?', 'Is it hunderd?', 'Is it thousend?',
     'Is it milion?', 'Is it thirtey?', 'Is it eigthy?', 'Is the dose the whole tube?', 'Is it the whole tube?',
     'Is that the whole syringe?', 'Give her another dose', 'Is another dose due?', 'Give her bute again tonight?',
-    'Give her a bucket full of water', 'Give her a net full of hay', 'The remaining tube?', 'Deworm with the remaining tube']
+    'Give her a bucket full of water', 'Give her a net full of hay', 'The remaining tube?', 'Deworm with the remaining tube',
+    # the thirty-first review: decades, "o.d.", and vague measures of a feed
+    'Does she need her heavyweight rug when it drops into the thirties?', 'Rug her if it drops into the forties overnight?',
+    'Is she in her twenties?', 'Is it in the fifties overnight?', 'Is fly spray needed in the sixties?',
+    'Give Equioxx o.d.', 'Bute od', 'Add a sprinkling of salt to her feed.', 'Add a dusting of salt to her feed.',
+    'Add a hint of garlic to her feed.']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -1021,7 +1037,9 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Use a hay net or loose hay?', 'Does she need a rug at night?', 'Does she need a companion at turnout each morning?',
     'Does she have a fly mask on in the morning?', 'Is she on IV fluids?', 'Check her IV line.',
     'Should she get a rug tonight?', 'Is the hay first or second cut?', 'Is the hay soaked for half an hour?',
-    'Is the farrier due in Sept?', 'Is she on a supplement?', 'Is she on a medication that affects feeding?',
+    'Is the farrier due in Sept?', 'Can she go out once the ground dries?', 'Can both mares share a paddock?',
+    'Once she is in, put her rug on.', 'Once turnout is done, hang her hay net.', 'Is she more settled once her hay is in?',
+    'Check her water and hay again at night.', 'Give her a bit of space when tacking up.', 'Is she on a supplement?', 'Is she on a medication that affects feeding?',
     'Does she need a sedative for clipping?', 'Does she get an electrolyte in hot weather?', 'Does she get a paste dewormer?',
     'Is the rug rubbing her quarters?', 'Does she need a quarter sheet for exercise?', 'Is she in half chaps?',
     'Is it a bute tablet or a paste?', 'Is it a tablet or a bute paste?', 'Confirm whether `legacy:feeding` is still current.',

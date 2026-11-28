@@ -103,7 +103,10 @@ _UNITS = _words(
     'dabs inch inches sprinkle sprinkles smidgen smidgens drizzle drizzles squeeze squeezes blob blobs mouthful '
     'mouthfuls helping helpings heap heaps pile piles lump lumps cube cubes smear smears sliver slivers palmful '
     'palmfuls bit bits touch fork forks sack sacks tin tins stick sticks amount amounts quantity quantities ton tons '
-    'tonne tonnes wheelbarrow wheelbarrows wheelbarrowful dram drams lozenge lozenges')
+    'tonne tonnes wheelbarrow wheelbarrows wheelbarrowful dram drams lozenge lozenges sprinkling sprinklings dusting '
+    'dustings hint hints')
+# A soft measure counts only of a feed or a medicine: "a bit of hay", not "a bit of space"
+_SOFT_UNITS = _words('bit bits touch hint hints dusting dustings sprinkling sprinklings')
 _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet slice biscuit wedge measure serving cap '
                   'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
                   'tube syringe pinch splash dash dollop mug mugful jug ladle ladleful shot bucketful forkful armful '
@@ -117,7 +120,8 @@ _FILLERS = _words('full level heaping heaped rounded large small big extra more 
 _NUMBER_WORDS = _words('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
                        'sixteen seventeen eighteen nineteen twenty thirty forty fourty fifty sixty seventy eighty ninety '
                        'ninty hundred thousand million dozen tens twos sixes nil ninteen tweleve hundered nintey twelth '
-                       'forteen eigth fith sevan tweny fifity sixtey hunderd thousend milion thirtey eigthy')
+                       'forteen eigth fith sevan tweny fifity sixtey hunderd thousend milion thirtey eigthy teens '
+                       'twenties thirties forties fifties sixties seventies eighties nineties')
 # (a plural or ordinal of a longer one, "thousands", "sevens", "zeroth", is read by _spelled below)
 _HANDING = _words('give gives giving given gave administer administers administered')   # "give her a bute tonight"
 _GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills filled filling '
@@ -161,7 +165,8 @@ _MEDICINES = _words('bute banamine equioxx previcox omeprazole gastrogard ulcerg
                      'osphos tildren cyproheptadine tribrissen lutalyse hcg ponazuril protazil ivomec bimectin dipyrone '
                      'zimeta pbz acp ketamine diazepam reserpine fluphenazine ampicillin amikacin tetracycline erythromycin '
                      'excenel atropine zyrtec loratadine hylartin polyglycan estrumate anthelcide equiox banamin omeprazol '
-                     'gastrogaurd previcoxx flunixine dexa isox cartrophen gentocin equell')
+                     'gastrogaurd previcoxx flunixine dexa isox cartrophen gentocin equell cydectin dectomax butequine '
+                     'suxibuzone bactrim noromectin eraquell chorulon provera depoprovera cosequin banaming')
 # A class of medication after "a" names none ("is she on a supplement?"); a named one does ("a little bute")
 _CLASS_WORDS = _words('medication medications meds medicine medicines supplement supplements dewormer dewormers wormer '
                       'wormers sedative sedatives electrolyte electrolytes paste ointment drench vitamin vitamins '
@@ -173,7 +178,7 @@ _NOTE_MEDICINES = _MEDICINES | _words('legend quest drug drugs nsaid nsaids vit 
 _MEDICINE_CODES = re.compile(r'\bb[ -]?12s?\b|\bpen[ -]?g\b')   # vitamin B12, penicillin G   # "reduce
 # her bute", "lower her Equioxx"
 _FEEDS = _words('chaff pulp beet oats oat pellets pellet alfalfa lucerne haylage mash mashes bran concentrate concentrates '
-                'balancer balancers sweetfeed cereal barley corn linseed flax muesli nuts molasses')   # "half the chaff"
+                'balancer balancers sweetfeed cereal barley corn linseed flax muesli nuts molasses salt garlic')   # "half the chaff"
 _CHANGED = _words('dose doses dosage dosages ration rations amount portion grain') | _MEDICINES | _FEEDS
 _CHANGED_BROAD = _CHANGED | _words('feed hay')
 _OF = _words('of per each')
@@ -190,7 +195,7 @@ _WEAK_NUMBERS = _words('second eleventh twelfth thirteenth fourteenth fifteenth 
                         'nineteenth twentieth hundredth '
                         'half quarter third few couple once twice thrice pair pairs both several fourth fifth sixth '
                         'seventh eighth ninth tenth fourths fifths sixths sevenths eighths ninths tenths halves quarters '
-                        'thirds bid tid qid sid qd bd tds qds single seconds')   # with a unit,
+                        'thirds bid tid qid sid qd bd tds qds od single seconds')   # with a unit,
 _NUMBER_WORDS = _NUMBER_WORDS | _WEAK_NUMBERS | _words('billion trillion nought naught twelfths thirtieth fortieth '
                                                         'fiftieth sixtieth seventieth eightieth ninetieth hundredths '
                                                         'thousandth millionth billionth')   # rare enough to count alone
@@ -223,7 +228,8 @@ _PHRASE_BREAKS = _words('or and of the a an to in on with for at by from is are 
 _LONGEST = 8000   # longer than any model line, even after NFKD: withheld unread
 _A_GIVEN = _A_UNITS | (_UNITS - _VAGUE - _words('dose doses unit units measure measures cent percent bag bags bucket '
                                                'buckets bin bins can cans tub tubs bottle bottles amount amounts net nets '
-                                               'haynet haynets '
+                                               'haynet haynets bit bits touch hint hints dusting dustings sprinkling '
+                                               'sprinklings '
                                                'quantity quantities'))   # "an amount of grain" still counts
 _MORE = _words('more less extra additional higher larger bigger greater heavier stronger smaller')   # a change
 # A word spelled out a letter at a time ("i.u.", "t.i.d.", "s-e-v-e-n") is read joined. Each letter must stand alone,
@@ -245,12 +251,13 @@ _TOKEN = re.compile(r'([a-z]+)|([%#])')
 # A two-digit clock time is a time only in a line with none of these ("confirm the 07:00 feed", not "give 10:00 g").
 _LOUD = _UNITS | _A_UNITS | _GIVING | _MEDICINES | _words('g l u mcg dosing dosed medicate medicated treat treated')
 _TIME_LEADS = _words('the at by until till before after from')   # "the 07:00 feed", "in by 21:00"
-_SPELLED = (_NUMBER_WORDS - _words('bid tid qid sid qd bd tds qds')) | _words('first') | _JOINERS   # not "tid" + "bit"
+_SPELLED = (_NUMBER_WORDS - _words('bid tid qid sid qd bd tds qds od')) | _words('first') | _JOINERS   # not "tid" + "bit"
 _PARTS_BY_LETTER = {letter: sorted(part for part in _SPELLED if part[0] == letter) for letter in {p[0] for p in _SPELLED}}
 _LONG_NUMBERS = sorted(word for word in _NUMBER_WORDS - _words('tens naught nought')   # not "tense", "naughty"
                        if len(word) >= 4 and word not in _WEAK_NUMBERS)
 # Invisible characters that aren't marks: Hangul fillers, the braille blank, and other default-ignorable code points.
 _FILLER_CHARS = frozenset('\u115f\u1160\u3164\uffa0\u2800\u034f\u17b4\u17b5\u180e')
+_SUBJECTS = _words('she he it they we you the her his its turnout feeding everyone')   # "once she is in"
 _TACK = _words('sheet sheets chaps pad pads cheek cheeks')   # "a quarter sheet", "half chaps", "a half cheek snaffle"
 _HAY_LIKE = _words('hay')
 _WHOLE_DOSES = _words('dose doses ration rations')   # "give the full dose"
@@ -349,9 +356,10 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
         return True                                                               # double the feed; should her bute be increased
     if any(word in _CHANGES_NARROW for word in changes) and (any(word in _CHANGED for word in words) or (
             any(word in _HAY_LIKE for word in words) and any(word in ('her', 'his') for word in words)
+            and any(word in _CHANGES_NARROW and word != 'again' for word in changes)   # "her hay again" is a routine
             and not any(word in _HAY_THINGS for word in words))):
         return True                                                               # reduce her grain; taper the dose
-    if any(word in _MORE for word in words) and any(word in _CHANGED_BROAD for word in words):
+    if any(word in _MORE and any(at(k) in _CHANGED_BROAD for k in range(i - 2, i + 3)) for i, word in enumerate(words)):
         return True                                                               # more grain at night?; less bute
     if any(word in _MULTIPLIED for word in changes) or any(
             word in ('double', 'triple', 'treble', 'quadruple') and (giving or at(i + 1) in ('it', 'them', 'that', 'this')
@@ -393,7 +401,10 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
         return past_fillers(k)
     counted, measure = False, False
     for i, (is_number, word, joined) in enumerate(tokens):
-        measure = measure or word in _UNITS or word in ('%', '#')
+        measure = measure or (word in _UNITS and (word not in ('can', 'cans') or at(i + 1) == 'of'
+                                                   or at(i - 1) in ('a', 'an', 'the', 'per', 'each'))) or word in ('%', '#')
+        if word == 'once' and i == 0 and at(1) in _SUBJECTS:
+            continue                                                              # once she is in, ...
         if word in ('single', 'double', 'triple', 'treble') and at(i + 1) in _A_GIVEN:
             return True                                                           # single scoop?; double flake
         if word == 'halfway' and giving:
@@ -466,7 +477,8 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
             if word == 'another' and (at(j) in _WHOLE_DOSES or at(i + 1) in _WHOLE_DOSES):
                 return True                                                       # another dose
             if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and (
-                    at(j + 1) in _OF or (at(j + 1) == 'full' and at(j + 2) in _OF)):
+                    at(j + 1) in _OF or (at(j + 1) == 'full' and at(j + 2) in _OF)) and (
+                    at(j) not in _SOFT_UNITS or any(at(j + d) in _CHANGED_BROAD or at(j + d) in _MEDICINES for d in (2, 3))):
                 return True                                                       # a pound of pulp, a dose of bute
     return counted and (measure or giving or frequency or changing or recommending)   # half a flake; try half
 
@@ -598,7 +610,8 @@ def names_a_medication(text, ignore=frozenset()):
         return False   # refused as too large before anything is sent; never read
     if _MEDICINE_CODES.search(text.lower()):
         return True
-    text = unicodedata.normalize('NFKD', text).lower()   # "Pr\u00e9vicox"; a mark inside a name is squeezed out below
+    text = unicodedata.normalize('NFKD', text.replace('\u2122', ' ').replace('\u2120', ' ')).lower()   # "Banamine\u2122",
+    # which NFKD would glue to the name as "tm"; "Pr\u00e9vicox", a mark inside a name squeezed out below
     squeezed = _SPACED_LETTERS.sub(lambda match: match.group(0).replace(' ', ''),
                                    _MARK_IN_WORD.sub('', _HYPHEN_BREAK.sub('', text)))
     letters = _LETTERS.findall(text)
@@ -606,7 +619,8 @@ def names_a_medication(text, ignore=frozenset()):
     if words & ignore & _NOTE_MEDICINES and names_an_amount(text):
         return True   # the horse's name is a medication's, and the note names an amount: "Legend 4 mL IV monthly"
     words -= ignore
-    return any(any(stem in _NOTE_MEDICINES for stem in _stems(word)) or _glued_to_medicine(word)
+    return any(word in _NOTE_MEDICINES or any(stem in _NOTE_MEDICINES and stem not in _CLASS_WORDS for stem in _stems(word))
+               or _glued_to_medicine(word)
                or any(word.startswith(unit) and word[len(unit):] in _MEDICINES for unit in _SHORT_UNITS)
                for word in words)
 
@@ -662,11 +676,13 @@ def medication_free_photo(photo, ignore=frozenset(), any_medication=False):
 
 
 def _stems(word):
-    """The word and what is left without a common ending: "butes", "banamined", "tranqed", "equioxxing"."""
-    yield word
-    for ending in ('s', 'es', 'd', 'ed', 'ing'):
+    """What is left without a common ending: "butes", "banamined", "tranqed", "equioxxing", "buting" (a dropped e),
+    "butex". A class word's ending is not read: "supplemented" and "drenched" are ordinary."""
+    for ending in ('s', 'es', 'd', 'ed', 'ing', 'x'):
         if word.endswith(ending) and len(word) > len(ending) + 2:
             yield word[:-len(ending)]
+            if ending == 'ing':
+                yield word[:-3] + 'e'
 
 
 def without_medication(text, ignore=frozenset()):
