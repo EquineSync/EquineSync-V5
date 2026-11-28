@@ -167,6 +167,26 @@ def test_switched_off_the_lookup_is_absent_and_a_lost_reply_stays_held(monkeypat
     asyncio.run(scenario(check, monkeypatch))
 
 
+def test_a_server_without_a_stripe_key_answers_503_and_changes_nothing(monkeypatch):
+    """CodeRabbit on #1714: with the switch on but no Stripe key configured, the barn lookup answers 503 before anything
+    is looked up or written, never an unhandled error; the checkout stays held."""
+    from core.stripe_client import stripe_client as real_client
+
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        monkeypatch.setattr("routes.admin_billing_actions.stripe_client", real_client)
+        monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 503 and "Stripe is not configured" in r.text, r.text
+        assert await db.billing_actions.count_documents({}) == 0
+        assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
+    asyncio.run(scenario(check, monkeypatch))
+
+
 @pytest.mark.parametrize("switches, opens", [("provider_checkout_lookup", False),
                                              ("checkout_lookup,provider_checkout_lookup", True)],
                          ids=["provider_switch_only", "both"])

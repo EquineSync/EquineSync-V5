@@ -802,6 +802,64 @@ def test_a_practice_invoice_is_judged_on_the_practices_own_account(monkeypatch, 
     run(check, monkeypatch)
 
 
+@pytest.mark.parametrize("case", ["no_write_between", "authorised_during_the_check"])
+def test_a_lookup_bound_transfer_settles_even_when_its_authorisation_lands_during_the_check(monkeypatch, case):
+    """CodeRabbit on #1714: the settle reads the invoice, waits for Stripe's PaymentIntent, then writes on the invoice
+    as read. A bank transfer's authorisation (checkout.session.completed, unpaid) landing during that wait changes the
+    invoice: the settle reads it again, checks it again, and settles, rather than failing a delivery Stripe will not
+    send again. Ordinary checkouts are not read again, so their write is unchanged."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row, "bank_transfer")
+        session = fake.sessions[-1]
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        fake.pay(session)
+        sync = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"])
+        try:
+            if case == "authorised_during_the_check":
+                invoices, real = sync[db.name].provider_invoices, fake._retrieve
+
+                def retrieve_while_the_authorisation_lands(intent, params=None, options=None):
+                    invoices.update_one({"id": row["id"]}, {"$set": {
+                        "settlement_status": "processing", "authorized_at": "2026-11-28T00:00:00+00:00",
+                        "stripe_payment_intent_id": session["payment_intent"]}})
+                    return real(intent, params, options)
+                fake.payment_intents = SimpleNamespace(retrieve=retrieve_while_the_authorisation_lands)
+            done = _event("evt_settled", "checkout.session.async_payment_succeeded", session, row,
+                          payment_status="paid", payment_intent=session["payment_intent"])
+            assert (await c.post(WEBHOOK, json=done)).status_code == 200
+        finally:
+            sync.close()
+        stored = await db.provider_invoices.find_one({"id": row["id"]})
+        delivery = await db.provider_billing_events.find_one({"id": "evt_settled"})
+        assert (stored["status"], stored["settlement_status"], delivery["processing_status"]) == ("paid", "settled", "ok")
+        assert stored["stripe_payment_intent_id"] == session["payment_intent"]
+    run(check, monkeypatch)
+
+
+def test_a_server_without_a_stripe_key_answers_503_and_changes_nothing(monkeypatch):
+    """CodeRabbit on #1714: with the switch on but no Stripe key configured, the lookup answers 503 before anything is
+    looked up or written, never an unhandled error; the invoice stays held."""
+    from core.stripe_client import stripe_client as real_client
+
+    async def check(c, world):
+        db = world.db
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        monkeypatch.setattr("routes.admin_billing_actions.stripe_client", real_client)
+        monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 503 and "Stripe is not configured" in r.text, r.text
+        assert await db.billing_actions.count_documents({}) == 0
+        await _unchanged(db, row, held)
+    run(check, monkeypatch)
+
+
 def test_a_payment_stripe_cannot_show_changes_nothing(monkeypatch):
     async def check(c, world):
         db, fake = world.db, world.fake
