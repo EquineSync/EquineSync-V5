@@ -414,16 +414,16 @@ def test_the_first_guard_sends_the_model_no_medication_source_and_forbids_it_a_d
 
 # Owed before the switch goes on (lead, #1700, 24 Nov 06:56Z): these doses aren't caught yet. When one is, it moves to
 # AMOUNTS. The first guard above is why they are a second line of defence, not the only one.
-KNOWN_LIMITS = ['Give her a bute', 'She gets ii tabs']
+KNOWN_LIMITS = ['She gets ii tabs']   # "Give her a bute" was the other; it is caught now (see AMOUNTS)
 
 
-@pytest.mark.parametrize('text', KNOWN_LIMITS, ids=['no-numeral-no-unit', 'roman-numeral-in-letters'])
+@pytest.mark.parametrize('text', KNOWN_LIMITS, ids=['roman-numeral-in-letters'])
 def test_the_known_limits_are_not_caught_yet(text):
     assert care.names_an_amount(text) is False
 
 
 AMOUNTS = [
-    'Give 5 mL at 08:00', 'Give 5ml at 08:00', '2.5 cc twice a day', '1/2 tablet', 'Add 2 flakes',
+    'Give her a bute', 'Give 5 mL at 08:00', 'Give 5ml at 08:00', '2.5 cc twice a day', '1/2 tablet', 'Add 2 flakes',
     '3 lbs of grain', '100 IU', 'two scoops', 'half a tablet', 'Give 10 milligrams', '5 millilitres',
     '5 milliliters', '2 kilograms', '50 micrograms', '5 mls', '10 mgs', '2 ccs', '1000 IUs', '2 kgs',
     'Give a scoop of grain', 'Add a flake', '½ scoop', '1½ scoops', 'fifteen mL', 'twenty tablets', '2 pints',
@@ -645,7 +645,22 @@ AMOUNTS = [
     'Give her a really really nice big heaped scoop of grain', 'Give her a helping of grain', 'Give her a heap of hay',
     'Give her a pile of hay', 'Give her a lump of sugar', 'Give her a cube of sugar', 'Give her a smear of paste',
     'Give her a sliver of carrot', 'Single bute daily', 'Bute: single', 'Give a single bute', 'Bute: nil',
-    'Give her the remaining bute', 'Give the remaining Equioxx', 'Give her all the bute']
+    'Give her the remaining bute', 'Give the remaining Equioxx', 'Give her all the bute',
+    # the twenty-fourth review: marks or spaces inside a number word; plural and rarer number words; a long number
+    # word glued to any word; a symbol for a letter; common misspellings; "or a bit more"; "half a day's worth"
+    'Give her twen-ty mL', 'Give her fif-teen mL', 'Is it twen-ty?', 'Give her ze-ro grain', 'Give her t w o tablets',
+    'Give her bute in twos daily', 'Is it in threes?', 'Give her twelves', 'Give her the sevens', 'Is it billionths?',
+    'Is it trillionth?', 'Is it zeroth?', 'Grain: nil', 'Keep her nil by mouth tonight.', 'Give her twoaspirin daily',
+    'Give her twentysomething mL', 'Give her twentyodd mL', 'Give her f|ve tablets',
+    'Give her ninteen mL', 'Give her tweleve mL', 'Give her hundered mL', 'Give her nintey mL', 'Give her twelth daily',
+    'Toss her a flake or a bit more.', 'Is a scoop or slightly more enough?', 'A scoop or a touch more is usual.',
+    'Is a sachet or a little extra fine?', "Give her half a day's worth of pellets",
+    "Give her half a week's supply of pellets", "Add half a day's chaff", 'Give her a bit of bute',
+    'Give her a touch of bute', 'Give her a palmful of salt', 'Give her a fork of hay', 'Give her the max dose',
+    'Give her a loading dose', 'Give a big dose', 'Make it a double', 'Give her seconds', 'Another bute?',
+    'Repeat the dose tonight', 'Give her the lot', 'Give her a flake or a bit.', 'A flake or a bit is usual.',
+    'A scoop or a larger one is usual.', 'Is the second bute due?', 'Is it twofold?', 'Is a bute dose enough?',
+    'Give her onepalmful', 'Give her thousands of IU', 'Give her the hundreds']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -699,7 +714,10 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     # the clock exception, from the shown side: a two-digit hour
     'Is the 17:30 feed done?', 'Is the 06:45 check done?', 'Is she in by 21:00?',
     'Wait a second, is the gate shut?', 'Is it a paste or a gel?',
-    'Is the full dose recorded?', 'Is she atoned?', 'Is the tenant here?', 'Is it pointed?', 'Lower her hay net?']
+    'Is the full dose recorded?', 'Is she atoned?', 'Is the tenant here?', 'Is it pointed?', 'Lower her hay net?',
+    'Is she a bit lame?', 'Is there a fork in the track?', 'Is she in the lot by the barn?', 'Is she tender in front?',
+    'Is the tendon cold?', 'Is she by herself?', 'Is it plan a or b?', 'Is she bothered by flies?',
+    'Is she halfway down the field?', 'Is she firstly in?', 'Is she the fourth horse out?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
@@ -722,9 +740,18 @@ def test_a_digit_in_any_script_counts(text):
 
 
 CHARACTERS = [('accent-inside-a-number-word', 'Give her t\u1e83o daily', True), ('zero-width-space', 'Give t\u200bwo tablets', True),
+              ('unicode-hyphens', 'Give her s\u2010e\u2010v\u2010e\u2010n mL', True), ('en-dashes', 'Give her s\u2013e\u2013v\u2013e\u2013n mL', True),
+              ('underscores', 'Give her s_e_v_e_n mL', True), ('slashes', 'Give her s/e/v/e/n mL', True),
+              ('middle-dots', 'Give her s\u00b7e\u00b7v\u00b7e\u00b7n mL', True), ('hyphen-at-a-line-break', 'Give her twen-\nty mL', True),
+              ('parenthesised-letters', 'Give her \u24af\u24b2\u24aa daily', True), ('inverted-exclamation', 'Give her s\u00a1x daily', True),
               ('newline-mid-sentence', 'Reduce\nher bute', True), ('braille-blank', 'Give t\u2800wo tablets', True),
               ('spacing-mark', 'Give t\u0903wo tablets', True), ('cyrillic-look-alike', 'Give her t\u0435n mL', True),
-              ('accented-ordinary-word', 'Is the caf\u00e9 rota posted?', False)]
+              ('accented-ordinary-word', 'Is the caf\u00e9 rota posted?', False),
+              ('symbol-for-a-letter', 'Give her tw\u25cb daily', True), ('mark-for-a-letter', 'Give her tw\u00bf daily', True),
+              ('pipe-for-a-letter', 'Is it tw|?', True), ('symbol-before-letters', 'Give her \u25cbne tablet', True),
+              ('dots-and-hyphens', 'Give her s-e.v-e-n mL', True), ('hangul-filler', 'Give her t\u3164wo', True),
+              ('ellipsis-glued-to-words', 'Is she sound\u2026or lame?', False),
+              ('curly-quotes-and-a-dash', 'Is the \u201cnew\u201d rug on\u2014or off?', False)]
 
 
 @pytest.mark.parametrize('text,withheld', [(text, withheld) for _, text, withheld in CHARACTERS],
