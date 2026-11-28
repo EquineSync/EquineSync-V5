@@ -440,30 +440,39 @@ def test_the_tile_counts_every_lesson_of_the_day_past_five_thousand(client, isol
     assert _summary(client, headers)["lessons_today"] == 5001
 
 
-LESSONS_INDEX = "lessons_by_barn_start"
+LESSONS_KEYS = [("barn_id", 1), ("start_time", 1)]
+
+
+def _lessons_indexes_on_barn_and_start(db):
+    """The lessons indexes on exactly (barn_id, start_time), whatever their names: {name: info}."""
+    return {name: info for name, info in db.lessons.index_information().items()
+            if [tuple(key) for key in info["key"]] == LESSONS_KEYS}
 
 
 def test_startup_makes_the_lessons_index_on_barn_and_start(client, isolated_app_database):
     """The lead (issue #1746, 28 Nov 2026): "The index (barn_id, start_time) on lessons, created in the startup block
-    beside the other lessons index, with a test that startup creates it and that the dashboard's read uses it (an
-    explain on a seeded collection)." The test client has run the app's startup against this database. The index is
-    not unique, so no row already there can stop it being made."""
-    made = isolated_app_database.lessons.index_information()
-    assert LESSONS_INDEX in made, sorted(made)
-    assert [tuple(key) for key in made[LESSONS_INDEX]["key"]] == [("barn_id", 1), ("start_time", 1)]
-    assert not made[LESSONS_INDEX].get("unique")
+    ... with a test that startup creates it and that the dashboard's read uses it (an explain on a seeded
+    collection)." The test client has run the app's startup against this database. Exactly one index on those keys,
+    found by its keys (core/lifespan._ensure_index_on_keys gives it MongoDB's own name), and not unique, so no row
+    already there can stop it being made."""
+    made = _lessons_indexes_on_barn_and_start(isolated_app_database)
+    assert len(made) == 1, sorted(isolated_app_database.lessons.index_information())
+    assert not next(iter(made.values())).get("unique")
 
 
-def test_the_lessons_index_is_made_in_the_startup_step_that_never_stops_a_boot():
-    """The lead's comment on #1746 (28 Nov 2026, 15:34:49Z): "it is one `create_index` line beside the existing
-    `lessons_by_<trainer field>_start` one, not unique, so it cannot fail on existing rows; nothing else in the startup
-    block changes." Beside it means inside the same try: a failure to make the index is logged and costs speed, never
-    a start."""
+def test_the_lessons_index_is_made_in_a_startup_step_of_its_own_that_never_stops_a_boot():
+    """The lead (#1759, 28 Nov 2026, 22:01Z): "Use _ensure_index_on_keys in a step of its own, the file's newer
+    convention for exactly this case (its docstring says hand-made and Atlas indexes exist). A only moves the failure
+    where it skips nothing; B removes it." So an index on these keys made by hand under another name is left as it is,
+    and a failure to make it is logged by name and costs speed, never a start or another index."""
     source = inspect.getsource(lifespan)
+    assert ('            try:\n'
+            '                await _ensure_index_on_keys(db.lessons, [("barn_id", 1), ("start_time", 1)])\n'
+            '            except Exception:\n'
+            '                logger.exception("lessons-by-barn index creation failed') in source
+    # Not in the trainer-elsewhere step, where its failure would skip the indexes after it.
     step = source[source.index("for trainer_field in ("):source.index('logger.exception("trainer-elsewhere index')]
-    assert ('                await db.lessons.create_index([("barn_id", 1), ("start_time", 1)], '
-            f'name="{LESSONS_INDEX}")\n') in step
-    assert step.rstrip().endswith("except Exception:")
+    assert '("barn_id", 1), ("start_time", 1)' not in step
 
 
 def _stages(plan):
@@ -516,7 +525,8 @@ def test_the_tiles_read_of_lessons_scans_the_index_in_both_its_branches(
     winning = plan["queryPlanner"]["winningPlan"]
     assert "COLLSCAN" not in str(winning), winning
     scans = [stage for stage in _stages(winning) if stage["stage"] == "IXSCAN"]
-    assert scans and all(stage["indexName"] == LESSONS_INDEX for stage in scans), winning
+    (index_name,) = _lessons_indexes_on_barn_and_start(db)
+    assert scans and all(stage["indexName"] == index_name for stage in scans), winning
     bounds = " ".join(str(stage["indexBounds"]["start_time"]) for stage in scans)
     first = now.astimezone(ZoneInfo(CENTRAL)).date() - timedelta(days=2)
     assert first.isoformat() in bounds and first.strftime("%Y%m%d") in bounds, bounds
