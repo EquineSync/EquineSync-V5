@@ -211,8 +211,8 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         # Lessons today, on the barn's own day too (it matched the written date against the UTC date). A lesson's start
         # is stored as it was sent: a UTC instant from the Lessons form, the barn's wall time with or without its
         # offset from elsewhere. So its written date can be a day off the barn's: the read takes a few days either side
-        # by the written date and each start's own barn-local day decides, as core/rider_ride_entries reads a ride's
-        # lessons. The same lessons as before otherwise: this barn's, whatever their status, with no fence.
+        # by the written date and each start's own barn-local day decides, as the staff list of a day's lessons
+        # (GET /lessons?day=) does. The same lessons as before otherwise: this barn's, whatever status, with no fence.
         from core.lesson_allowance import lesson_day
         local_day = today_start.astimezone(zone).date()
         lesson_starts = await db.lessons.find(
