@@ -43,11 +43,13 @@ def _words(*names):
 # an amount when it holds any of these (lead, #1700, 24 Nov 06:56Z: any numeral or number word withholds the line):
 # - a digit, fraction or numeral the model wrote, in any script ("2", "10mg", "1/4th", "\u215c", "\uff12", "\u4e8c"), or a
 #   number word from "zero" or "nought" to "trillions", run together, glued to a unit or a suffix ("twentyfive",
-#   "fivehundred", "twoml", "twofold"), whatever marks or accents sit inside it (a zero-width space, a soft hyphen,
-#   "tw\u00f3"). The only exception is a clock time with a two-digit hour right after a time word ("the 07:00 feed", "in
-#   by 21:00") in a quiet line: no unit, no giving verb, no medicine and nothing mixed, diluted or in water in it. A
-#   stall number, a date, a year, an ordinal, "at 5" and "8 am" all count, so many ordinary questions are hidden
-#   ("is the hay net in stall 4?"), on purpose: a missed dose costs more than a hidden question, and every recorded
+#   "fivehundred", "twoml", "twofold", "twobute", "butetwo"), spelled a letter at a time ("s-e-v-e-n"), whatever
+#   marks or accents sit inside it (a zero-width space, a soft hyphen, "tw\u00f3"). A letter outside a-z after
+#   normalising (a Cyrillic or Greek look-alike, a small capital, another script) withholds the line too. The only
+#   exception is a clock time with a two-digit hour right after a whole time word ("the 07:00 feed", "in by 21:00")
+#   in a quiet line: no unit, no giving verb, no medicine and nothing mixed, diluted or in water in it. A stall
+#   number, a date, a year, an ordinal, "at 5" and "8 am" all count, so many ordinary questions are hidden ("is the
+#   hay net in stall 4?"), on purpose: a missed dose costs more than a hidden question, and every recorded
 #   source is shown exactly. A number the model put outside a string is withheld too;
 # - "a"/"an"/"another" before a measuring unit, within five words ("a small to medium scoop"), whatever the verb
 #   ("toss her a flake", "is a scoop appropriate?"), unless the line asks which form ("a tablet or a paste", "as a
@@ -89,14 +91,15 @@ _UNITS = _words(
     'dessertspoonful dessertspoonfuls wafer wafers dropperful dropperfuls fistful fistfuls ribbon ribbons dropper '
     'droppers jugful jugfuls bowl bowls bowlful bowlfuls caplet caplets pouch pouches softgel softgels glug glugs dab '
     'dabs inch inches sprinkle sprinkles smidgen smidgens drizzle drizzles squeeze squeezes blob blobs mouthful '
-    'mouthfuls')
+    'mouthfuls helping helpings heap heaps pile piles lump lumps cube cubes smear smears sliver slivers')
 _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet slice biscuit wedge measure serving cap '
                   'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
                   'tube syringe pinch splash dash dollop mug mugful jug ladle ladleful shot bucketful forkful armful '
                   'dessertspoon dessertspoonful wafer dropperful fistful ribbon dropper jugful bowl bowlful caplet '
-                  'pouch softgel glug dab inch amount quantity sprinkle smidgen drizzle squeeze blob mouthful')
+                  'pouch softgel glug dab inch amount quantity sprinkle smidgen drizzle squeeze blob mouthful helping '
+                  'heap pile lump cube smear sliver')
 _FILLERS = _words('full level heaping heaped rounded large small big extra more half quarter of single double triple '
-                  'generous good whole second the international coffee')
+                  'generous good whole second the international coffee usual normal regular same standard typical')
 # Number words that count on their own; the weak ones below count only with context, and both are number words.
 _NUMBER_WORDS = _words('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
                        'sixteen seventeen eighteen nineteen twenty thirty forty fourty fifty sixty seventy eighty ninety '
@@ -144,7 +147,7 @@ _WEAK_NUMBERS = _words('second eleventh twelfth thirteenth fourteenth fifteenth 
                         'nineteenth twentieth hundredth '
                         'half quarter third few couple once twice thrice pair pairs both several fourth fifth sixth '
                         'seventh eighth ninth tenth fourths fifths sixths sevenths eighths ninths tenths halves quarters '
-                        'thirds')   # with a unit,
+                        'thirds bid tid qid sid qd bd tds qds single nil')   # with a unit,
 _NUMBER_WORDS = _NUMBER_WORDS | _WEAK_NUMBERS | _words('billion billions trillion trillions nought naught twelfths '
                                                         'thirtieth fortieth fiftieth sixtieth seventieth eightieth '
                                                         'ninetieth hundredths thousandth thousandths millionth '
@@ -174,7 +177,9 @@ _LONGEST = 8000   # longer than any model line, even after NFKD: withheld unread
 _A_GIVEN = _A_UNITS | (_UNITS - _VAGUE - _words('dose doses unit units measure measures cent percent bag bags bucket '
                                                'buckets bin bins can cans tub tubs bottle bottles'))
 _MORE = _words('more less extra additional higher larger bigger greater heavier stronger smaller')   # a change
-_DOTTED = re.compile(r'\b([a-z])\.([a-z])(?:\.([a-z]))?\.?(?![a-z])')   # i.u., m.l., t.i.d. read as iu, ml, tid
+# A word spelled out a letter at a time ("i.u.", "t.i.d.", "s-e-v-e-n") is read joined. Each letter must stand alone,
+# so a run that ends in a longer word stops before it; nothing backtracks.
+_DOTTED = re.compile(r'\b[a-z](?![a-z])(?:[.\-][a-z](?![a-z]))+\.?')
 _ABBREVIATED = re.compile(r'\b(approx|appx|min|max|est|ca|tsp|tsps|tbsp|tbsps|tbs|lb|lbs|oz|kg|kgs|mg|mgs|mcg|mcgs|ml|mls|'
                           r'qt|qts|pt|pts|gal|cc|ccs|iu|ius|tab|tabs|cap|caps|gm|gms|ltr|ltrs|no|vs|etc)\.(?=\s)')
 _PER_DAY = re.compile(r'/\s*(?:day|d|dy)\b')                                  # 1/day, 2x/d
@@ -183,7 +188,6 @@ _EVERY = re.compile(r'\bq\s*\d+\s*(?:h|hr|hrs|hour|hours)\b'                 # q
 _SENTENCE = re.compile(r'[?!]|\.(?=\s|$)')   # a newline is a space: "give her a\nscoop" is one sentence
 _CLOCK = re.compile(r'(?<!\d)(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d)')   # 07:00, 17:30:00
 _LETTERS = re.compile(r'[a-z]+')
-_UNMARKED_NUMERALS = frozenset('\u4e24\u4fe9\u5006\u534a\u7695')   # Chinese numerals with no Unicode numeric value
 _DIGIT = re.compile(r'\d')   # any script: NFKD first turns fractions, fullwidth and superscript digits into digits
 _TOKEN = re.compile(r'([a-z]+)|([%#])')
 
@@ -195,6 +199,10 @@ _SPELLED = sorted(_NUMBER_WORDS | _words('first') | _JOINERS, key=len, reverse=T
 _FILLER_CHARS = frozenset('\u115f\u1160\u3164\uffa0\u2800\u034f\u17b4\u17b5\u180e')
 _HAY_LIKE = _words('hay')
 _WHOLE_DOSES = _words('dose doses ration rations')   # "give the full dose"
+_MEDICINE_ONLY = _words('single nil')   # a count only beside a medicine: "a single bute", not "a single dose recorded"
+_OBJECT_WORDS = _words('her him them it each every the horse mare gelding pony')   # "give her scoop of grain"
+_GLUED = _words('fold ish x times')   # "twofold", "twox", "twotimes"
+_FOREIGN_LETTER = re.compile(r'[^\W\d_a-z]')   # after normalising, a letter outside a-z: a look-alike or another script
 _HAY_THINGS = _words('net nets waste bucket buckets feeder feeders rack racks bag bags')
 
 
@@ -206,8 +214,15 @@ def _spelled(word):
         if part is None:
             break
         k, parts = k + len(part), parts + 1
-    return bool(parts) and ((k == len(word) and parts > 1) or (k < len(word) and (word[k:] in _UNITS
-                                                                          or word[k:] in ('fold', 'ish'))))
+    rest = word[k:]
+    return bool(parts) and ((not rest and parts > 1)
+                            or rest in _UNITS or rest in _GLUED or rest in _CHANGED_BROAD)
+
+
+def _glued_to_medicine(word):
+    """A medicine with a number word after it: "butetwo"."""
+    return any(word.startswith(name) and len(word) > len(name)
+               and (word[len(name):] in _NUMBER_WORDS or _spelled(word[len(name):])) for name in _MEDICINES)
 
 
 def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_ration=False):
@@ -220,7 +235,7 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
         previous_end = match.end()
         joined = match.end() < len(sentence) and sentence[match.end()] == '-'
         word = match.group(1) or match.group(2)
-        tokens.append((word in _NUMBER_WORDS or _spelled(word), word, joined))
+        tokens.append((word in _NUMBER_WORDS or _spelled(word) or _glued_to_medicine(word), word, joined))
     words = [token[1] for token in tokens]
     if len(tokens) < 2 and not any(token[0] for token in tokens):
         return False                                                              # one word that isn't a number
@@ -265,7 +280,7 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
     def after_fillers(k):
         """Where the describing words before k start ("whole tube", "full sachet"), at most three back."""
         start = k
-        while k > 0 and start - k < 3 and words[k - 1] in _FILLERS:
+        while k > 0 and start - k < 4 and (words[k - 1] in _FILLERS or words[k - 1] in _OBJECT_WORDS):
             k -= 1
         return k
 
@@ -276,7 +291,7 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
         """The unit "a"/"an" names: the first within five words ("a medium scoop", "a small to medium scoop", "a
         level or heaped scoop"), stopping where another phrase starts ("a bag or a net"); otherwise the word after any
         fillers."""
-        for d in range(5):
+        for d in range(8):
             word = at(k + d)
             if word in _UNITS or word in _A_UNITS:
                 return k + d
@@ -290,6 +305,10 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
         if is_number:
             if word not in _WEAK_NUMBERS:
                 return True                                                       # one bute; two Equioxx; a dozen
+            if word in _MEDICINE_ONLY:
+                if medicine:
+                    return True                                                   # a single bute; Bute: nil
+                continue
             if (word in _FRACTIONS and medicine_or_ration) or medicine:
                 return True                                                       # half the Equioxx; a third of her ration
             if word in _FRACTIONS and at(i + 1) in ('a', 'an'):
@@ -302,9 +321,11 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
             counted = True                                                        # half a flake; a couple
             continue
         if (word in _DETERMINERS and at(i + 1) in _WHOLE and (giving or frequency or i in apart or i == 0)
-                and (at(past_fillers(i + 2)) in _A_GIVEN or at(past_fillers(i + 2)) in _WHOLE_DOSES)):
+                and (at(past_fillers(i + 2)) in _A_GIVEN or at(past_fillers(i + 2)) in _WHOLE_DOSES
+                     or at(past_fillers(i + 2)) in _MEDICINES)):
             return True                                                           # give her the whole syringe
-        if word == 'all' and at(i + 1) == 'of' and (giving or frequency) and at(past_fillers(i + 1)) in _A_GIVEN:
+        if (word == 'all' and at(i + 1) in ('of', 'the', 'her', 'his') and (giving or frequency)
+                and (at(past_fillers(i + 1)) in _A_GIVEN or at(past_fillers(i + 1)) in _MEDICINES)):
             return True                                                           # give all of the tube
         if word in _A_GIVEN and (frequency or after_fillers_apart(i) or at(after_fillers(i) - 1) in _GIVING):
             return True                                                           # Equioxx: tablet daily; Dewormer: tube.
@@ -346,8 +367,13 @@ def _quiet(text):
 
 def _clock_time(match):
     """A two-digit clock time right after a time word is a time ("the 07:00 feed", "at 07:30"); any other is numbers."""
-    before = _LETTERS.findall(match.string[max(0, match.start() - 12):match.start()])
-    return ' ' if before and before[-1] in _TIME_LEADS else match.group(0)
+    text, k = match.string, match.start()
+    while k > 0 and not text[k - 1].isalnum():   # the spaces or marks between: each run is passed once
+        k -= 1
+    j = k
+    while j > 0 and text[j - 1].isalpha() and k - j <= 6:   # up to seven letters, longer than any time word: "wheat"
+        j -= 1                                              # stays "wheat", never just its "at"
+    return ' ' if text[j:k] in _TIME_LEADS else match.group(0)
 
 
 def names_an_amount(text):
@@ -362,9 +388,9 @@ def names_an_amount(text):
     # invisible and combining marks go after lower(), which can add one (\u0130): "tw\u00f3", "t\u200bwo" read as "two"
     text = ''.join(ch for ch in text.lower()
                    if unicodedata.category(ch) not in ('Cf', 'Mn', 'Mc', 'Me') and ch not in _FILLER_CHARS)
-    if any(ord(ch) > 127 and (unicodedata.numeric(ch, None) is not None or ch in _UNMARKED_NUMERALS) for ch in text):
-        return True                                                               # normalising made one: \u2f06 is \u4e8c
-    text = _ABBREVIATED.sub(r'\1', _DOTTED.sub(r'\1\2\3', text))
+    if _FOREIGN_LETTER.search(text):
+        return True                                                               # a look-alike letter, another script, \u4e8c
+    text = _ABBREVIATED.sub(r'\1', _DOTTED.sub(lambda match: re.sub(r'[.\-]', '', match.group(0)), text))
     if _CLOCK.search(text) and _quiet(text):
         text = _CLOCK.sub(_clock_time, text)                                      # the 07:00 feed
     if _DIGIT.search(text):

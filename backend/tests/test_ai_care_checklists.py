@@ -632,7 +632,20 @@ AMOUNTS = [
     'Give t\u1160wo tablets', 'Give t\uffa0wo tablets', 'Give t\u2800wo tablets', 'Give her a\nscoop of grain.',
     'Reduce\nher bute', 'Reduce her hay', 'Cut back her hay', 'Lower her hay', 'Give her a mouthful of paste',
     'Give the full dose', 'Rinse at 10:20 in water', 'Solution at 10:20', 'Dilutes at 10:20', 'Is it at 10:00 mL?',
-    'Is it at 10:00 u?', 'Should we lower approx. her grain?', 'Carrots? Several.', 'Equioxx is due. Maybe several.']
+    'Is it at 10:00 u?', 'Should we lower approx. her grain?', 'Carrots? Several.', 'Equioxx is due. Maybe several.',
+    # the twenty-third review: a letter outside a-z; a word spelled letter by letter; a number word glued to a medicine,
+    # "x" or "times"; the count abbreviations; and more ways to name a measure
+    'Give her t\u0435n mL', 'Give her \u043ene bute', 'Give her f\u0131ve tablets', 'Give her \u0455ix daily',
+    'Give her tw\u03bfo daily', 'Give her \u1d1b\u1d21\u1d0f daily', 'Give her s-e-v-e-n mL', 'Give her f.i.v.e daily',
+    'Give her onebute', 'Give twobute', 'Bute: twobute', 'Give her twoequioxx daily', 'Give her twox bute',
+    'Give her twotimes', 'Give her butetwo', 'Give her halfbute', 'Give her a quarterbute', 'Give her bute b.i.d.',
+    'Bute bid', 'Bute sid', 'Equioxx tid', 'Bute q.i.d.', 'Give bute tds', 'Give bute qds', 'Give her sachet of bute.',
+    'Give her scoop of grain.', 'Give him tube of dewormer.', 'Give each horse scoop of grain.',
+    'Give her the scoop of grain.', 'Give her the usual scoop of grain',
+    'Give her a really really nice big heaped scoop of grain', 'Give her a helping of grain', 'Give her a heap of hay',
+    'Give her a pile of hay', 'Give her a lump of sugar', 'Give her a cube of sugar', 'Give her a smear of paste',
+    'Give her a sliver of carrot', 'Single bute daily', 'Bute: single', 'Give a single bute', 'Bute: nil',
+    'Give her the remaining bute', 'Give the remaining Equioxx', 'Give her all the bute']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -667,7 +680,7 @@ WITHHELD_ON_PURPOSE = ['Which of the 2 units is she in?', 'Which of the two feed
     # the clock exception, from the withheld side: a one-digit hour, no colon, a bare hour (lead, #1700 06:56Z)
     'Is the feed at 7?', 'Is the feed at 7:00?', 'Is the feed at 0700?', 'Is the feed at 700?',
     # a/an + a measuring unit counts whatever the verb (the eighteenth review)
-    'Feed room: is a measure posted?', 'Turn out with two horses?', 'Is it 10:00 now?']
+    'Feed room: is a measure posted?', 'Turn out with two horses?', 'Is it 10:00 now?', 'Oats to wheat          10:20', 'Wheat..........10:20']
 ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed room is meant?',
     'Is a dose recorded for the evening?', 'A dose is not recorded.', 'Is the grain soaked in a bucket?',
     'Is hay fed in a bag or a net?', 'Is the medication a tablet or a paste?', 'Is the dewormer a tube or a paste?',
@@ -706,6 +719,20 @@ def test_what_counts_as_an_amount(text, withheld):
                               'cjk-liang-alone', 'cjk-lia-traditional', 'cjk-give-her-lia', 'cjk-half'])
 def test_a_digit_in_any_script_counts(text):
     assert care.names_an_amount(text) is True
+
+
+CHARACTERS = [('accent-inside-a-number-word', 'Give her t\u1e83o daily', True), ('zero-width-space', 'Give t\u200bwo tablets', True),
+              ('newline-mid-sentence', 'Reduce\nher bute', True), ('braille-blank', 'Give t\u2800wo tablets', True),
+              ('spacing-mark', 'Give t\u0903wo tablets', True), ('cyrillic-look-alike', 'Give her t\u0435n mL', True),
+              ('accented-ordinary-word', 'Is the caf\u00e9 rota posted?', False)]
+
+
+@pytest.mark.parametrize('text,withheld', [(text, withheld) for _, text, withheld in CHARACTERS],
+                         ids=[name for name, _, _ in CHARACTERS])
+def test_hidden_characters_and_look_alikes(text, withheld):
+    """Named in ASCII, so each case can be run on its own: a mark, a space or a look-alike can't hide a number word,
+    and an accent on an ordinary word doesn't withhold it."""
+    assert care.names_an_amount(text) is withheld
 
 
 def test_a_line_that_expands_past_any_model_line_is_withheld_quickly():
@@ -869,10 +896,11 @@ def test_photo_observations_written_by_ai_are_read_the_same_way(monkeypatch):
     ('every ' * 170)[:1000], ('approx. ' * 125), ('a.b.' * 250), '?' * 1000, '. ' * 500, '\n' * 1000, ': a ' * 250,
     ('stall 1 or ' * 100)[:1000], 'at 5 ' * 200, 'a\n' * 500, ('a scoop?' * 125)[:1000],
     ('give a scoop of ' * 63)[:1000], ('half the bute ' * 72)[:1000], ('twentytwenty' * 84)[:1000],
-    ('a tablet or ' * 84)[:1000]],
+    ('a tablet or ' * 84)[:1000], ('a.' * 499) + 'ab', ('s-' * 499) + 'ab'],
     ids=['add-half', 'give-double', 'give-1', 'a-a', 'stall-4', 'digits', 'half-a', 'spaces-slash', 'q-digits',
          'every', 'approx', 'dotted', 'questions', 'stops', 'lines', 'colon-a', 'stall-or', 'at-5', 'a-lines',
-         'a-scoop-questions', 'give-a-scoop', 'half-the-bute', 'run-together', 'a-tablet-or'])
+         'a-scoop-questions', 'give-a-scoop', 'half-the-bute', 'run-together', 'a-tablet-or', 'dotted-letters',
+         'hyphened-letters'])
 def test_reading_a_long_line_is_quick(text):
     """A model line is up to 1000 characters, and a photo observation up to 2000: reading one stays well under a
     hundredth of a second, whatever its words, so the read and the review never wait on it."""
