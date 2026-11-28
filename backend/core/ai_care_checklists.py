@@ -44,11 +44,11 @@ def _words(*names):
 # - a digit, fraction or numeral the model wrote, in any script ("2", "10mg", "1/4th", "\u215c", "\uff12", "\u4e8c"), or a
 #   number word from "zero" or "nought" to "trillions", run together, glued to a unit or a suffix ("twentyfive",
 #   "fivehundred", "twoml", "twofold"), whatever marks or accents sit inside it (a zero-width space, a soft hyphen,
-#   "tw\u00f3"). The only exception is a clock time with a two-digit hour ("the 07:00 feed") in a quiet line: no unit, no
-#   giving verb, no medicine and nothing mixed, diluted or in water anywhere in it. A stall number, a date, a year,
-#   an ordinal, "at 5" and "8 am" all count, so many ordinary questions are hidden ("is the hay net in stall 4?"), on
-#   purpose: a missed dose costs more than a hidden question, and every recorded source is shown exactly. A number
-#   the model put outside a string is withheld too;
+#   "tw\u00f3"). The only exception is a clock time with a two-digit hour right after a time word ("the 07:00 feed", "in
+#   by 21:00") in a quiet line: no unit, no giving verb, no medicine and nothing mixed, diluted or in water in it. A
+#   stall number, a date, a year, an ordinal, "at 5" and "8 am" all count, so many ordinary questions are hidden
+#   ("is the hay net in stall 4?"), on purpose: a missed dose costs more than a hidden question, and every recorded
+#   source is shown exactly. A number the model put outside a string is withheld too;
 # - "a"/"an"/"another" before a measuring unit, within five words ("a small to medium scoop"), whatever the verb
 #   ("toss her a flake", "is a scoop appropriate?"), unless the line asks which form ("a tablet or a paste", "as a
 #   flake"; "a scoop or so" is an amount), what a measure holds ("how much does a scoop hold?") or which unit is
@@ -67,10 +67,12 @@ def _words(*names):
 #   doubling or tripling anything, a pronoun included or after a giving verb ("halve the Equioxx", "double it",
 #   "give her double"); or more, less, extra, higher or larger of one ("more grain at night?", "should her dose be
 #   higher?").
-# Short frequencies are read as "daily" first ("/day", "every other day", "t.i.d."), and a period after a known
-# abbreviation ("a tsp. daily") doesn't end the sentence. Not caught, and owed before the switch goes on: a dose with
-# no numeral, no number word and no measuring unit or frequency ("give her a bute"), and Roman numerals written in
-# letters ("she gets ii tabs"). Both are pinned in the tests as known limits.
+# Short frequencies are read as "daily" first ("/day", "every other day", "t.i.d."). Only ". ? !" end a sentence, not a
+# newline or a period after a known abbreviation ("a tsp. daily"), and a sentence after one starts after punctuation
+# ("How much Equioxx? Half."); a medicine or ration anywhere in the line counts for every sentence in it. Not caught,
+# and owed before the switch goes on: a dose with no numeral, no number word and no measuring unit or frequency ("give
+# her a bute"), and Roman numerals written in letters ("she gets ii tabs"). Both are pinned in the tests as known
+# limits.
 _UNITS = _words(
     'ml mls millilitre millilitres milliliter milliliters cc ccs mg mgs milligram milligrams mcg mcgs microgram '
     'micrograms µg ug gm gms gram grams kg kgs kilo kilos kilogram kilograms lb lbs pound pounds oz ounce ounces '
@@ -86,12 +88,13 @@ _UNITS = _words(
     'ladleful ladlefuls shot shots bucketful bucketfuls forkful forkfuls armful armfuls dessertspoon dessertspoons '
     'dessertspoonful dessertspoonfuls wafer wafers dropperful dropperfuls fistful fistfuls ribbon ribbons dropper '
     'droppers jugful jugfuls bowl bowls bowlful bowlfuls caplet caplets pouch pouches softgel softgels glug glugs dab '
-    'dabs inch inches sprinkle sprinkles smidgen smidgens drizzle drizzles squeeze squeezes blob blobs')
+    'dabs inch inches sprinkle sprinkles smidgen smidgens drizzle drizzles squeeze squeezes blob blobs mouthful '
+    'mouthfuls')
 _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet slice biscuit wedge measure serving cap '
                   'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
                   'tube syringe pinch splash dash dollop mug mugful jug ladle ladleful shot bucketful forkful armful '
                   'dessertspoon dessertspoonful wafer dropperful fistful ribbon dropper jugful bowl bowlful caplet '
-                  'pouch softgel glug dab inch amount quantity sprinkle smidgen drizzle squeeze blob')
+                  'pouch softgel glug dab inch amount quantity sprinkle smidgen drizzle squeeze blob mouthful')
 _FILLERS = _words('full level heaping heaped rounded large small big extra more half quarter of single double triple '
                   'generous good whole second the international coffee')
 # Number words that count on their own; the weak ones below count only with context, and both are number words.
@@ -121,7 +124,9 @@ _CHANGES_NARROW = _words('reduce reduces reduced reducing raise raises raised ra
 _MEDICINES = _words('bute banamine equioxx previcox omeprazole gastrogard ulcergard dex dexamethasone pergolide prascend '
                      'medication medications meds medicine medicines supplement supplements dewormer dewormers wormer '
                      'wormers phenylbutazone meloxicam metacam prednisolone prednisone pred firocoxib flunixin '
-                     'altrenogest regumate ace acepromazine steroid steroids thyroxine levothyroxine thyro')   # "reduce
+                     'altrenogest regumate ace acepromazine steroid steroids thyroxine levothyroxine thyro insulin '
+                     'ivermectin penicillin antibiotic antibiotics betadine iodine chlorhexidine vitamin vitamins '
+                     'electrolyte electrolytes paste ointment drench')   # "reduce
 # her bute", "lower her Equioxx"
 _CHANGED = _words('dose doses dosage dosages ration rations amount portion grain') | _MEDICINES
 _CHANGED_BROAD = _CHANGED | _words('feed hay')
@@ -157,9 +162,7 @@ _MODALS = _words('should to we please can could would will i')
 _WHOLE = _words('whole full entire remaining last rest other remainder leftover')   # "give her the whole syringe"
 _RATIO_WORDS = re.compile(r'\b(?:dilut\w*|mix\w*|ratios?|solutions?|water|saline)\b')   # "betadine 10:20 in warm water"
 # Number words run together, alone or before a unit ("twentyfive", "fivehundred", "twoml"), longest first.
-_SPELLED = sorted(_words('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
-                         'sixteen seventeen eighteen nineteen twenty thirty forty fourty fifty sixty seventy eighty '
-                         'ninety ninty hundred thousand million'), key=len, reverse=True)
+_JOINERS = _words('and a point')   # "onehundredandfive", "twopointfive": never the first part
 _LINKS = _words('is was are were be been being on to')   # "bute is a sachet", "keep her on a tablet"
 _QUESTION_LEADS = _words('is was are were would could should will can')   # "is a pound the right unit?" asks
 _ENOUGH = _words('enough sufficient plenty too ok okay fine safe')   # "is a gram enough?" names one
@@ -167,7 +170,7 @@ _RECOMMEND = _words('suggest suggests suggested recommend recommends recommended
                     'begin begins aim limit limits consider considering')   # "we recommend a tablet"
 _ROUGHLY = _words('so more less fewer thereabouts')   # "a scoop or so" is an amount, not a choice of form
 _PHRASE_BREAKS = _words('or and of the a an to in on with for at by from is are was were be')
-_LONGEST = 8000   # longer than any model line, even after NFKC: withheld unread
+_LONGEST = 8000   # longer than any model line, even after NFKD: withheld unread
 _A_GIVEN = _A_UNITS | (_UNITS - _VAGUE - _words('dose doses unit units measure measures cent percent bag bags bucket '
                                                'buckets bin bins can cans tub tubs bottle bottles'))
 _MORE = _words('more less extra additional higher larger bigger greater heavier stronger smaller')   # a change
@@ -177,22 +180,29 @@ _ABBREVIATED = re.compile(r'\b(approx|appx|min|max|est|ca|tsp|tsps|tbsp|tbsps|tb
 _PER_DAY = re.compile(r'/\s*(?:day|d|dy)\b')                                  # 1/day, 2x/d
 _EVERY = re.compile(r'\bq\s*\d+\s*(?:h|hr|hrs|hour|hours)\b'                 # q12h, q 24 h
                     r'|\bevery\s+(?:other|\d+(?:st|nd|rd|th)?)\s*(?:h|hr|hrs|hours?|days?|nights?|mornings?|evenings?)\b')
-_SENTENCE = re.compile(r'[?!\n]|\.(?=\s|$)')
+_SENTENCE = re.compile(r'[?!]|\.(?=\s|$)')   # a newline is a space: "give her a\nscoop" is one sentence
 _CLOCK = re.compile(r'(?<!\d)(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d)')   # 07:00, 17:30:00
 _LETTERS = re.compile(r'[a-z]+')
 _UNMARKED_NUMERALS = frozenset('\u4e24\u4fe9\u5006\u534a\u7695')   # Chinese numerals with no Unicode numeric value
-_DIGIT = re.compile(r'\d')   # any script: NFKC first turns fractions, fullwidth and superscript digits into digits
+_DIGIT = re.compile(r'\d')   # any script: NFKD first turns fractions, fullwidth and superscript digits into digits
 _TOKEN = re.compile(r'([a-z]+)|([%#])')
 
 # A two-digit clock time is a time only in a line with none of these ("confirm the 07:00 feed", not "give 10:00 g").
-_LOUD = _UNITS | _A_UNITS | _GIVING | _MEDICINES | _words('g l u mcg')
+_LOUD = _UNITS | _A_UNITS | _GIVING | _MEDICINES | _words('g l u mcg dosing dosed medicate medicated treat treated')
+_TIME_LEADS = _words('the at by until till before after from')   # "the 07:00 feed", "in by 21:00"
+_SPELLED = sorted(_NUMBER_WORDS | _words('first') | _JOINERS, key=len, reverse=True)
+# Invisible characters that aren't marks: Hangul fillers, the braille blank, and other default-ignorable code points.
+_FILLER_CHARS = frozenset('\u115f\u1160\u3164\uffa0\u2800\u034f\u17b4\u17b5\u180e')
+_HAY_LIKE = _words('hay')
+_WHOLE_DOSES = _words('dose doses ration rations')   # "give the full dose"
+_HAY_THINGS = _words('net nets waste bucket buckets feeder feeders rack racks bag bags')
 
 
 def _spelled(word):
     """Number words run together, alone or before a unit: "twentyfive", "fivehundred", "twoml"; not "tender"."""
     k, parts = 0, 0
     while k < len(word):
-        part = next((part for part in _SPELLED if word.startswith(part, k)), None)
+        part = next((part for part in _SPELLED if word.startswith(part, k) and (parts or part not in _JOINERS)), None)
         if part is None:
             break
         k, parts = k + len(part), parts + 1
@@ -200,13 +210,13 @@ def _spelled(word):
                                                                           or word[k:] in ('fold', 'ish'))))
 
 
-def _sentence_has_amount(sentence):
+def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_ration=False):
     """Whether a sentence with no digit in it names an amount (see the plain rule above)."""
     tokens = []   # (number word?, word, joined to what follows by a hyphen)
     apart, previous_end = set(), 0   # apart: punctuation between this token and the one before
     for match in _TOKEN.finditer(sentence):
-        if sentence[previous_end:match.start()].strip():
-            apart.add(len(tokens))
+        if sentence[previous_end:match.start()].strip() or (after_break and not tokens):
+            apart.add(len(tokens))   # punctuation before it, or the sentence before ("How much Equioxx? Half.")
         previous_end = match.end()
         joined = match.end() < len(sentence) and sentence[match.end()] == '-'
         word = match.group(1) or match.group(2)
@@ -236,7 +246,9 @@ def _sentence_has_amount(sentence):
     changes = [word for i, word in enumerate(words) if not (word == 'double' and tokens[i][2] and at(i + 1) == 'check')]
     if any(word in _CHANGES_BROAD for word in changes) and any(word in _CHANGED_BROAD for word in words):
         return True                                                               # double the feed; should her bute be increased
-    if any(word in _CHANGES_NARROW for word in changes) and any(word in _CHANGED for word in words):
+    if any(word in _CHANGES_NARROW for word in changes) and (any(word in _CHANGED for word in words) or (
+            any(word in _HAY_LIKE for word in words) and any(word in ('her', 'his') for word in words)
+            and not any(word in _HAY_THINGS for word in words))):
         return True                                                               # reduce her grain; taper the dose
     if any(word in _MORE for word in words) and any(word in _CHANGED_BROAD for word in words):
         return True                                                               # more grain at night?; less bute
@@ -247,8 +259,8 @@ def _sentence_has_amount(sentence):
         return True                                                               # halve the Equioxx; double the Equioxx
     changing = any(word in _CHANGES_BROAD or word in _CHANGES_NARROW or word in _CUTS for word in changes)
     recommending = any(word in _RECOMMEND for word in words)
-    medicine = any(word in _MEDICINES for word in words)
-    medicine_or_ration = medicine or any(word in _CHANGED_BROAD for word in words)
+    medicine = line_medicine or any(word in _MEDICINES for word in words)
+    medicine_or_ration = medicine or line_ration or any(word in _CHANGED_BROAD for word in words)
 
     def after_fillers(k):
         """Where the describing words before k start ("whole tube", "full sachet"), at most three back."""
@@ -290,7 +302,7 @@ def _sentence_has_amount(sentence):
             counted = True                                                        # half a flake; a couple
             continue
         if (word in _DETERMINERS and at(i + 1) in _WHOLE and (giving or frequency or i in apart or i == 0)
-                and at(past_fillers(i + 2)) in _A_GIVEN):
+                and (at(past_fillers(i + 2)) in _A_GIVEN or at(past_fillers(i + 2)) in _WHOLE_DOSES)):
             return True                                                           # give her the whole syringe
         if word == 'all' and at(i + 1) == 'of' and (giving or frequency) and at(past_fillers(i + 1)) in _A_GIVEN:
             return True                                                           # give all of the tube
@@ -324,10 +336,18 @@ def source_gaps_enabled(env=None):
 
 
 def _quiet(text):
-    """A line where a two-digit clock time can be a time: no unit, single-letter unit or micro sign, no giving verb, no
-    medicine, and nothing mixed or diluted anywhere in it ("confirm the 07:00 feed", not "give 10:00 g")."""
-    words = set(_LETTERS.findall(text))
-    return not (words & _LOUD or '\u03bc' in text or _RATIO_WORDS.search(text))
+    """A line where a two-digit clock time can be a time: no unit, single-letter unit or micro sign, no giving verb
+    ("feed her" included), no medicine, and nothing mixed or diluted anywhere in it ("confirm the 07:00 feed", not "give
+    10:00 g")."""
+    words = _LETTERS.findall(text)
+    fed = any(word in _FEED and k + 1 < len(words) and words[k + 1] in _FEED_OBJECTS for k, word in enumerate(words))
+    return not (set(words) & _LOUD or fed or '\u03bc' in text or _RATIO_WORDS.search(text))
+
+
+def _clock_time(match):
+    """A two-digit clock time right after a time word is a time ("the 07:00 feed", "at 07:30"); any other is numbers."""
+    before = _LETTERS.findall(match.string[max(0, match.start() - 12):match.start()])
+    return ' ' if before and before[-1] in _TIME_LEADS else match.group(0)
 
 
 def names_an_amount(text):
@@ -340,16 +360,21 @@ def names_an_amount(text):
     if len(text) > _LONGEST:
         return True
     # invisible and combining marks go after lower(), which can add one (\u0130): "tw\u00f3", "t\u200bwo" read as "two"
-    text = ''.join(ch for ch in text.lower() if unicodedata.category(ch) not in ('Cf', 'Mn', 'Me'))
+    text = ''.join(ch for ch in text.lower()
+                   if unicodedata.category(ch) not in ('Cf', 'Mn', 'Mc', 'Me') and ch not in _FILLER_CHARS)
     if any(ord(ch) > 127 and (unicodedata.numeric(ch, None) is not None or ch in _UNMARKED_NUMERALS) for ch in text):
         return True                                                               # normalising made one: \u2f06 is \u4e8c
     text = _ABBREVIATED.sub(r'\1', _DOTTED.sub(r'\1\2\3', text))
     if _CLOCK.search(text) and _quiet(text):
-        text = _CLOCK.sub(' ', text)                                              # the 07:00 feed
+        text = _CLOCK.sub(_clock_time, text)                                      # the 07:00 feed
     if _DIGIT.search(text):
         return True                                                               # any digit, wherever it stands
     text = _EVERY.sub(' daily', _PER_DAY.sub(' daily', text))
-    return any(_sentence_has_amount(part) for part in _SENTENCE.split(text) if part.strip())
+    line = set(_LETTERS.findall(text))
+    line_medicine, line_ration = bool(line & _MEDICINES), bool(line & _CHANGED_BROAD)
+    parts = _SENTENCE.split(text)
+    return any(_sentence_has_amount(part, n > 0, line_medicine, line_ration)
+               for n, part in enumerate(parts) if part.strip())
 
 
 def _withhold_strings(value, counter=None):

@@ -621,7 +621,17 @@ AMOUNTS = [
     'Carrots a couple every other day', 'Carrots a couple t.i.d.', 'Carrots a couple each feed',
     'Carrots a couple in the morning', 'Carrots a couple after breakfast', 'Carrots a couple with her evening feed',
     'Carrots: several.', 'Carrots: a couple.', 'Give it at 10:00', 'Banamine at 10:00', 'Is a fourth grain enough?',
-    'Give her t\u1e83o daily']
+    'Give her t\u1e83o daily',
+    # the twenty-second review: number words run together in any form; a clock time only after a time word in a quiet
+    # line; a count after a sentence break; every mark and filler stripped; a newline isn't a sentence's end
+    'Give her twothirds of the tube', 'Give her threequarters', 'Is it onehalf?', 'Give twodozen', 'Give twobillion CFU',
+    'Give it on the twentyfifth', 'Give a halftab of bute', 'Bute: halftab', 'Give twopointfive mL',
+    'Feed her hay at 10:30', 'Feed her at 10:30', 'Insulin at 10:00', 'Ivermectin at 10:00 tonight', 'Penicillin 10:00',
+    'Betadine 10:20', 'Vitamin E 10:00', 'Dosing at 10:30', 'How much Equioxx? Half.', 'Bute dose? Half.',
+    'Bute dose? Several.', 'Give t\u0903wo tablets', 'Give t\u3164wo tablets', 'Give t\u115fwo tablets',
+    'Give t\u1160wo tablets', 'Give t\uffa0wo tablets', 'Give t\u2800wo tablets', 'Give her a\nscoop of grain.',
+    'Reduce\nher bute', 'Reduce her hay', 'Cut back her hay', 'Lower her hay', 'Give her a mouthful of paste',
+    'Give the full dose']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -674,7 +684,8 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Is her hoof tender?', 'Is the tendon cold?', 'Is it someone else\'s job?', 'Is the bucket used for soaking?', 'Use a type of scoop?',
     # the clock exception, from the shown side: a two-digit hour
     'Is the 17:30 feed done?', 'Is the 06:45 check done?', 'Is she in by 21:00?',
-    'Wait a second, is the gate shut?', 'Is it a paste or a gel?']
+    'Wait a second, is the gate shut?', 'Is it a paste or a gel?',
+    'Is the full dose recorded?', 'Is she atoned?', 'Is the tenant here?', 'Is it pointed?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
@@ -697,7 +708,7 @@ def test_a_digit_in_any_script_counts(text):
 
 
 def test_a_line_that_expands_past_any_model_line_is_withheld_quickly():
-    """NFKC can expand a character many times over ("\ufdfa" is 18 letters); a line that long is withheld unread."""
+    """NFKD can expand a character many times over ("\ufdfa" is 18 letters); a line that long is withheld unread."""
     import time
     assert care.names_an_amount('\ufdfa' * 2000) is True
     best = 1.0
@@ -808,6 +819,20 @@ def test_with_the_switch_off_the_photo_observations_read_as_before(monkeypatch):
         assert 'withheld_text' not in shown and 'not_sources' not in shown and 'withheld_lines' not in shown
 
 
+def test_the_count_adds_the_proposals_lines_and_the_photos(monkeypatch):
+    from routes.ai_assistant import _output_version
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, user, extractor, c = amount_setup()
+    photo = {'id': 'photojob', 'user_id': user['id'], 'barn_id': 'barn', 'source_id': 'photo', 'source_sha256': 'a' * 64,
+             'source_type': 'care_evidence', 'status': 'draft_ready',
+             'draft_result': {'care_evidence': {'observations': [{'text': 'Bucket holds 2 scoops'}, {'text': 'Hay net is hung'}]}}}
+    db.ai_draft_jobs.rows = [photo]
+    db.ai_draft_sources.rows = [{'id': 'photo', 'user_id': user['id'], 'barn_id': 'barn', 'source_type': 'care_evidence',
+                                 'sha256': 'a' * 64, 'status': 'uploaded', 'mime_type': 'image/jpeg'}]
+    job, view, _ = prepare(c, photo_job_id='photojob', photo_output_version=_output_version(photo))
+    assert view['withheld_lines'] == 4   # three in the proposal, one in the photo
+
+
 def test_the_read_shows_an_ai_photo_extractions_amounts_as_not_shown(monkeypatch):
     from routes.ai_assistant import _output_version
     monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
@@ -841,21 +866,24 @@ def test_photo_observations_written_by_ai_are_read_the_same_way(monkeypatch):
     'add ' * 83 + 'half ' * 133, 'give ' * 100 + 'double ' * 100, ('give 1 ' * 140)[:1000], 'a ' * 499,
     ('stall 4 ' * 125), '1' * 1000, ('half a ' * 140)[:1000], ' ' * 999 + '/', 'q' + '1' * 999,
     ('every ' * 170)[:1000], ('approx. ' * 125), ('a.b.' * 250), '?' * 1000, '. ' * 500, '\n' * 1000, ': a ' * 250,
-    ('stall 1 or ' * 100)[:1000], 'at 5 ' * 200, 'a\n' * 500, ('a scoop?' * 125)[:1000]],
+    ('stall 1 or ' * 100)[:1000], 'at 5 ' * 200, 'a\n' * 500, ('a scoop?' * 125)[:1000],
+    ('give a scoop of ' * 63)[:1000], ('half the bute ' * 72)[:1000], ('twentytwenty' * 84)[:1000],
+    ('a tablet or ' * 84)[:1000]],
     ids=['add-half', 'give-double', 'give-1', 'a-a', 'stall-4', 'digits', 'half-a', 'spaces-slash', 'q-digits',
          'every', 'approx', 'dotted', 'questions', 'stops', 'lines', 'colon-a', 'stall-or', 'at-5', 'a-lines',
-         'a-scoop-questions'])
+         'a-scoop-questions', 'give-a-scoop', 'half-the-bute', 'run-together', 'a-tablet-or'])
 def test_reading_a_long_line_is_quick(text):
     """A model line is up to 1000 characters, and a photo observation up to 2000: reading one stays well under a
     hundredth of a second, whatever its words, so the read and the review never wait on it."""
     import time
 
-    def best(line):   # the best of five, so a busy machine doesn't fail it
+    def best(line):   # the best of five rounds of ten reads, so a busy machine doesn't fail it
         times = []
         for _ in range(5):
             started = time.perf_counter()
-            care.names_an_amount(line)
-            times.append(time.perf_counter() - started)
+            for _ in range(10):
+                care.names_an_amount(line)
+            times.append((time.perf_counter() - started) / 10)
         return min(times)
 
     small, double, large = best(text), best(text * 2), best(text * 4)
