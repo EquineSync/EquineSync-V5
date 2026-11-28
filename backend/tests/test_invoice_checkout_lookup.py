@@ -32,6 +32,9 @@ from test_designated_adult_payers import accept, invoice, scenario
 # (mutant B09 survived that way).
 PAID_Q33 = (" If its payment event can no longer be resent, the invoice stays pending until the settle step for paid "
             "sessions exists (FF-33-R001, Q33 on #1670).")
+# And Q33's sentence for a session not paid at the bind, said as a possibility, written out for the same reason.
+IF_PAID_Q33 = (" If it has since been paid and its payment event can no longer be resent, the invoice stays pending "
+               "until the settle step for paid sessions exists (FF-33-R001, Q33 on #1670).")
 
 LOOKUP = "/api/admin/billing/invoices/{}/checkout-lookup"
 BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "role": "admin", "barn_id": "primary"}
@@ -1558,9 +1561,7 @@ def test_a_lookup_again_after_a_bind_says_what_it_could_read(monkeypatch, case):
             assert "once the session is paid" not in detail["next_step"]
         # An open session, not paid at the bind: no paid session's Q33 sentence, but what follows if it has been
         # paid since (CodeRabbit on #1714).
-        from core import invoice_checkout_lookup as shared
-        assert (shared.SETTLE_NOT_BUILT not in detail["next_step"]
-                and shared.SETTLE_IF_PAID in detail["next_step"])
+        assert PAID_Q33 not in detail["next_step"] and IF_PAID_Q33 in detail["next_step"]
         assert "for 15 days after the event was created" in detail["next_step"]
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
     asyncio.run(scenario(check, monkeypatch))

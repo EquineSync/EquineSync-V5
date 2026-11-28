@@ -30,6 +30,9 @@ import routes.service_provider_payments as spp
 # (mutant B09 survived that way).
 PAID_Q33 = (" If its payment event can no longer be resent, the invoice stays pending until the settle step for paid "
             "sessions exists (FF-33-R001, Q33 on #1670).")
+# And Q33's sentence for a session not paid at the bind, said as a possibility, written out for the same reason.
+IF_PAID_Q33 = (" If it has since been paid and its payment event can no longer be resent, the invoice stays pending "
+               "until the settle step for paid sessions exists (FF-33-R001, Q33 on #1670).")
 from audit_test_support import capture_audit
 from privileged_session_support import proven_verdict
 from routes.admin_billing_actions import build_router as build_admin_router
@@ -1501,8 +1504,7 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
         assert "once the session is paid" not in detail["next_step"]
         # Not paid at the bind: no paid session's Q33 sentence, but what follows if it has been paid since
         # (CodeRabbit on #1714).
-        from core import invoice_checkout_lookup as shared
-        assert shared.SETTLE_NOT_BUILT not in detail["next_step"] and shared.SETTLE_IF_PAID in detail["next_step"]
+        assert PAID_Q33 not in detail["next_step"] and IF_PAID_Q33 in detail["next_step"]
         assert "inferred from stored data" in detail["next_step"]  # an inferred bind is answered as one again
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
         await _unchanged(db, row, stored)
