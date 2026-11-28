@@ -56,7 +56,7 @@ def fresh_process(args, directory, env, handler, *, kill_at=None):
             _, method, url, headers, body = message
             try:
                 reply = handler(httpx.Request(method, url, headers=headers, content=body))
-                if kill_at and url == ORIGIN + kill_at:
+                if kill_at and method == "POST" and url == ORIGIN + kill_at:
                     worker.kill()  # withhold the response; no child finally/except block can run
                     worker.join(5)
                     assert worker.exitcode is not None and worker.exitcode < 0

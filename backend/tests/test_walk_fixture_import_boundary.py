@@ -10,8 +10,15 @@ def script_imports(source, package):
     def in_scripts(name):
         return name.split(".")[0] == "scripts" or name.split(".")[:2] == ["backend", "scripts"]
 
+    tree = ast.parse(source)
+    loaders = {"__import__"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            loaders.update((alias.asname or "importlib") + ".import_module" for alias in node.names if alias.name == "importlib")
+        if isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            loaders.update(alias.asname or alias.name for alias in node.names if alias.name == "import_module")
     findings = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
@@ -19,6 +26,14 @@ def script_imports(source, package):
             if node.level:
                 module = resolve_name("." * node.level + module, package)
             names = [module, *(module + "." + alias.name for alias in node.names)]
+        elif isinstance(node, ast.Call) and ast.unparse(node.func) in loaders and node.args:
+            target = node.args[0]
+            if not isinstance(target, ast.Constant) or not isinstance(target.value, str):
+                continue
+            name = target.value
+            if name.startswith("."):
+                name = resolve_name(name, package)
+            names = [name]
         else:
             continue
         if any(in_scripts(name) for name in names):
@@ -48,3 +63,12 @@ def test_server_core_and_routes_never_import_scripts():
         for line in script_imports(path.read_text(encoding="utf-8"), ".".join(relative.parts[:-1])):
             violations.append(f"{relative}:{line}")
     assert not violations, violations
+
+
+@pytest.mark.parametrize("source,line", [
+    ("__import__('scripts.walk_fixtures')", 1),
+    ("import importlib as lib\nlib.import_module('backend.scripts')", 2),
+    ("from importlib import import_module as load\nload('..scripts', __package__)", 2),
+])
+def test_literal_dynamic_script_imports(source, line):
+    assert script_imports(source, "backend.routes") == [line]

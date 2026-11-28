@@ -1,12 +1,12 @@
 """Lead review of the offline operator's preflight, authentication and recoverable writes."""
-from datetime import date
+from datetime import datetime, timezone
 import json
 from uuid import uuid4
 
 import httpx
 import pytest
 
-from .test_walk_fixture_command import BARN, SECOND, HORSE, OwnerAPI, case, config, execute
+from .test_walk_fixture_command import BARN, SECOND, HORSE, OwnerAPI, case, config, execute, fresh_process
 
 
 @pytest.mark.parametrize("mode", ["--list", "--apply"])
@@ -92,6 +92,11 @@ def test_horse_replays_only_a_definite_refusal(tmp_path, status, body, retry):
 @pytest.mark.parametrize("status,body,retry", [
     (422, {"detail": {"code": "signup_fields_required", "missing": ["phone"], "invalid": {}}}, True),
     (400, {"detail": "Password must be at least 8 characters"}, True),
+    (422, {"detail": [{"type": "missing", "loc": ["body", "email"], "msg": "Field required"}]}, True),
+    (422, {"detail": [{"type": "int_too_large", "loc": ["request"], "msg": "Number too large."}]}, False),
+    (429, {"detail": "Too many requests. Try again in 2 minutes."}, True),
+    (429, {"detail": "Upstream unavailable"}, False),
+    (200, {"pending_verification": True}, False),
     (422, {"detail": "unexpected"}, False), (503, {"detail": {"code": "signup_fields_required"}}, False)])
 def test_signup_replays_only_a_definite_refusal(tmp_path, status, body, retry):
     env = config(WALK_FIXTURE_NEW_ACTORS="CHANGE", WALK_FIXTURE_APPROVED_OPERATIONS="signup",
@@ -164,9 +169,18 @@ def test_shared_manager_login_once_across_both_facilities(tmp_path, status):
     assert sorted(writes) == (sorted([BARN, SECOND]) if status == 200 else [])
 
 
-@pytest.mark.parametrize("age,born", [("under_13", None), ("minor_13_to_17", None), ("adult", "2099-01-01"), ("adult", date.today().isoformat()),
-                                      ("adult", "invalid"), ("unknown", None)])
-def test_recorded_minor_or_conflicting_age_is_held(tmp_path, age, born):
+@pytest.mark.parametrize("age,born", [("under_13", None), ("minor_13_to_17", None), ("adult", "2099-01-01"), ("adult", "2014-07-01"),
+                                      ("adult", "invalid"), ("unknown", None)],
+                         ids=["child", "teen", "future-dob", "minor-dob", "invalid-dob", "unknown-band"])
+def test_recorded_minor_or_conflicting_age_is_held(tmp_path, monkeypatch, age, born):
+    from scripts import walk_fixtures
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 28, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(walk_fixtures, "datetime", FixedTime, raising=False)
     api = OwnerAPI()
     api.actor.update(minor_status=age, birthdate=born)
     api.run(["--apply"], tmp_path)
@@ -261,3 +275,101 @@ def test_manager_password_session_must_confirm_scope_before_listing_or_sending(t
     execute(["--apply"], tmp_path, env, handle)
     assert scoped_reads == [BARN]
     assert not invitation_requests
+
+
+def test_missing_age_has_a_caveat_for_the_verified_identity(tmp_path):
+    api = OwnerAPI()
+    api.actor.update(minor_status=None, birthdate=None)
+    api.horses = [api.horse]
+    api.run(["--list"], tmp_path)
+    person = case(tmp_path, "horse-owner")
+    assert person["id"] == api.actor["id"]
+    assert "birth date" in person["status"].lower() and "held" not in person["status"].lower()
+    assert case(tmp_path, "owned-horse")["id"] == HORSE
+
+
+def test_an_existing_nontrainer_cannot_create_a_referral_code_or_claim(tmp_path):
+    tokens = {uuid4().hex: (label, str(uuid4())) for label in ("Referrer", "Trainer")}
+    env = config(WALK_FIXTURE_APPROVED_OPERATIONS="referral", **{
+        "WALK_FIXTURE_" + label.upper() + "_TOKEN": token for token, (label, _) in tokens.items()})
+    operations = []
+    def route(req):
+        label, uid = tokens[req.headers["Authorization"].removeprefix("Bearer ")]
+        if req.url.path == "/api/auth/me":
+            return httpx.Response(200, json={"id": uid, "full_name": "Walk fixture " + label,
+                "role": "trainer" if label == "Trainer" else "horse_owner", "minor_status": "adult",
+                "workspace": "private", "barn_id": "acct_owner_" + uid[:8]})
+        if req.url.path == "/api/me/referrals":
+            return httpx.Response(200, json={"items": [], "can_refer": True, "can_claim": True})
+        operations.append((req.method, req.url.path))
+        return httpx.Response(503)
+    execute(["--apply"], tmp_path, env, route)
+    assert operations == []
+    assert case(tmp_path, "trainer-referral")["id"] is None
+
+
+def test_horse_clean_refusal_then_success_keeps_one_request_reference(tmp_path):
+    api = OwnerAPI()
+    attempts = []
+    def handle(req):
+        if req.method == "POST" and req.url.path == "/api/horses":
+            attempts.append(req.headers["X-Editor-Request-ID"])
+            if len(attempts) == 1:
+                return httpx.Response(422, json={"code": "quick_add_rejected", "detail": "Review the required fields."})
+        return api.handle(req)
+    env = config(WALK_FIXTURE_OWNER_TOKEN=api.token)
+    for _ in range(3):
+        execute(["--apply"], tmp_path, env, handle)
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert case(tmp_path, "owned-horse")["id"] == HORSE
+    assert len(api.horses) == 1
+
+
+def test_crash_on_retry_saves_started_before_post_and_never_replays_blindly(tmp_path):
+    api = OwnerAPI()
+    key_and_intent, receipts = [], []
+    def handle(req):
+        if req.method == "POST" and req.url.path == "/api/horses":
+            key = req.headers["X-Editor-Request-ID"]
+            steps = json.loads((tmp_path / ".walk-fixture-progress.json").read_text())["steps"]
+            key_and_intent.append((key, steps.get(key)))
+            if len(key_and_intent) == 1:
+                return httpx.Response(422, json={"detail": "Review the required fields.", "code": "quick_add_rejected"})
+            # The command is accepted. Its reply is withheld and discovery hasn't caught up.
+            return httpx.Response(200, json=api.horse)
+        if "quick-add-receipts" in req.url.path:
+            receipts.append(req.url.path.split("/")[-1])
+            return httpx.Response(200, json={"state": "pending"})
+        return api.handle(req)
+    env = config(WALK_FIXTURE_OWNER_TOKEN=api.token)
+    fresh_process(["--apply"], tmp_path, env, handle)
+    fresh_process(["--apply"], tmp_path, env, handle, kill_at="/api/horses")
+    fresh_process(["--apply"], tmp_path, env, handle)
+    assert len(key_and_intent) == 2
+    original = key_and_intent[0][0]
+    assert key_and_intent == [(original, "started"), (original, "started")]
+    assert receipts == [original]
+    assert case(tmp_path, "owned-horse")["id"] is None
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["missing", "existing"])
+def test_list_of_trainers_only_reads_referral_histories(tmp_path, existing):
+    tokens = {uuid4().hex: (label, str(uuid4())) for label in ("Referrer", "Trainer")}
+    env = config(WALK_FIXTURE_APPROVED_OPERATIONS="referral", **{
+        "WALK_FIXTURE_" + label.upper() + "_TOKEN": token for token, (label, _) in tokens.items()})
+    rid, calls = "ref_" + uuid4().hex[:24], []
+    def route(req):
+        label, uid = tokens[req.headers["Authorization"].removeprefix("Bearer ")]
+        calls.append((label, req.method, req.url.path))
+        if req.url.path == "/api/auth/me":
+            return httpx.Response(200, json={"id": uid, "full_name": "Walk fixture " + label, "role": "trainer",
+                "workspace": "private", "barn_id": "acct_owner_" + uid[:8], "minor_status": "adult"})
+        if req.url.path == "/api/me/referrals":
+            items = [{"id": rid, "you_are": "referrer" if label == "Referrer" else "referee",
+                      "status": "pending", "referred_kind": "trainer"}] if existing else []
+            return httpx.Response(200, json={"items": items, "can_refer": True, "can_claim": True})
+        return httpx.Response(503)
+    execute(["--list"], tmp_path, env, route)
+    assert set(calls) == {(label, "GET", path) for label in ("Referrer", "Trainer")
+                          for path in ("/api/auth/me", "/api/me/referrals")}
+    assert case(tmp_path, "trainer-referral")["id"] == (rid if existing else None)
