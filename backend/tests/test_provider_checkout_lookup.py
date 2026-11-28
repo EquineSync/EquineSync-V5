@@ -122,10 +122,21 @@ def _loopback_url(url: str) -> str:
 
 
 def _loopback_members(hello: dict) -> None:
-    """A loopback seed can still discover other replica-set members; every member must be loopback too."""
+    """The seed must be a writable primary whose set has only loopback members: the clients talk to the seed alone
+    (directConnection), and a set reaching beyond loopback is not an isolated one."""
     members = [h for key in ("hosts", "passives", "arbiters") for h in hello.get(key, [])]
-    if any(h.rsplit(":", 1)[0].strip("[]") not in LOOPBACK for h in members):
+    if not hello.get("isWritablePrimary") or any(h.rsplit(":", 1)[0].strip("[]") not in LOOPBACK for h in members):
         raise RuntimeError("These cases need an isolated loopback Mongo")
+
+
+def _direct_client(url: str, **kwargs) -> pymongo.MongoClient:
+    """A client on the one loopback seed and nothing else: no replica-set discovery (CodeRabbit on #1714). The
+    transactions these cases need run on a replica set's primary reached directly."""
+    return pymongo.MongoClient(_loopback_url(url), directConnection=True, **kwargs)
+
+
+def _direct_motor(url: str, **kwargs) -> AsyncIOMotorClient:
+    return AsyncIOMotorClient(_loopback_url(url), directConnection=True, **kwargs)
 
 
 @pytest.mark.parametrize("url", ["mongodb://localhost:27017,db.example.invalid:27017/", "mongodb://db.example.invalid:27017/",
@@ -141,11 +152,26 @@ def test_the_cases_refuse_a_mongo_that_is_not_one_loopback_seed(url):
 
 def test_the_cases_refuse_a_replica_set_with_a_member_off_loopback():
     """CodeRabbit on #1714: the members a loopback seed discovers are checked too."""
-    _loopback_members({"hosts": ["localhost:27017"]})
-    _loopback_members({})  # a standalone server names no members
-    for hello in ({"hosts": ["localhost:27017", "db.example.invalid:27017"]}, {"passives": ["10.0.0.5:27017"]}):
+    _loopback_members({"isWritablePrimary": True, "hosts": ["localhost:27017"]})
+    _loopback_members({"isWritablePrimary": True})  # a standalone server names no members
+    for hello in ({"isWritablePrimary": True, "hosts": ["localhost:27017", "db.example.invalid:27017"]},
+                  {"isWritablePrimary": True, "passives": ["10.0.0.5:27017"]},
+                  {"isWritablePrimary": False, "hosts": ["localhost:27017"]}):  # a secondary: not the one written to
         with pytest.raises(RuntimeError):
             _loopback_members(hello)
+
+
+def test_the_cases_clients_reach_their_seed_alone():
+    """CodeRabbit on #1714: every client these cases open connects directly to the one validated seed, so none can
+    discover another member, even with a replica set named in the URL; a URL the check refuses opens no client."""
+    for url in ("mongodb://localhost:27017", "mongodb://localhost:27017/?replicaSet=equinesyncCI"):
+        sync, motor = _direct_client(url, connect=False), _direct_motor(url, connect=False)
+        assert sync.options.direct_connection is True and motor.options.direct_connection is True
+        sync.close(), motor.close()
+    with pytest.raises(RuntimeError):
+        _direct_client("mongodb://localhost:27017,db.example.invalid:27017/", connect=False)
+    with pytest.raises(RuntimeError):
+        _direct_motor("mongodb://db.example.invalid:27017/", connect=False)
 
 
 def run(callback, monkeypatch, *, features="provider_checkout_lookup"):
@@ -166,7 +192,7 @@ def run(callback, monkeypatch, *, features="provider_checkout_lookup"):
     monkeypatch.setattr(spp.payee_rules, "checkout_block_reason", lambda row, kind: None)
 
     async def go():
-        mongo = AsyncIOMotorClient(url, serverSelectionTimeoutMS=3000)
+        mongo = _direct_motor(url, serverSelectionTimeoutMS=3000)
         _loopback_members(await mongo.admin.command("hello"))  # before anything is seeded or dropped
         db = mongo["equinesync_provider_lookup_" + uuid4().hex[:12]]
         try:
@@ -863,7 +889,7 @@ def test_a_lookup_bound_transfer_settles_even_when_its_authorisation_lands_durin
         r = await _lookup(db, row)
         assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
         fake.pay(session)
-        sync = pymongo.MongoClient(_loopback_url(os.environ["PAYER_TEST_MONGO_URL"]))
+        sync = _direct_client(os.environ["PAYER_TEST_MONGO_URL"])
         try:
             if case != "no_write_between":
                 invoices, real = sync[db.name].provider_invoices, fake._retrieve
@@ -1288,7 +1314,7 @@ def test_a_change_while_stripe_is_read_binds_nothing(monkeypatch, change, found)
         if not found:
             fake.sessions.clear()
         listing = fake._list
-        writer = pymongo.MongoClient(_loopback_url(os.environ["PAYER_TEST_MONGO_URL"]), serverSelectionTimeoutMS=1500)
+        writer = _direct_client(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
         moved = {}
 
         def list_then_change(params=None, options=None):
