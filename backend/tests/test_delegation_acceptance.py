@@ -9,7 +9,8 @@ member of staff end the offers they gave or received, as they end ``active`` one
 
 With the switch on, a new delegation's window is stored in UTC, so the readers that compare its ``ends_at`` text agree
 with the moment its end falls. With the switch off, a delegation is ``active`` at once and keeps the offset it was given
-in, and the respond route answers 404 to a signed-in caller, as today. An offer left ``pending`` from a time the switch
+in, and the respond route answers 404 to a signed-in caller with a valid body. (The route exists with the switch off,
+so it answers 401 and 422 as any route does, and is listed in the API schema.) An offer left ``pending`` from a time the switch
 was on can still be withdrawn with it off. Delegations that are already ``active`` when the switch comes on stay
 ``active``.
 
@@ -67,10 +68,12 @@ def _seed(db):
                              "role_status": "active", "minor_status": "adult"})
 
 
-def _offer(client, *, by=ADMIN, to=GROOM[0], days=2, cap=CAP, ends_at=None):
+def _offer(client, *, by=ADMIN, to=GROOM[0], days=2, cap=CAP, ends_at=None, starts_at=None):
     end = ends_at or (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
-    return client.post("/api/delegations", headers=_headers(by),
-                       json={"to_user_id": to, "capabilities": [cap], "ends_at": end, "reason": REASON})
+    body = {"to_user_id": to, "capabilities": [cap], "ends_at": end, "reason": REASON}
+    if starts_at:
+        body["starts_at"] = starts_at
+    return client.post("/api/delegations", headers=_headers(by), json=body)
 
 
 def _respond(client, delegation_id, decision, *, who=GROOM, barn=BARN, reason=None):
@@ -188,8 +191,8 @@ def test_an_offer_is_answered_once(client, isolated_app_database, monkeypatch):
 
 
 def test_an_answer_that_loses_to_a_withdrawal_changes_nothing(client, isolated_app_database, monkeypatch):
-    """The answer is written only while the offer is still pending as it was read. A withdrawal that lands after the
-    read and before the write wins, and the answer is refused."""
+    """The answer is written only while the offer is still pending. A withdrawal that lands after the read and before
+    the write wins, and the answer is refused."""
     from core import delegation
 
     db = isolated_app_database
@@ -226,6 +229,13 @@ def test_an_offer_nobody_answered_lapses_at_its_ends_at(client, isolated_app_dat
     listed = {d["id"]: d for d in _listing(client, GROOM)["delegations"]}
     assert listed[offered["id"]]["lapsed"] is True and listed[offered["id"]]["live"] is False
     assert _listing(client, GROOM)["active_for_me"] == []
+    # At the very moment of its end, it has lapsed.
+    from core import delegation
+    edge = _offer(client).json()
+    end = datetime.fromisoformat(_row(db, edge["id"])["ends_at"])
+    monkeypatch.setattr(delegation, "_now", lambda: end)
+    r = _respond(client, edge["id"], "accept")
+    assert r.status_code == 409 and r.json()["detail"] == "This offer has lapsed", r.text
 
 
 def test_the_delegator_or_a_manager_withdraws_an_unanswered_offer(client, isolated_app_database, monkeypatch):
@@ -325,8 +335,9 @@ def test_a_withdrawal_that_loses_to_an_answer_changes_nothing(client, isolated_a
 
 
 def test_an_offer_lapses_at_its_real_end_whatever_offset_it_was_given_in(client, isolated_app_database, monkeypatch):
-    """An ``ends_at`` given with an offset is stored with it. The lapse is decided on the moment, not on the text: an
-    offer whose end passed half an hour ago reads as lapsed even when its stored text sorts after the time now."""
+    """A row whose ``ends_at`` carries another offset (written here by hand: new offers are stored in UTC) lapses at
+    its real end. The lapse is decided on the moment, not on the text: an offer whose end passed half an hour ago
+    reads as lapsed even when its stored text sorts after the time now."""
     db = isolated_app_database
     _seed(db)
     _switch(monkeypatch, True)
@@ -419,18 +430,19 @@ def test_with_the_switch_on_a_window_is_stored_in_utc_so_what_it_grants_agrees_w
                                                                                             isolated_app_database,
                                                                                             monkeypatch):
     """The readers that grant (the session merge, training programs, the training log, lesson cover) compare the
-    stored ``ends_at`` text with the time now in UTC. An offer's end given in another offset is stored in UTC, so an
-    accepted offer grants until its real end, and the moment its lapse is decided on is the one the readers use."""
+    stored ``starts_at`` and ``ends_at`` text with the time now in UTC. An offer's window given in another offset is
+    stored in UTC, so once accepted it grants and is listed live while its real window is open."""
     db = isolated_app_database
     _seed(db)
     _switch(monkeypatch, True)
     for hours in (-5, 5):
         zone = timezone(timedelta(hours=hours))
+        start = datetime.now(timezone.utc) - timedelta(minutes=1)
         end = datetime.now(timezone.utc) + timedelta(hours=3)
-        offered = _offer(client, ends_at=end.astimezone(zone).isoformat()).json()
+        offered = _offer(client, starts_at=start.astimezone(zone).isoformat(),
+                         ends_at=end.astimezone(zone).isoformat()).json()
         stored = _row(db, offered["id"])
-        assert stored["ends_at"].endswith("+00:00") and stored["starts_at"].endswith("+00:00"), stored
-        assert datetime.fromisoformat(stored["ends_at"]) == end.replace(microsecond=end.microsecond)
+        assert stored["starts_at"] == start.isoformat() and stored["ends_at"] == end.isoformat(), (hours, stored)
         assert _respond(client, offered["id"], "accept").status_code == 200
         assert _listing(client, GROOM)["active_for_me"] == [CAP], hours
         listed = {d["id"]: d for d in _listing(client, GROOM)["delegations"]}

@@ -57,8 +57,9 @@ def acceptance_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def _lapsed(row: Dict[str, Any], now: datetime) -> bool:
-    """An offer has lapsed once its end has passed, decided on the moment, not on the stored text (an ``ends_at`` keeps
-    the offset it was given in). One with no readable end has lapsed."""
+    """An offer has lapsed once its end has passed, decided on the moment, not on the stored text, so a row with
+    another offset (new offers are stored in UTC) still lapses at its real end. One with no readable end has
+    lapsed."""
     try:
         end = _parse(row.get("ends_at"))
     except HTTPException:
@@ -198,8 +199,9 @@ async def revoke(db, user: Dict[str, Any], delegation_id: str, *, reason: str) -
     if row.get("from_user_id") != user.get("id") and role not in {"admin", "barn_manager"}:
         raise HTTPException(403, "Only the delegator or a manager revokes a delegation")
     # FF-04-R004: an offer not yet answered can be withdrawn too, with the switch on or off (one can be left from a
-    # time it was on). With it on, the revoke is written only while the row is still open: an acceptance saved since
-    # the read is ended with it, and a decline saved since then wins.
+    # time it was on). With it on, a revoke through this route is written only while the row is still open: an
+    # acceptance saved since the read is ended with it, and a decline saved since then wins. Through the editor-command
+    # layer the row is pinned as it was reviewed, so any change since (an acceptance too) holds the revoke unchanged.
     offers = acceptance_enabled()
     if row.get("status") not in OPEN_STATUSES:
         raise HTTPException(409, "Delegation is not active")
