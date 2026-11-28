@@ -1,4 +1,6 @@
 // G1 WS-E (ES-FEAT-IDENTITY-012): a manager delegates a capability to a named person for a window with a reason.
+// FF-04-R004 PR 2: with offers on (the listing says acceptance_required), a delegation is an offer the person it names
+// accepts or declines here, and the delegator or a manager can withdraw it; with them off the card is as it was.
 import React from "react";
 const mockAccessExecute = jest.fn();
 const mockAccessForms = {};
@@ -14,7 +16,17 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
+import { toast } from "sonner";
 import DelegationCard from "./DelegationCard";
+
+const INTRO_OFF = "Hand one of your capabilities to a named person for a window, with a reason. It applies on their next request and ends on the date or when you revoke it. Nothing here changes anyone's role.";
+const offer = (extra = {}) => ({ id: "d2", from_name: "Ada", to_name: "Gus", capabilities: ["incident:resolve"], starts_at: "2026-12-01", ends_at: "2026-12-05", reason: "Show weekend", status: "pending", live: false, lapsed: false, can_respond: false, can_withdraw: false, ...extra });
+const listing = (data) => api.get.mockImplementation((url) => url === "/delegations"
+  ? Promise.resolve({ data: { can_delegate: false, active_for_me: [], delegable_capabilities: [], delegations: [], ...data } })
+  : url === "/staff-portal/staff-directory" ? Promise.resolve({ data: [{ id: "g1", full_name: "Gus Groom", role: "groom" }] })
+  : Promise.resolve({ data: [] }));
+const listed = () => api.get.mock.calls.filter(([url]) => url === "/delegations").length;
+beforeEach(() => { api.get.mockReset(); api.post.mockReset(); toast.success.mockReset(); toast.error.mockReset(); });
 
 test("delegates incident resolution to a groom until a date, with a reason", async () => {
   api.get.mockImplementation((url) => {
@@ -38,5 +50,109 @@ test("a groom sees what was delegated to them and no form", async () => {
   api.get.mockImplementation((url) => url === "/delegations" ? Promise.resolve({ data: { can_delegate: false, active_for_me: ["incident:resolve"], delegable_capabilities: [], delegations: [] } }) : Promise.resolve({ data: [] }));
   render(<DelegationCard />);
   expect(await screen.findByTestId("delegation-active-for-me")).toHaveTextContent("incident resolve");
+  expect(screen.queryByTestId("delegation-form")).not.toBeInTheDocument();
+});
+
+test("with offers off, the card is as it was: its copy, its toast, and Revoke only on an active delegation", async () => {
+  listing({ can_delegate: true, delegable_capabilities: ["incident:resolve"], delegations: [{ id: "d1", from_name: "Ada", to_name: "Gus", capabilities: ["training:write"], starts_at: "2026-09-20", ends_at: "2026-09-27", reason: "Cover", status: "active", live: true }] });
+  render(<DelegationCard />);
+  expect(await screen.findByText(INTRO_OFF)).toBeInTheDocument();
+  expect(screen.getByTestId("delegation-revoke-d1")).toBeInTheDocument();
+  expect(screen.queryByTestId("delegation-accept-d1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("delegation-withdraw-d1")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-10-01T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Delegated; it applies on their next request"));
+});
+
+test("with offers on, the copy and the toast say a delegation applies once it is accepted", async () => {
+  listing({ acceptance_required: true, can_delegate: true, delegable_capabilities: ["incident:resolve"] });
+  render(<DelegationCard />);
+  expect(await screen.findByText("Offer one of your capabilities to a named person for a window, with a reason. It applies once they accept it, and ends on the date or when you revoke it. An offer nobody answers lapses at that date. Nothing here changes anyone's role.")).toBeInTheDocument();
+  expect(screen.getByTestId("delegation-submit")).toHaveTextContent("Offer");
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-12-01T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Offered; it applies once they accept it"));
+});
+
+test("the person an offer names accepts it, and the list reloads", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  render(<DelegationCard />);
+  expect(await screen.findByTestId("delegation-d2")).toHaveTextContent("offered, not answered");
+  expect(screen.queryByTestId("delegation-withdraw-d2")).not.toBeInTheDocument();
+  const before = listed();
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "accept" }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
+  await waitFor(() => expect(listed()).toBeGreaterThan(before));
+  expect(mockAccessExecute).not.toHaveBeenCalled();
+});
+
+test("the person an offer names declines it, with a reason or without one", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockResolvedValue({ data: { id: "d2", status: "declined" } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+  fireEvent.change(screen.getByLabelText("Reason for declining (optional)"), { target: { value: "Away that week" } });
+  fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "decline", reason: "Away that week" }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Declined"));
+  fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+  fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/delegations/d2/respond", { decision: "decline" }));
+});
+
+test("an answer the server refuses shows why", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue({ response: { data: { detail: "This offer can no longer be accepted" } } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This offer can no longer be accepted"));
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
+test("the delegator withdraws an offer not yet answered, with a reason", async () => {
+  listing({ acceptance_required: true, can_delegate: true, delegations: [offer({ can_withdraw: true })] });
+  render(<DelegationCard />);
+  expect(await screen.findByTestId("delegation-d2")).toHaveTextContent("offered, not answered");
+  expect(screen.queryByTestId("delegation-accept-d2")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("delegation-revoke-d2")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("delegation-withdraw-d2"));
+  fireEvent.change(screen.getByLabelText("Reason for withdrawing the offer"), { target: { value: "Found cover" } });
+  fireEvent.click(screen.getByText("Confirm withdraw"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("revoke", { delegation_id: "d2", reason: "Found cover" }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Withdrawn"));
+});
+
+test("a lapsed offer says so and can no longer be answered; a declined one says declined", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ lapsed: true }), offer({ id: "d3", status: "declined", decline_reason: "Away that week", lapsed: false, can_respond: undefined, can_withdraw: undefined })] });
+  render(<DelegationCard />);
+  expect(await screen.findByTestId("delegation-d2")).toHaveTextContent("offer lapsed");
+  expect(screen.queryByTestId("delegation-accept-d2")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("delegation-decline-d2")).not.toBeInTheDocument();
+  expect(screen.getByTestId("delegation-d3")).toHaveTextContent("declined: Away that week");
+});
+
+test("in its offers-only form the card shows only while offers are on and the person has a delegation", async () => {
+  listing({ delegations: [offer({ status: "active", live: true })] });
+  const off = render(<DelegationCard offersOnly />);
+  await waitFor(() => expect(listed()).toBe(1));
+  expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
+  off.unmount();
+  listing({ acceptance_required: true, delegations: [] });
+  const none = render(<DelegationCard offersOnly />);
+  await waitFor(() => expect(listed()).toBe(2));
+  expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
+  none.unmount();
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  render(<DelegationCard offersOnly />);
+  expect(await screen.findByTestId("delegation-accept-d2")).toBeInTheDocument();
   expect(screen.queryByTestId("delegation-form")).not.toBeInTheDocument();
 });

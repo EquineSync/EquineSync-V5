@@ -3,7 +3,8 @@
 With ``IDENTITY_FEATURES=delegation_acceptance`` on, its grant stores an offer with its window in UTC, and its revoke
 withdraws one. A revoke whose reviewed row has changed since (an acceptance saved in between) is held by the editor
 layer, as any editor command on a changed row is, and changes nothing: the delegator sees it held and sends it again.
-With the switch off, its grant is ``active`` at once, as today. On real MongoDB, through the editor-command harness the
+With the switch off, its grant is ``active`` at once, as today. PR 2: an offer made through it tells the person it
+names in-app, once, even when the command is retried; with the switch off nothing is written to the bell. On real MongoDB, through the editor-command harness the
 access editor tests use."""
 from __future__ import annotations
 
@@ -54,6 +55,10 @@ def test_with_the_switch_on_the_editor_grant_stores_an_offer_and_the_editor_revo
             assert r.status_code in (200, 201), r.text
             row = await db.delegations.find_one({"to_user_id": "trainer"}, {"_id": 0})
             assert row["status"] == "pending" and row["ends_at"] == end.isoformat(), row
+            # PR 2: the person it names is told, once.
+            notices = await db.notifications.find({}, {"_id": 0}).to_list(None)
+            assert [(n["user_id"], n["event_type"], n["event_id"]) for n in notices] == [
+                ("trainer", "delegation.offered", row["id"])], notices
             version = await _version(client, "", "access_delegation", "barn")
             r = await _command(client, "", "access_delegation", "revoke", "barn", version,
                                {"delegation_id": row["id"], "reason": "Not needed"}, "r004-revoke")
@@ -106,5 +111,30 @@ def test_with_the_switch_off_the_editor_grant_is_active_at_once(_require_mongo, 
             assert r.status_code in (200, 201), r.text
             row = await db.delegations.find_one({"to_user_id": "trainer"}, {"_id": 0})
             assert row["status"] == "active" and "offered_at" not in row, row
+            assert await db.notifications.count_documents({}) == 0
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_retried_editor_grant_stores_one_offer_and_writes_one_notice(_require_mongo, monkeypatch):
+    """PR 2: the editor layer answers a retried command from its receipt, so neither the offer nor its notice is
+    written twice."""
+    _switch(monkeypatch, True)
+
+    async def check(db):
+        await access_seed(db)
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            end = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+            version = await _version(client, "", "access_delegation", "barn")
+            data = {"to_user_id": "trainer", "capabilities": ["training:write"], "ends_at": end,
+                    "reason": "Synthetic coverage"}
+            first = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-retry")
+            again = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-retry")
+            assert first.status_code in (200, 201) and again.status_code in (200, 201), (first.text, again.text)
+            assert again.json() == first.json()
+            assert await db.delegations.count_documents({"to_user_id": "trainer"}) == 1
+            assert await db.notifications.count_documents({"event_type": "delegation.offered"}) == 1
 
     run_db(check)
