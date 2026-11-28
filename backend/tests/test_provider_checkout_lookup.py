@@ -25,9 +25,11 @@ from fastapi import FastAPI
 from motor.motor_asyncio import AsyncIOMotorClient
 
 import routes.service_provider_payments as spp
-# Q33's sentence for a session paid at the bind, exactly: the one for a session that may have been paid since
-# shares its words (CodeRabbit on #1714).
-from core.invoice_checkout_lookup import SETTLE_NOT_BUILT as PAID_Q33  # noqa: E402
+# Q33's sentence for a session paid at the bind, written out: the one for a session that may have been paid since
+# shares its words (CodeRabbit on #1714), and a constant imported from the module would follow any change to them
+# (mutant B09 survived that way).
+PAID_Q33 = (" If its payment event can no longer be resent, the invoice stays pending until the settle step for paid "
+            "sessions exists (FF-33-R001, Q33 on #1670).")
 from audit_test_support import capture_audit
 from privileged_session_support import proven_verdict
 from routes.admin_billing_actions import build_router as build_admin_router

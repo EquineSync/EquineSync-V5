@@ -27,9 +27,11 @@ from privileged_session_support import proven_verdict
 from routes.admin_billing_actions import build_router as build_admin_router
 from routes.barn_invoice_payments import build_router as webhook_router
 from test_designated_adult_payers import accept, invoice, scenario
-# Q33's sentence for a session paid at the bind, exactly: the one for a session that may have been paid since
-# shares its words (CodeRabbit on #1714).
-from core.invoice_checkout_lookup import SETTLE_NOT_BUILT as PAID_Q33  # noqa: E402
+# Q33's sentence for a session paid at the bind, written out: the one for a session that may have been paid since
+# shares its words (CodeRabbit on #1714), and a constant imported from the module would follow any change to them
+# (mutant B09 survived that way).
+PAID_Q33 = (" If its payment event can no longer be resent, the invoice stays pending until the settle step for paid "
+            "sessions exists (FF-33-R001, Q33 on #1670).")
 
 LOOKUP = "/api/admin/billing/invoices/{}/checkout-lookup"
 BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "role": "admin", "barn_id": "primary"}
