@@ -130,7 +130,10 @@ const openerWords = (person) => (person?.name
 const openTieWords = (tie) => {
   if (tie?.kind === "lesson") return "Tied to the child by the lesson itself, which names the child.";
   if (tie?.kind === "agreement") return tieWords(tie);
-  return `Tied to the child by ${tie?.rider_name ? `the rider record "${tie.rider_name}"` : "a rider record"}.`;
+  if (tie?.kind === "rider_record") {
+    return `Tied to the child by ${tie.rider_name ? `the rider record "${tie.rider_name}"` : "a rider record"}.`;
+  }
+  return "";                                       // a tie of no kind these words know: nothing guessed
 };
 const GONE = { lesson: "a lesson", standing_place: "a standing place", agreement: "a training agreement", horse: "a horse",
   client_link: "a client link" };
@@ -145,11 +148,12 @@ export const footingWords = (footing) => {
     what = `On a standing place: ${day}${footing.start ? ` at ${footing.start}` : ""}.`;
   } else if (footing.ground === "agreement") what = `On a training agreement in force from ${fmtDate(footing.in_force_from)}.`;
   else if (footing.ground === "horse") {
-    what = `On the horse${footing.horse_name ? ` "${footing.horse_name}"` : ""}, ${HORSE_BY[footing.by] || HORSE_BY.roster}.`;
+    what = `On the horse${footing.horse_name ? ` "${footing.horse_name}"` : ""}${HORSE_BY[footing.by] ? `, ${HORSE_BY[footing.by]}` : ""}.`;
   } else if (footing.ground === "client_link") what = "On a client link with the rider.";
   else return FOOTING_NOT_RECORDED;
   // Only a child's ground has a tie to the child; the horse and the rider's link are the ground itself.
-  return footing.tie ? `${what} ${openTieWords(footing.tie)}` : what;
+  const tie = openTieWords(footing.tie);
+  return tie ? `${what} ${tie}` : what;
 };
 export const openedWords = (entry) => `${openerWords(entry.by)} opened the ${PART_WORDS[entry.part] || "signed copy"}`
   + `${entry.at ? ` on ${fmtDateTime(entry.at)}` : ""}.`;
