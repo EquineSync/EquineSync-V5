@@ -620,8 +620,10 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # 28 Nov 2026). Its own step: a failure costs only speed, so it is logged and never stops a boot.
             try:
                 await _ensure_index_on_keys(db.lesson_training_events, [("record_id", 1), ("event_type", 1), ("created_at", 1)])
-            except Exception:
-                logger.exception("substitution-events index creation failed; the panel's reads stay correct, only slower")
+            except Exception as exc:  # noqa: BLE001 - its type and code only: a message can name the database
+                code = getattr(exc, "code", None)
+                logger.warning("substitution-events index creation failed: %s%s; the panel's reads stay correct, only slower",
+                               type(exc).__name__, f" (code {code})" if code is not None else "")
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")

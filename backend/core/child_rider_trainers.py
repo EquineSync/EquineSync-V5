@@ -28,7 +28,8 @@ list give no ground. Nor does a client link to the child's parent or guardian.
 record without the id gives no trainer a ground through it. And the id ties only while a student profile with that
 id exists in the agreement's barn and has not ended: the rider form stores whatever id it is given.
 
-``GROUNDS`` is the whole list: a further ground is one more entry.
+``FINDERS`` is the whole list: a further ground is one more entry, with its yes or no beside it in ``GROUNDS``.
+``qualifies`` is ``first_record``'s yes or no, so the reader rule and the panel ask the one list (#1747 PR 2).
 
 **Each ground hands back the records it rests on** (#1747). ``lessons_to_come``, ``standing_places`` and
 ``agreements_in_force`` return those records, each with what ties it to the child; the yes or no of a ground is
@@ -244,14 +245,9 @@ async def _asked(db, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> 
 
 
 async def qualifies(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> bool:
-    """Whether this trainer is this child's own trainer now: a current member of the barn with one ground at least."""
-    riders = await _asked(db, barn_id, student_profile_id, trainer_id)
-    if riders is None:
-        return False
-    for ground in GROUNDS:
-        if await ground(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders, trainer_id=trainer_id):
-            return True
-    return False
+    """Whether this trainer is this child's own trainer now: a current member of the barn with one ground at least.
+    The yes or no of ``first_record``: the same checks and the same grounds, in the same order."""
+    return await first_record(db, barn_id=barn_id, student_profile_id=student_profile_id, trainer_id=trainer_id) is not None
 
 
 async def first_record(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> Optional[Dict[str, Any]]:

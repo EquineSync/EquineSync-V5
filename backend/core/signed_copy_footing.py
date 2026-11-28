@@ -233,14 +233,16 @@ async def _ground(db, barn_id: str, people: Dict[str, Dict[str, Any]], fact: Dic
             "accepted": _who(people, version.get("accepted_by"), version.get("responded_at")), "tie": tie}
 
 
-async def _opens(db, request: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Every open of this request's signed copy by a trainer, newest first: the required rows open_part writes before
-    the bytes go out, read here, through the (action, ts) index core/audit makes."""
+async def _opens(db, request: Dict[str, Any], copy: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every open of this signed copy by a trainer, newest first: the required rows open_part writes before the bytes
+    go out, read here (by action and barn, which core/audit indexes with the time). Only this kept copy's: a minor's
+    counted copy can change, and the opens of an earlier one are not opens of this one."""
     from core import signed_copy_readers as readers
     return await db.audit_log.find(
         {"action": readers.READ_ACTION, "resource_type": "document_request", "resource_id": request.get("id"),
-         "barn_id": request.get("barn_id"), "outcome": "success", "metadata.reader": readers.TRAINER},
-        {"_id": 0, "ts": 1, "actor_user_id": 1, "metadata": 1}).sort([("ts", -1)]).to_list(None)
+         "barn_id": request.get("barn_id"), "outcome": "success", "metadata.reader": readers.TRAINER,
+         "metadata.copy_request_id": copy.get("id")},
+        {"_id": 0, "ts": 1, "actor_user_id": 1, "metadata": 1}).sort([("ts", -1), ("id", -1)]).to_list(None)
 
 
 async def _now(db, barn_id: str, footing: Any) -> Optional[Dict[str, Any]]:
@@ -249,7 +251,8 @@ async def _now(db, barn_id: str, footing: Any) -> Optional[Dict[str, Any]]:
     from core import lesson_openings
     if not isinstance(footing, dict):
         return None
-    ground, rid, tie = footing.get("ground"), footing.get("record_id"), footing.get("tie") or {}
+    ground, rid = footing.get("ground"), footing.get("record_id")
+    tie = footing.get("tie") if isinstance(footing.get("tie"), dict) else {}
     said: Dict[str, Any] = {}
     if tie.get("kind") == rule.BY_RIDER_RECORD:
         rider = (await db.riders.find_one({"id": tie.get("rider_id"), "barn_id": barn_id}, {"_id": 0, "full_name": 1})
@@ -287,32 +290,43 @@ async def _now(db, barn_id: str, footing: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-async def _opened(db, request: Dict[str, Any], people: Dict[str, Dict[str, Any]],
+async def _opened(db, request: Dict[str, Any], copy: Dict[str, Any], people: Dict[str, Dict[str, Any]],
                   opens: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The opens, each with who and when, which part, the footing as its record is now, and whether it still holds:
-    its record among that trainer's grounds today (records_now, read once per trainer)."""
+    """The opens, each with who and when, which part, the footing as its record is now, and whether it still holds,
+    asked of that ground today: a child's ground among the trainer's records now (records_now, read once per trainer,
+    and only while the child's grounds decide this copy: a child's agreement that names no horse); the horse or the
+    link by signed_copy_readers.still_holds, in the role the trainer holds in this barn (a trainer from another barn
+    holds it by a membership, as at the open). A footing the panel cannot read says nothing about holding."""
+    from core import barn_members, guardian_envelopes
     from core import child_rider_trainers as rule
     from core import signed_copy_readers as readers
     barn_id, child = request.get("barn_id"), request.get("subject_student_profile_id")
+    child_decides = bool(copy.get(guardian_envelopes.PARENT_FIELD)) and not request.get("horse_id")
     held: Dict[str, set] = {}
     openers = sorted({row.get("actor_user_id") for row in opens if isinstance(row.get("actor_user_id"), str)})
-    users = {row["id"]: row for row in await db.users.find(
-        {"id": {"$in": openers}}, {"_id": 0, "id": 1, "role": 1}).to_list(len(openers))} if openers else {}
+    roles = await barn_members.members(db, barn_id, barn_members.ANY_ROLE, only=openers) if openers else {}
     out = []
     for row in opens:
-        trainer_id, metadata = row.get("actor_user_id"), row.get("metadata") or {}
+        trainer_id = row.get("actor_user_id")
+        metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
         footing = metadata.get("footing") if isinstance(metadata.get("footing"), dict) else None
+        said = await _now(db, barn_id, footing)
         holds = None
-        if footing is not None and footing.get("ground") in (readers.HORSE, readers.CLIENT_LINK):
-            holds = await readers.still_holds(db, request=request, user=users.get(trainer_id) or {}, footing=footing)
-        elif footing is not None:
+        if said is None:
+            pass
+        elif footing.get("ground") in (readers.HORSE, readers.CLIENT_LINK):
+            holds = await readers.still_holds(db, request=request, footing=footing,
+                                              user={"id": trainer_id, "role": roles.get(trainer_id)})
+        elif not child_decides:
+            holds = False
+        else:
             if trainer_id not in held:
                 facts = await rule.records_now(db, barn_id=barn_id, student_profile_id=child, trainer_id=trainer_id,
                                                limit=HOLDS)
                 held[trainer_id] = {(fact["kind"], fact["record"].get("id")) for fact in facts}
             holds = (footing.get("ground"), footing.get("record_id")) in held[trainer_id]
-        out.append({**_who(people, trainer_id, row.get("ts")), "part": metadata.get("part"),
-                    "footing": await _now(db, barn_id, footing), "holds": holds})
+        out.append({**_who(people, trainer_id, row.get("ts")), "part": metadata.get("part"), "footing": said,
+                    "holds": holds})
     return out
 
 
@@ -329,10 +343,10 @@ async def panel(db, *, request: Optional[Dict[str, Any]], user: Dict[str, Any]) 
     if not copy:
         return {"applies": False, "why": NOT_KEPT}
     if not copy.get(guardian_envelopes.PARENT_FIELD) or request.get("horse_id"):
-        opens = await _opens(db, request)
+        opens = await _opens(db, request, copy)
         people = await _people(db, request.get("barn_id"), [row.get("actor_user_id") for row in opens])
         return {"applies": False, "why": LEASE if copy.get(guardian_envelopes.PARENT_FIELD) else ADULT,
-                "opened": await _opened(db, request, people, opens)}
+                "opened": await _opened(db, request, copy, people, opens)}
     barn_id = request.get("barn_id")
     found = await rule.footing(db, barn_id=barn_id, student_profile_id=request.get("subject_student_profile_id"),
                                limit=LIMIT)
@@ -348,7 +362,7 @@ async def panel(db, *, request: Optional[Dict[str, Any]], user: Dict[str, Any]) 
     lessons_shown = [fact for _, facts, _ in shown for fact in facts if fact["kind"] == rule.LESSON]
     for fact in lessons_shown:
         fact["substitutions"] = await _substitutions(db, fact["record"])
-    opens = await _opens(db, request)
+    opens = await _opens(db, request, copy)
     people = await _people(db, barn_id, [trainer_id for trainer_id, _, _ in shown]
                            + [uid for _, facts, _ in shown for fact in facts for uid in _ids(fact)]
                            + [row.get("actor_user_id") for row in opens])
@@ -359,4 +373,4 @@ async def panel(db, *, request: Optional[Dict[str, Any]], user: Dict[str, Any]) 
         trainers.append({"name": who["name"], "here": who["here"], "grounds": grounds, "more": more})
     trainers.sort(key=lambda trainer: (trainer["name"] or "").lower())
     return {"applies": True, "limit": LIMIT, "trainers": trainers,
-            "opened": await _opened(db, request, people, opens)}
+            "opened": await _opened(db, request, copy, people, opens)}
