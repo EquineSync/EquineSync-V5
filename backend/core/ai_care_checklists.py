@@ -94,15 +94,10 @@ _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet s
                   'pouch softgel glug dab inch amount quantity sprinkle smidgen drizzle squeeze blob')
 _FILLERS = _words('full level heaping heaped rounded large small big extra more half quarter of single double triple '
                   'generous good whole second the international coffee')
+# Number words that count on their own; the weak ones below count only with context, and both are number words.
 _NUMBER_WORDS = _words('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
-                       'sixteen '
-                       'seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred '
-                       'thousand million tens dozens hundreds thousands millions half quarter third dozen couple few '
-                       'once twice thrice pair pairs both several second eleventh twelfth thirteenth fourteenth '
-                       'fifteenth sixteenth seventeenth eighteenth nineteenth twentieth hundredth '
-                       'fourty '
-                       'ninty') | _words('fourth fifth sixth seventh eighth ninth tenth fourths fifths sixths sevenths '
-                                         'eighths ninths tenths')
+                       'sixteen seventeen eighteen nineteen twenty thirty forty fourty fifty sixty seventy eighty ninety '
+                       'ninty hundred thousand million tens dozens hundreds thousands millions dozen')
 _GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills put puts use '
                  'uses hang hangs administer administers administered mix mixes top get gets getting receive receives '
                  'receiving need needs have has take takes provide provides provided providing serve serves served serving supply '
@@ -344,9 +339,8 @@ def names_an_amount(text):
     text = unicodedata.normalize('NFKD', text)                                    # letters apart from their marks
     if len(text) > _LONGEST:
         return True
-    marks = ('Cf', 'Mn', 'Me')   # invisible and combining marks, stripped again after lower() (\u0130 adds one)
-    text = ''.join(ch for ch in text if unicodedata.category(ch) not in marks).lower()
-    text = unicodedata.normalize('NFKC', ''.join(ch for ch in text if unicodedata.category(ch) not in marks))
+    # invisible and combining marks go after lower(), which can add one (\u0130): "tw\u00f3", "t\u200bwo" read as "two"
+    text = ''.join(ch for ch in text.lower() if unicodedata.category(ch) not in ('Cf', 'Mn', 'Me'))
     if any(ord(ch) > 127 and (unicodedata.numeric(ch, None) is not None or ch in _UNMARKED_NUMERALS) for ch in text):
         return True                                                               # normalising made one: \u2f06 is \u4e8c
     text = _ABBREVIATED.sub(r'\1', _DOTTED.sub(r'\1\2\3', text))

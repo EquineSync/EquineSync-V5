@@ -615,7 +615,13 @@ AMOUNTS = [
     'Is a fourth Equioxx enough?', 'Perhaps a fifth bute?', 'Double it?', 'Should we double it?', 'Triple it?',
     'Give her double tonight.', 'Is a dozen carrots too many?', 'The usual is a dozen.', 'Half the hay?',
     'Half as much hay?', 'Is a second bute OK?', 'Add a sprinkle of salt to her feed.', 'Give her a smidgen of salt.',
-    'Add a drizzle of oil.', 'Give a squeeze of paste.', 'Give her a blob of paste.']
+    'Add a drizzle of oil.', 'Give a squeeze of paste.', 'Give her a blob of paste.',
+    # cases only one rule decides ("carrots" is no ration, medicine or unit)
+    'Is she on several?', 'Is it a couple of carrots?', 'Carrots a couple twice daily', 'Carrots a couple/day',
+    'Carrots a couple every other day', 'Carrots a couple t.i.d.', 'Carrots a couple each feed',
+    'Carrots a couple in the morning', 'Carrots a couple after breakfast', 'Carrots a couple with her evening feed',
+    'Carrots: several.', 'Carrots: a couple.', 'Give it at 10:00', 'Banamine at 10:00', 'Is a fourth grain enough?',
+    'Give her t\u1e83o daily']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -650,7 +656,7 @@ WITHHELD_ON_PURPOSE = ['Which of the 2 units is she in?', 'Which of the two feed
     # the clock exception, from the withheld side: a one-digit hour, no colon, a bare hour (lead, #1700 06:56Z)
     'Is the feed at 7?', 'Is the feed at 7:00?', 'Is the feed at 0700?', 'Is the feed at 700?',
     # a/an + a measuring unit counts whatever the verb (the eighteenth review)
-    'Feed room: is a measure posted?']
+    'Feed room: is a measure posted?', 'Turn out with two horses?']
 ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed room is meant?',
     'Is a dose recorded for the evening?', 'A dose is not recorded.', 'Is the grain soaked in a bucket?',
     'Is hay fed in a bag or a net?', 'Is the medication a tablet or a paste?', 'Is the dewormer a tube or a paste?',
