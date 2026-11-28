@@ -116,7 +116,8 @@ _FILLERS = _words('full level heaping heaped rounded large small big extra more 
 # Number words that count on their own; the weak ones below count only with context, and both are number words.
 _NUMBER_WORDS = _words('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
                        'sixteen seventeen eighteen nineteen twenty thirty forty fourty fifty sixty seventy eighty ninety '
-                       'ninty hundred thousand million dozen tens twos sixes nil ninteen tweleve hundered nintey twelth')
+                       'ninty hundred thousand million dozen tens twos sixes nil ninteen tweleve hundered nintey twelth '
+                       'forteen eigth fith sevan tweny fifity sixtey hunderd thousend milion thirtey eigthy')
 # (a plural or ordinal of a longer one, "thousands", "sevens", "zeroth", is read by _spelled below)
 _HANDING = _words('give gives giving given gave administer administers administered')   # "give her a bute tonight"
 _GIVING = _words('give gives giving given gave add adds added offer offers offered soak soaks fill fills filled filling '
@@ -139,7 +140,7 @@ _CHANGES_NARROW = _words('reduce reduces reduced reducing raise raises raised ra
                          'cut cuts cutting taper tapers tapered tapering drop drops dropped dropping up ups upped bump '
                          'bumps bumped adjust adjusts adjusted adjusting change changes changed changing titrate '
                          'titrates titrated wean weans weaned weaning bring brings boost boosts boosted boosting lessen '
-                         'lessens lessened lessening step steps scale scales repeat repeats repeated repeating')
+                         'lessens lessened lessening step steps scale scales repeat repeats repeated repeating again')
 _MEDICINES = _words('bute banamine equioxx previcox omeprazole gastrogard ulcergard dex dexamethasone pergolide prascend '
                      'medication medications meds medicine medicines supplement supplements dewormer dewormers wormer '
                      'wormers phenylbutazone meloxicam metacam prednisolone prednisone pred firocoxib flunixin '
@@ -160,7 +161,7 @@ _MEDICINES = _words('bute banamine equioxx previcox omeprazole gastrogard ulcerg
                      'osphos tildren cyproheptadine tribrissen lutalyse hcg ponazuril protazil ivomec bimectin dipyrone '
                      'zimeta pbz acp ketamine diazepam reserpine fluphenazine ampicillin amikacin tetracycline erythromycin '
                      'excenel atropine zyrtec loratadine hylartin polyglycan estrumate anthelcide equiox banamin omeprazol '
-                     'gastrogaurd previcoxx flunixine buted')
+                     'gastrogaurd previcoxx flunixine dexa isox cartrophen gentocin equell')
 # A class of medication after "a" names none ("is she on a supplement?"); a named one does ("a little bute")
 _CLASS_WORDS = _words('medication medications meds medicine medicines supplement supplements dewormer dewormers wormer '
                       'wormers sedative sedatives electrolyte electrolytes paste ointment drench vitamin vitamins '
@@ -169,7 +170,7 @@ _CLASS_WORDS = _words('medication medications meds medicine medicines supplement
 # A note sent to the model is read for these as well; a model line is not ("is she a legend?", "the quest for hay")
 _NOTE_MEDICINES = _MEDICINES | _words('legend quest drug drugs nsaid nsaids vit tms dorm metro salix torb surpass '
                                        'safeguard marquis bose')
-_MEDICINE_CODES = re.compile(r'\bb[ -]?12\b|\bpen[ -]?g\b')   # vitamin B12, penicillin G   # "reduce
+_MEDICINE_CODES = re.compile(r'\bb[ -]?12s?\b|\bpen[ -]?g\b')   # vitamin B12, penicillin G   # "reduce
 # her bute", "lower her Equioxx"
 _FEEDS = _words('chaff pulp beet oats oat pellets pellet alfalfa lucerne haylage mash mashes bran concentrate concentrates '
                 'balancer balancers sweetfeed cereal barley corn linseed flax muesli nuts molasses')   # "half the chaff"
@@ -428,6 +429,8 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
                 and (at(past_fillers(i + 2)) in _A_GIVEN or at(past_fillers(i + 2)) in _WHOLE_DOSES
                      or at(past_fillers(i + 2)) in _MEDICINES)):
             return True                                                           # give her the whole syringe
+        if word in _DETERMINERS and at(i + 1) in ('whole', 'full', 'entire') and at(past_fillers(i + 2)) in _A_GIVEN:
+            return True                                                           # is it the whole tube?
         if word == 'the' and at(past_fillers(i + 1)) == 'lot' and giving:
             return True                                                           # give her the lot
         if (word == 'all' and at(i + 1) in ('of', 'the', 'her', 'his') and (giving or frequency)
@@ -460,7 +463,10 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
                 return True                                                       # a bucket a day; a full net at night
             if handing and frequency and at(j) not in _DURATIONS:
                 return True                                                       # give her a bute tonight; an Equioxx daily
-            if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and at(j + 1) in _OF:
+            if word == 'another' and (at(j) in _WHOLE_DOSES or at(i + 1) in _WHOLE_DOSES):
+                return True                                                       # another dose
+            if (at(j) in _A_UNITS or at(j) in _UNITS) and at(j) not in _VAGUE and (
+                    at(j + 1) in _OF or (at(j + 1) == 'full' and at(j + 2) in _OF)):
                 return True                                                       # a pound of pulp, a dose of bute
     return counted and (measure or giving or frequency or changing or recommending)   # half a flake; try half
 
@@ -489,7 +495,7 @@ def _clock_time(match):
     return ' ' if text[j:k] in _TIME_LEADS else match.group(0)
 
 
-def names_an_amount(text):
+def names_an_amount(text, horse_name=None):
     """Whether a line the model wrote names a number or an amount (see the plain rule above)."""
     if not isinstance(text, str) or not text:
         return False
@@ -503,6 +509,9 @@ def names_an_amount(text):
     text = ''.join(ch for ch in text.lower()
                    if unicodedata.category(ch) not in ('Cf', 'Mn', 'Mc', 'Me') and ch not in _FILLER_CHARS)
     text = text.translate(_LATIN)                                                 # "Bj\u00f8rn", "\u00c6gir", "\u0141ucja"
+    name = _plain(horse_name)
+    if name and _FOREIGN_LETTER.search(name):
+        text = text.replace(name, ' ')   # the horse's own name in another script ("\u82b1\u5b50") is not a look-alike
     if _FOREIGN_LETTER.search(text) or _symbol_in_a_word(text):
         return True                                                               # a look-alike, another script, "f|ve"
     squeezed = _SPACED_LETTERS.sub(lambda match: match.group(0).replace(' ', ''),
@@ -511,6 +520,15 @@ def names_an_amount(text):
     if any(a + b in _NUMBER_WORDS for a, b in zip(letters, letters[1:])):
         return True                                                               # a number word split by a space: "twen ty"
     return _reads_as_amount(text) or (squeezed != text and _reads_as_amount(squeezed))
+
+
+def _plain(text):
+    """Text read the way names_an_amount reads a line: NFKD, lower case, no marks, plain Latin letters."""
+    if not isinstance(text, str) or not text.strip():
+        return ''
+    text = ''.join(ch for ch in unicodedata.normalize('NFKD', text).lower()
+                   if unicodedata.category(ch) not in ('Cf', 'Mn', 'Mc', 'Me') and ch not in _FILLER_CHARS)
+    return text.translate(_LATIN).strip()
 
 
 def _symbol_in_a_word(text):
@@ -539,27 +557,27 @@ def _reads_as_amount(text):
                for n, part in enumerate(parts) if part.strip())
 
 
-def _withhold_strings(value, counter=None):
+def _withhold_strings(value, counter=None, own=(), horse_name=None):
     """Every string value a model wrote, wherever it sits: lists and objects are walked, other values kept (keys are the
     lane's own field names, which the normaliser fixes). Each line
     withheld adds one to counter[0], so the reader is told how many, never the lines."""
     if isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool)):
-        if isinstance(value, str) and (value == MEDICATION_NOT_SENT
-                                       or (not names_an_amount(value) and not _copies_a_notice(value))):
-            return value                                                          # the not-sent marker, as it is
+        if isinstance(value, str) and (value in own   # the lane's own not-sent marker in what it sent, as it is
+                                       or (not names_an_amount(value, horse_name) and not _copies_a_notice(value))):
+            return value
         if counter is not None:
             counter[0] += 1
         return WITHHELD                                                           # a number outside a string counts too
     if isinstance(value, list):
-        return [_withhold_strings(row, counter) for row in value]
+        return [_withhold_strings(row, counter, own, horse_name) for row in value]
     if isinstance(value, dict):
-        return {key: _withhold_strings(row, counter) for key, row in value.items()}
+        return {key: _withhold_strings(row, counter, own, horse_name) for key, row in value.items()}
     return value
 
 
 def _copies_a_notice(text):
     """A model line that copies this lane's own notice would read as one, without the AI label; it is withheld too."""
-    return WITHHELD in text
+    return WITHHELD in text or MEDICATION_NOT_SENT in text
 
 
 # The first guard, for free text (the twenty-fifth to twenty-eighth reviews): with the switch on, nothing that names a
@@ -588,7 +606,7 @@ def names_a_medication(text, ignore=frozenset()):
     if words & ignore & _NOTE_MEDICINES and names_an_amount(text):
         return True   # the horse's name is a medication's, and the note names an amount: "Legend 4 mL IV monthly"
     words -= ignore
-    return any(word in _NOTE_MEDICINES or (word.endswith('s') and word[:-1] in _NOTE_MEDICINES) or _glued_to_medicine(word)
+    return any(any(stem in _NOTE_MEDICINES for stem in _stems(word)) or _glued_to_medicine(word)
                or any(word.startswith(unit) and word[len(unit):] in _MEDICINES for unit in _SHORT_UNITS)
                for word in words)
 
@@ -643,6 +661,14 @@ def medication_free_photo(photo, ignore=frozenset(), any_medication=False):
                                       for row in photo['observations']]}   # not sent
 
 
+def _stems(word):
+    """The word and what is left without a common ending: "butes", "banamined", "tranqed", "equioxxing"."""
+    yield word
+    for ending in ('s', 'es', 'd', 'ed', 'ing'):
+        if word.endswith(ending) and len(word) > len(ending) + 2:
+            yield word[:-len(ending)]
+
+
 def without_medication(text, ignore=frozenset()):
     """The marker in place of a note that names a medication; any other note as written. A note longer than the
     selection allows is left for that check to refuse, unread."""
@@ -657,11 +683,12 @@ def horse_words(horse_name):
     return frozenset(_LETTERS.findall(unicodedata.normalize('NFKD', name).lower()))
 
 
-def withhold_amounts(draft, counter=None):
+def withhold_amounts(draft, counter=None, horse_name=None):
     """The proposal: the model's own words are read; an item's sources and their ids are the barn's record, left
     exact."""
-    out = {key: (_withhold_strings(value, counter) if key != 'items' else value) for key, value in draft.items()}
-    out['items'] = [{**item, **{key: _withhold_strings(value, counter) for key, value in item.items()
+    out = {key: (_withhold_strings(value, counter, horse_name=horse_name) if key != 'items' else value)
+           for key, value in draft.items()}
+    out['items'] = [{**item, **{key: _withhold_strings(value, counter, horse_name=horse_name) for key, value in item.items()
                                 if key not in ('sources', 'source_ids')}}
                     for item in draft.get('items', [])]
     return out
@@ -675,11 +702,14 @@ def withhold_job(job_view):
 
 
 def withhold_photo(original, counter=None):
-    """An AI photo extraction's observations, as shown; the original sent to the model is not changed."""
+    """An AI photo extraction's observations, as shown; the original sent to the model is not changed. The not-sent
+    marker there is the lane's own, put in before sending, so it is shown as it is."""
     photo = original.get('photo')
     if not isinstance(photo, dict) or not isinstance(photo.get('observations'), list):
         return original
-    return {**original, 'photo': {**photo, 'observations': _withhold_strings(photo['observations'], counter)}}
+    name = (original.get('horse_context') or {}).get('name')
+    return {**original, 'photo': {**photo, 'observations': _withhold_strings(photo['observations'], counter,
+                                                                            (MEDICATION_NOT_SENT,), name)}}
 
 
 def not_sources():
@@ -822,7 +852,8 @@ class Checklists:
         photo, supplied = withheld_fields(photo, clean), clean(body.supplied_details, None)
         if source_gaps_enabled():   # the first guard, for free text: a record or note that names a medication
             ignore = horse_words(current['horse_name'])
-            named = any(names_a_medication(text, ignore) for text in _texts([sources, photo, supplied]))
+            named = any(names_a_medication(text) for text in _texts([sources, photo, supplied]))   # a horse called
+            # Ace still means a dose in another note is not sent
             sources = [medication_free_source(row, ignore, named) for row in sources]
             photo = medication_free_photo(photo, ignore, named)
             supplied = MEDICATION_NOT_SENT if isinstance(supplied, str) and named and _names_or_doses(supplied, ignore) else supplied
@@ -890,7 +921,7 @@ class Checklists:
         gaps = source_gaps_enabled()
         withheld = [0]
         if gaps:
-            draft = withhold_amounts(draft, withheld)
+            draft = withhold_amounts(draft, withheld, (original.get('horse_context') or {}).get('name'))
         reviewed_input = None
         if job.get('care_review_input'):
             from core.ai_original_sources import _open

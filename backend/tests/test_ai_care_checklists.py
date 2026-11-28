@@ -500,7 +500,11 @@ def test_a_dose_anywhere_in_a_note_that_names_a_medication_is_not_sent(note):
                                   'reserpine', 'fluphenazine', 'ampicillin', 'amikacin', 'tetracycline', 'erythromycin',
                                   'Excenel', 'atropine', 'Zyrtec', 'loratadine', 'Hylartin', 'Polyglycan', 'Estrumate',
                                   'Anthelcide', 'Equiox', 'Banamin', 'Omeprazol', 'Gastrogaurd', 'Previcoxx', 'Flunixine',
-                                  'Buted before the ride'])
+                                  'Buted before the ride',
+                                  # the thirtieth review: endings on a listed name, and more names
+                                  'Banamined 10 cc at 6 pm if colicky', 'Tranqed for clipping last time, 2 mL',
+                                  'B12s monthly, 5 mL IM', 'Equioxxing her daily', 'Dexa 10 mL if hives', 'Isox 10 tabs BID',
+                                  'Cartrophen 5 mL weekly', 'Gentocin 10 mL', 'Equell 1 tube'])
 def test_more_medication_names_are_read(name):
     assert care.names_a_medication(name) is True
 
@@ -521,7 +525,8 @@ def test_the_medication_filter_reads_a_long_note_quickly():
     """A note has no length limit of its own (the selection's 16000 characters are counted after it), so one long
     run-together word must not cost more than a line's worth of reading."""
     import time
-    for note in ('ace' + 'two' * 2600, 'ace' + 'two' * 5300, 'hay ' * 3990, 'ace' + 'two' * 40000):   # the last unread
+    distinct = ' '.join('hay%s' % ''.join(chr(97 + int(d)) for d in str(n)) for n in range(2000))   # distinct words
+    for note in ('ace' + 'two' * 2600, 'ace' + 'two' * 5300, 'hay ' * 3990, distinct[:15900], 'ace' + 'two' * 40000):
         started = time.perf_counter()
         care.without_medication(note)
         assert time.perf_counter() - started < 0.25, len(note)
@@ -566,6 +571,18 @@ def test_when_anything_sent_names_a_medication_no_amount_anywhere_in_the_selecti
     for words in ('Banamine', 'Bute', '10 mL', '"amount_value": 2', '12 h'):
         assert words not in sent, words
     assert 'Hay is wet.' in sent
+
+
+@pytest.mark.parametrize('name,warning,dose', [('Ace', 'Ace before clipping', 'If needed: 1 mL IV'),
+                                               ('Legend', 'Legend IV before shows', 'If due: 4 mL')])
+def test_a_horse_named_after_a_medication_still_keeps_a_dose_in_another_note_from_the_model(monkeypatch, name, warning, dose):
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = setup()
+    db.horses.rows[0]['name'] = name
+    feeding = db.horse_care_profiles.rows[0]['feeding']
+    feeding['staff_only_warnings'], feeding['prep_instructions'] = warning, dose
+    prepare(c)
+    assert dose not in extractor.calls[0]['text']
 
 
 def test_in_a_record_that_names_a_medication_a_bare_fraction_is_not_sent(monkeypatch):
@@ -936,7 +953,13 @@ AMOUNTS = [
     'Equioxx? Halve.', 'Is it twen ty?', 'Give her fif teen mL', 'Give her se ven tabs', 'Is it f,i,v,e?',
     'Give her s;e;v;e;n mL', 'Give her s:e:v:e:n mL', "Give her se'ven mL", 'Give her twen,ty mL', 'Give her "t"wo tabs',
     'Give her all of her bute', 'Give her all her Equioxx', 'Give her the whole lot', 'Cut a third off now',
-    'Give her fif,teenml']
+    'Give her fif,teenml',
+    # the thirtieth review: misspelt number words, and amount phrases beside ones already withheld
+    'The legacy plan says forteen mL.', 'Is it eigth?', 'The legacy plan says fith scoops.', 'Is it sevan?',
+    'The legacy plan says tweny mL.', 'Is it fifity?', 'Is it sixtey?', 'Is it hunderd?', 'Is it thousend?',
+    'Is it milion?', 'Is it thirtey?', 'Is it eigthy?', 'Is the dose the whole tube?', 'Is it the whole tube?',
+    'Is that the whole syringe?', 'Give her another dose', 'Is another dose due?', 'Give her bute again tonight?',
+    'Give her a bucket full of water', 'Give her a net full of hay', 'The remaining tube?', 'Deworm with the remaining tube']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -1158,6 +1181,23 @@ def test_an_items_source_ids_stay_exact_even_with_a_digit():
     assert shown['items'][0]['questions'] == [WITHHELD]
 
 
+@pytest.mark.parametrize('name,line', [('\u82b1\u5b50', 'Is \u82b1\u5b50 turned out with Bella?'),
+                                       ('\u0396\u03b5\u03cd\u03c2', 'Is \u0396\u03b5\u03cd\u03c2 in the field?')],
+                         ids=['cjk-name', 'greek-name'])
+def test_the_horses_own_name_in_another_script_does_not_withhold_its_lines(name, line):
+    assert care.names_an_amount(line, horse_name=name) is False
+    assert care.names_an_amount(line.replace('?', ' at 2?'), horse_name=name) is True   # a number beside it still counts
+    assert care.names_an_amount('Is \u4e8c in?', horse_name='\u4e8c') is True          # a name that is a numeral, too
+
+
+def test_a_model_line_that_copies_the_not_sent_marker_is_withheld_and_counted():
+    counter = [0]
+    shown = care.withhold_amounts({'conflicts': [care.MEDICATION_NOT_SENT]}, counter)
+    assert shown['conflicts'] == [WITHHELD] and counter == [1]
+    photo = care.withhold_photo({'photo': {'observations': [{'text': care.MEDICATION_NOT_SENT, 'uncertainties': []}]}}, counter)
+    assert photo['photo']['observations'][0]['text'] == care.MEDICATION_NOT_SENT and counter == [1]   # the lane's own marker
+
+
 def test_the_count_is_of_the_lines_withheld():
     """Each line is counted as it is withheld (a line the model wrote that copies the notice names "an amount", so it
     is withheld and counted too); a line shown is never counted."""
@@ -1167,8 +1207,8 @@ def test_the_count_is_of_the_lines_withheld():
     assert shown['items'][0]['questions'] == [WITHHELD] and shown['conflicts'] == ['Is hay soaked?']
     assert counter == [1]
     copied = care.withhold_amounts({'conflicts': [WITHHELD, care.MEDICATION_NOT_SENT]}, counter)
-    assert copied['conflicts'] == [WITHHELD, care.MEDICATION_NOT_SENT] and counter == [2]   # a copied amount notice is
-    counter[0] = 1   # withheld and counted; the not-sent marker is this lane's own words and is shown as it is
+    assert copied['conflicts'] == [WITHHELD, WITHHELD] and counter == [3]   # a model line that copies a notice
+    counter[0] = 1
     photo = care.withhold_photo({'photo': {'observations': [{'text': 'Bucket holds 2 scoops', 'uncertainties': ['maybe']}]}},
                                 counter)
     assert photo['photo']['observations'][0]['text'] == WITHHELD and counter == [2]
