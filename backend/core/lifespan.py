@@ -601,16 +601,20 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # core/trainer_elsewhere.py reads a trainer's lessons and standing holds across barns on each offer and
             # booking, so no barn_id leads these. Its own step: a failure costs only speed, so it's logged by name and
             # never stops a boot, and it adds no wait of its own when the store can't be reached.
-            # lessons_by_barn_start is the one led by barn_id (#1746): the dashboard's lessons tile and the staff list
-            # of a day's lessons read one barn's starts in a window of dates. Not unique, and made in the same step.
             try:
                 for trainer_field in ("trainer_id", "trainer_user_id", "substitute_trainer_id"):
                     await db.lessons.create_index([(trainer_field, 1), ("start_time", 1)], name=f"lessons_by_{trainer_field}_start")
-                await db.lessons.create_index([("barn_id", 1), ("start_time", 1)], name="lessons_by_barn_start")
                 await db.lesson_openings.create_index([("trainer_user_id", 1), ("status", 1)], name="lesson_openings_by_trainer")
                 await db.lesson_standing_commitments.create_index([("opening_id", 1), ("ends_on", 1)], name="lesson_commitments_by_opening_only")
             except Exception:
                 logger.exception("trainer-elsewhere index creation failed; reads across barns stay correct, only slower")
+            # #1746: the dashboard's lessons tile and the staff list of a day's lessons read one barn's starts in a
+            # window of dates. Not unique; created only if no index on those keys exists under any name
+            # (_ensure_index_on_keys), so one made by hand cannot stop it. Its own step: a failure costs only speed.
+            try:
+                await _ensure_index_on_keys(db.lessons, [("barn_id", 1), ("start_time", 1)])
+            except Exception:
+                logger.exception("lessons-by-barn index creation failed; the lessons tile and list stay correct, only slower")
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")
