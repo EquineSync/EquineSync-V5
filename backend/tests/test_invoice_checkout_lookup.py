@@ -186,15 +186,56 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
         status = "expired"
         assert "may already be paid" not in step and lookup_mod.SETTLE_NOT_BUILT not in step, step
     want = {"open": "was open and unpaid when it was bound, so it may since have been paid or expired;",
-            "complete": "was complete but not yet paid when it was bound (a bank transfer), so it may since have "
-                        "settled or been returned;",
-            "expired": "had already expired unpaid when it was bound, so its expiry event releases the invoice; if "
+            "complete": "was complete but not yet paid when it was bound: a bank transfer, which "
+                        "checkout.session.async_payment_succeeded settles or checkout.session.async_payment_failed "
+                        "marks returned. If it has settled or been returned",
+            "expired": "had already expired unpaid when it was bound, so its expiry event releases the invoice. If "
                        "the invoice still shows this attempt held, resend that event from Stripe.",
-            "not_recorded": "was not paid when it was bound, so it may since have been paid or expired;"}[status]
+            "not_recorded": "was not paid when it was bound, so it may since have been paid or expired."}[status]
     assert want in step, step
     assert "once the session is paid" not in step
     if status in ("complete", "expired"):
         assert "may since have been paid" not in step, step
+
+
+def test_every_answer_is_true_for_what_the_session_can_still_do():
+    """The tenth independent review: each barn answer, at the bind and on a lookup again, read against what can still
+    happen to the session. A record that could not be read is never said to show no unapplied delivery; Stripe's
+    resend limits come only with a resend to make; a bank transfer still to settle is not taken for a lost event; and
+    a row whose session was open or expired at the bind is never called possibly paid, whatever it kept."""
+    from datetime import datetime, timezone
+    from core import invoice_checkout_lookup as lookup_mod
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+    future, past = int(now.timestamp()) + 3600, int(now.timestamp()) - 3600
+    wrong = []
+    for status, expires, payments in (("open", future, ("unpaid",)), ("open", past, ("unpaid",)),
+                                      ("complete", future, ("paid", "unpaid")), ("expired", past, ("unpaid",))):
+        for payment in payments:
+            for resend in (None, [], [{"id": "evt_a"}]):
+                session = {"id": "cs_1", "status": status, "payment_status": payment, "expires_at": expires}
+                answers = [("bind", payment, lookup_mod.bound_next_step(session, resend, now=now))]
+                for kept in (payment, None):  # a row from before rows kept the payment status
+                    row = {"lookup_id": "lk_1", "session_id": "cs_1", "session_status": status,
+                           "session_expires_at": expires, **({"session_payment_status": kept} if kept else {})}
+                    answers.append((f"again-{kept or 'not kept'}", kept, lookup_mod.already_bound(row, resend)["next_step"]))
+                for fn, kept, text in answers:
+                    case = (fn, status, payment, resend)
+                    low, without_limit = text.lower(), text.replace(lookup_mod.RESEND_LIMIT, "")
+                    if resend is None and "no unapplied delivery" in low:
+                        wrong.append((case, "claims an unreadable record shows no unapplied delivery"))
+                    asked = any(ask in without_limit.lower()
+                                for ask in ("resend them from", "resend any", "resend its", "resend that"))
+                    if lookup_mod.RESEND_LIMIT in text and not asked:
+                        wrong.append((case, "names the resend limits with no resend to make"))
+                    if status == "complete" and payment == "unpaid" and kept:
+                        if "bank transfer" not in low or "returned" not in low:
+                            wrong.append((case, "a bank transfer still to settle is not named as one"))
+                        if resend == [] and "settled or been returned" not in low:
+                            wrong.append((case, "asks for a resend before the transfer has settled or been returned"))
+                    if status in ("open", "expired") and ("may already be paid" in low
+                                                         or lookup_mod.SETTLE_NOT_BUILT in text):
+                        wrong.append((case, "a session open or expired at the bind called possibly paid"))
+    assert not wrong, wrong
 
 
 def test_a_server_without_a_stripe_key_answers_503_and_changes_nothing(monkeypatch):
