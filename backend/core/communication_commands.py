@@ -13,7 +13,7 @@ OUTCOME_UNKNOWN = 'message_send_unknown'
 OUTCOME_NOT_SENT = 'message_not_sent'
 OUTCOME_BUSY = 'attachment_busy'
 NOT_STORED = frozenset({OUTCOME_NOT_SENT, OUTCOME_BUSY})
-NOT_STORED_RECEIPT = "This send didn't go through and nothing was stored. Start a new send to try again."
+NOT_STORED_RECEIPT = "This send didn't go through and nothing was stored. Send it again when you're ready."
 # Time for recording such a decline: the send's own transaction may still be open on the server, holding the
 # command's row (the commit was never reached and the abort couldn't reach the server), or the database be gone.
 NOT_STORED_WRITE_SECONDS = 2.0
@@ -115,6 +115,8 @@ async def _decline_not_stored(db, key, rejected):
                 NOT_STORED_WAIT_SECONDS)
     except (PyMongoError, asyncio.TimeoutError) as exc:
         _decline_in_the_background(db, key, rejected, type(exc).__name__)
+        if _cancelled_meanwhile():  # the request was cancelled as the write failed (3.11's wait_for drops it)
+            raise asyncio.CancelledError() from None
     except asyncio.CancelledError:
         _decline_in_the_background(db, key, rejected, 'request cancelled')
         raise

@@ -53,7 +53,8 @@ NOT_SENT = {"code": "message_not_sent",
                        "again."}
 ATTEMPTS, PAUSES = 4, (0.05, 0.15, 0.4)
 NOT_STORED_RECEIPT = {"state": "rejected",
-                      "message": "This send didn't go through and nothing was stored. Start a new send to try again."}
+                      "message": "This send didn't go through and nothing was stored. Send it again when you're "
+                                 "ready."}
 
 
 @pytest.fixture(autouse=True)
@@ -2011,7 +2012,7 @@ def test_a_request_cancelled_just_after_its_session_failed_to_start_is_declined(
     assert db.messages.count_documents({"subject": "Start failed"}) == 0
 
 
-def test_shutdown_waits_for_transactions_that_outlived_their_requests(monkeypatch):
+def test_a_drain_waits_for_transactions_that_outlived_their_requests(monkeypatch):
     """A transaction whose request was cancelled keeps running; shutdown waits for it (bounded) before the database
     client closes, as it does for the other work that runs after an answer."""
     from core import provider_messaging
@@ -2032,7 +2033,7 @@ def test_shutdown_waits_for_transactions_that_outlived_their_requests(monkeypatc
 
     assert asyncio.run(scenario()) == ([True], set())
     # The message drain's time runs from the start of shutdown, not after the drains of the other work that runs
-    # after an answer (each bounded at 10 s, one after another), so shutdown's worst case stays 20 s, not 30 s.
+    # after an answer (each bounded at 10 s, one after another), so shutdown takes about 21 s at worst, not 31 s.
     from core import lifespan
     assert lifespan.MESSAGE_DRAIN_SECONDS == 10
 
@@ -2097,7 +2098,8 @@ def test_shutdown_cancels_the_message_transactions_its_drain_has_no_time_left_fo
 def test_a_drain_out_of_time_cancels_the_transactions_still_running(monkeypatch):
     """Shutdown's drain whose time is already spent (the drains before it used it all) still cancels the transactions
     still running before the database client closes, as one whose time runs out does; one given time waits for
-    them. A transaction task cancelled this way leaves a session still in use by the driver to the server."""
+    them. (What a cancelled transaction task does with its session is tested with the driver's own operation, in
+    test_a_transaction_cancelled_by_the_event_loop_leaves_its_session_to_the_server.)"""
     from core import provider_messaging
     monkeypatch.setattr(provider_messaging, "_TRANSACTIONS", set())
 
@@ -2157,6 +2159,61 @@ def test_a_background_decline_cancelled_as_its_write_fails_stops_instead_of_tryi
     logged = [r.getMessage() for r in caplog.records if r.name == "core.communication_commands"]
     assert logged == ["send command r2a-race-000: its decline as not stored was cancelled, not confirmed; it may stay "
                       "pending"], logged
+
+
+def test_a_send_s_error_events_carry_no_frame_variables():
+    """With Sentry on, an error log attaches the current stack with its frames' variables (``attach_stacktrace``). In a
+    send they hold the message (subject, body, recipients), the sender and the database error, whose text can name
+    a host, so frames in core.provider_messaging and core.communication_commands lose theirs; others keep them."""
+    from core import monitoring
+    held = {"doc": {"body": "Bring Comet in"}, "user": {"email": "r2a_admin@example.test"},
+            "exc": "OperationFailure('Transaction numbers are only allowed on private-host-17:27017')"}
+    event = {"level": "error", "logger": "core.provider_messaging",
+             "threads": {"values": [{"stacktrace": {"frames": [
+                 {"module": "asyncio.events", "vars": {"self": "<Handle>"}},
+                 {"module": "core.communication_commands", "vars": dict(held)},
+                 {"module": "core.provider_messaging", "vars": dict(held)}]}}]}}
+    out = monitoring._before_send(event, {})
+    frames = out["threads"]["values"][0]["stacktrace"]["frames"]
+    assert [f["module"] for f in frames if "vars" in f] == ["asyncio.events"], frames
+    assert "Bring Comet in" not in repr(out) and "private-host-17" not in repr(out)
+    assert "r2a_admin@example.test" not in repr(out)
+
+
+def test_a_request_cancelled_as_its_not_sent_decline_fails_is_still_cancelled(monkeypatch):
+    """The request is cancelled in the same step as its own decline write fails. On Python 3.11 ``asyncio.wait_for``
+    then raises the write's error instead of the cancellation; the decline still goes to the background, and the
+    request is still cancelled rather than answered."""
+    from core import communication_commands
+    from pymongo.errors import AutoReconnect
+    later = []
+    monkeypatch.setattr(communication_commands, "_decline_in_the_background",
+                        lambda db, key, rejected, why: later.append(why))
+
+    async def scenario():
+        written = asyncio.get_running_loop().create_future()
+        calls = []
+
+        class Commands:
+            def update_one(self, *args, **kwargs):
+                calls.append(args)
+                return written
+
+        class Database:
+            message_send_commands = Commands()
+
+        task = asyncio.ensure_future(communication_commands._decline_not_stored(
+            Database(), "r2a-race-" + "1" * 55, {"state": "rejected", "reason": "not_stored"}))
+        while not calls:
+            await asyncio.sleep(0)
+        written.set_exception(AutoReconnect("connection reset"))
+        task.cancel()  # the task resumes with both: the write's error and the cancellation
+        await asyncio.wait([task], timeout=5)
+        return task
+
+    task = asyncio.run(scenario())
+    assert later == ["AutoReconnect"], later
+    assert task.cancelled(), "the cancelled request went on to its answer"
 
 
 def test_a_held_background_task_that_fails_is_logged_by_its_class(caplog):

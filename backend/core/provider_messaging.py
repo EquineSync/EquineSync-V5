@@ -316,12 +316,13 @@ def _raised_at(exc: BaseException) -> str:
     import traceback
     from pathlib import Path
 
-    def where(frame) -> str:
-        return f"{'/'.join(Path(frame.filename).parts[-2:])}:{frame.lineno}"
-    frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ is not None else []
+    def where(place) -> str:
+        return f"{'/'.join(Path(place[0]).parts[-2:])}:{place[1]}"
+    # The frames' files and lines only: no source line is read, so nothing waits on the disk.
+    frames = [(frame.f_code.co_filename, line) for frame, line in traceback.walk_tb(exc.__traceback__)]
     if not frames:
         return "unknown"
-    ours = [frame for frame in frames if Path(frame.filename).parent.name == "core"]
+    ours = [place for place in frames if Path(place[0]).parent.name == "core"]
     return where(frames[-1]) + (f" via {where(ours[-1])}" if ours and ours[-1] is not frames[-1] else "")
 
 
