@@ -521,8 +521,10 @@ function money(cents, currency) {
 }
 
 // FF-33-R004: an operator re-reads one Connected Account from Stripe when its
-// webhook was lost or rejected. Shown only while FINANCE_FEATURES=connect_resync
-// is on (the detail says so); reads Stripe, never writes to it.
+// webhook was lost or rejected. Shown only when the detail's resync_enabled says
+// so: FINANCE_FEATURES=connect_resync is on and the reader may run the resync
+// (with IDENTITY_FEATURES=platform_role_matrix on, the founder alone; FF-42-R001
+// H3). Reads Stripe, never writes to it.
 function KycResync({ account, onDone }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
