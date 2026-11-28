@@ -43,6 +43,7 @@ def test_quiet_hours_state_and_local_day_bounds_are_pure():
     assert quiet_hours_state(settings, dawn)["active"]
     assert not quiet_hours_state(settings, day)["active"]
     assert not quiet_hours_state({**settings, "quiet_hours_enabled": False}, night)["active"]
+    assert zone_for("Not/AZone").key == "UTC"
 
 
 def test_the_23_hour_spring_day_in_us_central_has_both_bounds_as_utc_instants():
@@ -69,7 +70,6 @@ def test_the_25_hour_autumn_day_in_us_central_has_both_bounds_as_utc_instants():
         start, end = local_day_bounds(anchor, tz)
         assert (start.isoformat(), end.isoformat()) == ("2031-11-02T05:00:00+00:00", "2031-11-03T06:00:00+00:00")
         assert end - start == timedelta(hours=25)
-    assert zone_for("Not/AZone").key == "UTC"
 
 
 def test_barn_settings_validate_the_clock_and_today_uses_the_barn_day(client, isolated_app_database):
