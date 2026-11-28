@@ -448,11 +448,11 @@ WRITES = ("PUT /api/admin/billing/providers/{user_id}/fee-tier", "PUT /api/admin
 @pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
 @pytest.mark.parametrize("key", WRITES)
 def test_a_policy_or_kyc_write_takes_effect_for_exactly_its_roles(_require_mongo, monkeypatch, key, on):
-    """An allowed caller's write answers 200 and changes its target; a refused caller's is refused by the gate and
-    changes nothing. The effect is read from the target, not from the answer. Until #1734 these four handlers answered
-    500 after their write on real MongoDB, because each returned the rows it had inserted (the ledger row, and the KYC
-    review its review row too), which the driver had stamped with an ObjectId `_id`.
-    `test_admin_billing_writes_answer_their_row.py` checks what each answer carries."""
+    """An allowed caller's write answers 200 and changes its target; a refused caller's is refused by the gate, in the
+    gate's own status and words, never reaches the step-up, and changes nothing. The effect is read from the target, not
+    from the answer. Until #1734 these four handlers answered 500 after their write on real MongoDB, because each
+    returned the rows it had inserted (the ledger row, and the KYC review its review row too), which the driver had
+    stamped with an ObjectId `_id`. `test_admin_billing_writes_answer_their_row.py` checks what each answer carries."""
     _switch(monkeypatch, on)
     seen = {"records": [], "denials": [], "step_ups": [], "passes": []}
     _patch(monkeypatch, seen)
@@ -469,13 +469,15 @@ def test_a_policy_or_kyc_write_takes_effect_for_exactly_its_roles(_require_mongo
                 who.user = user
                 ids = await _seed(db, key, n)
                 before = await _state(db, key, ids)
+                step_ups = len(seen["step_ups"])
                 r = await _call(c, key, ids)
                 after = await _state(db, key, ids)
                 label = _label(platform_role, barn_admin)
                 if should_run and (r.status_code != 200 or after == before):
                     wrong.append((label, "should take effect", r.status_code, r.text[:200], before, after))
-                elif not should_run and (r.status_code not in (401, 403) or after != before):
-                    wrong.append((label, "refused, but", r.status_code, before, after))
+                elif not should_run and ((r.status_code, _detail(r)) != _refusal(key, on, user)
+                                         or len(seen["step_ups"]) != step_ups or after != before):
+                    wrong.append((label, "refused, but", r.status_code, _detail(r), before, after))
 
     run_db(check)
     assert not wrong, wrong

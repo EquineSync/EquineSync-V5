@@ -88,9 +88,10 @@ class _Stripe:
 
 
 def _setup(monkeypatch):
-    """Today's gates (the matrix switch off), the practice accounts and the KYC resync on, Stripe stood in for, and
-    audit rows recorded here."""
+    """Today's gates (the matrix switch off), the practice accounts and the KYC resync on, Stripe stood in for with no
+    key set, and audit rows recorded here."""
     monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
     monkeypatch.setenv("PROVIDER_PRACTICE_ACCOUNTS_ENABLED", "1")
     monkeypatch.setenv("FINANCE_FEATURES", "connect_resync")
     stripe = _Stripe()
@@ -145,7 +146,7 @@ def _keys(value):
 @pytest.mark.parametrize("name", list(WRITES))
 def test_each_write_answers_200_with_the_row_it_wrote_once(_require_mongo, monkeypatch, name):
     method, path, body, ledger, audit_action = WRITES[name]
-    audits, _stripe = _setup(monkeypatch)
+    audits, stripe = _setup(monkeypatch)
 
     async def check(db):
         await _seed(db)
@@ -157,6 +158,7 @@ def test_each_write_answers_200_with_the_row_it_wrote_once(_require_mongo, monke
         assert await db.billing_actions.count_documents(ledger) == 1
         assert answer["action"] == await db.billing_actions.find_one(ledger, {"_id": 0})
         assert [a for a in audits if a.startswith("admin.billing.")] == [audit_action]
+        assert stripe.reads == ([ACCOUNT] if name == "KYC resync" else [])
         if name == "KYC review":
             assert await db.provider_kyc_reviews.count_documents({"user_id": TRAINER}) == 1
             assert answer["review"] == await db.provider_kyc_reviews.find_one({"user_id": TRAINER}, {"_id": 0})
@@ -165,10 +167,10 @@ def test_each_write_answers_200_with_the_row_it_wrote_once(_require_mongo, monke
     run_db(check)
 
 
-# A second identical request: the fee tiers, the platform fee and the hold find their terms already in place and answer
-# a no-op, leaving the ledger, the audit and the target's row as the first left them. The resync reads Stripe again,
-# rewrites the account's eligibility from that answer, and writes a second ledger row and audit row. The KYC review is
-# below.
+# A second identical request: the fee tiers and the platform fee find their terms already in place, and the hold finds
+# the account already on hold, so each answers a no-op, leaving the ledger, the audit and the target's row as the first
+# left them. The resync reads Stripe again, writes the account's eligibility again from that answer (checked here by its
+# new `stripe_connect_updated_at`), and writes a second ledger row and audit row. The KYC review is below.
 REPEATS = {"provider fee tier": True, "practice fee tier": True, "KYC override": True, "barn platform fee": True,
            "KYC resync": False}
 # The row each write changes.
@@ -213,9 +215,9 @@ def test_a_repeat_of_each_write_answers_200_and_writes_what_it_says(_require_mon
 @pytest.mark.requires_mongo
 def test_a_repeated_kyc_review_records_a_second_review_and_answers_200_for_each(_require_mongo, monkeypatch):
     """The retry the 500 invited. Before the fix the first review was saved and answered 500, so an operator who sent
-    it again recorded a second review of the same look. Now the first answers 200 with its review. A repeat is still a
-    second review: nothing dedupes one, because a review is a record that someone looked, and two looks are two rows.
-    Each answer carries its own review and ledger row, the account names the second as its last admin action, and the
+    it again recorded a second review of the same look. Now the first answers 200 with its review. Nothing dedupes a
+    repeat: the route takes no idempotency key, so a resend records a second review and ledger row. This pins today's
+    behaviour; it is not a decision that it should. Each answer carries its own review and ledger row, the account names the second as its last admin action, and the
     account's detail lists both reviews and both ledger rows."""
     method, path, body, ledger, audit_action = WRITES["KYC review"]
     audits, _stripe = _setup(monkeypatch)
