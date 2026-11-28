@@ -311,6 +311,53 @@ test.each([["2026-11-10", "Lesson · 2026-11-10"], [null, "Lesson · Date unknow
     expect(table.queryByRole("columnheader", { name: secondName })).not.toBeNull();
   });
 
+test.each([["2026-11-01", "2026-11-01"], [null, "Date unknown"]])(
+  "FF-16-R009 duplicate titles and dates (%s) keep their list identity when two of three records are compared in another order",
+  async (date, dateText) => {
+    const pieces = ["first", "second", "third"].map((id, i) => ({
+      key: "lesson:" + id, kind: "lesson_completed_by_trainer", title: "Lesson", date, discipline: null,
+      source: { kind: "trainer_record" }, values: { trainer_rating: i + 1 },
+    }));
+    replies[root + "/history"] = { ...history, pieces };
+    replies[root + "/history/compare"] = { ...comparison, groups: [
+      { discipline: "Not recorded", kind: pieces[0].kind, fields: ["trainer_rating"], pieces: [pieces[0], pieces[2]] },
+    ] };
+    show();
+    await screen.findAllByRole("checkbox");
+    const names = [1, 2, 3].map(i => `Lesson · ${dateText} · record ${i} of 3`);
+    const choices = names.map(name => screen.queryByRole("checkbox", { name }));
+    expect(choices.map(Boolean)).toEqual([true, true, true]);
+    fireEvent.click(choices[2]);
+    fireEvent.click(choices[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Compare selected records" }));
+    const table = within(await screen.findByRole("table"));
+    expect(api.get.mock.calls.find(([url]) => url.endsWith("/compare"))[1].params.select).toBe("lesson:third,lesson:first");
+    const headers = table.getAllByRole("columnheader");
+    expect(table.queryByRole("columnheader", { name: names[0] })).toBe(headers[1]);
+    expect(table.queryByRole("columnheader", { name: names[2] })).toBe(headers[2]);
+    expect(table.queryByRole("columnheader", { name: names[1] })).toBeNull();
+  });
+
+test("FF-16-R009 publication changes require an explicitly outdated published result", async () => {
+  const cases = [
+    [{ published: true }, "Published"],
+    [{ published: true, published_is_current: null }, "Published"],
+    [{ published: true, published_is_current: true }, "Published"],
+    [{ published: true, published_is_current: false }, "Changes since publication"],
+    [{ published: false, published_is_current: false }, "Unpublished"],
+    [{ published: null, published_is_current: false }, null],
+  ];
+  replies[root + "/profile"] = { ...profile, relationship: "staff" };
+  replies[root + "/history"] = { ...history, pieces: cases.map(([metadata], i) => ({
+    ...first, key: "event_result:" + i, title: "Show " + i, ...metadata,
+  })) };
+  show("trainer");
+  const choices = await screen.findAllByRole("checkbox");
+  const statuses = choices.map(choice => within(choice.closest("li"))
+    .queryByText(/^(Published|Unpublished|Changes since publication)$/)?.textContent ?? null);
+  expect(statuses).toEqual(cases.map(([, expected]) => expected));
+});
+
 test.each([
   ["profile", root + "/profile", "parent", "/rider-profiles/r1"],
   ["history", root + "/history", "parent", "/rider-profiles/r1"],
