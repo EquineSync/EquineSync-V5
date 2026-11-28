@@ -208,6 +208,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
     happen to the session. A record that could not be read is never said to show no unapplied delivery; Stripe's
     resend limits come only with a resend to make; a bank transfer still to settle is not taken for a lost event; and
     a row whose session was open or expired at the bind is never called possibly paid, whatever it kept."""
+    import re
     from datetime import datetime, timezone
     from core import invoice_checkout_lookup as lookup_mod
     now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
@@ -243,13 +244,16 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                         wrong.append((case, "asks for a resend without Stripe's resend limits"))
                     if fn != "again-neither kept" and status == "open" and resend == []:
                         # Nothing is listed and the session may still be open: a resend is asked only once something
-                        # has happened to it, and a lookup again names a bank transfer since returned.
-                        unconditioned = [s for s in without_limit.lower().split(". ") if any(ask in s for ask in asks)
-                                         and not any(w in s for w in ("paid", "settled", "returned", "expired"))]
-                        if unconditioned:
+                        # has happened to it, and a lookup again names a bank transfer since returned. Whole words, so
+                        # "unpaid" is no such condition (the twelfth review).
+                        asking = [s for s in without_limit.lower().split(". ") if any(ask in s for ask in asks)]
+                        if [s for s in asking if not re.search(r"\b(paid|settled|returned|expired)\b", s)]:
                             wrong.append((case, "asks an open session with nothing listed for a resend unconditionally"))
                         if fn.startswith("again") and "returned" not in low:
                             wrong.append((case, "an open session asked about again omits a bank transfer since returned"))
+                        # A barn expiry releases the invoice, so its lost event is asked for (the twelfth review).
+                        if fn.startswith("again") and not any(re.search(r"\bexpired\b", s) for s in asking):
+                            wrong.append((case, "an open session asked about again is not asked for its expiry event"))
                     if status == "complete" and payment == "unpaid" and kept:
                         if "bank transfer" not in low or "returned" not in low:
                             wrong.append((case, "a bank transfer still to settle is not named as one"))

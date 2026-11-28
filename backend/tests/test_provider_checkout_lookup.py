@@ -1061,6 +1061,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
     make; an expired session (whose expiry the provider webhook ignores, so a resend is a duplicate) is asked for no
     resend and promised no payment; a bank transfer still to settle is not taken for a lost event; and an open
     session asked about again may since have expired."""
+    import re
     from core import invoice_checkout_lookup as shared, provider_checkout_lookup as plookup
     asks = ("resend them from", "resend any", "resend its", "resend that")
     wrong = []
@@ -1075,11 +1076,16 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
             wrong.append((fn, case, "asks for a resend without Stripe's resend limits"))
         if basis == plookup.INFERRED and status != "expired" and plookup.INFERRED_STEP not in text:
             wrong.append((fn, case, "an inferred destination a payment can still reach is not named as inferred"))
+        asking = [s for s in without_limit.lower().split(". ") if any(ask in s for ask in asks)]
+        # The provider webhook ignores an expiry and the ledger answers its resend as a duplicate, so no resend is
+        # ever asked once a session has expired (the twelfth review).
+        if any(re.search(r"\bexpired\b", s) for s in asking):
+            wrong.append((fn, case, "asks for a resend once the session has expired"))
         if status == "open" and resend == []:
             # Nothing is listed and the session may still be open: a resend is asked only once something has
-            # happened to it (the eleventh review), and a lookup again names a bank transfer since returned.
-            unconditioned = [s for s in without_limit.lower().split(". ") if any(ask in s for ask in asks)
-                             and not any(w in s for w in ("paid", "settled", "returned", "expired"))]
+            # happened to it (the eleventh review), and a lookup again names a bank transfer since returned. Whole
+            # words, so "unpaid" is no such condition (the twelfth review).
+            unconditioned = [s for s in asking if not re.search(r"\b(paid|settled|returned|expired)\b", s)]
             if unconditioned:
                 wrong.append((fn, case, "asks an open session with nothing listed for a resend unconditionally"))
             if fn == "again" and "returned" not in low:
