@@ -537,9 +537,10 @@ def test_an_index_on_the_same_keys_made_by_hand_does_not_stop_the_panel(on_mongo
 def test_when_the_events_index_cannot_be_made_the_panel_still_answers_and_the_log_says_why(on_mongo, ds, voids,
                                                                                          monkeypatch, caplog, failure):
     # An index is for speed. If it cannot be made, whatever the error, the panel answers without it, and the log names
-    # the error, with its code where it has one. Here: the database user may not create indexes; the connection is
-    # lost (not an OperationFailure, and no code); and an error that is not the driver's at all (the helper's import
-    # is inside the try for this). Never the error's message, which can name the database.
+    # the error, with its code where it has one. Here the helper raises: the database user may not create indexes;
+    # the connection is lost (not an OperationFailure, and no code); an error that is not the driver's at all. (Where
+    # the helper's import sits is not tested here: the stub replaces the helper, not the import.) Never the error's
+    # message, which can name the database.
     switched_on(monkeypatch)
     error, said = {
         "refused-with-a-code": (
