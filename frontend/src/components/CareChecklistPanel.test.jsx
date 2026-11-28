@@ -258,3 +258,16 @@ test("with the switch off the read names no gaps and its lines read as before", 
   expect(screen.queryByText(/may conflict|may be unclear|may be missing/)).toBeNull();
   expect(document.querySelector("mark")).toBeNull();
 });
+
+test("a span past the end of the text is not highlighted", async () => {
+  await openWith(pointed({ findings: [{ kind: "unclear", source_ids: [legacy.id], sources: [legacy],
+                                        span: { source_id: legacy.id, field: "text", start: 9, end: 40 } }] }));
+  expect(document.querySelector("mark")).toBeNull();
+  expect(screen.getByText("This instruction may be unclear:")).toBeInTheDocument();   // the finding, without a highlight
+});
+
+test("a span that ends at the end of the barn's text is highlighted", async () => {
+  await openWith(pointed({ findings: [{ kind: "unclear", source_ids: [legacy.id], sources: [legacy],
+                                        span: { source_id: legacy.id, field: "text", start: 12, end: 19 } }] }));
+  expect(document.querySelector("mark")).toHaveTextContent(/^morning$/);
+});
