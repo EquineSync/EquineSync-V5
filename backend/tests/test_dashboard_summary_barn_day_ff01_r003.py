@@ -1,0 +1,272 @@
+"""FF-01-R003: GET /dashboard/summary counts the barn's own day, the day GET /tasks/today serves, not the UTC day.
+
+The lead (28 Nov 2026): "GET /dashboard/summary counting by the UTC day while /today uses the barn's local day is a
+defect on a live path. Failing test first: a barn in US Central at 7 pm local still counts that evening's feed and does
+not count tomorrow morning's; and the same either side of local midnight."
+
+For a barn in US Central the UTC day turns over at 6 pm (7 pm in summer), so in the evening the dashboard dropped the
+day's work and showed tomorrow's. Every figure the handler counted by the UTC day is here: feed pending and the day's
+feed total, medications due, doses refused or not given "recorded today", and lessons today. A barn whose zone is UTC
+reads as before, and a barn with no zone reads the default zone's day, as /tasks/today does.
+
+The clock is pinned, never read: the summary's own clock (routes.dashboard._now_utc) and the engine's
+(task_engine.now_utc, which GET /tasks/today and the skip route read) are set to one instant, and every time in the
+data is built from that instant on the barn's clock. Real app, normal JWTs, real MongoDB.
+"""
+from __future__ import annotations
+
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+import task_engine
+from core import barn_clock
+from core.auth import create_token
+from routes import dashboard
+
+BARN = "ff01r003day_barn"
+HORSE = "ff01r003day_horse"
+CENTRAL = "America/Chicago"
+
+# The barn's clock at each pinned moment: a fixed day and wall time, read in the barn's zone. Winter and summer, so the
+# day's bounds follow the barn's offset on that date (UTC-6, then UTC-5), never a fixed one.
+MOMENTS = {
+    "morning": ((2031, 1, 15), (8, 0)),
+    "evening": ((2031, 1, 15), (19, 0)),            # 7 pm: the UTC day turned over an hour ago
+    "before_midnight": ((2031, 1, 15), (23, 59)),
+    "after_midnight": ((2031, 1, 16), (0, 1)),
+    "summer_evening": ((2031, 7, 15), (19, 0)),     # 7 pm in daylight time is midnight UTC exactly
+}
+
+
+def _moment(name: str, zone: str = CENTRAL) -> datetime:
+    (year, month, day), (hour, minute) = MOMENTS[name]
+    return datetime(year, month, day, hour, minute, tzinfo=ZoneInfo(zone)).astimezone(timezone.utc)
+
+
+def _on_the_barns_clock(now: datetime, zone: str, days: int, hour: int, minute: int = 0) -> datetime:
+    """`days` after the pinned moment's own day on the barn's clock, at that wall time."""
+    day = now.astimezone(ZoneInfo(zone)).date() + timedelta(days=days)
+    return datetime.combine(day, time(hour, minute), ZoneInfo(zone))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Pins the summary's own clock and the engine's to one instant."""
+    def pin(now: datetime) -> datetime:
+        monkeypatch.setattr(dashboard, "_now_utc", lambda: now)
+        monkeypatch.setattr(task_engine, "now_utc", lambda: now)
+        return now
+    return pin
+
+
+def _world(db, zone=CENTRAL):
+    """A barn on `zone` (none at all when `zone` is None), one horse and its manager's headers."""
+    db.barns.insert_one({"id": BARN, "name": "Synthetic barn", "status": "active",
+                         **({"timezone": zone} if zone else {})})
+    db.horses.insert_one({"id": HORSE, "barn_id": BARN, "name": "Synthetic horse", "status": "active"})
+    uid = "ff01r003day_manager"
+    db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": "Synthetic Manager",
+                         "role": "barn_manager", "barn_id": BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    return {"Authorization": f"Bearer {create_token(uid, 'barn_manager', BARN)}"}
+
+
+def _task(db, task_id: str, category: str, when: datetime, status: str = "scheduled"):
+    """A task as the engine stores it: its time is a UTC instant (task_engine.iso)."""
+    stamp = task_engine.iso(when)
+    db.tasks.insert_one({"id": task_id, "tenant_id": "default", "barn_id": BARN, "title": f"Synthetic {task_id}",
+                         "category": category, "status": status, "scheduled_at": stamp, "linked_horse_ids": [HORSE],
+                         "priority": "normal", "created_at": stamp, "updated_at": stamp})
+
+
+def _as_a_screen_writes(when: datetime) -> str:
+    """new Date(...).toISOString(): what the Lessons form sends as a start and a device sends as completed_at."""
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def _summary(client, headers):
+    response = client.get("/api/dashboard/summary", headers=headers)
+    assert response.status_code == 200, response.text[:300]
+    return response.json()
+
+
+def _today(client, headers):
+    response = client.get("/api/tasks/today", headers=headers)
+    assert response.status_code == 200, response.text[:300]
+    body = response.json()
+    return body, [task for group in body["groups"].values() for task in group]
+
+
+def test_at_7pm_in_us_central_that_evenings_feed_still_counts_and_tomorrow_mornings_does_not(
+        client, isolated_app_database, clock):
+    db, now = isolated_app_database, clock(_moment("evening"))
+    headers = _world(db)
+
+    def at(days, hour, minute=0):
+        return _on_the_barns_clock(now, CENTRAL, days, hour, minute)
+
+    # Today on the barn's clock: two feeds done, the 5 pm feed and the night check still to do.
+    _task(db, "feed-am", "feed", at(0, 7), "completed")
+    _task(db, "feed-noon", "feed", at(0, 12), "completed")
+    _task(db, "feed-pm", "feed", at(0, 17))
+    _task(db, "feed-night", "feed", at(0, 21))
+    # Tomorrow's, already on the board.
+    _task(db, "feed-am-tomorrow", "feed", at(1, 7))
+    _task(db, "feed-noon-tomorrow", "feed", at(1, 12))
+    _task(db, "dose-am", "medication", at(0, 8), "completed")
+    _task(db, "dose-pm", "medication", at(0, 17, 30))
+    _task(db, "dose-am-tomorrow", "medication", at(1, 8))
+    _task(db, "dose-pm-tomorrow", "medication", at(1, 17, 30))
+
+    body = _summary(client, headers)
+    # By the UTC day (6 pm to 6 pm on this barn's clock) these read 3, 3 and 2: the night check and tomorrow's work.
+    assert (body["feed_pending"], body["feed_today_total"], body["meds_due"]) == (2, 4, 1)
+
+    # The same day GET /tasks/today serves at this moment, and the same feed.
+    today, listed = _today(client, headers)
+    assert (today["timezone"], today["local_date"]) == (CENTRAL, now.astimezone(ZoneInfo(CENTRAL)).date().isoformat())
+    feed = sorted(t["id"] for t in listed if t["category"] == "feed")
+    assert feed == ["feed-am", "feed-night", "feed-noon", "feed-pm"] and body["feed_today_total"] == len(feed)
+    assert body["meds_due"] == sum(t["category"] == "medication" and t["status"] != "completed" for t in listed)
+
+
+# One time of day at one pinned moment: (days after the moment's own day on the barn's clock, hour, minute).
+@pytest.mark.parametrize("moment,slot,on_the_day", [
+    pytest.param("evening", (0, 17, 0), True, id="evening-that_evenings_feed_time"),
+    pytest.param("evening", (0, 7, 0), True, id="evening-that_morning"),
+    pytest.param("evening", (0, 21, 0), True, id="evening-later_that_night"),
+    pytest.param("evening", (1, 7, 0), False, id="evening-tomorrow_morning"),
+    pytest.param("evening", (-1, 21, 0), False, id="evening-the_night_before"),
+    pytest.param("before_midnight", (0, 0, 0), True, id="before_midnight-the_days_first_minute"),
+    pytest.param("before_midnight", (0, 23, 59), True, id="before_midnight-the_days_last_minute"),
+    pytest.param("before_midnight", (1, 0, 0), False, id="before_midnight-the_next_days_first_minute"),
+    pytest.param("before_midnight", (1, 7, 0), False, id="before_midnight-tomorrow_morning"),
+    pytest.param("after_midnight", (0, 0, 0), True, id="after_midnight-the_new_days_first_minute"),
+    pytest.param("after_midnight", (0, 23, 59), True, id="after_midnight-the_new_days_last_minute"),
+    pytest.param("after_midnight", (-1, 23, 59), False, id="after_midnight-the_old_days_last_minute"),
+    pytest.param("after_midnight", (-1, 17, 0), False, id="after_midnight-the_old_days_evening_feed_time"),
+    pytest.param("morning", (-1, 21, 0), False, id="morning-last_night"),
+    pytest.param("morning", (0, 21, 0), True, id="morning-tonight"),
+    pytest.param("summer_evening", (0, 17, 0), True, id="summer_evening-that_evenings_feed_time"),
+    pytest.param("summer_evening", (0, 0, 0), True, id="summer_evening-the_days_first_minute"),
+    pytest.param("summer_evening", (1, 0, 0), False, id="summer_evening-the_next_days_first_minute"),
+    pytest.param("summer_evening", (1, 7, 0), False, id="summer_evening-tomorrow_morning"),
+])
+def test_feed_and_medication_count_on_the_barns_own_day_and_no_other(
+        client, isolated_app_database, clock, moment, slot, on_the_day):
+    db, now = isolated_app_database, clock(_moment(moment))
+    headers = _world(db)
+    when = _on_the_barns_clock(now, CENTRAL, *slot)
+    for category in ("feed", "medication"):
+        _task(db, f"{category}-to-do", category, when)
+        _task(db, f"{category}-done", category, when, "completed")   # in the day's total, never pending or due
+    body = _summary(client, headers)
+    counted = (body["feed_pending"], body["feed_today_total"], body["meds_due"])
+    assert counted == ((1, 2, 1) if on_the_day else (0, 0, 0))
+
+
+@pytest.mark.parametrize("moment,recorded,on_the_day", [
+    pytest.param("evening", (0, 17, 30), True, id="evening-refused_at_that_evenings_dose"),
+    pytest.param("evening", (0, 8, 0), True, id="evening-refused_that_morning"),
+    pytest.param("evening", (0, 18, 30), True, id="evening-refused_half_an_hour_ago"),
+    pytest.param("evening", (-1, 21, 0), False, id="evening-refused_the_night_before"),
+    pytest.param("morning", (-1, 21, 0), False, id="morning-refused_last_night"),
+    pytest.param("morning", (0, 7, 30), True, id="morning-refused_this_morning"),
+    pytest.param("after_midnight", (-1, 23, 30), False, id="after_midnight-refused_before_midnight"),
+    pytest.param("after_midnight", (0, 0, 0), True, id="after_midnight-refused_at_midnight"),
+])
+def test_a_refused_dose_is_missed_on_the_barns_day_it_was_recorded(
+        client, isolated_app_database, clock, moment, recorded, on_the_day):
+    db, now = isolated_app_database, clock(_moment(moment))
+    headers = _world(db)
+    when = _on_the_barns_clock(now, CENTRAL, *recorded)
+    for category in ("medication", "feed"):   # a refused feed is never a missed dose
+        _task(db, f"{category}-refused", category, when - timedelta(minutes=30))
+        refused = client.post(f"/api/tasks/{category}-refused/skip", headers=headers,
+                              json={"client_completion_id": f"ff01r003day-{category}", "refused": True,
+                                    "reason": "would not take it", "completed_at": _as_a_screen_writes(when)})
+        assert refused.status_code == 200, refused.text[:300]
+    assert _summary(client, headers)["meds_missed"] == (1 if on_the_day else 0)
+
+
+# A lesson's start is stored as it was sent: the Lessons form sends a UTC instant, a booked opening is written on the
+# barn's clock with its offset (core/lesson_openings), and a start with no offset is the barn's own wall time.
+WRITTEN = {
+    "as_the_lessons_form_sends_it": _as_a_screen_writes,
+    "as_a_booked_opening_is_written": lambda when: when.isoformat(),
+    "as_the_barns_wall_time": lambda when: when.replace(tzinfo=None).isoformat(),
+}
+
+
+@pytest.mark.parametrize("written", sorted(WRITTEN))
+@pytest.mark.parametrize("moment,start,on_the_day", [
+    pytest.param("evening", (0, 20, 0), True, id="evening-tonights_lesson"),
+    pytest.param("evening", (0, 10, 0), True, id="evening-that_mornings_lesson"),
+    pytest.param("evening", (1, 9, 0), False, id="evening-tomorrow_mornings_lesson"),
+    pytest.param("after_midnight", (-1, 20, 0), False, id="after_midnight-last_nights_lesson"),
+    pytest.param("after_midnight", (0, 20, 0), True, id="after_midnight-tonights_lesson"),
+])
+def test_a_lesson_counts_on_the_barns_own_day_however_its_start_was_written(
+        client, isolated_app_database, clock, moment, start, on_the_day, written):
+    db, now = isolated_app_database, clock(_moment(moment))
+    headers = _world(db)
+    when = _on_the_barns_clock(now, CENTRAL, *start)
+    db.lessons.insert_one({"id": "ff01r003day_lesson", "barn_id": BARN, "horse_id": HORSE, "status": "scheduled",
+                           "start_time": WRITTEN[written](when), "duration_min": 60})
+    assert _summary(client, headers)["lessons_today"] == (1 if on_the_day else 0)
+
+
+@pytest.mark.parametrize("slot,on_the_day", [
+    pytest.param((0, 0, 0), True, id="the_utc_days_first_minute"),
+    pytest.param((0, 23, 59), True, id="the_utc_days_last_minute"),
+    pytest.param((-1, 23, 59), False, id="the_day_befores_last_minute"),
+    pytest.param((1, 0, 0), False, id="the_next_days_first_minute"),
+])
+def test_a_barn_whose_zone_is_utc_reads_the_utc_day_as_before(client, isolated_app_database, clock, slot, on_the_day):
+    """A pin: the same instant as the Central barn's 7 pm, read by a barn on UTC."""
+    db, now = isolated_app_database, clock(_moment("evening"))
+    headers = _world(db, zone="UTC")
+    when = _on_the_barns_clock(now, "UTC", *slot)
+    for category in ("feed", "medication"):
+        _task(db, f"{category}-to-do", category, when)
+        _task(db, f"{category}-done", category, when, "completed")
+    db.lessons.insert_many([
+        {"id": f"ff01r003day_lesson_{n}", "barn_id": BARN, "horse_id": HORSE, "status": "scheduled",
+         "start_time": write(when), "duration_min": 60} for n, write in enumerate(WRITTEN.values())])
+    body = _summary(client, headers)
+    counted = (body["feed_pending"], body["feed_today_total"], body["meds_due"], body["lessons_today"])
+    assert counted == ((1, 2, 1, 3) if on_the_day else (0, 0, 0, 0))
+
+
+@pytest.mark.parametrize("recorded,on_the_day", [
+    pytest.param((0, 0, 0), True, id="refused_in_the_utc_days_first_minute"),
+    pytest.param((-1, 23, 59), False, id="refused_in_the_day_befores_last_minute"),
+])
+def test_a_utc_barns_missed_doses_are_read_by_the_utc_day_as_before(
+        client, isolated_app_database, clock, recorded, on_the_day):
+    db, now = isolated_app_database, clock(_moment("evening"))
+    headers = _world(db, zone="UTC")
+    when = _on_the_barns_clock(now, "UTC", *recorded)
+    _task(db, "medication-refused", "medication", when - timedelta(minutes=30))
+    refused = client.post("/api/tasks/medication-refused/skip", headers=headers,
+                          json={"client_completion_id": "ff01r003day-utc", "refused": True,
+                                "reason": "would not take it", "completed_at": _as_a_screen_writes(when)})
+    assert refused.status_code == 200, refused.text[:300]
+    assert _summary(client, headers)["meds_missed"] == (1 if on_the_day else 0)
+
+
+def test_a_barn_with_no_zone_reads_the_day_tasks_today_reads(client, isolated_app_database, clock):
+    """No zone on the barn: GET /tasks/today reads core.barn_clock's default zone, and so does the summary."""
+    default = barn_clock.DEFAULT_TIMEZONE
+    db, now = isolated_app_database, clock(_moment("evening", default))   # 7 pm on the default zone's clock
+    headers = _world(db, zone=None)
+    _task(db, "feed-noon", "feed", _on_the_barns_clock(now, default, 0, 12), "completed")
+    _task(db, "feed-pm", "feed", _on_the_barns_clock(now, default, 0, 17))
+    _task(db, "feed-am-tomorrow", "feed", _on_the_barns_clock(now, default, 1, 7))
+    today, listed = _today(client, headers)
+    assert today["timezone"] == default
+    assert sorted(t["id"] for t in listed) == ["feed-noon", "feed-pm"]
+    body = _summary(client, headers)
+    assert (body["feed_pending"], body["feed_today_total"]) == (1, 2)
