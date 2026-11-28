@@ -304,3 +304,71 @@ test("FF-17-R011 a failed publication can be explicitly retried with the same re
   await waitFor(() => expect(screen.queryByText("Result published.")).toHaveFocus());
   expect(api.post.mock.calls.map(call => call[1].request_id)).toEqual([api.post.mock.calls[0][1].request_id, api.post.mock.calls[0][1].request_id]);
 });
+
+test("FF-17-R011 the same rider and horse in two divisions can record the chosen entry", async () => {
+  answers[base] = { ...event, divisions: [...event.divisions, { id: "d2", name: "Pairs" }],
+    entries: [entry, { ...entry, id: "en2", division_id: "d2" }] };
+  answers[base + "/results"] = { ...results, results: [] };
+  open("results");
+  await screen.findByText("No actual results recorded.");
+  const pairs = screen.queryByRole("button", { name: "Record result for Casey · Raven · Pairs" });
+  expect(pairs?.textContent).toContain("Raven · Pairs");
+  expect(screen.queryByRole("heading", { name: "Casey · Raven · Jumping" })).not.toBeNull();
+  fireEvent.click(pairs);
+  fireEvent.change(screen.getByLabelText("Result source"), { target: { value: "trainer_observed" } });
+  fireEvent.change(screen.getByLabelText("Source reference"), { target: { value: "Pairs ring" } });
+  await submitOnce("Save result", api.put, { ...results, results: [{ ...result, entry_id: "en2", division: "Pairs" }] }, "Result saved.");
+  expect(api.put.mock.calls[0][0]).toBe(base + "/entries/en2/result");
+});
+
+test("FF-17-R011 a family response missing its publication stamp is refused before rendering", async () => {
+  open("results", false);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })?.textContent).toBe("Try again"));
+  expect(screen.queryByText("Steady round")).toBeNull();
+  expect(screen.queryByText("Signed sheet")).toBeNull();
+});
+
+test("FF-17-R009 family keeps only permitted agreement and duty fields and can distinguish duplicate section titles", async () => {
+  const duty = { rider_id: "r1", section: "Jobs", status: "open", label: "Check feed", id: "duty-a" };
+  const received = { event_id: event.id, version: 2, attendance_rule: "sections", fee_terms: { reference: "Private fee", version: 4 },
+    sections: [{ key: "am", title: "Jobs" }, { key: "pm", title: "Jobs" }],
+    my_agreements: { r1: { scope: "sections", sections: ["am"], fee_terms_version: 4, agreed_by_user_id: "other-adult" } },
+    my_duties: [{ ...duty, evidence: "Staff-only note", assignee: { user_id: "internal" } }] };
+  answers[base + "/duties"] = received;
+  const { dutyFields } = require("../components/EventDuties");
+  expect(dutyFields(received, { can_manage: false })).toEqual({
+    event_id: event.id, version: 2, attendance_rule: "sections", sections: received.sections,
+    my_agreements: { r1: { scope: "sections", sections: ["am"] } }, my_duties: [duty] });
+  open("duties", false);
+  await screen.findByRole("heading", { name: "Duties and attendance" });
+  await waitFor(() => expect(screen.queryAllByText("Check feed", { exact: true })).toHaveLength(1));
+  fireEvent.click(screen.getByRole("button", { name: "Record outcome for Check feed" }));
+  expect(screen.queryByLabelText("Outcome note")?.value).toBe("");
+});
+
+test("FF-17-R009 staff withdraw existing attendance with fees and a cancelled event without accepting new terms", async () => {
+  answers[base] = { ...event, status: "cancelled" };
+  answers[base + "/duties"] = { ...duties, attendance_rule: "none", fee_terms: { version: 4, reference: "Agreed work" },
+    agreements: { r1: { scope: "whole_event", sections: [], fee_terms_version: 3 } } };
+  open("duties");
+  await screen.findByText(/Agreed terms version 3/);
+  expect(screen.queryByRole("button", { name: "Record attendance" })).toBeNull();
+  await submitOnce("Withdraw agreement for Casey", api.post, { ...duties, version: 6 }, "Attendance withdrawn.");
+  expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/duties/attendance", {
+    version: 5, rider_id: "r1", scope: "withdrawn", request_id: expect.any(String) }]);
+});
+
+test("FF-17-R009 duty plan names follow the accepted section and item lengths", async () => {
+  open("duties");
+  fireEvent.click(await screen.findByRole("button", { name: "Edit duty plan" }));
+  expect(screen.queryByLabelText("Section title")?.maxLength).toBe(80);
+  expect(screen.queryByLabelText("Duty 1")?.maxLength).toBe(120);
+});
+
+test("FF-17-R009 a malformed agreement remains retryable and does not expose its record", async () => {
+  answers[base + "/duties"] = { event_id: event.id, version: 5, attendance_rule: "sections", sections: [], my_duties: [],
+    my_agreements: { r1: null } };
+  open("duties", false);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })?.textContent).toBe("Try again"));
+  expect(screen.queryByText(/No duties are assigned/)).toBeNull();
+});
