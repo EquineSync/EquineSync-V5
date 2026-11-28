@@ -211,6 +211,39 @@ def test_the_summary_wellness_reads_no_fenced_horse(client, db):
     assert other["avg_wellness"] == 50 and other["wellness_summary"]["observed_horses"] == 2
 
 
+def _lessons_today(db):
+    today = dashboard._now_utc().date().isoformat()
+    db.lessons.insert_many([
+        {"id": "l_fenced", "barn_id": BARN, "horse_id": "h_fenced", "start_time": f"{today}T09:00:00+00:00"},
+        {"id": "l_sub", "barn_id": BARN, "horse_id": "h_open", "substitute_horse_id": "h_fenced",
+         "start_time": f"{today}T10:00:00+00:00"},
+        {"id": "l_ridden", "barn_id": BARN, "horse_id": "h_open", "actual_horse_id": "h_fenced",
+         "start_time": f"{today}T11:00:00+00:00"},
+        {"id": "l_open", "barn_id": BARN, "horse_id": "h_open", "start_time": f"{today}T12:00:00+00:00"}])
+    return today
+
+
+def test_the_summary_counts_no_lesson_on_a_fenced_horse(client, db):
+    """A lesson names its horse, a substitute and the horse actually ridden (lead, #1700, 23:37Z): the tile leaves
+    out a lesson on the fenced horse in any of them, with the list's own fence, so the tile and GET /lessons?day=
+    count the same lessons."""
+    today = _lessons_today(db)
+    assert summary(client, "mgr_removed")["lessons_today"] == 1   # l_open
+    assert summary(client, "mgr_other")["lessons_today"] == 4
+    listed = client.get(f"/api/lessons?day={today}", headers=h("mgr_removed"))
+    assert listed.status_code == 200, listed.text
+    assert ids(listed.json()) == ["l_open"]
+    assert ids(client.get(f"/api/lessons?day={today}", headers=h("mgr_other")).json()) == ["l_fenced", "l_open",
+                                                                                           "l_ridden", "l_sub"]
+
+
+def test_the_summary_counts_no_pending_service_request_on_a_fenced_horse(client, db):
+    db.service_requests.insert_many([{"id": "sr_fenced", "barn_id": BARN, "horse_id": "h_fenced", "status": "pending"},
+                                     {"id": "sr_open", "barn_id": BARN, "horse_id": "h_open", "status": "pending"}])
+    assert summary(client, "mgr_removed")["pending_service_requests"] == 1
+    assert summary(client, "mgr_other")["pending_service_requests"] == 2
+
+
 def test_the_summary_counts_stay_the_same_for_a_reader_fenced_from_nothing(client, db):
     """No fence anywhere in the barn: every count is as before, and the same for both readers, with a record of every
     kind seeded (the review at f7c48250: it compared mostly zeros)."""
@@ -220,8 +253,12 @@ def test_the_summary_counts_stay_the_same_for_a_reader_fenced_from_nothing(clien
                              {"id": "inj_open", "barn_id": BARN, "horse_id": "h_open", "status": "active"}])
     db.horses.update_one({"id": "h_fenced"}, {"$set": {"wellness_score": 20}, "$unset": {"removed_custodian_user_ids": ""}})
     db.horses.update_one({"id": "h_open"}, {"$set": {"wellness_score": 80}})
+    _lessons_today(db)
+    db.service_requests.insert_many([{"id": "sr_fenced", "barn_id": BARN, "horse_id": "h_fenced", "status": "pending"},
+                                     {"id": "sr_open", "barn_id": BARN, "horse_id": "h_open", "status": "pending"}])
     expected = {"total_horses": 2, "feed_today_total": 4, "feed_pending": 4, "meds_due": 4, "meds_missed": 4,
-                "stall_rest": 2, "active_injuries": 2, "open_incidents": 3, "avg_wellness": 50}
+                "stall_rest": 2, "active_injuries": 2, "open_incidents": 3, "avg_wellness": 50, "lessons_today": 4,
+                "pending_service_requests": 2}
     for user in ("mgr_removed", "mgr_other"):
         body = summary(client, user)
         assert {key: body[key] for key in expected} == expected, user

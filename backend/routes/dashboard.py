@@ -218,21 +218,23 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
             **fence("linked_horse_ids"),
         }) if missed_ids else 0
 
-        pending_sr = await db.service_requests.count_documents({"barn_id": barn_id, "status": "pending"})
+        pending_sr = await db.service_requests.count_documents({"barn_id": barn_id, "status": "pending", **fence("horse_id")})
         open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"},
                                                              **fence("horse_id")})
         # Lessons today, on the barn's own day too (it matched the written date against the UTC date). A lesson's start
         # is stored as it was sent: a UTC instant from the Lessons form, the barn's wall time with or without its
         # offset from elsewhere. So its written date can be a day off the barn's: the read takes a few days either side
         # by the written date and each start's own barn-local day decides, as the staff list of a day's lessons
-        # (GET /lessons?day=) does. The same lessons as before otherwise: this barn's, whatever status, with no fence.
+        # (GET /lessons?day=) does: this barn's, whatever status, leaving out a lesson on a fenced horse in any of its
+        # horse fields, with that list's own clause (operations.lesson_horse_fence).
         # One read with that list (#1749): its window and its day check, routes/operations._day_window and
         # _on_local_day, so a start in ISO's basic form or with a space after it is counted here as it is listed
         # there. Every start in the window is read, as a stream and with no row cap: the count stopped at 5,000 rows.
         from routes import operations
         local_day = today_start.astimezone(zone).date()
         lessons_today = 0
-        async for row in db.lessons.find({"barn_id": barn_id, **operations._day_window(local_day)},
+        async for row in db.lessons.find({"barn_id": barn_id, **operations._day_window(local_day),
+                                          **operations.lesson_horse_fence(fenced)},
                                          {"_id": 0, "start_time": 1}):
             if operations._on_local_day(row.get("start_time"), local_day, zone):
                 lessons_today += 1
