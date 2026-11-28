@@ -278,7 +278,7 @@ function DashboardWorkspace({ actorId, barnId }) {
       <SubscriptionUsageSnapshot />
 
       {/* FF-01-R003: Today first. The day's work (sections 1 to 3) comes before setup and readiness. */}
-      {/* SECTION 1 · Right now */}
+      {/* SECTION 1 · Today: the day's care and lessons, as four counts (FF-01-R003: the heading says what they count) */}
       <SectionEyebrow
         action={
           <Link
@@ -289,7 +289,7 @@ function DashboardWorkspace({ actorId, barnId }) {
           </Link>
         }
       >
-        Right Now · Immediate Tasks
+        Today · Care and Lessons
       </SectionEyebrow>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 mb-12 animate-fade-in">
