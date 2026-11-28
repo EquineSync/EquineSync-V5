@@ -162,7 +162,7 @@ _MODALS = _words('should to we please can could would will i')
 _WHOLE = _words('whole full entire remaining last rest other remainder leftover')   # "give her the whole syringe"
 _RATIO_WORDS = re.compile(r'\b(?:dilut\w*|mix\w*|ratios?|solutions?|water|saline)\b')   # "betadine 10:20 in warm water"
 # Number words run together, alone or before a unit ("twentyfive", "fivehundred", "twoml"), longest first.
-_JOINERS = _words('and a point')   # "onehundredandfive", "twopointfive": never the first part
+_JOINERS = _words('and a point')   # "onehundredandfive", "twopointfive"
 _LINKS = _words('is was are were be been being on to')   # "bute is a sachet", "keep her on a tablet"
 _QUESTION_LEADS = _words('is was are were would could should will can')   # "is a pound the right unit?" asks
 _ENOUGH = _words('enough sufficient plenty too ok okay fine safe')   # "is a gram enough?" names one
@@ -202,7 +202,7 @@ def _spelled(word):
     """Number words run together, alone or before a unit: "twentyfive", "fivehundred", "twoml"; not "tender"."""
     k, parts = 0, 0
     while k < len(word):
-        part = next((part for part in _SPELLED if word.startswith(part, k) and (parts or part not in _JOINERS)), None)
+        part = next((part for part in _SPELLED if word.startswith(part, k)), None)
         if part is None:
             break
         k, parts = k + len(part), parts + 1

@@ -631,7 +631,8 @@ AMOUNTS = [
     'Bute dose? Several.', 'Give t\u0903wo tablets', 'Give t\u3164wo tablets', 'Give t\u115fwo tablets',
     'Give t\u1160wo tablets', 'Give t\uffa0wo tablets', 'Give t\u2800wo tablets', 'Give her a\nscoop of grain.',
     'Reduce\nher bute', 'Reduce her hay', 'Cut back her hay', 'Lower her hay', 'Give her a mouthful of paste',
-    'Give the full dose']
+    'Give the full dose', 'Rinse at 10:20 in water', 'Solution at 10:20', 'Dilutes at 10:20', 'Is it at 10:00 mL?',
+    'Is it at 10:00 u?', 'Should we lower approx. her grain?', 'Carrots? Several.', 'Equioxx is due. Maybe several.']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -666,7 +667,7 @@ WITHHELD_ON_PURPOSE = ['Which of the 2 units is she in?', 'Which of the two feed
     # the clock exception, from the withheld side: a one-digit hour, no colon, a bare hour (lead, #1700 06:56Z)
     'Is the feed at 7?', 'Is the feed at 7:00?', 'Is the feed at 0700?', 'Is the feed at 700?',
     # a/an + a measuring unit counts whatever the verb (the eighteenth review)
-    'Feed room: is a measure posted?', 'Turn out with two horses?']
+    'Feed room: is a measure posted?', 'Turn out with two horses?', 'Is it 10:00 now?']
 ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed room is meant?',
     'Is a dose recorded for the evening?', 'A dose is not recorded.', 'Is the grain soaked in a bucket?',
     'Is hay fed in a bag or a net?', 'Is the medication a tablet or a paste?', 'Is the dewormer a tube or a paste?',
@@ -685,7 +686,7 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     # the clock exception, from the shown side: a two-digit hour
     'Is the 17:30 feed done?', 'Is the 06:45 check done?', 'Is she in by 21:00?',
     'Wait a second, is the gate shut?', 'Is it a paste or a gel?',
-    'Is the full dose recorded?', 'Is she atoned?', 'Is the tenant here?', 'Is it pointed?']
+    'Is the full dose recorded?', 'Is she atoned?', 'Is the tenant here?', 'Is it pointed?', 'Lower her hay net?']
 
 
 @pytest.mark.parametrize('text,withheld', [(t, True) for t in AMOUNTS + WITHHELD_ON_PURPOSE] + [(t, False) for t in ORDINARY])
