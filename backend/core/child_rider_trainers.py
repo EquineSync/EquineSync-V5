@@ -66,8 +66,10 @@ async def _lesson_tie(db, lesson: Dict[str, Any], rider_id: Optional[str], rider
     """The stored tie between a lesson and the child, or None. The rider who takes the lesson must have a live rider
     record. That record's student profile and the lesson's own must name this child: one of them at least, and not
     two different ones. Once a substitute rider takes the lesson, the lesson's own id (written for the rider it was
-    booked for) says nothing about who rides it. What is handed back says which id ties it: the rider record when
-    that record names the child, else the lesson itself."""
+    booked for) says nothing about who rides it. A "substitute" who is the booked rider is none: the Lessons screen
+    sends the current rider with every substitution, and the app reads that as no substitute (core/lesson_outcome,
+    core/lesson_move_requests). What is handed back says which id ties it: the rider record when that record names
+    the child, else the lesson itself."""
     from core import rider_access
     if not rider_id:
         return None
@@ -75,7 +77,7 @@ async def _lesson_tie(db, lesson: Dict[str, Any], rider_id: Optional[str], rider
     if not rider or not rider_access.is_live_record(rider):
         return None
     named = {rider.get("student_profile_id")}
-    if not lesson.get("substitute_rider_id"):
+    if lesson.get("substitute_rider_id") in (None, "", lesson.get("rider_id")):
         named.add(lesson.get("student_profile_id"))
     named.discard(None)
     named.discard("")

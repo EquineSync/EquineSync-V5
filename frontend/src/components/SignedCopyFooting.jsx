@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import SignInAgain from "./SignInAgain";
 import { api, fmtDate, fmtDateTime } from "../lib/api";
 import { readFailure } from "../lib/readFailure";
@@ -52,16 +52,32 @@ const madeWords = (made) => {
   return `Placed from the waiting list${onDate(made.at)}. Put on the list by${made.recorded ? " " : ""}${listed}.`;
 };
 
-// What was done to a lesson since it was made, where its row keeps who did it.
+// What was done to a ground since it was made, where it is on record with who did it. A change the server does not
+// name, or a substitution of neither rider nor trainer, says nothing.
+const SUBSTITUTED = {
+  rider: "The rider was substituted",
+  trainer: "The trainer was substituted",
+  both: "The rider and the trainer were substituted",
+};
 export const changeWords = (change) => {
   if (change.kind === "substituted") {
-    const parts = [change.rider && "rider", change.trainer && "trainer"].filter(Boolean).join(" and ");
-    return `This lesson has a substitute ${parts}. ${whoWords("Last substitution by", change)}.`;
+    const which = change.rider && change.trainer ? "both" : change.rider ? "rider" : change.trainer ? "trainer" : "";
+    if (!which) return null;
+    if (change.only_last) {
+      const parts = which === "both" ? "rider and trainer" : which;
+      return `This lesson has a substitute ${parts}. ${whoWords("Last substitution by", change)}. No earlier substitution is on record.`;
+    }
+    return `${whoWords(`${SUBSTITUTED[which]} by`, change)}.`;
   }
   if (change.kind === "moved") {
-    return `${change.times > 1 ? `Its time has been changed ${change.times} times. ` : ""}${whoWords("Time last changed by", change)}.`;
+    return `${whoWords(`Time changed from ${fmtDateTime(change.from)} to ${fmtDateTime(change.to)} by`, change)}.`;
   }
-  return `${whoWords("Completion undone by", change)}.`;
+  if (change.kind === "earlier_moves") {
+    return `${change.count} earlier ${change.count === 1 ? "change of time is" : "changes of time are"} on record and not shown.`;
+  }
+  if (change.kind === "reopened") return `${whoWords("Completion last undone by", change)}.`;
+  if (change.kind === "opening_changed") return `${whoWords("Its opening was last changed by", change)}.`;
+  return null;
 };
 
 export const tieWords = (tie) => {
@@ -92,24 +108,29 @@ export default function SignedCopyFooting({ doc }) {
   // Why the read didn't answer (lib/readFailure): "signedOut" (401), "refused" (403/404) or "failed".
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
+  // Only the newest read may answer: one that answers after a newer one began, or after the row changed, is dropped.
+  const latest = useRef(0);
   // What was read belongs to the row it was read for: a fresh read of the list closes the panel. Opening it reads again.
-  useEffect(() => { setOpen(false); setAnswer(null); setFailure(""); }, [doc]);
+  useEffect(() => { latest.current += 1; setOpen(false); setAnswer(null); setFailure(""); setBusy(false); }, [doc]);
   // Only a kept copy can be opened, so only a kept copy has anyone to list.
   if (doc?.signed_copy_status !== "kept") return null;
   if (failure === "signedOut") return <SignInAgain testid={`signed-copy-footing-${doc.id}`} />;
 
   const read = async () => {
+    const mine = ++latest.current;
     setBusy(true);
     setFailure("");
     setAnswer(null);                         // never the last answer beside "Reading…"
     try {
       const { data } = await api.get(`/document-signatures/requests/${doc.id}/trainer-grounds`);
-      setAnswer(data);
+      if (mine === latest.current) setAnswer(data);
     } catch (error) {
-      setAnswer(null);
-      setFailure(readFailure(error));
+      if (mine === latest.current) {
+        setAnswer(null);
+        setFailure(readFailure(error));
+      }
     } finally {
-      setBusy(false);
+      if (mine === latest.current) setBusy(false);
     }
   };
   const toggle = () => {
@@ -141,7 +162,10 @@ export default function SignedCopyFooting({ doc }) {
                     <li key={`${ground.kind}-${g}`} className="border-l-2 border-equine-hairline pl-2">
                       <div className="font-medium">{what}</div>
                       <div>{made}</div>
-                      {(ground.changed || []).map((change) => <div key={change.kind}>{changeWords(change)}</div>)}
+                      {(ground.changed || []).map((change, c) => {
+                        const words = changeWords(change);
+                        return words ? <div key={`${change.kind}-${c}`}>{words}</div> : null;
+                      })}
                       <div>{tieWords(ground.tie)}</div>
                     </li>
                   );

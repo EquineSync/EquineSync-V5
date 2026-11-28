@@ -14,11 +14,14 @@ trainer of the barn, the records its own grounds rest on; this module only says 
 
 * a lesson: when it starts, who rides, who made it (``created_by_user_id``, kept since #1745) and how. How follows the
   record and says no more than it does: an import names the importer, a place filled from the waiting list names
-  whoever put the rider on the list, an approved request names the approver. And what was done to it since, where
-  the row keeps it: a substitution (the rule gives the lesson to the substitute rider and trainer, so a substitution
-  can be what made the ground), a change of time (a lesson that took place can be moved into the future), a
-  completion undone;
-* a standing place: the opening's weekday and time, held from, and who made the place;
+  whoever put the rider on the list, an approved request names the approver. And what was done to it since:
+  each substitution that changed the rider or the trainer (the rule gives the lesson to the substitute, so a
+  substitution can be what made the ground), from the lesson's own lesson.substituted events, or from the row as
+  the last one only where no event is on record; every change of its time (a lesson that took place can be moved
+  into the future); the last completion undone. The Lessons screen sends the current rider with every
+  substitution, so an id the lesson already uses is not a change;
+* a standing place: the opening's weekday and time, held from, who made the place, and who last changed the opening
+  (a later last date can make an ended place count again);
 * a training agreement: in force from and until, who proposed it, who accepted it. No money and none of its terms;
 * the tie: the rider record (who added it, and when), or the lesson itself, or the agreement naming the child.
 
@@ -36,6 +39,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional
 
 LIMIT = 5                                                            # of each kind of ground, per trainer
+MOVES = 20                                                           # changes of time shown per lesson
 NOT_KEPT, ADULT, LEASE = "not_kept", "adult", "lease"                # why the child's grounds do not decide it
 BOOKED, APPROVED_REQUEST, WAITING_LIST, CALENDAR_IMPORT, PLACED = (
     "booked", "approved_request", "waiting_list", "calendar_import", "placed")
@@ -75,11 +79,30 @@ async def _how(db, barn_id: str, lesson: Dict[str, Any]) -> str:
     return APPROVED_REQUEST if approved else BOOKED
 
 
-def _last_move(lesson: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The last change of this lesson's time, as its reschedule history keeps it."""
+def _moves(lesson: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every change of this lesson's time, in order, as its reschedule history keeps them."""
     history = lesson.get("reschedule_history")
-    last = history[-1] if isinstance(history, list) and history else None
-    return last if isinstance(last, dict) else None
+    return [entry for entry in history if isinstance(entry, dict)] if isinstance(history, list) else []
+
+
+def _booked_trainer(lesson: Dict[str, Any]) -> Any:
+    return lesson.get("trainer_id") or lesson.get("trainer_user_id")
+
+
+def _substitute(lesson: Dict[str, Any], subject: str) -> bool:
+    """Whether the lesson now has a substitute rider or trainer: an id other than the one it was booked with. The
+    screen sends the current rider with every substitution; the app reads that as no substitute (core/lesson_outcome,
+    core/lesson_move_requests)."""
+    booked = lesson.get("rider_id") if subject == "rider" else _booked_trainer(lesson)
+    return lesson.get(f"substitute_{subject}_id") not in (None, "", booked)
+
+
+async def _substitutions(db, lesson: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The lesson's lesson.substituted events, in the order they were made: who sent each, and the ids sent."""
+    return await db.lesson_training_events.find(
+        {"collection": "lessons", "record_id": lesson.get("id"), "event_type": "lesson.substituted"},
+        {"_id": 0, "metadata": 1, "created_at": 1, "created_by_user_id": 1, "id": 1}).sort(
+        [("created_at", 1), ("id", 1)]).to_list(100)
 
 
 def _ids(fact: Dict[str, Any]) -> List[Any]:
@@ -90,22 +113,43 @@ def _ids(fact: Dict[str, Any]) -> List[Any]:
     if fact["kind"] == rule.AGREEMENT:
         return found + [fact["version"].get("reviewed_by"), fact["version"].get("accepted_by")]
     if fact["kind"] == rule.LESSON:
-        found += [record.get("substituted_by_user_id"), (_last_move(record) or {}).get("by_user_id"),
-                  record.get("reopened_by_user_id")]
+        found += [record.get("substituted_by_user_id"), record.get("reopened_by_user_id")]
+        found += [event.get("created_by_user_id") for event in fact.get("substitutions") or []]
+        found += [move.get("by_user_id") for move in _moves(record)]
+    if fact["kind"] == rule.PLACE:
+        found.append(fact["opening"].get("updated_by_user_id"))
     return found + [record.get("created_by_user_id")]
 
 
-def _changes(people: Dict[str, Dict[str, Any]], lesson: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """What was done to a lesson since it was made, where its row keeps who did it."""
+def _changes(people: Dict[str, Dict[str, Any]], lesson: Dict[str, Any],
+             substitutions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What was done to a lesson since it was made, where it is on record with who did it."""
     found: List[Dict[str, Any]] = []
-    rider, trainer = bool(lesson.get("substitute_rider_id")), bool(lesson.get("substitute_trainer_id"))
-    if rider or trainer:                                             # the row keeps the last substitution only
-        found.append({"kind": "substituted", "rider": rider, "trainer": trainer,
+    # Each substitution that changed the rider or the trainer, replayed from the booked ones: an id the lesson
+    # already uses is not a change.
+    rider, trainer = lesson.get("rider_id"), _booked_trainer(lesson)
+    for event in substitutions:
+        sent = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+        new_rider, new_trainer = sent.get("substitute_rider_id"), sent.get("substitute_trainer_id")
+        changed_rider = isinstance(new_rider, str) and bool(new_rider) and new_rider != rider
+        changed_trainer = isinstance(new_trainer, str) and bool(new_trainer) and new_trainer != trainer
+        rider, trainer = (new_rider if changed_rider else rider), (new_trainer if changed_trainer else trainer)
+        if changed_rider or changed_trainer:
+            found.append({"kind": "substituted", "rider": changed_rider, "trainer": changed_trainer, "only_last": False,
+                          **_who(people, event.get("created_by_user_id"), event.get("created_at"))})
+    # The row is what the lesson is now. Where the events do not reach it, say what the row keeps: the last one.
+    now = (lesson.get("substitute_rider_id") or lesson.get("rider_id"),
+           lesson.get("substitute_trainer_id") or _booked_trainer(lesson))
+    if (rider, trainer) != now and (_substitute(lesson, "rider") or _substitute(lesson, "trainer")):
+        found.append({"kind": "substituted", "rider": _substitute(lesson, "rider"),
+                      "trainer": _substitute(lesson, "trainer"), "only_last": True,
                       **_who(people, lesson.get("substituted_by_user_id"), lesson.get("substituted_at"))})
-    moved = _last_move(lesson)
-    if moved is not None:
-        found.append({"kind": "moved", "times": len(lesson["reschedule_history"]),
-                      **_who(people, moved.get("by_user_id"), moved.get("at"))})
+    moves = _moves(lesson)
+    if len(moves) > MOVES:
+        found.append({"kind": "earlier_moves", "count": len(moves) - MOVES})
+    for move in moves[-MOVES:]:
+        found.append({"kind": "moved", "from": move.get("from"), "to": move.get("to"),
+                      **_who(people, move.get("by_user_id"), move.get("at"))})
     if lesson.get("reopened_by_user_id") or lesson.get("reopened_at"):
         found.append({"kind": "reopened", **_who(people, lesson.get("reopened_by_user_id"), lesson.get("reopened_at"))})
     return found
@@ -126,17 +170,20 @@ async def _ground(db, barn_id: str, people: Dict[str, Dict[str, Any]], fact: Dic
     if fact["kind"] == rule.LESSON:
         # Who rides: the tying rider record's name; else the name the row keeps for the rider it now has (with a
         # substitute, the substitute's, never the rider it was booked for).
-        kept = record.get("substitute_rider_name") if record.get("substitute_rider_id") else record.get("rider_name")
+        kept = record.get("substitute_rider_name") if _substitute(record, "rider") else record.get("rider_name")
         rider = (fact["tie"].get("rider") or {}).get("full_name") or kept or None
         made = {"how": await _how(db, barn_id, record),
                 **_who(people, record.get("created_by_user_id"), record.get("created_at"))}
         return {"kind": rule.LESSON, "starts_at": record.get("start_time"), "rider_name": rider, "made": made,
-                "changed": _changes(people, record), "tie": tie}
+                "changed": _changes(people, record, fact.get("substitutions") or []), "tie": tie}
     if fact["kind"] == rule.PLACE:
         opening = fact["opening"]
         made = {"how": PLACED, **_who(people, record.get("created_by_user_id"), record.get("created_at"))}
+        changed = ([{"kind": "opening_changed",
+                     **_who(people, opening.get("updated_by_user_id"), opening.get("updated_at"))}]
+                   if opening.get("updated_by_user_id") else [])
         return {"kind": rule.PLACE, "weekday": opening.get("weekday"), "start": opening.get("start"),
-                "held_from": record.get("starts_on"), "made": made, "tie": tie}
+                "held_from": record.get("starts_on"), "made": made, "changed": changed, "tie": tie}
     version = fact["version"]                                        # dates and people only: no money, none of its terms
     return {"kind": rule.AGREEMENT, "in_force_from": version.get("effective_from"),
             "in_force_until": version.get("effective_through") or None,
@@ -163,18 +210,24 @@ async def panel(db, *, request: Optional[Dict[str, Any]], user: Dict[str, Any]) 
     barn_id = request.get("barn_id")
     found = await rule.footing(db, barn_id=barn_id, student_profile_id=request.get("subject_student_profile_id"),
                                limit=LIMIT)
-    people = await _people(db, barn_id, [row["trainer_id"] for row in found]
-                           + [uid for row in found for fact in row["facts"] for uid in _ids(fact)])
-    trainers = []
+    shown = []                                                       # (trainer id, facts shown, kinds with more)
     for row in found:
-        grounds: List[Dict[str, Any]] = []
-        more: List[str] = []
+        facts, more = [], []
         for kind in (rule.LESSON, rule.PLACE, rule.AGREEMENT):
-            facts = [fact for fact in row["facts"] if fact["kind"] == kind]
-            if len(facts) > LIMIT:
+            of_kind = [fact for fact in row["facts"] if fact["kind"] == kind]
+            if len(of_kind) > LIMIT:
                 more.append(kind)
-            grounds += [await _ground(db, barn_id, people, fact) for fact in facts[:LIMIT]]
-        who = people.get(row["trainer_id"]) or {"name": None, "here": True}
+            facts += of_kind[:LIMIT]
+        for fact in facts:
+            if fact["kind"] == rule.LESSON:
+                fact["substitutions"] = await _substitutions(db, fact["record"])
+        shown.append((row["trainer_id"], facts, more))
+    people = await _people(db, barn_id, [trainer_id for trainer_id, _, _ in shown]
+                           + [uid for _, facts, _ in shown for fact in facts for uid in _ids(fact)])
+    trainers = []
+    for trainer_id, facts, more in shown:
+        grounds = [await _ground(db, barn_id, people, fact) for fact in facts]
+        who = people.get(trainer_id) or {"name": None, "here": True}
         trainers.append({"name": who["name"], "here": who["here"], "grounds": grounds, "more": more})
     trainers.sort(key=lambda trainer: (trainer["name"] or "").lower())
     return {"applies": True, "limit": LIMIT, "trainers": trainers}
