@@ -636,6 +636,11 @@ function SubscriptionBillingWorkspace() {
                     : " Pick a cycle below to restart with the same tier — or change plans anytime."}
               </p>
               )}
+              {/* Terms 4.8 (#1594): the cycle buttons beside this start a Checkout for a plan that renews, and a
+                  person who sees only their own plan has no plan list (and none of its words) on the page. Said
+                  here, before the buttons, exactly where the buttons are. Each button names its own cycle. */}
+              {cycleButtons && <PurchaseTerms here testid="subscription-resume-terms"
+                className="text-[12.5px] text-equine-inkMuted leading-relaxed mt-2" linkClassName="underline text-equine-lavenderDeep" />}
             </div>
             <div className="flex flex-wrap gap-2">
               {nativeShell && webSourcedInShell && (
