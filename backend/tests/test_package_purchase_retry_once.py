@@ -34,7 +34,8 @@ for _p in (_HERE, _HERE.parent):
         sys.path.insert(0, str(_p))
 
 from test_trainer_billing_packages import (  # noqa: E402
-    _Collection, _FakeDB, _FakeStripeObj, _client, _matches, _owner, _package_row, _trainer, _webhook_client,
+    _Collection, _FakeDB, _FakeStripeObj, _client, _matches, _owner, _package_row, _paid_session_of, _trainer,
+    _webhook_client,
 )
 from routes import trainer_billing_packages as route  # noqa: E402
 
@@ -274,8 +275,9 @@ def test_the_webhook_closes_the_attempt(world, monkeypatch, event_type):
     payment_status = "unpaid" if event_type == "checkout.session.completed" else "paid"
     r = _webhook_client(db).post("/api/webhook/stripe-trainer-packages", json={
         "id": f"evt_{event_type}", "type": event_type,
-        "data": {"object": {"metadata": {"trainer_package_purchase_id": row["id"]}, "payment_intent": "pi_1",
-                            "payment_status": payment_status}},
+        # FF-33-R005 (#1614): the purchase's own Session, as Stripe reports it; only that closes the attempt.
+        "data": {"object": {**_paid_session_of(row), "metadata": {"trainer_package_purchase_id": row["id"]},
+                            "payment_intent": "pi_1", "payment_status": payment_status}},
     })
     assert r.status_code == 200, r.text
     assert row["open_attempt_key"] is None
@@ -567,8 +569,8 @@ def test_the_webhook_keeps_the_attempt_open_when_applying_the_event_fails(world,
     monkeypatch.setattr(db.trainer_package_purchases, "update_one", failing_update)
     r = _webhook_client(db).post("/api/webhook/stripe-trainer-packages", json={
         "id": "evt_fail", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"trainer_package_purchase_id": row["id"]}, "payment_intent": "pi_1",
-                            "payment_status": "paid"}},
+        "data": {"object": {**_paid_session_of(row), "metadata": {"trainer_package_purchase_id": row["id"]},
+                            "payment_intent": "pi_1"}},
     })
     assert r.status_code == 500
     assert row["open_attempt_key"]  # still open: the next click refuses rather than starting fresh
