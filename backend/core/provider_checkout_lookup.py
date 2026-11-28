@@ -1,0 +1,469 @@
+"""A provider-invoice checkout whose Stripe reply was lost (FF-33-R001, PR 3).
+
+The provider checkout (`routes/service_provider_payments.py`) claims the invoice
+(`core/financial_effect_claims.py`: a pending `financial_effect` on the invoice
+itself), then asks Stripe for a Checkout Session. When that call raises, the
+claim stays pending and the invoice is held for good: the projection refuses
+every payment while a claim is pending, and no webhook can match an attempt
+that recorded no session (`_provider_session_matches`).
+
+An operator asks Stripe which session, if any, the attempt made, as for barn
+invoices (`core/invoice_checkout_lookup.py`, whose window, Stripe read, minimum
+age and 30-day rule this reuses). Stripe is read, never written, and no money
+moves. One session is bound, and only when:
+
+* its metadata names this invoice;
+* Stripe created it within the attempt's window, measured from the claim;
+* no earlier attempt on this invoice recorded it (`financial_effects`);
+* it is the only such session in the window;
+* Stripe has not expired it more than RESEND_WINDOW ago;
+* today's quote for the invoice exists, and the session is a payment-mode
+  session in USD, on a known rail, for that quote's charge on that rail (the
+  provider claim freezes nothing, so the quote is today's, as the checkout's
+  was computed from the same invoice);
+* its money goes to the payee, as far as that can be established (Q34 on #1670
+  and its addendum; `destination`):
+  - a session with a PaymentIntent binds on Stripe's own record: its
+    destination, fee, amount and currency are what the checkout would have asked
+    for, the destination is today's payee account and, where the invoice stores
+    one, that account; the account recorded is the one Stripe shows;
+  - a session that names its destination in its metadata (Q35) is compared
+    directly when unpaid; when paid, a named account that is not Stripe's
+    destination differs; a value that is not an account id differs, with no
+    fall back to the inference;
+  - otherwise Stripe shows no destination, and a bind is an inference, made only
+    when today's payee account is the invoice's stored one and the payee row's
+    `stripe_connect_created_at` (onboarding writes the account only when the row
+    has none, and stamps it) is before the claim. The invoice and the row are
+    marked so (`checkout_lookup_bind`, `destination_basis`), and the payment
+    webhook confirms the PaymentIntent's destination before it marks such an
+    invoice paid.
+
+Binding records on the invoice what the checkout records when Stripe answers
+(the same function, `routes.service_provider_payments.provider_checkout_record`),
+so the session's own payment webhooks finish the attempt, and completes the held claim with the session, as `financial_effect_claims.
+complete` does, in one transaction with the lookup's billing-actions row. Every
+other answer is reported, its row written in a transaction whose first write
+holds the invoice as read (a private field set and removed), and the invoice
+stays held. Both are conditioned on the invoice as read before Stripe was asked:
+the held claim exactly, no session, and every field of the invoice the lookup
+reads to decide and to record (AS_READ_FIELDS; the payee's own row is another
+document). So the checkout's own late reply, another lookup, or any other write
+to those fields that wrote it first makes the lookup refused as
+changed_during_read; one that comes after waits for the commit. After a bind,
+the checkout's late reply then matches nothing, as its claim is completed; after
+an answer that binds nothing, it lands as it would have.
+
+A provider invoice is not released by its session's expiry yet (FF-33-R001
+PR 4), and the next step says so. Behind its own switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714).
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from core import invoice_checkout_lookup as shared
+from core import platform_service_fee as psf
+
+LEDGER_ACTION = "provider_invoice.checkout_lookup"
+AUDIT_ACTION = "admin.billing.provider_invoice.checkout_lookup"
+EVENTS = "provider_billing_events"
+RAILS = {tuple(types): rail for rail, types in psf.STRIPE_PAYMENT_METHOD_TYPES.items()}
+
+NO_EXPIRY_RELEASE = (" An expiry does not release a provider invoice yet (FF-33-R001 PR 4): until it does, an expired "
+                     "session leaves the invoice held.")
+
+
+def refusal(invoice: Dict[str, Any]) -> Optional[str]:
+    """Why this provider invoice has no lost checkout reply to look up, or None."""
+    effect = invoice.get("financial_effect")
+    if not effect:
+        return "This invoice is not held by a payment attempt; there is nothing to look up."
+    if effect.get("kind") != "checkout":
+        return "This invoice is held by another change, not a checkout; there is nothing to look up."
+    if effect.get("state") != "pending":
+        return "This checkout is not waiting on a lost Stripe reply; there is nothing to look up."
+    if invoice.get("stripe_checkout_session_id"):
+        return ("This invoice already records a Stripe session beside its held checkout. This lookup does not cover "
+                "that; it needs manual reconciliation.")
+    return None
+
+
+def recorded_elsewhere(invoice: Dict[str, Any]) -> List[str]:
+    """Sessions earlier attempts on this invoice recorded, from their completed claims."""
+    return [p["provider_id"] for p in invoice.get("financial_effects") or [] if p.get("provider_id")]
+
+
+def rail_of(session: Dict[str, Any]) -> Optional[str]:
+    return RAILS.get(tuple(session.get("payment_method_types") or ()))
+
+
+def candidates(sessions: Iterable[Dict[str, Any]], *, invoice_id: str, gte: int, lte: int,
+               elsewhere: Iterable[str]) -> List[Dict[str, Any]]:
+    """Sessions for this invoice that Stripe created in the attempt's window and no earlier attempt recorded."""
+    skip = set(elsewhere)
+    return [s for s in sessions
+            if (s.get("metadata") or {}).get("provider_invoice_id") == invoice_id
+            and isinstance(s.get("created"), int) and gte <= s["created"] <= lte
+            and s.get("id") not in skip]
+
+
+def charge_on(projection: Dict[str, Any], rail: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Today's charge for the invoice on this rail, or None when it has no quote or the rail is unknown."""
+    if rail is None or not projection.get("collectable") or not projection.get("quote"):
+        return None
+    return psf.charge_for_rail(projection["quote"], rail)
+
+
+def differs(session: Dict[str, Any], *, charge: Optional[Dict[str, Any]], intent: Optional[Dict[str, Any]]) -> List[str]:
+    """What in this session, and in its PaymentIntent when it has one, differs from what the checkout would have
+    asked Stripe for today."""
+    out = []
+    if session.get("mode") != "payment":
+        out.append("mode")
+    if str(session.get("currency") or "").upper() != "USD":
+        out.append("currency")
+    if charge is None:
+        out.append("payment_method")
+    elif session.get("amount_total") != charge["amount_cents"]:
+        out.append("amount")
+    if intent is not None and charge is not None:
+        if intent.get("amount") != charge["amount_cents"] and "amount" not in out:
+            out.append("amount")
+        if str(intent.get("currency") or "").upper() != "USD" and "currency" not in out:
+            out.append("currency")
+        if intent.get("application_fee_amount") != charge["application_fee_cents"]:
+            out.append("fee")
+    return out
+
+
+# The destination a checkout names on its session (Q34, point 4). The one definition: the checkout writes no such key
+# yet; the metadata PR that follows this one makes it write it under this name, imported from here (Q35 on #1670), so
+# the reader and the writer cannot drift apart.
+METADATA_KEY = "provider_connect_account_id"
+_ACCOUNT_ID = re.compile(r"acct_[A-Za-z0-9_]+")  # the shape of a Connected Account id
+STRIPE, SESSION_METADATA, INFERRED = "stripe", "session_metadata", "inferred"  # how a bound destination is known
+
+
+def _earlier(when: Any, than: str) -> bool:
+    """Whether the stored time `when` is before `than`; False when it is missing or unreadable."""
+    try:
+        a, b = datetime.fromisoformat(when), datetime.fromisoformat(than)
+    except (TypeError, ValueError):
+        return False
+    a, b = (x if x.tzinfo else x.replace(tzinfo=timezone.utc) for x in (a, b))
+    return a < b
+
+
+def destination(session: Dict[str, Any], *, account: Optional[str], stored_account: Optional[str],
+                intent: Optional[Dict[str, Any]], account_since: Any, claimed_at: str
+                ) -> Tuple[List[str], Optional[str], Optional[str]]:
+    """Where the session's money goes, as far as it can be established (Q34 on #1670 and its addendum): what
+    differs, the account to record, and how it is known.
+
+    * A session with a PaymentIntent: Stripe's own record. Its destination must be today's payee account and, when
+      the invoice stores one, that account; the account recorded is the one Stripe shows. A session Stripe reports
+      paid is judged on its PaymentIntent only: one that names none differs (`payment_intent_missing`).
+    * A session that names its destination in its metadata (METADATA_KEY), Q35 on #1670: unpaid, it is compared
+      directly, the same way, and is not an inference; with no stored account it shows which account the lost
+      checkout named. Paid, Stripe's record governs, and a named account that is not the PaymentIntent's
+      destination differs (`destination_metadata_differs`). A value that is not an account id differs
+      (`destination_metadata_unreadable`), never falling back to the inference.
+    * Otherwise Stripe shows no destination, and a bind rests on an inference from stored facts: today's payee
+      account must be the invoice's stored one, and stored data must show it unchanged since the claim. Onboarding
+      writes a payee's account only when the row has none, and stamps `stripe_connect_created_at`
+      (`routes/service_provider_payments.py`, `routes/provider_practices.py`), so that time must be before the
+      claim's `started_at`."""
+    if not account:
+        return ["payee_account_missing"], None, None
+    if intent is None and session.get("payment_status") == "paid":
+        return ["payment_intent_missing"], None, None
+    meta = session.get("metadata") or {}
+    named = meta.get(METADATA_KEY) if METADATA_KEY in meta else None
+    if METADATA_KEY in meta and not (isinstance(named, str) and _ACCOUNT_ID.fullmatch(named)):
+        return ["destination_metadata_unreadable"], None, None
+    known = None
+    if intent is not None:
+        known, basis = (intent.get("transfer_data") or {}).get("destination"), STRIPE
+        if named is not None and named != known:
+            return ["destination_metadata_differs"], None, None
+    elif named is not None:
+        known, basis = named, SESSION_METADATA
+    if known is not None or intent is not None:
+        if known != account:
+            return ["destination"], None, None
+        if stored_account and stored_account != known:
+            return ["payee_account_changed"], None, None
+        return [], known, basis
+    if not stored_account:
+        return ["payee_account_unrecorded"], None, None
+    if account != stored_account:
+        return ["payee_account_changed"], None, None
+    if not _earlier(account_since, claimed_at):
+        return ["payee_account_unproven"], None, None
+    return [], account, INFERRED
+
+
+async def account_since(db, invoice: Dict[str, Any], payee_kind: str) -> Any:
+    """When onboarding created the payee's Connected Account (`stripe_connect_created_at` on the practice or on
+    the provider's user row), or None."""
+    from core import provider_payee
+    if payee_kind == provider_payee.PAYEE_PRACTICE:
+        row = await db.provider_practices.find_one({"id": invoice.get("payee_id")}, {"_id": 0, "stripe_connect_created_at": 1})
+    else:
+        row = await db.users.find_one({"id": invoice.get("provider_user_id")}, {"_id": 0, "stripe_connect_created_at": 1})
+    return (row or {}).get("stripe_connect_created_at")
+
+
+def shown(session: Dict[str, Any], found: Optional[List[str]]) -> Dict[str, Any]:
+    """A session as the answer lists it. `differs` is None for a session not compared with the attempt (when there
+    are several, or the lookup stopped first), so none reads as matching."""
+    return {"id": session.get("id"), "status": session.get("status"), "payment_status": session.get("payment_status"),
+            "amount_total": session.get("amount_total"), "currency": session.get("currency"),
+            "created": session.get("created"), "expires_at": session.get("expires_at"),
+            "payment_method_types": session.get("payment_method_types"), "differs": found}
+
+
+def read_intent(client, intent_id: str) -> Dict[str, Any]:
+    """The session's PaymentIntent, which carries where its money went. Raises what Stripe raises."""
+    return shared.plain(client.v1.payment_intents.retrieve(intent_id))
+
+
+def no_quote(projection: Dict[str, Any], invoice: Dict[str, Any]) -> Dict[str, Any]:
+    """The projection with its hold named, for an invoice with no payment quote today."""
+    hold = projection.get("collection_hold") or f"The invoice has no payable balance (status {invoice.get('status')})."
+    return {**projection, "collection_hold": hold}
+
+
+def checkout_payer(session: Dict[str, Any], effect: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Who opened the payment, as the checkout records it (FF-27-R010), from the session's own metadata: the
+    checkout writes the payer there when it has one, and the claim names who pressed pay."""
+    meta = session.get("metadata") or {}
+    if not meta.get("payer_kind"):
+        return None
+    return {"kind": meta["payer_kind"], "id": meta.get("payer_id") or None, "basis_ref": meta.get("payer_basis_ref"),
+            "by": effect.get("actor_id")}
+
+
+# Every field of the invoice the lookup reads to decide and to record: the projection's inputs
+# (`billing_projection.project_provider_invoice`) and the payee (`provider_payee.load_payee_row`). The payee's own
+# row, read for its account, is another document and is not in the condition.
+AS_READ_FIELDS = ("status", "total", "currency", "settlement_status", "stripe_payment_intent_id",
+                  "amount_charged_cents", "refunded_amount_cents", "returned_payment_fee_due_cents", "paid_amount",
+                  "amount_paid", "amount_remaining", "allocations", "provider_user_id", "payee_kind", "payee_id",
+                  "payee_connect_account_id")
+
+
+def _as_read(invoice: Dict[str, Any]) -> Dict[str, Any]:
+    """The invoice as read before Stripe was asked: the same held claim exactly, no session, and every field in
+    AS_READ_FIELDS as it was (or still absent)."""
+    return {"id": invoice["id"], "financial_effect": invoice["financial_effect"],
+            "stripe_checkout_session_id": invoice.get("stripe_checkout_session_id"),
+            **{k: invoice[k] if k in invoice else {"$exists": False} for k in AS_READ_FIELDS}}
+
+
+async def bind_and_record(db, invoice: Dict[str, Any], *, session_id: str, record: Dict[str, Any],
+                          row: Dict[str, Any], now_iso: str, basis: str) -> Optional[Dict[str, Any]]:
+    """Record the session on the invoice as the checkout would have, complete the held claim with it (as
+    `financial_effect_claims.complete` does), and write the lookup's row, in one transaction: all of it stands
+    or none does. The invoice write is conditioned on the invoice as read; when it has moved, nothing is written
+    and None is returned. The invoice is marked with the session bound and how its destination is known
+    (`checkout_lookup_bind`), so a reader can tell the account Stripe paid from the account the checkout would have
+    paid, and the payment webhook confirms that session's destination before marking the invoice paid."""
+    proof = {**invoice["financial_effect"], "state": "completed", "completed_at": now_iso, "provider_id": session_id,
+             "bound_by_lookup": row["lookup_id"]}
+    marker = {"lookup_id": row["lookup_id"], "destination_basis": basis, "session_id": session_id}
+
+    async def apply(session):
+        changed = await db.provider_invoices.update_one(
+            _as_read(invoice), {"$set": {**record, "financial_effect": None, "checkout_lookup_bind": marker},
+                                "$push": {"financial_effects": proof}},
+            session=session)
+        if changed.matched_count != 1:
+            raise shared._InvoiceMoved()
+        stored = {**row, "bound_at": now_iso}
+        await db.billing_actions.insert_one(dict(stored), session=session)
+        return stored
+
+    return await shared._in_transaction(db, apply)
+
+
+async def record_unbound(db, invoice: Dict[str, Any], row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Write the row of a lookup that binds nothing, in one transaction whose first write holds the invoice as
+    read (it sets HOLD_FIELD and removes it again, so the invoice commits unchanged but is in the transaction's
+    writes). A late reply or a bind that wrote the invoice first makes it find the invoice moved: None, and
+    nothing written; one that writes after the hold waits for this commit."""
+    scope = _as_read(invoice)
+
+    async def apply(session):
+        held = await db.provider_invoices.update_one(scope, {"$set": {shared.HOLD_FIELD: row["lookup_id"]}},
+                                                     session=session)
+        if held.matched_count != 1:
+            raise shared._InvoiceMoved()
+        released = await db.provider_invoices.update_one(
+            {"id": scope["id"], shared.HOLD_FIELD: row["lookup_id"]}, {"$unset": {shared.HOLD_FIELD: ""}},
+            session=session)
+        if released.modified_count != 1:
+            raise RuntimeError("the invoice's lookup hold was not removed; nothing is written")
+        await db.billing_actions.insert_one(dict(row), session=session)
+        return row
+
+    return await shared._in_transaction(db, apply)
+
+
+async def earlier_bind(db, invoice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The row of the lookup that recorded this invoice's session, or None: its answer may never have reached
+    the operator, so a lookup again is answered from this row, never by binding again."""
+    session_id = invoice.get("stripe_checkout_session_id")
+    if invoice.get("financial_effect") or not session_id:
+        return None
+    return await db.billing_actions.find_one(
+        {"action": LEDGER_ACTION, "invoice_id": invoice["id"], "session_id": session_id, "verdict": shared.BOUND},
+        {"_id": 0})
+
+
+MISMATCH_STEP = ("Stripe has a Checkout Session for this invoice that this lookup cannot bind: it differs from what the "
+                 "checkout would make today, or the payee's account cannot be shown to be the one the checkout paid "
+                 "(the differences listed say which). Nothing was bound and the invoice stays held; review the session "
+                 "in Stripe and the payee's account.")
+
+
+def next_step(verdict: str, projection: Optional[Dict[str, Any]] = None) -> str:
+    """The barn lookup's words for an answer that binds nothing, except a mismatch, which here also covers the
+    payee's account, the payment method and the fee."""
+    return MISMATCH_STEP if verdict == shared.MISMATCH else shared.next_step(verdict, projection)
+
+
+# A lookup again is answered from the bind's row, whose statuses are the session's then, never Stripe's now
+# (CodeRabbit on #1714 and the seventh to tenth independent reviews). Each answer is three parts: what the webhook
+# record shows, what the session was at the bind and can have become since, and a resend only where one can help.
+_AT_BIND = {
+    "paid": ("The session was paid when it was bound; its payment webhooks finish the attempt.",
+             " If the invoice still shows this attempt held, resend its events from Stripe."),
+    # An open session may still be open, or have completed as a bank transfer since returned (the eleventh review).
+    "open": ("The session was open and unpaid when it was bound, so it may since have been paid or have expired.",
+             " If it was paid, or completed as a bank transfer that has since settled or been returned, and the invoice "
+             "still shows this attempt held, resend its payment events from Stripe."),
+    "complete": ("The session was complete but not yet paid when it was bound: a bank transfer, which "
+                 "checkout.session.async_payment_succeeded settles or checkout.session.async_payment_failed marks "
+                 "returned.",
+                 " If it has settled or been returned and the invoice still shows this attempt held, resend its events "
+                 "from Stripe."),
+    # The provider webhook ignores an expiry, and the ledger answers its resend as a duplicate: nothing is asked.
+    "expired": ("The session had already expired unpaid when it was bound, so no payment will finish the attempt.", ""),
+    None: ("The session was not paid when it was bound, so it may since have been paid.",
+           " If it was paid, or completed as a bank transfer that has since settled or been returned, and the invoice "
+           "still shows this attempt held, resend its payment events from Stripe."),
+}
+
+
+def _record_part(resend: Optional[List[Dict[str, Any]]], *, expired: bool) -> str:
+    """What the webhook record shows of the session's deliveries; for an expired session, with no resend asked."""
+    if resend is None:
+        if expired:
+            return "The webhook record could not be read, so deliveries of its events are not listed."
+        return ("The webhook record could not be read, so deliveries of its events that may not have been applied "
+                "are not listed; " + shared.UNREAD_RESEND)
+    if resend:
+        ids = ", ".join(r["id"] for r in resend)
+        if expired:
+            return (f"These deliveries of its events are not recorded as applied: {ids}; as the session expired, "
+                    "resending them would not finish the attempt.")
+        return ("These deliveries of its events are not recorded as applied; resend them from Stripe (one already "
+                f"applied is answered as a duplicate): {ids}.")
+    return "No unapplied delivery of its events is on record here."
+
+
+def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """The 409 answer to a lookup of a checkout an earlier lookup bound, from that lookup's row. Its payment
+    webhooks finish it; an expiry does not release a provider invoice yet, whatever the session's status now. A
+    session that was paid when it was bound is answered as the bind was (Q33 on #1670), and so is one whose
+    destination was inferred; the expiry note is given only for a session that was open or expired."""
+    paid = row.get("session_payment_status") == "paid"
+    expired = row.get("session_status") == "expired"
+    key = "paid" if paid else row.get("session_status") if row.get("session_status") in _AT_BIND else None
+    then, advice = _AT_BIND[key]
+    record = _record_part(resend, expired=expired)
+    advice = advice if resend == [] else ""
+    asks = not expired and (resend is None or bool(resend) or bool(advice))
+    # An expired session gets no payment webhook to confirm an inferred destination (the ninth independent review).
+    notes = ((INFERRED_STEP if row.get("destination_basis") == INFERRED and not expired else "")
+             + (NO_EXPIRY_RELEASE if row.get("session_status") in {"open", "expired"} else ""))
+    return {"code": shared.ALREADY_BOUND,
+            "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
+                        "looked up again."),
+            "action": row, "events_to_resend": resend,
+            "next_step": (record + " " + then + advice + notes
+                          + (shared.SETTLE_NOT_BUILT if paid else shared.SETTLE_IF_PAID if asks else "")
+                          + (shared.RESEND_LIMIT if asks else ""))}
+
+
+INFERRED_STEP = (" Its destination is the account the checkout would have paid, inferred from stored data: Stripe "
+                 "does not show where an unpaid session pays, so the payment webhook confirms it against the "
+                 "PaymentIntent before the invoice is marked paid, and holds it if Stripe paid another account.")
+
+
+def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *, now: datetime,
+                    basis: Optional[str] = None) -> str:
+    """The next step a bind's answer gives, worded by what the session can still do (the tenth independent review
+    read every combination): a record that could not be read is never called empty, a bank transfer still to settle
+    is named as one, and an expired session, whose expiry the provider webhook ignores, is asked for no resend."""
+    status, expires = session.get("status"), session.get("expires_at")
+    paid, expired = session.get("payment_status") == "paid", status == "expired"
+    unread = resend is None
+    text = "The session is recorded on the invoice."
+    asks = False  # whether the answer asks for a resend, and so names Stripe's resend limits
+    if resend and not expired:
+        reported = (shared.BANK_TRANSFER_PENDING if status == "complete" and not paid else f"Stripe reports it {status}.")
+        text += (f" {reported} These deliveries of its events reached us before it was recorded, so "
+                 "they may not have been applied; resend them from Stripe (one already applied is answered as a "
+                 "duplicate): " + ", ".join(r["id"] for r in resend) + ".")
+        asks = True
+    elif status == "open" and isinstance(expires, int) and expires <= now.timestamp():
+        text += (" Stripe still lists it open, but its expiry time has passed; Stripe expires it unpaid unless it is "
+                 "completed first.")
+    elif status == "open":
+        when = (datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%d %b %Y %H:%M UTC")
+                if isinstance(expires, int) else "its expiry time")
+        text += (f" Stripe expires it unpaid at {when} unless it is completed first. A card payment settles it through "
+                 "checkout.session.completed. A bank transfer completes unpaid and stays processing until "
+                 "checkout.session.async_payment_succeeded settles it, or checkout.session.async_payment_failed marks "
+                 "it returned.")
+    elif expired:
+        # The provider webhook ignores an expiry and the ledger answers its resend as a duplicate, so nothing is
+        # asked of the operator here (the eighth to tenth independent reviews); PR 4's release must act without it.
+        text += " Stripe reports it expired, so no payment will finish the attempt."
+        if resend:
+            text += (" These deliveries of its events are not recorded as applied: " + ", ".join(r["id"] for r in resend)
+                     + "; as the session expired, resending them would not finish the attempt.")
+    elif status == "complete" and not paid:
+        text += " " + shared.BANK_TRANSFER_PENDING
+        if not unread:
+            text += (" No unapplied delivery of its events is on record here; if it has settled or been returned and "
+                     "the invoice still shows this attempt held, resend its events from Stripe.")
+            asks = True
+    elif unread:
+        text += f" Stripe reports it {status}."
+    else:
+        text += (f" Stripe reports it {status}, and no unapplied delivery of its events is on record here; if the "
+                 "invoice still shows this attempt held, resend its events from Stripe.")
+        asks = True
+    if unread:
+        if expired:
+            text += " The webhook record could not be read, so deliveries answered before the bind are not listed."
+        else:
+            text += (" The webhook record could not be read, so deliveries answered before the bind are not listed; "
+                     + shared.UNREAD_RESEND)
+            asks = True
+    if basis == INFERRED and not expired:  # no payment webhook comes to confirm it
+        text += INFERRED_STEP
+    if status in {"open", "expired"}:
+        text += NO_EXPIRY_RELEASE
+    if paid:
+        text += shared.SETTLE_NOT_BUILT
+    elif asks:  # not paid at the bind, so it may be paid yet (Q33 on #1670, CodeRabbit on #1714)
+        text += shared.SETTLE_IF_PAID
+    if asks:
+        text += shared.RESEND_LIMIT
+    return text

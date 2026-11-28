@@ -13,13 +13,17 @@ the person it names accepts it (``respond``), which makes it ``active``, the
 only status that grants anything; declining makes it ``declined``. Only that
 person answers, and only once. An offer nobody answered lapses at its
 ``ends_at``. The delegator or a manager can withdraw one before it is answered,
-and a withdrawal ends whatever is still open. With the switch on, a new
-delegation's window is stored in UTC, because the readers that grant compare
-the ``ends_at`` text with the time now in UTC.
-With the switch off, a delegation is ``active`` at once and keeps the offset
-it was given in, as before; an offer left from a time the switch was on can
-still be withdrawn. Rows that are ``active`` when the switch comes on stay
-``active``.
+and a withdrawal ends whatever is still open.
+With the switch off, a delegation is ``active`` at once, as before; an offer
+left from a time the switch was on can still be withdrawn. Rows that are
+``active`` when the switch comes on stay ``active``.
+
+#1761: whatever the switch says, a new delegation's window is stored in UTC,
+because every reader that grants compares the stored ``starts_at`` and
+``ends_at`` text with the time now in UTC, and ISO strings in different offsets
+don't sort as the instants they name. Rows stored before #1761 keep the offset
+they were sent in: nothing converts them (no backfill without the lead's OK),
+and each ends within 90 days.
 """
 from __future__ import annotations
 
@@ -58,7 +62,7 @@ def acceptance_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 def _lapsed(row: Dict[str, Any], now: datetime) -> bool:
     """An offer has lapsed once its end has passed, decided on the moment, not on the stored text, so a row with
-    another offset (new offers are stored in UTC) still lapses at its real end. One with no readable end has
+    another offset (not written by grant, which has always stored offers in UTC) still lapses at its real end. One with no readable end has
     lapsed."""
     try:
         end = _parse(row.get("ends_at"))
@@ -145,8 +149,11 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
         raise HTTPException(422, f"A delegation runs at most {MAX_DAYS} days; renew it if it must go on")
     now = _now().isoformat()
     offered = acceptance_enabled()  # FF-04-R004: an offer, until the person it names accepts it
-    if offered:  # stored in UTC, so the readers' text comparison agrees with the moment its end falls
+    # #1761: stored in UTC, so every reader's text comparison agrees with the moments the window names.
+    try:
         start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+    except OverflowError:  # a moment whose UTC time falls outside the dates Python can hold
+        raise HTTPException(422, "Dates must fall between 0001-01-01 and 9999-12-31 in UTC") from None
     row = {
         "id": f"dlg_{uuid.uuid4().hex[:24]}", "barn_id": user.get("barn_id"), "status": "pending" if offered else "active",
         "from_user_id": user.get("id"), "from_name": user.get("full_name"), "from_role": user.get("role"),

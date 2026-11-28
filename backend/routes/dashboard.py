@@ -226,13 +226,16 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         # offset from elsewhere. So its written date can be a day off the barn's: the read takes a few days either side
         # by the written date and each start's own barn-local day decides, as the staff list of a day's lessons
         # (GET /lessons?day=) does. The same lessons as before otherwise: this barn's, whatever status, with no fence.
-        from core.lesson_allowance import lesson_day
+        # One read with that list (#1749): its window and its day check, routes/operations._day_window and
+        # _on_local_day, so a start in ISO's basic form or with a space after it is counted here as it is listed
+        # there. Every start in the window is read, as a stream and with no row cap: the count stopped at 5,000 rows.
+        from routes import operations
         local_day = today_start.astimezone(zone).date()
-        lesson_starts = await db.lessons.find(
-            {"barn_id": barn_id, "start_time": {"$gte": (local_day - timedelta(days=2)).isoformat(),
-                                                 "$lt": (local_day + timedelta(days=3)).isoformat()}},
-            {"_id": 0, "start_time": 1}).to_list(5000)
-        lessons_today = sum(1 for row in lesson_starts if lesson_day(row.get("start_time"), zone) == local_day)
+        lessons_today = 0
+        async for row in db.lessons.find({"barn_id": barn_id, **operations._day_window(local_day)},
+                                         {"_id": 0, "start_time": 1}):
+            if operations._on_local_day(row.get("start_time"), local_day, zone):
+                lessons_today += 1
 
         # FD-2026-10-02-41: billing figures are for the barn's staff. Every other
         # account, a rider's or a minor's included, reads zero here. Resolve the
