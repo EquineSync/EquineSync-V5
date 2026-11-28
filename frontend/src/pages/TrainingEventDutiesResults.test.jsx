@@ -6,7 +6,7 @@ import { api } from "../lib/api";
 
 let mockUser;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
-jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), put: jest.fn(), post: jest.fn() } }));
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), put: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() } }));
 const base = "/training-events/fixture-event";
 const entry = { id: "en1", state: "entered", rider_id: "r1", rider_name: "Casey", horse_id: "h1", horse_name: "Raven", division_id: "d1" };
 const event = { id: "fixture-event", title: "Spring clinic", status: "closed", discipline: "Jumping",
@@ -36,6 +36,20 @@ beforeEach(() => {
   });
 });
 
+async function submitOnce(name, method, data, message) {
+  const count = method.mock.calls.length;
+  let finish;
+  method.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const button = screen.getByRole("button", { name });
+  fireEvent.click(button); fireEvent.click(button);
+  expect(button).toBeDisabled();
+  expect(method).toHaveBeenCalledTimes(count + 1);
+  expect(method.mock.calls[count][1].request_id).toMatch(/^[a-zA-Z0-9_-]{6,128}$/);
+  await act(async () => finish({ data }));
+  await waitFor(() => expect(screen.queryByText(message)).toHaveFocus());
+  expect(method).toHaveBeenCalledTimes(count + 1);
+}
+
 test("FF-17-R011 a human-sourced actual result shows its review and requires deliberate publication", async () => {
   let finish;
   api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
@@ -51,21 +65,30 @@ test("FF-17-R011 a human-sourced actual result shows its review and requires del
   const [url, body] = api.post.mock.calls[0];
   expect(url).toBe(base + "/entries/en1/publish-result");
   expect(body.version).toBe(2);
-  expect(body.request_id).toEqual(expect.any(String));
-  const saved = { ...results, results: [{ ...result, version: 3, published: { at: "2026-12-02T18:00:00Z", record_version: 2 }, published_is_current: true }] };
+  expect(body.request_id).toMatch(/^[a-zA-Z0-9_-]{6,128}$/);
+  const saved = { ...results, results: [{ ...result, version: 3, published: { at: "2026-12-02T18:00:00Z", record_version: 2, public: { result: result.result, review: result.review } }, published_is_current: true }] };
   answers[base + "/results"] = saved;
   await act(async () => finish({ data: saved }));
   await waitFor(() => expect(screen.queryByText("Result published.")).toHaveFocus());
+  expect(api.post.mock.calls.map(call => call[0])).toEqual([base + "/entries/en1/publish-result"]);
+  expect(api.put).not.toHaveBeenCalled();
+  expect(api.patch).not.toHaveBeenCalled();
+  expect(api.delete).not.toHaveBeenCalled();
 });
 
 test("FF-17-R011 the family's published copy has no staff editing, source inference or publish control", async () => {
   answers[base + "/results"] = { ...results, results: [{ entry_id: "en1", rider_name: "Casey", horse_name: "Raven", division: "Jumping",
-    result: result.result, review: { feedback: "Shown to family", next_steps: "Corners" }, published_at: "2026-12-02T18:00:00Z",
+    result: { ...result.result, source: null }, review: { feedback: "Shown to family", next_steps: "Corners" }, published_at: "2026-12-02T18:00:00Z",
     internal_note: "Unpublished follow-up" }] };
   open("results", false);
   await screen.findByText("Shown to family");
   expect(screen.queryByRole("button", { name: /publish|save result|save review/i })).toBeNull();
   expect(screen.queryByText(/Unpublished follow-up/)).toBeNull();
+  expect(screen.queryByText(/Source not recorded/i)).not.toBeNull();
+  expect(screen.queryByText(/Signed sheet|show office results|trainer observation/i)).toBeNull();
+  for (const name of ["Result source", "Source reference", "Feedback", "Next steps"])
+    expect(screen.queryByRole("textbox", { name })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Result source" })).toBeNull();
 });
 
 test("FF-17-R009 the minor's duties show their checklist without staff fee terms and family acceptance", async () => {
@@ -77,4 +100,207 @@ test("FF-17-R009 the minor's duties show their checklist without staff fee terms
   await screen.findByText("Put away tack");
   expect(screen.queryByText(/Private agreed work fee/)).toBeNull();
   expect(screen.queryByRole("button", { name: /accept fee|agree to attendance|save plan/i })).toBeNull();
+});
+
+test("FF-17-R009 staff can omit a section while preserving its saved item IDs and changing the attendance rule", async () => {
+
+  open("duties");
+  fireEvent.click(await screen.findByRole("button", { name: "Edit duty plan" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Include Home return" }));
+  fireEvent.change(screen.getByLabelText("Attendance rule"), { target: { value: "none" } });
+  await submitOnce("Save duty plan", api.put, { ...duties, version: 6, attendance_rule: "none", sections: [{ ...duties.sections[0], enabled: false }] }, "Duty plan saved.");
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+  expect(api.put.mock.calls[0].slice(0,2)).toEqual([base + "/duties/plan", expect.objectContaining({
+    version: 5, attendance_rule: "none", sections: [{ key: "home_return", title: "Home return", enabled: false, items: [{ id: "it1", label: "Put away tack" }] }]
+  })]);
+});
+
+test("FF-17-R009 staff record fee-free whole-event attendance, and cannot accept fee terms for families", async () => {
+
+  open("duties");
+  fireEvent.change(await screen.findByLabelText("Rider attending"), { target: { value: "r1" } });
+  await submitOnce("Record attendance", api.post, { ...duties, version: 6, fee_terms: { reference: "Agreed hauling work", version: 2 } }, "Attendance recorded.");
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/duties/attendance", expect.objectContaining({ version: 5, rider_id: "r1", scope: "whole_event" })]);
+  await waitFor(() => expect(screen.queryByText("Attendance recorded.")).toHaveFocus());
+  expect(screen.queryByRole("button", { name: "Record attendance" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /accept fee/i })).toBeNull();
+});
+
+test("FF-17-R009 a family records the outcome of its own assigned duty with the returned version", async () => {
+  const item = { id: "it1", rider_id: "r1", section: "Home return", label: "Put away tack", status: "open" };
+  const view = { event_id: event.id, version: 6, attendance_rule: "sections", sections: [{ key: "home_return", title: "Home return" }],
+    my_agreements: {}, my_duties: [item] };
+  answers[base + "/duties"] = view;
+
+  open("duties", false);
+  fireEvent.click(await screen.findByRole("button", { name: "Record outcome for Put away tack" }));
+  fireEvent.change(screen.getByLabelText("Outcome"), { target: { value: "not_done" } });
+  fireEvent.change(screen.getByLabelText("Outcome note"), { target: { value: "Tack locker was closed" } });
+  await submitOnce("Save outcome", api.post, { ...view, version: 7, my_duties: [{ ...item, status: "not_done" }] }, "Outcome saved.");
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/duties/items/it1/outcome", expect.objectContaining({
+    version: 6, status: "not_done", evidence: "Tack locker was closed" })]);
+});
+
+test("FF-17-R011 staff record actual sourced numbers including zero and can review without publishing", async () => {
+  answers[base + "/results"] = { ...results, results: [] };
+
+  open("results");
+  fireEvent.click(await screen.findByRole("button", { name: /Record result for Casey/ }));
+  fireEvent.change(screen.getByLabelText("Result source"), { target: { value: "trainer_observed" } });
+  fireEvent.change(screen.getByLabelText("Source reference"), { target: { value: "Observed at ring 2" } });
+  fireEvent.change(screen.getByLabelText("Faults"), { target: { value: "0" } });
+  await submitOnce("Save result", api.put, results, "Result saved.");
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+  expect(api.put.mock.calls[0].slice(0,2)).toEqual([base + "/entries/en1/result", expect.objectContaining({ version: 0,
+    outcome: "completed", faults: 0, score: null, source: { kind: "trainer_observed", reference: "Observed at ring 2" } })]);
+  fireEvent.click(await screen.findByRole("button", { name: /Edit review for Casey/ }));
+  fireEvent.change(screen.getByLabelText("Next steps"), { target: { value: "Work on corners" } });
+  await submitOnce("Save review", api.put, { ...results, results: [{ ...result, version: 3, review: { ...result.review, next_steps: "Work on corners" } }] }, "Review saved.");
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2));
+  expect(api.put.mock.calls[1].slice(0,2)).toEqual([base + "/entries/en1/review", expect.objectContaining({ version: 2, next_steps: "Work on corners" })]);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+
+test("FF-17-R009 staff assign a return item to an agreed rider and record what happened", async () => {
+  const item = duties.sections[0].items[0];
+  const assigned = { ...duties, version: 6, sections: [{ ...duties.sections[0], items: [{ ...item, assignee: { rider_id: "r1" } }] }] };
+  answers[base + "/duties"] = { ...duties, agreements: { r1: { scope: "whole_event", sections: [], fee_terms_version: null } } };
+
+  open("duties");
+  await screen.findByText("Home return");
+  fireEvent.click(await screen.findByRole("button", { name: "Assign Put away tack" }));
+  fireEvent.change(screen.getByLabelText("Assignee"), { target: { value: "rider:r1" } });
+  await submitOnce("Save assignment", api.post, assigned, "Assignment saved.");
+  await waitFor(() => expect(screen.queryByText("Assignment saved.")).toHaveFocus());
+  expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/duties/items/it1/assign", expect.objectContaining({ version: 5, assignee: { rider_id: "r1" } })]);
+  fireEvent.click(screen.getByRole("button", { name: "Record outcome for Put away tack" }));
+  await submitOnce("Save outcome", api.post, { ...assigned, version: 7 }, "Outcome saved.");
+  await waitFor(() => expect(screen.queryByText("Outcome saved.")).toHaveFocus());
+  expect(api.post.mock.calls[1].slice(0,2)).toEqual([base + "/duties/items/it1/outcome", expect.objectContaining({ status: "done", version: 6 })]);
+  expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+test.each([["duties", "No duties are assigned to your riders."], ["results", "No published results are available."]])(
+  "FF-17 %s distinguishes loading, failed read, retry and a confirmed empty family view", async (section, empty) => {
+    let reject;
+    answers[base + "/" + section] = () => new Promise((_yes, no) => { reject = no; });
+    open(section, false);
+    await waitFor(() => expect(typeof reject).toBe("function"));
+    expect(screen.queryByText(/loading/i)).not.toBeNull();
+    await act(async () => reject(new Error("offline")));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).not.toBeNull());
+    expect(screen.queryByText(empty)).toBeNull();
+    answers[base + "/" + section] = section === "duties" ? { event_id: event.id, version: 0, attendance_rule: "none",
+      sections: [], my_duties: [], my_agreements: {} } : { ...results, results: [] };
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(empty)).not.toBeNull());
+});
+
+test.each([["duties", 403], ["results", 404], ["duties", 401], ["results", 401]])(
+  "FF-17 %s handles a %s response without exposing notes or treating it as empty", async (section, status) => {
+    answers[base + "/" + section] = () => Promise.reject({ response: { status, data: { detail: "PRIVATE EXPLANATION" } } });
+    open(section, false);
+    if (status === 401) await waitFor(() => expect(screen.queryByRole("link", { name: "Sign in again" })?.getAttribute("href")).toBe("/login"));
+    else await waitFor(() => expect(screen.queryByText(/unavailable/i)).not.toBeNull());
+    expect(screen.queryByText(/PRIVATE EXPLANATION|Put away tack|Signed sheet|No published results|No duties are assigned/i)).toBeNull();
+});
+
+test.each([["duties", { available: false, results: false }], ["results", { available: true, results: false }], ["results", { available: false, results: true }]])(
+  "FF-17 direct %s URL respects the server switch %j before requesting the event", async (section, cap) => {
+    answers["/training-events/capabilities"] = cap;
+    open(section);
+    await waitFor(() => expect(screen.queryByText(/unavailable/i)).not.toBeNull());
+    expect(api.get.mock.calls.map(call => call[0])).toEqual(["/training-events/capabilities"]);
+});
+
+test.each([["Recorded", null, null, false], ["Reviewed", result.review, null, false], ["Published", result.review,
+  { at: "2026-12-02T18:00:00Z", public: { result: result.result, review: result.review } }, true], ["Changes since publication", result.review,
+  { at: "2026-12-02T18:00:00Z", public: { result: result.result, review: { ...result.review, next_steps: "Earlier steps" } } }, false]])(
+  "FF-17-R011 %s is the actual returned publication state", async (status, review, published, current) => {
+    answers[base + "/results"] = { ...results, results: [{ ...result, review, published, published_is_current: current }] };
+    open("results");
+    await screen.findByText("Signed sheet");
+    expect(screen.queryByText(status, { exact: true })).not.toBeNull();
+    expect(screen.queryByText(results.note)).not.toBeNull();
+    expect(api.post).not.toHaveBeenCalled(); expect(api.put).not.toHaveBeenCalled();
+});
+
+test.each(["closed", "cancelled"])("FF-17-R009 %s event retains the open arrival, departure and full return checklist", async status => {
+  const sections = [["Arrival", ["Check in with the show office", "Warm-up ready", "Ring call answered"]],
+    ["Departure", ["Pack tack and equipment"]], ["Home return", ["Unload horses", "Feed and water", "Put away tack", "Clean out the trailer"]]]
+    .map(([title, labels], idx) => ({ key: "s" + idx, title, enabled: true,
+      items: labels.map((label,i) => ({ id: "it-" + idx + "-" + i, label, status: "open", assignee: null })) }));
+  answers[base] = { ...event, status };
+  answers[base + "/duties"] = { ...duties, sections };
+  open("duties");
+  await screen.findByText("Home return");
+  for (const section of sections) for (const item of section.items) {
+    const row = screen.queryByText(item.label, { exact: true })?.closest("li");
+    expect(row?.textContent || "").toMatch(/open/i);
+  }
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("FF-17-R009 an in-use plan refusal refreshes state and does not report the section omitted", async () => {
+  api.put.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "duty_in_use" } } } });
+  open("duties");
+  fireEvent.click(await screen.findByRole("button", { name: "Edit duty plan" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Include Home return" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save duty plan" }));
+  await waitFor(() => expect(screen.queryByText(/review the latest details/i)).toHaveFocus());
+  await screen.findByText("Put away tack", { exact: true });
+  expect(screen.queryByText("Duty plan saved.")).toBeNull();
+  expect(api.put).toHaveBeenCalledTimes(1);
+});
+
+test("FF-17-R009 staff explicitly remove an open duty's assignment", async () => {
+  const original = duties.sections[0];
+  answers[base + "/duties"] = { ...duties, sections: [{ ...original,
+    items: [{ ...original.items[0], assignee: { rider_id: "r1" } }] }] };
+  open("duties");
+  fireEvent.click(await screen.findByRole("button", { name: "Assign Put away tack" }));
+  fireEvent.change(screen.getByLabelText("Assignee"), { target: { value: "" } });
+  await submitOnce("Save assignment", api.post, { ...duties, version: 6 }, "Assignment saved.");
+  expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/duties/items/it1/assign", expect.objectContaining({ version: 5, assignee: null })]);
+});
+
+test("FF-17-R011 a planned ride has no actual result and cannot be published", async () => {
+  answers[base] = { ...event, entries: [{ ...entry, ride_time: { at: "2026-12-02T08:00", source_version: "Planned sheet" } }] };
+  answers[base + "/results"] = { ...results, results: [] };
+  open("results");
+  await screen.findByRole("button", { name: /record result for Casey/i });
+  expect(screen.queryByText(/no actual results recorded/i)).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Publish result" })).toBeNull();
+  expect(screen.queryByText("Planned sheet")).toBeNull();
+});
+
+test.each(["duties", "results"])("FF-17 an ended sign-in while writing %s clears previously visible records", async section => {
+  const method = section === "duties" ? api.put : api.post;
+  method.mockRejectedValueOnce({ response: { status: 401 } });
+  open(section);
+  if (section === "duties") {
+    await screen.findByText("Put away tack", { exact: true });
+    fireEvent.click(screen.getByRole("button", { name: "Edit duty plan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save duty plan" }));
+  } else {
+    await screen.findByText("Signed sheet");
+    fireEvent.click(screen.getByRole("button", { name: "Publish result" }));
+  }
+  await waitFor(() => expect(screen.queryByRole("link", { name: "Sign in again" })?.getAttribute("href")).toBe("/login"));
+  expect(screen.queryAllByText(/Put away tack|Signed sheet|Steady round|Practice corners|Spring clinic/)).toHaveLength(0);
+});
+
+test("FF-17-R011 a failed publication can be explicitly retried with the same request ID", async () => {
+  api.post.mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce({ data: results });
+  open("results");
+  const publish = await screen.findByRole("button", { name: "Publish result" });
+  fireEvent.click(publish);
+  await waitFor(() => expect(screen.queryByText(/change could not be confirmed/i)).toHaveFocus());
+  expect(screen.queryByText("Result published.")).toBeNull();
+  fireEvent.click(publish);
+  await waitFor(() => expect(screen.queryByText("Result published.")).toHaveFocus());
+  expect(api.post.mock.calls.map(call => call[1].request_id)).toEqual([api.post.mock.calls[0][1].request_id, api.post.mock.calls[0][1].request_id]);
 });
