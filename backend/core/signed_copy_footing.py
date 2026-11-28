@@ -16,14 +16,16 @@ trainer of the barn, the records its own grounds rest on; this module only says 
   record and says no more than it does: an import names the importer, a place filled from the waiting list names
   whoever put the rider on the list, an approved request names the approver. And what was done to it since:
   each substitution that changed the rider or the trainer (the rule gives the lesson to the substitute, so a
-  substitution can be what made the ground), from the lesson's own lesson.substituted events, or from the row as
-  the panel saying so where the events do not lead to what the lesson is now; every change of its time (a lesson
+  substitution can be what made the ground), from the lesson's own lesson.substituted events, and a line saying
+  that not every substitution is on record where those events do not lead to what the lesson is now (the row says
+  that); every change of its time (a lesson
   that took place can be moved into the future); the last completion undone. An id the lesson already uses is not a
   change (the Lessons screen sends the booked rider and horse unless another is picked), and a substitution that
   brings back the booked rider or trainer says so;
 * a standing place: the opening's weekday and time, held from, who made the place, and each edit of the opening
-  from its request log (clearing or moving its last date can make a place in an opening that had run out count
-  again). Making or ending a place also moves the opening's updated_by; that is not an edit and is not shown;
+  since the place was made, from the opening's request log (clearing or moving its last date can make a place in an
+  opening that had run out count again). Making or ending a place also moves the opening's updated_by; that is not
+  an edit and is not shown;
 * a training agreement: in force from and until, who proposed it, who accepted it. No money and none of its terms;
 * the tie: the rider record (who added it, and when), or the lesson itself, or the agreement naming the child.
 
@@ -38,7 +40,10 @@ makes). Everyone else, and the switch being off, get ``NotFound``: the one 404 t
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Iterable, List, Optional
+
+logger = logging.getLogger(__name__)
 
 LIMIT = 5                                                            # of each kind of ground, per trainer
 MOVES = 20                                                           # changes of time shown per lesson
@@ -107,11 +112,20 @@ def _opening_edits(opening: Dict[str, Any]) -> List[Dict[str, Any]]:
         if isinstance(log, list) else []
 
 
+async def _index_substitutions(db) -> None:
+    """The substitution events are read by lesson. An index on those keys is made only if none exists under any name
+    (core/lifespan's own rule: MongoDB refuses a second index on the same keys under another name, and one made by
+    hand or by Atlas serves the read as well). If it cannot be made, that is logged and the read goes on without it."""
+    from core.lifespan import _ensure_index_on_keys
+    try:
+        await _ensure_index_on_keys(db.lesson_training_events, [("record_id", 1), ("event_type", 1), ("created_at", 1)])
+    except Exception as exc:  # noqa: BLE001 - an index is for speed; the panel answers without it
+        logger.warning("signed_copy_footing: the substitution events index was not made: %s", type(exc).__name__)
+
+
 async def _substitutions(db, lesson: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The lesson's lesson.substituted events, in the order they were made: who sent each, and the ids sent. Read by
     lesson id, which no other record shares (a new uuid for every lesson)."""
-    await db.lesson_training_events.create_index(                    # as lesson_openings._indexes: a no-op once made
-        [("record_id", 1), ("event_type", 1), ("created_at", 1)], name="lesson_training_events_by_record")
     return await db.lesson_training_events.find(
         {"collection": "lessons", "record_id": lesson.get("id"), "event_type": "lesson.substituted"},
         {"_id": 0, "metadata": 1, "created_at": 1, "created_by_user_id": 1, "id": 1}).sort(
@@ -197,7 +211,11 @@ async def _ground(db, barn_id: str, people: Dict[str, Dict[str, Any]], fact: Dic
     if fact["kind"] == rule.PLACE:
         opening = fact["opening"]
         made = {"how": PLACED, **_who(people, record.get("created_by_user_id"), record.get("created_at"))}
-        edits = _opening_edits(opening)
+        # Edits since the place was made: one before cannot have touched it (the place was made inside the opening's
+        # dates as they then stood). Without a date on the place, every edit is shown.
+        since = record.get("created_at")
+        edits = [edit for edit in _opening_edits(opening)
+                 if not (isinstance(since, str) and isinstance(edit.get("at"), str) and edit["at"] < since)]
         changed = ([{"kind": "earlier_opening_edits", "count": len(edits) - OPENING_EDITS}]
                    if len(edits) > OPENING_EDITS else [])
         changed += [{"kind": "opening_edited", **_who(people, edit.get("by_user_id"), edit.get("at"))}
@@ -238,10 +256,12 @@ async def panel(db, *, request: Optional[Dict[str, Any]], user: Dict[str, Any]) 
             if len(of_kind) > LIMIT:
                 more.append(kind)
             facts += of_kind[:LIMIT]
-        for fact in facts:
-            if fact["kind"] == rule.LESSON:
-                fact["substitutions"] = await _substitutions(db, fact["record"])
         shown.append((row["trainer_id"], facts, more))
+    lessons_shown = [fact for _, facts, _ in shown for fact in facts if fact["kind"] == rule.LESSON]
+    if lessons_shown:
+        await _index_substitutions(db)
+    for fact in lessons_shown:
+        fact["substitutions"] = await _substitutions(db, fact["record"])
     people = await _people(db, barn_id, [trainer_id for trainer_id, _, _ in shown]
                            + [uid for _, facts, _ in shown for fact in facts for uid in _ids(fact)])
     trainers = []
