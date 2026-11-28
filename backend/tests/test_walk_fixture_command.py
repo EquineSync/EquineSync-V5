@@ -152,10 +152,11 @@ def test_default_plan_with_all_credentials_makes_zero_http_requests(tmp_path, ca
     env = config()
     for actor in ("CHANGE", "CLOSE", "MEMBER", "OWNER", "GROOM", "REFERRER", "TRAINER"):
         for field in ("TOKEN", "EMAIL", "PASSWORD"):
-            env[f"WALK_FIXTURE_{actor}_{field}"] = uuid4().hex
+            env[f"WALK_FIXTURE_{actor}_{field}"] = uuid4().hex + ("@example.com" if field == "EMAIL" else "")
     calls = []
-    assert execute([], tmp_path, env, lambda r: calls.append(r) or httpx.Response(500)) == 0
+    result = execute([], tmp_path, env, lambda r: calls.append(r) or httpx.Response(500))
     assert calls == []
+    assert result == 0
     output = capsys.readouterr().out
     assert HORSE_NAME in output and "dry run" in output.lower()
 
