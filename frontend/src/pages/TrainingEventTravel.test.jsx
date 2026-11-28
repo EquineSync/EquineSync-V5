@@ -26,12 +26,12 @@ const itinerary = { group: { event: { id: "e1", title: "Harvest Show" }, divisio
   itinerary_version: "it-copy-7", acknowledged_version: null, changed_since_acknowledged: false,
   location_sharing: { consented: false, can_consent: false, history: [], note: "Optional. Attendance never depends on it. EquineSync does not collect your location yet." } };
 let answers;
-function open(section, staff = true, actor = {}) {
+function open(section, staff = true, actor = {}, Wrapper = React.Fragment) {
   mockUser = { id: "actor", role: staff ? "trainer" : "parent", barn_id: "local", minor_status: "adult", ...actor };
   if (!staff && typeof answers[base] !== "function") answers[base] = { ...answers[base], can_manage: false, entries: undefined, my_entries: answers[base].my_entries || event.entries };
-  return render(<MemoryRouter initialEntries={[base + "/" + section]}><Routes>
+  return render(<Wrapper><MemoryRouter initialEntries={[base + "/" + section]}><Routes>
     <Route path={"/training-events/:eventId/" + section} element={<TrainingEventTravel section={section} />} />
-  </Routes></MemoryRouter>);
+  </Routes></MemoryRouter></Wrapper>);
 }
 beforeEach(() => {
   jest.clearAllMocks();
@@ -389,8 +389,6 @@ test.each(["staff", "family"])("FF-17-R004 %s sees the latest loading state afte
 });
 
 test.each([
-  ["trip_departed", "The trip has departed. Record subsequent changes as observations."],
-  ["event_cancelled", "This event is cancelled."],
   ["unrecognized_conflict", "This change could not be applied. Review the details before trying again."]
 ])("FF-17-R004 %s explains a refused trip change and preserves the cancellation draft", async (code, message) => {
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code, message: "PRIVATE COPY" } } } });
@@ -485,7 +483,7 @@ test("FF-17-R006 the child's limit explains that any guardian can see and change
   });
   const first = open("costs", false, { id: "guardian-a" });
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText("This limit is shared by Casey's family. Any guardian of Casey can see it and change it.")).not.toBeNull();
+  expect(screen.queryByText("If Casey is a child, this limit is shared by Casey's family and any guardian of Casey can see it and change it.")).not.toBeNull();
   const edit = async amount => {
     const button = screen.queryByRole("button", { name: "Edit limit for Casey" });
     expect(button).not.toBeNull();
@@ -498,6 +496,7 @@ test("FF-17-R006 the child's limit explains that any guardian can see and change
   first.unmount();
   const second = open("costs", false, { id: "guardian-b" });
   await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText("If Casey is a child, this limit is shared by Casey's family and any guardian of Casey can see it and change it.")).not.toBeNull();
   expect(screen.queryByText("Family limit · $300.00")).not.toBeNull();
   await edit("325.29");
   second.unmount();
@@ -591,4 +590,80 @@ test("FF-17-R006 an unreadable sharing setting withholds edits until the family 
   expect(screen.queryByRole("button", { name: "Try again" })).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Edit limit for Casey" })).toBeNull();
   expect(api.put).not.toHaveBeenCalled();
+});
+
+test.each(["trip_departed", "trip_cancelled", "event_cancelled"])("FF-17-R004 a %s refusal removes stale actions and reconciles the server state", async code => {
+  const eventCancelled = code === "event_cancelled";
+  let release;
+  api.post.mockImplementationOnce(async () => {
+    if (eventCancelled) {
+      answers[base] = () => new Promise(resolve => { release = () => resolve({ ...event, status: "cancelled" }); });
+    } else {
+      const changed = { ...trip, cancelled: code === "trip_cancelled", status: { ...trip.status, departed: code === "trip_departed" } };
+      answers[base + "/logistics"] = () => new Promise(resolve => { release = () => resolve({ ...logistics, trips: [changed] }); });
+    }
+    throw { response: { status: 409, data: { detail: { code } } } };
+  });
+  open("transport");
+  if (eventCancelled) {
+    fireEvent.click(await screen.findByRole("button", { name: "Add trip" }));
+    fireEvent.change(screen.getByLabelText("Trip label"), { target: { value: "Late addition" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save trip" }));
+  } else {
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel First trailer" }));
+    fireEvent.change(screen.getByLabelText("Reason for cancellation"), { target: { value: "Missed departure" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+  }
+  await act(async () => {});
+  expect(typeof release).toBe("function");
+  expect(screen.queryAllByRole("button", { name: /Confirm cancellation|Save trip|Add trip/ })).toHaveLength(0);
+  expect(document.activeElement?.textContent).toMatch(/unsaved form entries were cleared/i);
+  await act(async () => release());
+  expect(screen.queryByRole("heading", { name: "First trailer" })).not.toBeNull();
+  expect(screen.queryByDisplayValue("Late addition")).toBeNull();
+  expect(screen.queryByLabelText("Reason for cancellation")).toBeNull();
+  if (eventCancelled) {
+    expect(screen.queryByText("This event is cancelled.")).not.toBeNull();
+    expect(screen.queryAllByRole("button", { name: /Add trip|Edit First trailer|Mark Bring feed/ })).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Record observation for First trailer" })).not.toBeNull();
+  } else {
+    expect(screen.queryByRole("button", { name: "Cancel First trailer" })).toBeNull();
+    if (code === "trip_departed") expect(screen.queryByText("Departure recorded")).not.toBeNull();
+    else expect(screen.queryByRole("button", { name: "Record observation for First trailer" })).toBeNull();
+  }
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("FF-17-R006 an adult viewing their own limit sees a child-only rule without an assertion about their own guardians", async () => {
+  open("costs", false, { id: "adult-self", role: "rider", minor_status: "adult" });
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText("If Casey is a child, this limit is shared by Casey's family and any guardian of Casey can see it and change it.")).not.toBeNull();
+  expect(screen.queryByText("This limit is shared by Casey's family. Any guardian of Casey can see it and change it.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit limit for Casey" })).not.toBeNull();
+  expect(api.get.mock.calls.map(([url]) => url)).toEqual(["/training-events/capabilities", base, base + "/estimate"]);
+});
+
+class RenderBoundary extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? <p>Render failed.</p> : this.props.children; }
+}
+
+test.each([
+  ["transport", false, {}], ["costs", true, [null]], ["costs", false, [{ ...event.entries[0], rider_name: {} }]],
+])("FF-17 %s validates the role-selected event roster (staff=%s) and retries its event read", async (section, staff, malformed) => {
+  const key = staff ? "entries" : "my_entries";
+  const valid = { ...event, can_manage: staff, [key]: event.entries };
+  answers[base] = () => ({ ...valid, [key]: malformed });
+  if (!staff && section === "transport") answers[base + "/logistics"] = { ...logistics, trips: [] };
+  open(section, staff, {}, RenderBoundary);
+  await act(async () => {});
+  expect(screen.queryByRole("alert")?.textContent).toContain("Event could not be loaded.");
+  const path = base + (section === "transport" ? "/logistics" : "/estimate");
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain(path);
+  answers[base] = valid;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await act(async () => {});
+  expect(api.get.mock.calls.map(([url]) => url)).toContain(path);
+  expect(screen.queryByText("Render failed.")).toBeNull();
 });
