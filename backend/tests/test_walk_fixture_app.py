@@ -1,0 +1,105 @@
+"""The real FastAPI app plus the isolated test database; no direct fixture writes.
+
+Only the two facility managers and barns are test scaffolding. The command makes
+the walk cases itself. SMTP/provider delivery terminates at the in-memory sink.
+"""
+from collections import Counter
+import json
+import logging
+import re
+from urllib.parse import parse_qs
+from uuid import uuid4
+
+import httpx
+
+
+def test_real_app_prepares_cases_and_second_apply_makes_nothing(client, tmp_path, monkeypatch, caplog):
+    import resend
+    from scripts import walk_fixtures
+
+    caplog.set_level(logging.WARNING, logger="httpx")
+    monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required")
+    monkeypatch.setenv("PROVIDER_FEATURES", "referrals")
+    monkeypatch.setenv("RESEND_API_KEY", uuid4().hex)
+    mail = []
+    def deliver(message):
+        mail.append((message["to"][0], message["subject"], message.get("html", "")))
+        return {"id": str(uuid4())}
+    monkeypatch.setattr(resend.Emails, "send", deliver)
+
+    def address():
+        return "walk-" + uuid4().hex + "@example.com"
+
+    env = {"WALK_FIXTURE_APPROVED_OPERATIONS": "signup,invite,accept,referral",
+           "WALK_FIXTURE_NEW_ACTORS": "CHANGE,CLOSE,MEMBER,OWNER,GROOM,REFERRER,TRAINER"}
+    for slot, tag in [("BARN", "First"), ("SECOND_BARN", "Second")]:
+        name = "Walk fixture " + tag
+        signup = client.post("/api/auth/signup", json={
+            "profile_type": "horse_trainer", "profile": {"display_name": name, "facility_affiliation": name,
+                "service_area": "Walk fixture area", "role_type": "independent"},
+            "email": address(), "password": uuid4().hex, "full_name": name + " manager", "phone": "555-0100",
+            "country": "US", "state": "KY", "accept_terms": True, "accept_privacy": True, "birthdate": "1980-01-01"})
+        assert signup.is_success, ("manager signup", signup.status_code)
+        token = signup.json()["token"]
+        barn = client.post("/api/barn-access/create", headers={"Authorization": "Bearer " + token},
+                           json={"name": name, "facility_type": "private"})
+        assert barn.status_code == 201, ("manager facility", barn.status_code)
+        env["WALK_FIXTURE_" + slot + "_TOKEN"] = token
+        env["WALK_FIXTURE_" + slot + "_ID"] = barn.json()["barn"]["id"]
+
+    actors = env["WALK_FIXTURE_NEW_ACTORS"].split(",")
+    for actor in actors:
+        env[f"WALK_FIXTURE_{actor}_EMAIL"] = address()
+        env[f"WALK_FIXTURE_{actor}_PASSWORD"] = uuid4().hex
+
+    calls = []
+    def route(request):
+        # Forward solely to TestClient's ASGI transport, never to a socket.
+        path = request.url.path
+        calls.append((request.method, path))
+        reply = client.request(request.method, path,
+                               params=parse_qs(request.url.query.decode()),
+                               headers={k: v for k, v in request.headers.items() if k in
+                                        ("authorization", "content-type", "x-active-barn", "x-editor-request-id")},
+                               content=request.content, follow_redirects=False)
+        return httpx.Response(reply.status_code, content=reply.content)
+
+    def apply():
+        return walk_fixtures.main(["--apply", "--output-dir", str(tmp_path)], environ=env,
+                                  transport=httpx.MockTransport(route))
+
+    def counts():
+        return Counter((method, path) for method, path in calls
+                       if method != "GET" and path != "/api/auth/login")
+
+    # Each invocation can consume only invitation tokens from synthetic delivery
+    # already received. No link is followed; the lead supplies just its token.
+    for _ in range(4):
+        apply()
+        for actor in actors:
+            for recipient, subject, html in mail:
+                if recipient != env[f"WALK_FIXTURE_{actor}_EMAIL"] or "invited" not in subject:
+                    continue
+                match = re.search(r"accept-invite\?token=([A-Za-z0-9_-]+)", html)
+                assert match is not None, "Synthetic invite mail contained no acceptance token"
+                slot = "SECOND_BARN" if "Walk fixture Second" in subject else "BARN"
+                env[f"WALK_FIXTURE_{actor}_{slot}_INVITE_TOKEN"] = match.group(1)
+
+    rows = json.loads((tmp_path / "walk-fixtures.json").read_text())["fixtures"]
+    cases = {r["case"]: r for r in rows}
+    required = {"two-barn-member", "change-account", "close-account", "owned-horse", "groom", "trainer-referral"}
+    for key in sorted(required):
+        assert cases[key]["id"], (key, cases[key]["status"])
+    assert cases["change-account"]["id"] != cases["close-account"]["id"]
+    expected = counts()
+    assert expected["POST", "/api/horses"] == 1
+    assert expected["POST", "/api/invites/accept"] >= 3
+    assert expected["POST", "/api/me/referral"] == 1
+    assert expected["POST", "/api/auth/signup"] >= 2
+    assert not any(method == "DELETE" or "/admin/" in path for method, path in calls)
+    before_mail = len(mail)
+    assert apply() == 0
+    assert expected == counts() and len(mail) == before_mail
+    written = "".join(f.read_text() for f in tmp_path.iterdir() if f.is_file())
+    assert all(value not in written for key, value in env.items()
+               if key.endswith(("_PASSWORD", "_EMAIL", "_TOKEN")))
