@@ -128,6 +128,11 @@ def _checkable(row: Optional[Dict[str, Any]]) -> bool:
                 and row.get("provider_envelope_id") and (row.get("docusign_send") or {}).get("state") == "sent")
 
 
+def is_checkable(row: Optional[Dict[str, Any]]) -> bool:
+    """``_checkable`` by a public name, for the lists that say a signed copy is still to be checked (F1c)."""
+    return _checkable(row)
+
+
 def check_pdf(data: bytes, what: str) -> None:
     if len(data) > MAX_BYTES:
         raise Mismatch(f"{what}_too_large")

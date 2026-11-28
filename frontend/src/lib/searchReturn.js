@@ -5,7 +5,7 @@
 // person, home barn and active barn. While it is held it watches every authority signal itself, shell or no
 // shell, and drops the query on a cleared session, another active barn or another person (A2). It is handed back
 // once, only for the history entry it was kept for, only after that page was really left, and only once the
-// confirmed session is still that person in that barn.
+// confirmed session is still that person in that barn. After a Back that is a session confirmed since the Back.
 import { activeBarn, sessionIdentity, subscribeAuthorityChanges, tokens } from "./api";
 
 let kept = null;
@@ -28,6 +28,13 @@ export const forgetSearchForReturn = () => { kept = null; stopWatching(); };
 
 // A page leaving (or entering the back/forward cache) takes the query with it.
 if (typeof window !== "undefined") window.addEventListener("pagehide", forgetSearchForReturn);
+
+// #1727: a browser lets the route change before AuthContext hears the Back, so the shell is shown the returned
+// entry under the session from before the Back, and is taken away a moment later for the re-confirmation. The
+// Back is noted here ahead of the route change (capture), and the query then waits for a session confirmed since.
+const noteBack = () => { if (kept) kept.back = sessionIdentity.version(); };
+if (typeof window !== "undefined") window.addEventListener("popstate", noteBack, true);
+const awaitsBack = () => kept.back !== undefined && (!sessionIdentity.get() || sessionIdentity.version() === kept.back);
 
 // A re-confirmation in progress (no confirmed identity yet) is not a change; a cleared session, another active
 // barn or another person is, and drops the query.
@@ -56,9 +63,10 @@ export const noteSearchLocation = (entryKey) => {
 };
 
 // The query for this history entry, if this is a return to it and the confirmed session is still the person
-// and barn it was typed under. Taking it consumes it either way.
+// and barn it was typed under. Taking it consumes it either way, except while it waits for the session after a Back.
 export const takeSearchForReturn = ({ entryKey, user }) => {
   if (!kept || kept.entryKey !== entryKey || !kept.left) return null;
+  if (awaitsBack()) return null;
   const held = kept;
   forgetSearchForReturn();
   try {
