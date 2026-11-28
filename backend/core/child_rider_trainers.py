@@ -137,14 +137,18 @@ async def agreement_in_force(db, *, barn_id: str, student_profile_id: str, rider
     for row in rows:
         try:
             version = billing.version_at(row, today)
-        except (KeyError, TypeError, ValueError):
-            continue                                                 # incomplete terms are not in force
-        if not version or not version.get("source_hash") or version.get("accepted_source_hash") != version.get("source_hash"):
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue                                                 # incomplete or misshapen terms are not in force
+        if not isinstance(version, dict):
+            continue
+        if not version.get("source_hash") or version.get("accepted_source_hash") != version.get("source_hash"):
             continue
         payer = version.get("payer_user_id")
         if not payer or version.get("accepted_by") != payer:
             continue
-        beneficiary = version.get("beneficiary") or {}
+        beneficiary = version.get("beneficiary")
+        if not isinstance(beneficiary, dict):
+            continue                                                 # not a record: it names nobody
         kind, named_id = beneficiary.get("kind"), beneficiary.get("id")
         if not isinstance(named_id, str):
             continue                                                 # not an id: it names nobody
