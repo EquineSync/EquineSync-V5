@@ -244,14 +244,15 @@ test.each(["closed", "cancelled"])("FF-17-R009 %s event retains the open arrival
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("FF-17-R009 an in-use plan refusal refreshes state and does not report the section omitted", async () => {
+test("FF-17-R009 an in-use plan refusal preserves the draft and explains which duties prevent omission", async () => {
   api.put.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "duty_in_use" } } } });
   open("duties");
   fireEvent.click(await screen.findByRole("button", { name: "Edit duty plan" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Include Home return" }));
   fireEvent.click(screen.getByRole("button", { name: "Save duty plan" }));
-  await waitFor(() => expect(screen.queryByText(/review the latest details/i)).toHaveFocus());
-  await screen.findByText("Put away tack", { exact: true });
+  await waitFor(() => expect(document.activeElement?.textContent).toBe("An assigned or recorded duty prevents this plan change. Review the duties in that section."));
+  expect(screen.queryByRole("checkbox", { name: "Include Home return" })?.checked).toBe(false);
+  expect(api.get.mock.calls.filter(([url]) => url === base + "/duties")).toHaveLength(1);
   expect(screen.queryByText("Duty plan saved.")).toBeNull();
   expect(api.put).toHaveBeenCalledTimes(1);
 });
@@ -312,7 +313,7 @@ test("FF-17-R011 the same rider and horse in two divisions can record the chosen
   open("results");
   await screen.findByText("No actual results recorded.");
   const pairs = screen.queryByRole("button", { name: "Record result for Casey · Raven · Pairs" });
-  expect(pairs?.textContent).toContain("Raven · Pairs");
+  expect(pairs?.textContent).toBe("Record result for Casey · Raven · Pairs");
   expect(screen.queryByRole("heading", { name: "Casey · Raven · Jumping" })).not.toBeNull();
   fireEvent.click(pairs);
   fireEvent.change(screen.getByLabelText("Result source"), { target: { value: "trainer_observed" } });
@@ -346,8 +347,7 @@ test("FF-17-R009 family keeps only permitted agreement and duty fields and can d
   expect(screen.queryByLabelText("Outcome note")?.value).toBe("");
 });
 
-test("FF-17-R009 staff withdraw existing attendance with fees and a cancelled event without accepting new terms", async () => {
-  answers[base] = { ...event, status: "cancelled" };
+test("FF-17-R009 staff withdraw existing attendance with fees without accepting new terms", async () => {
   answers[base + "/duties"] = { ...duties, attendance_rule: "none", fee_terms: { version: 4, reference: "Agreed work" },
     agreements: { r1: { scope: "whole_event", sections: [], fee_terms_version: 3 } } };
   open("duties");
@@ -371,4 +371,15 @@ test("FF-17-R009 a malformed agreement remains retryable and does not expose its
   open("duties", false);
   await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })?.textContent).toBe("Try again"));
   expect(screen.queryByText(/No duties are assigned/)).toBeNull();
+});
+
+test("FF-17-R009 two agreements whose rider names are unavailable cannot be withdrawn by guessing the row", async () => {
+  answers[base] = { ...event, status: "cancelled", entries: [] };
+  const agreement = { scope: "whole_event", sections: [], fee_terms_version: null };
+  answers[base + "/duties"] = { ...duties, agreements: { r1: agreement, r2: agreement } };
+  open("duties");
+  await screen.findByRole("heading", { name: "Attendance" });
+  expect(screen.queryAllByRole("button", { name: /Withdraw agreement/ })).toHaveLength(0);
+  expect(screen.queryAllByText(/Rider name unavailable/)).toHaveLength(2);
+  expect(api.post).not.toHaveBeenCalled();
 });

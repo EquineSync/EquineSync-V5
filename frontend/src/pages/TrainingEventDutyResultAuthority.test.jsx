@@ -49,3 +49,32 @@ test.each(["whole_event", "sections"])("FF-17-R009 attendance for the %s rule of
   expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/duties/attendance", {
     version: 2, rider_id: "r1", request_id: expect.any(String), scope: rule, ...(rule === "sections" ? { sections: ["packing"] } : {}) }]);
 });
+
+test.each([
+  ["event_not_started", "The event has not started. Results can be recorded after it starts."],
+  ["unrecognized_conflict", "This change could not be applied. Review the details before trying again."]
+])("FF-17-R011 %s retains a draft and gives a focused explanation without a second request", async (code, message) => {
+  api.put = jest.fn().mockRejectedValue({ response: { status: 409, data: { detail: { code, message: "PRIVATE GUARD DETAIL" } } } });
+  openScreen("results");
+  fireEvent.click(await screen.findByRole("button", { name: /Record result for Casey/ }));
+  fireEvent.change(screen.getByLabelText("Result source"), { target: { value: "trainer_observed" } });
+  fireEvent.change(screen.getByLabelText("Source reference"), { target: { value: "Kept draft reference" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save result" }));
+  await waitFor(() => expect(document.activeElement?.textContent).toBe(message));
+  expect(screen.queryByLabelText("Source reference")?.value).toBe("Kept draft reference");
+  expect(screen.queryByText(/PRIVATE GUARD DETAIL|Result saved\./)).toBeNull();
+  expect(api.get.mock.calls.filter(([url]) => url === base + "/results")).toHaveLength(1);
+  expect(api.put).toHaveBeenCalledTimes(1);
+});
+
+test("FF-17-R009 duties_changed refreshes the saved version and requires a deliberate new edit", async () => {
+  api.put = jest.fn().mockRejectedValue({ response: { status: 409, data: { detail: { code: "duties_changed" } } } });
+  openScreen("duties");
+  fireEvent.click(await screen.findByRole("button", { name: "Edit duty plan" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save duty plan" }));
+  await waitFor(() => expect(screen.queryByText(/review the latest details/i)).toHaveFocus());
+  await screen.findByRole("button", { name: "Edit duty plan" });
+  expect(api.get.mock.calls.filter(([url]) => url === base + "/duties")).toHaveLength(2);
+  expect(api.put).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Duty plan saved.")).toBeNull();
+});
