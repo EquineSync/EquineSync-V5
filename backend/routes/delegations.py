@@ -52,7 +52,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/delegations/{delegation_id}/respond")
     async def respond_delegation(delegation_id: str, body: RespondIn, request: Request, user=Depends(get_current_user)):
-        """FF-04-R004: the person an offer names accepts or declines it. Not found with the switch off."""
+        """FF-04-R004: the person an offer names accepts or declines it. With the switch off it answers 404 to a
+        signed-in caller with a valid body."""
         row = await dlg.respond(db, user, delegation_id, decision=body.decision, reason=body.reason)
         await audit.record(action="delegation.accepted" if body.decision == "accept" else "delegation.declined",
                            user=user, request=request, resource_type="delegation", resource_id=delegation_id,

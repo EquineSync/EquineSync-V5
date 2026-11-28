@@ -177,7 +177,8 @@ async def _unfinished(db, person: Dict[str, Any], barn_id: str) -> bool:
         (barn_grants.COLLECTION, {"status": {"$in": list(barn_grants._OPEN)},
                                   "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid, "kind": barn_grants.LESSON_COVER}]}),
         (billing_authority.GRANTS, {"status": "active", "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid}]}),
-        (delegation.COLLECTION, {"status": "active", "$or": [{"from_user_id": uid}, {"to_user_id": uid}]}),
+        (delegation.COLLECTION, {"status": {"$in": list(delegation.OPEN_STATUSES)},  # FF-04-R004: offers too
+                                 "$or": [{"from_user_id": uid}, {"to_user_id": uid}]}),
         (care_review_delegation.COLLECTION, {"delegated": True, "$or": [{"delegate_user_id": uid}, {"set_by_user_id": uid}]}),
     )
     for collection, query in checks:
