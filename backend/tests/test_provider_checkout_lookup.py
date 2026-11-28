@@ -7,7 +7,7 @@ session, if any, the attempt made, and binds exactly one matching session as the
 so its own webhooks finish the attempt.
 
 Real loopback Mongo replica set (PAYER_TEST_MONGO_URL); Stripe is always a fake that never leaves the process.
-Behind FINANCE_FEATURES=checkout_lookup.
+Behind FINANCE_FEATURES=provider_checkout_lookup, its own switch (Q36 on #1714).
 """
 import asyncio
 import os
@@ -104,7 +104,7 @@ class _Stripe:
         return dict(self.intents[intent])
 
 
-def run(callback, monkeypatch, *, features="checkout_lookup"):
+def run(callback, monkeypatch, *, features="provider_checkout_lookup"):
     url = os.environ.get("PAYER_TEST_MONGO_URL")
     if not url:
         pytest.skip("Set PAYER_TEST_MONGO_URL to an isolated loopback Mongo replica set to run these cases")
@@ -222,6 +222,34 @@ def test_switched_off_the_lookup_is_absent_and_a_lost_reply_stays_held(monkeypat
         await _unchanged(world.db, row, held)
         assert (await _checkout(c, row)).status_code == 409  # still held, exactly as before
     run(check, monkeypatch, features="")
+
+
+@pytest.mark.parametrize("switches, opens", [("", False), ("checkout_lookup", False), ("provider_checkout_lookup", True),
+                                             ("checkout_lookup,provider_checkout_lookup", True)],
+                         ids=["neither", "barn_switch_only", "own_switch_only", "both"])
+def test_the_provider_lookup_answers_to_its_own_switch_only(monkeypatch, switches, opens):
+    """Q36 on #1714: the provider route has its own switch, FINANCE_FEATURES=provider_checkout_lookup, and never reads
+    the barn lookup's (FD-2026-09-20-13: one surface per step). Switched off, it is refused exactly as with both off:
+    platform billing authority and the step-up first, then 404, with Stripe not read and nothing written."""
+    async def check(c, world):
+        db = world.db
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        capture_audit(monkeypatch, [])
+        barn_admin = {"id": "barn-admin", "role": "admin", "barn_id": "barn"}
+        assert (await _lookup(db, row, user=barn_admin)).status_code == 403
+        stale = {**BILLING_ADMIN, "_privileged_session": proven_verdict(step_up=False)}
+        refused = await _lookup(db, row, user=stale)
+        assert refused.status_code == 403 and "Step-up verification required" in refused.text, refused.text
+        r = await _lookup(db, row)
+        if opens:
+            assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+            return
+        assert r.status_code == 404, r.text
+        assert world.fake.list_calls == [] and await db.billing_actions.count_documents({}) == 0
+        await _unchanged(db, row, held)
+    run(check, monkeypatch, features=switches)
 
 
 def test_only_platform_billing_authority_with_a_step_up_and_a_reason(monkeypatch):

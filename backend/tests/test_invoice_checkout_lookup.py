@@ -167,6 +167,26 @@ def test_switched_off_the_lookup_is_absent_and_a_lost_reply_stays_held(monkeypat
     asyncio.run(scenario(check, monkeypatch))
 
 
+@pytest.mark.parametrize("switches, opens", [("provider_checkout_lookup", False),
+                                             ("checkout_lookup,provider_checkout_lookup", True)],
+                         ids=["provider_switch_only", "both"])
+def test_the_barn_lookup_answers_to_its_own_switch_only(monkeypatch, switches, opens):
+    """Q36 on #1714: the barn lookup keeps FINANCE_FEATURES=checkout_lookup and never reads the provider route's
+    switch, so switching on one surface never opens the other (FD-2026-09-20-13)."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, features=switches, db=db)
+        await _lose_reply(c, db, row)
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        if opens:
+            assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+            return
+        assert r.status_code == 404, r.text
+        assert fake.list_calls == [] and await db.billing_actions.count_documents({}) == 0
+    asyncio.run(scenario(check, monkeypatch))
+
+
 def test_only_platform_billing_authority_with_a_step_up_and_a_reason(monkeypatch):
     async def check(c, db, actors, actor):
         fake = _Stripe()
