@@ -48,10 +48,11 @@ async def a_lesson(db, **fields):
                                  "start_time": when(2), "duration_min": 45, **fields})
 
 
-async def a_place(db, *, trainer="trina", rider="r-teen", starts_on="2026-01-05", ends_on=None, status="active"):
+async def a_place(db, *, trainer="trina", rider="r-teen", starts_on="2026-01-05", ends_on=None, status="active",
+                  valid_to=None):
     await db[lesson_openings.OPENINGS].insert_one({
         "id": "op-1", "barn_id": BARN, "trainer_user_id": trainer, "status": "active", "weekday": 2, "start": "16:00",
-        "duration_min": 45, "valid_from": "2026-01-01"})
+        "duration_min": 45, "valid_from": "2026-01-01", "valid_to": valid_to})
     await db[lesson_openings.COMMITMENTS].insert_one({
         "id": "lsc-1", "barn_id": BARN, "opening_id": "op-1", "rider_id": rider, "status": status,
         "starts_on": starts_on, "ends_on": ends_on})
@@ -251,6 +252,24 @@ def test_a_standing_place_holds_through_its_last_day(on_mongo, ds, voids, monkey
     on_mongo(scenario)
 
 
+def test_a_standing_place_counts_through_its_openings_last_day_and_not_after(on_mongo, ds, voids, monkeypatch):
+    # A place is made open-ended. If its opening has a last date, none of the opening's weeks run after it, though the
+    # place itself was never ended. The place is a ground through that day and not after. The day is held still.
+    switched_on(monkeypatch)
+
+    async def the_20th(db, barn_id):
+        return "2026-11-20"
+    monkeypatch.setattr(lesson_openings, "_barn_today", the_20th)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch)
+        await a_place(db, valid_to="2026-11-20")
+        assert await opens(db)
+        await db[lesson_openings.OPENINGS].update_one({"id": "op-1"}, {"$set": {"valid_to": "2026-11-19"}})
+        assert await refused(db)
+    on_mongo(scenario)
+
+
 @pytest.mark.parametrize("case", [
     "a-place-that-ended-yesterday", "a-place-in-another-trainers-lessons", "a-rider-record-without-the-tie",
     "another-childs-place", "a-place-in-another-barn", "an-ended-rider-record",
@@ -370,6 +389,7 @@ def test_an_agreement_that_is_not_in_force_for_the_child_opens_nothing(on_mongo,
             await db.trainer_billing_agreements.update_one(
                 {"id": "tba-1"}, {"$set": {"versions.0.beneficiary": {"kind": "rider", "id": ["r-teen"]}}})
         elif case == "its-beneficiary-is-not-a-record":             # a bare id where a record belongs: refused, no error
+            # (the pending version pushed below names the child properly, so the read still returns the agreement)
             await db.trainer_billing_agreements.update_one({"id": "tba-1"}, {"$set": {"versions.0.beneficiary": CHILD}})
             await db.trainer_billing_agreements.update_one({"id": "tba-1"}, {"$push": {"versions": {
                 "version": 2, "status": "pending", "effective_from": "2099-01-01", "beneficiary": {"kind": "student", "id": CHILD}}}})
@@ -381,6 +401,35 @@ def test_an_agreement_that_is_not_in_force_for_the_child_opens_nothing(on_mongo,
                 "beneficiary": {"kind": "student", "id": "sp-sib"}, "payer_user_id": "mom", "accepted_by": "mom",
                 "source_hash": "terms-2", "accepted_source_hash": "terms-2"}}})
         assert await refused(db), case
+        assert await reads(db) == []
+    on_mongo(scenario)
+
+
+# ---------- what the rule never reads ----------
+
+
+@pytest.mark.parametrize("fact", ["a-package-purchase", "a-group-openings-eligible-list", "a-client-link-to-the-parent"])
+def test_what_the_rule_never_reads_is_not_a_ground(on_mongo, ds, voids, monkeypatch, fact):
+    # The lead's ruling of 27 Nov 2026: a package purchase and a group opening's eligible list do not count. Nor does a
+    # client link to the child's parent, which does not say which child. The rule reads none of the three.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch)
+        if fact == "a-package-purchase":                            # the child holds lesson credits with trina
+            await db.trainer_package_purchases.insert_one({
+                "id": "tpp-1", "barn_id": BARN, "trainer_user_id": "trina", "rider_id": "r-teen",
+                "purchased_by_user_id": "mom", "package_name": "Ten lessons", "status": "active",
+                "lesson_credits_total": 10, "lesson_credits_remaining": 10})
+        elif fact == "a-group-openings-eligible-list":              # the child may join trina's group; no place is held
+            await db[lesson_openings.OPENINGS].insert_one({
+                "id": "op-g", "barn_id": BARN, "trainer_user_id": "trina", "status": "active", "weekday": 2,
+                "start": "16:00", "duration_min": 45, "valid_from": "2026-01-01", "valid_to": None,
+                "audience": {"kind": "group"}, "group": True, "capacity": 4, "show_names": True,
+                "eligible": [{"rider_id": "r-teen", "starts_on": None}]})
+        else:
+            await a_client_link(db, client="mom")
+        assert await refused(db), fact
         assert await reads(db) == []
     on_mongo(scenario)
 
@@ -402,6 +451,9 @@ def test_a_trainer_who_has_left_the_barn_is_refused_whatever_is_on_record(on_mon
             await a_place(db)
         else:
             await an_agreement(db, beneficiary={"kind": "student", "id": CHILD})
+        assert await opens(db)                                      # through the route, while trina is still here
+        # Asked directly from here on, with trina as she was signed in: once her account has moved, the route would
+        # not find the request at all, and it is the rule's own check that this test is about.
         request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         trina = await db.users.find_one({"id": "trina"}, {"_id": 0})
         data, _ = await signed_copy_readers.open_part(db, request=request, user=trina, part="document")
@@ -433,6 +485,28 @@ def test_an_id_with_no_profile_of_this_barn_behind_it_ties_nothing(on_mongo, ds,
     on_mongo(scenario)
 
 
+@pytest.mark.parametrize("case", ["the-profile-is-another-barns", "no-such-profile", "the-profile-has-ended"])
+def test_a_lessons_own_id_with_no_profile_of_this_barn_behind_it_ties_nothing(on_mongo, ds, voids, monkeypatch, case):
+    # A lesson's own student_profile_id is sent by whoever books the lesson and is stored as given. Inside this rule it
+    # ties exactly as a rider record's does: only while a student profile with that id exists in the barn of the lesson
+    # and the agreement, and has not ended (lead, 28 Nov 2026).
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        untied = {key: value for key, value in RIDER.items() if key != "student_profile_id"}
+        await the_childs_agreement(db, api, monkeypatch, rider=untied)
+        await a_lesson(db, student_profile_id=CHILD)
+        assert await opens(db)
+        if case == "the-profile-is-another-barns":
+            await db.student_profiles.update_one({"id": CHILD}, {"$set": {"barn_id": "barn-2"}})
+        elif case == "no-such-profile":
+            await db.student_profiles.delete_one({"id": CHILD})
+        else:
+            await db.student_profiles.update_one({"id": CHILD}, {"$set": {"archived_at": "2026-11-01T00:00:00Z"}})
+        assert await refused(db), case
+    on_mongo(scenario)
+
+
 @pytest.mark.parametrize("named", ["nothing", "a-value-that-is-not-an-id"])
 def test_an_agreement_that_names_no_child_gives_no_trainer_a_ground(on_mongo, ds, voids, monkeypatch, named):
     switched_on(monkeypatch)
@@ -446,9 +520,10 @@ def test_an_agreement_that_names_no_child_gives_no_trainer_a_ground(on_mongo, ds
     on_mongo(scenario)
 
 
-def test_a_value_that_is_not_an_id_is_never_asked_of_the_database(on_mongo, ds, voids, monkeypatch):
-    # The rule compares stored ids. A value shaped like a query ("any profile at all") is not an id: asked as one it
-    # would match every child. The rule refuses it before it reads anything.
+def test_a_query_shaped_value_in_place_of_an_id_qualifies_nobody(on_mongo, ds, voids, monkeypatch):
+    # The rule compares stored ids. A value shaped like a query ("any profile at all") is not an id: asked of the
+    # database as one, the first two values below would match this child's profile and rider record. The rule
+    # answers no for any value that is not a string.
     from core import child_rider_trainers
     switched_on(monkeypatch)
 
@@ -466,10 +541,12 @@ def test_a_value_that_is_not_an_id_is_never_asked_of_the_database(on_mongo, ds, 
 
 @pytest.mark.parametrize("shape", ["no-version-is-in-force", "a-stray-value-among-the-versions",
                                    "a-bare-id-where-the-beneficiarys-record-belongs"])
-def test_an_agreement_the_rule_cannot_read_gives_no_ground_and_raises_nothing(on_mongo, ds, voids, monkeypatch, shape):
+def test_an_agreement_with_no_readable_terms_in_force_gives_no_ground_and_raises_nothing(on_mongo, ds, voids, monkeypatch,
+                                                                                         shape):
     # Asked directly, the agreement ground answers "no ground" for an agreement with no version in force, and for stored
     # data the billing routes never write. It does not raise: a trainer would meet that as an error page, and the open
-    # would fail for a reason that is not the rule's.
+    # would fail for a reason that is not the rule's. In the third shape a second, pending version names the child
+    # properly: without it the read would not return the agreement at all, and the guard would not be reached.
     from core import child_rider_trainers
     switched_on(monkeypatch)
     real = {"version": 1, "status": "accepted", "effective_from": "2026-01-01", "effective_through": None,
