@@ -112,18 +112,24 @@ async def own_trainer(db, *, request: Dict[str, Any], copy: Dict[str, Any], user
     return await trainer_authority.active_link(db, barn_id=barn_id, trainer_user_id=uid, client_user_id=subject) is not None
 
 
+def manages(user: Dict[str, Any], request: Dict[str, Any]) -> bool:
+    """The issuing barn's management: a management role whose barn, by the resolver the barn filter uses, is the
+    request's. The reader rule and the management panel (core/signed_copy_footing) both ask this."""
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    from core.tenancy import resolve_barn_id
+    return (user.get("role") or "") in BARN_MANAGEMENT_ROLES and resolve_barn_id(user) == request.get("barn_id")
+
+
 async def reader(db, *, request: Dict[str, Any], copy: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
     """What this person is to this agreement's kept copy, or None: the issuing barn's management (a management role
     whose barn, by the resolver the barn filter uses, is the request's), a signer (an adult's agreement), a guardian
     verified now (a minor's agreement), or that horse's or rider's own trainer. Each ground is checked here, against
     the request itself: none rests on how the caller loaded ``request``."""
     from core import guardian_envelopes, signer_copies
-    from core.barn_scope import BARN_MANAGEMENT_ROLES
-    from core.tenancy import resolve_barn_id
     uid = str(user.get("id") or "")
     if not uid:
         return None
-    if (user.get("role") or "") in BARN_MANAGEMENT_ROLES and resolve_barn_id(user) == request.get("barn_id"):
+    if manages(user, request):
         return MANAGEMENT
     if copy.get(guardian_envelopes.PARENT_FIELD):
         if await guardian_envelopes.still_verified(db, request, uid):
