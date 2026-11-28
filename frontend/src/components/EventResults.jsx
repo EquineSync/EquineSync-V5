@@ -14,7 +14,7 @@ function allowed(key, outcome) {
 export function validResults(data, event) {
   return data?.event_id === event.id && text(data.note) && Array.isArray(data.results) && data.results.every(r =>
     typeof r?.entry_id === "string" && [r.rider_name, r.horse_name, r.division, r.review?.feedback, r.review?.next_steps].every(text) &&
-    (event.can_manage ? Number.isInteger(r.version) : typeof r.published_at === "string" && Boolean(r.published_at.trim())) && r.result && outcomes.includes(r.result.outcome) &&
+    (event.can_manage ? Number.isInteger(r.version) && (!r.published || typeof r.published_is_current === "boolean") : typeof r.published_at === "string" && Boolean(r.published_at.trim())) && r.result && outcomes.includes(r.result.outcome) &&
     [r.result.source?.kind, r.result.source?.reference].every(text) &&
     Object.keys(measures).every(key => r.result[key] == null || Number.isFinite(r.result[key])));
 }
@@ -70,20 +70,25 @@ function Record({ row, entry, entryDivision, manage, write }) {
   const [publicationVersion, setPublicationVersion] = useState(null);
   const startButton = useRef(null);
   const previewHeading = useRef(null);
+  const staleNotice = useRef(null);
   const returnFocus = useRef(false);
   const confirming = Boolean(manage && entry && row && !row.published_is_current && publicationVersion === row.version);
+  const changedPreview = Boolean(manage && entry && row && !row.published_is_current &&
+    publicationVersion !== null && publicationVersion !== row.version);
   useLayoutEffect(() => {
-    if (confirming) previewHeading.current?.focus();
+    if (changedPreview) staleNotice.current?.focus();
+    else if (confirming) previewHeading.current?.focus();
     else if (returnFocus.current) {
       returnFocus.current = false;
       startButton.current?.focus();
     }
-  }, [confirming]);
+  }, [confirming, changedPreview]);
   const subject = row || entry;
   const name = [subject?.rider_name || "Rider", subject?.horse_name, row ? row.division : entryDivision].filter(Boolean).join(" · ");
   const result = row?.result;
   const status = !manage ? "Published" : row?.published ? (row.published_is_current ? "Published" : "Changes since publication") : row?.review ? "Reviewed" : "Recorded";
   const close = () => setEditing("");
+  const edit = kind => { setPublicationVersion(null); setEditing(kind); };
   const contents = publicationContents(row?.review);
   const savedContent = result && <>
       <p>{words(result.outcome)}</p>
@@ -100,6 +105,7 @@ function Record({ row, entry, entryDivision, manage, write }) {
   return <Card role="region" aria-label={name}>
     <h2 className="font-display text-xl">{name}</h2>
     {result && <StatusPill>{status}</StatusPill>}
+    {changedPreview && <p role="status" tabIndex={-1} ref={staleNotice}>The saved result changed. Review the current version before publishing.</p>}
     {confirming ? <section aria-label="Publication preview" className="space-y-3">
       <h3 className="font-semibold" tabIndex={-1} ref={previewHeading}>Review what the family will see</h3>
       <p>The rider’s family will see the saved {contents} for {name}.</p>
@@ -111,8 +117,8 @@ function Record({ row, entry, entryDivision, manage, write }) {
       </div>
     </section> : savedContent}
     {manage && entry && !confirming && (!editing ? <div className="flex flex-wrap gap-3 mt-3">
-      <button type="button" className="btn-secondary" onClick={() => setEditing("result")}>{row ? "Edit result" : "Record result"} for {name}</button>
-      {row && <button type="button" className="btn-secondary" onClick={() => setEditing("review")}>{row.review ? "Edit review" : "Add review"} for {name}</button>}
+      <button type="button" className="btn-secondary" onClick={() => edit("result")}>{row ? "Edit result" : "Record result"} for {name}</button>
+      {row && <button type="button" className="btn-secondary" onClick={() => edit("review")}>{row.review ? "Edit review" : "Add review"} for {name}</button>}
       {row && !row.published_is_current && <button className="btn-primary" type="button" ref={startButton}
         onClick={() => setPublicationVersion(row.version)}>Publish {contents} to family…</button>}
     </div> : editing === "result" ? <ResultForm {...{ entry, row, write, close }} /> : <ReviewForm {...{ row, write, close }} />)}

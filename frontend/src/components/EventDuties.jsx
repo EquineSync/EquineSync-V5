@@ -75,10 +75,11 @@ function DutyItem({ data, item, event, section, staff, write }) {
   const riders = manage ? placedRiders(event) : [];
   const subject = manage ? riders.find(r => r.id === item.assignee?.rider_id)?.name || staff.find(s => s.id === item.assignee?.user_id)?.full_name :
     event.my_entries?.find(e => e.rider_id === item.rider_id)?.rider_name;
+  const matches = manage ? 0 : data.sections.filter(s => s.title === item.section).length;
   const close = () => edit("");
   return <li className="py-3 border-b border-equine-hairline">
     <strong>{item.label}</strong><p>Status · {words(item.status)}</p>
-    {!manage && <p>{item.section}</p>}
+    {!manage && <p>{item.section}{matches > 1 && " (one of " + matches + " sections with this name)"}</p>}
     {manage ? <p>{item.assignee ? subject || "Assigned" : "Unassigned"}</p> : subject && <p>{subject}</p>}
     {manage && item.evidence && <p>Outcome note · {item.evidence}</p>}
     {editing === "assign" ? <Assignment {...{ data, section, item, riders, staff, write, close }} /> :
