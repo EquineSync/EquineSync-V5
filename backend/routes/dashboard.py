@@ -149,10 +149,6 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         """Engine-derived dashboard counts. Feed/meds/lesson counts come from
         the unified Task Engine (Phase-A migration, Feb 19 2026).
         """
-        today_start = _now_utc().replace(hour=0, minute=0, second=0, microsecond=0)
-        today_end = today_start + timedelta(days=1)
-        today_start_iso = today_start.isoformat()
-        today_end_iso = today_end.isoformat()
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         # The lead's ruling (14 Nov 2026): the summary follows the barn's visibility policy, decided by the pulse's own
         # rule, by the person's role in this barn. The barn's staff read it as before; an owner-safe role (horse owner,
@@ -180,6 +176,15 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         from core.clinical_corrections import NOT_MARKED   # FF-06-R008-A: an injury marked as never real isn't counted
         active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]},
                                                              **NOT_MARKED})
+
+        # FF-01-R003 (the lead, 28 Nov 2026): the summary's day is the barn's own day, the day GET /tasks/today serves
+        # (core/barn_clock: the barn's zone, or the default zone for a barn with none), not the UTC day. For a barn in
+        # US Central the UTC day turned over at 6 pm: that evening's feed dropped out and tomorrow morning's came in.
+        from core.barn_clock import barn_zone, local_day_bounds
+        zone = await barn_zone(db, barn_id)
+        today_start, today_end = local_day_bounds(_now_utc(), zone)
+        today_start_iso = today_start.isoformat()
+        today_end_iso = today_end.isoformat()
 
         feed_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
                   "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}}
