@@ -66,19 +66,22 @@ test("FF-16-R001 a minor keeps their own profile when history is refused, with n
   show("rider");
   await screen.findByText(/history is unavailable/i);
   expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeNull();
+  expect(screen.queryByRole("heading", { name: "Guardians" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /compare/i })).toBeNull();
   expect(screen.queryByText(/practice items|PRIVATE/i)).toBeNull();
 });
 
-test.each(["working_student", "groom", "barn_owner", "admin", "barn_manager", "trainer"])("FF-16-R001 %s can choose a rider from the staff directory", async role => {
+test.each(["barn_owner", "admin", "barn_manager", "trainer"])("FF-16-R001 %s can choose a rider from the staff directory", async role => {
   show(role, "/rider-profiles");
   expect(await screen.findByRole("link", { name: "Casey Rider" })).toHaveAttribute("href", "/rider-profiles/r1");
 });
-test.each(["parent", "veterinarian"])("FF-16-R001 %s is never offered the staff rider directory", async role => {
+test.each(["working_student", "groom", "parent", "veterinarian"])("FF-16-R001 %s is never offered the staff rider directory", async role => {
   show(role, "/rider-profiles");
   await act(async () => {});
   expect(screen.queryByText(/unavailable/i)).not.toBeNull();
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/riders");
+  expect(screen.queryByRole("link", { name: "Casey Rider" })).not.toBeInTheDocument();
 });
 
 test("FF-16-R001 switch off or refused profile never falls through to history", async () => {
@@ -142,10 +145,15 @@ test("FF-16-R009 uses separate server groups for different kinds or disciplines 
   expect(within(report).queryByRole("row", { name: /Source Rider self-report/ })).not.toBeNull();
 });
 
-test("FF-16-R009 an empty history and its server-reported gaps are visible", async () => {
+test.each([
+  ["guardian", "parent", "No recorded history is available to you for this rider."],
+  ["staff", "trainer", "No recorded history for this rider."],
+])("FF-16-R009 an empty %s history describes its own projection and keeps the server-reported gaps", async (relationship, role, message) => {
+  replies[root + "/profile"] = { ...profile, relationship };
   replies[root + "/history"] = { ...history, pieces: [], gaps: ["Event results are not switched on here."] };
-  show();
-  expect(await screen.findByText(/no recorded history/i)).toBeInTheDocument();
+  show(role);
+  await screen.findByText("Event results are not switched on here.");
+  expect(screen.queryByText(message)).toBeInTheDocument();
   expect(screen.queryByText("Event results are not switched on here.")).not.toBeNull();
 });
 
@@ -190,13 +198,13 @@ test("FF-16-R009 a mismatched history is retryable without losing the permitted 
   await waitFor(() => expect(screen.queryByRole("alert")?.textContent || "").toContain("Rider history could not be loaded"));
   replies[root + "/history"] = history;
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Fall Classic" })).not.toBeNull());
+  await waitFor(() => expect(screen.queryByRole("checkbox", { name: /Fall Classic/ })).not.toBeNull());
   expect(api.get.mock.calls.filter(([url]) => url.endsWith("/profile"))).toHaveLength(1);
 });
 
 async function compareTwo() {
-  fireEvent.click(await screen.findByRole("checkbox", { name: "Fall Classic" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "County Show" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Fall Classic/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /County Show/ }));
   const button = screen.getByRole("button", { name: /compare selected records/i });
   fireEvent.click(button);
   return button;
@@ -245,4 +253,88 @@ test("FF-16-R009 malformed history values cannot become a successful empty answe
   await act(async () => {});
   await waitFor(() => expect(screen.queryByRole("alert")?.textContent || "").toContain("Rider history could not be loaded"));
   expect(screen.queryByText(/no recorded history/i)).toBeNull();
+});
+
+test.each(["groom", "working_student"])("FF-16-R001 %s can still open a single server-permitted profile without a directory entry", async role => {
+  replies[root + "/profile"] = { ...profile, relationship: "staff" };
+  show(role);
+  await screen.findByRole("heading", { name: "Casey Rider" });
+  expect(api.get.mock.calls.map(([url]) => url)).toContain(root + "/profile");
+  expect(screen.queryByRole("link", { name: "Rider profiles" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Dashboard" })).toHaveAttribute("href", "/dashboard");
+});
+
+test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_owner"]])(
+  "FF-16-R001 the %s projection hides staff-only birthdate and guardians even if the fields arrive", async (relationship, role) => {
+    replies[root + "/profile"] = { ...profile, relationship, rider: { ...profile.rider, age_band: "unknown", birthdate: "2010-02-03" },
+      guardians: [{ name: "Sam Guardian", consent: "granted", scopes: ["LESSON_PARTICIPATION"] }] };
+    show(role);
+    await screen.findByRole("heading", { name: "Casey Rider" });
+    expect(screen.queryByText(/2010-02-03/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Guardians" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Sam Guardian")).not.toBeInTheDocument();
+    expect(screen.queryByText("Age not recorded")).toBeInTheDocument();
+  });
+
+test("FF-16-R001 an unknown staff age band never says age is unrecorded beside a visible date of birth", async () => {
+  replies[root + "/profile"] = { ...profile, relationship: "staff", rider: { ...profile.rider, age_band: "unknown", birthdate: "2010-02-03" } };
+  show("trainer");
+  await screen.findByText("Date of birth · 2010-02-03");
+  expect(screen.queryByText("Age not recorded")).not.toBeInTheDocument();
+});
+
+test("FF-16-R009 checkboxes distinguish two records with the same title by their returned dates", async () => {
+  replies[root + "/history"] = { ...history, pieces: [{ ...first, title: "Lesson" }, { ...second, title: "Lesson" }] };
+  show();
+  await screen.findAllByRole("checkbox");
+  expect(screen.queryByRole("checkbox", { name: "Lesson · 2026-11-01" })).toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: "Lesson · 2026-11-10" })).toBeInTheDocument();
+});
+
+test.each([
+  ["profile", root + "/profile", "parent", "/rider-profiles/r1"],
+  ["history", root + "/history", "parent", "/rider-profiles/r1"],
+  ["directory", "/riders", "trainer", "/rider-profiles"],
+])("FF-16-R001 a 401 from the %s clears the entire rider workspace", async (_label, path, role, page) => {
+  let expire;
+  replies[path] = () => new Promise((_resolve, reject) => { expire = () => reject({ response: { status: 401 } }); });
+  show(role, page);
+  await waitFor(() => expect(expire).toBeDefined());
+  if (path.endsWith("/history")) expect(screen.queryByRole("heading", { name: "Casey Rider" })).toBeInTheDocument();
+  await act(async () => expire());
+  expect(screen.queryByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
+  expect(screen.queryByRole("main")).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeInTheDocument();
+});
+
+test("FF-16-R009 a 401 from a deselected comparison clears a newer displayed comparison in the same sign-in", async () => {
+  let rejectOld;
+  replies[root + "/history/compare"] = () => new Promise((_resolve, reject) => { rejectOld = reject; });
+  show();
+  await compareTwo();
+  await waitFor(() => expect(rejectOld).toBeDefined());
+  const choice = screen.getByRole("checkbox", { name: /Fall Classic/ });
+  fireEvent.click(choice);
+  replies[root + "/history/compare"] = comparison;
+  fireEvent.click(choice);
+  fireEvent.click(screen.getByRole("button", { name: /compare selected records/i }));
+  await screen.findByRole("heading", { name: "Comparison" });
+  await act(async () => rejectOld({ response: { status: 401 } }));
+  expect(screen.queryByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeInTheDocument();
+});
+
+test("FF-16-R001 a 401 from a previous rider locks the current rider in the same sign-in", async () => {
+  let rejectOld;
+  replies[root + "/history"] = () => new Promise((_resolve, reject) => { rejectOld = reject; });
+  replies["/riders/r2/profile"] = { ...profile, rider: { ...profile.rider, id: "r2", full_name: "Jordan Rider" } };
+  replies["/riders/r2/history"] = { ...history, rider_id: "r2", pieces: [] };
+  show();
+  await waitFor(() => expect(rejectOld).toBeDefined());
+  fireEvent.click(screen.getByRole("link", { name: "Switch rider" }));
+  await screen.findByRole("heading", { name: "Jordan Rider" });
+  await act(async () => rejectOld({ response: { status: 401 } }));
+  expect(screen.queryByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
+  expect(screen.queryByRole("heading", { name: "Jordan Rider" })).not.toBeInTheDocument();
 });

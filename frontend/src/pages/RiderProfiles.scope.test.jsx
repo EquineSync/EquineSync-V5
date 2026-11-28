@@ -17,12 +17,16 @@ const page = () => <MemoryRouter initialEntries={[route]}><Routes>
 </Routes></MemoryRouter>;
 beforeEach(() => { jest.clearAllMocks(); resetRiderPracticeAvailable(); mockReader = { id: "one", barn_id: "barn-a", role: "groom" }; });
 
-test.each([["groom", true, true], ["working_student", true, true], ["groom", false, false], ["veterinarian", true, false]])(
+test.each([
+  ["groom", true, false], ["working_student", true, false], ["veterinarian", true, false],
+  ["trainer", false, false], ["trainer", true, true], ["admin", true, true],
+  ["barn_manager", true, true], ["barn_owner", true, true],
+])(
   "FF-16-R001 real sidebar offers the staff directory for %s with switch %s only when permitted", async (role, available, offered) => {
     mockReader.role = role;
     api.get.mockImplementation(async url => ({ data: url === "/practice/available" ? { available } : [] }));
     render(<MemoryRouter initialEntries={["/rider-profiles"]}><Sidebar /></MemoryRouter>);
-    if (role !== "veterinarian") await waitFor(() => expect(api.get).toHaveBeenCalledWith("/practice/available"));
+    if (["trainer", "admin", "barn_manager", "barn_owner"].includes(role)) await waitFor(() => expect(api.get).toHaveBeenCalledWith("/practice/available"));
     await act(async () => {});
     for (const button of screen.queryAllByRole("button", { expanded: false })) fireEvent.click(button);
     const link = screen.queryByRole("link", { name: "Rider profiles" });
@@ -53,4 +57,21 @@ test("FF-16-R001 a platform administrator outside a barn has no rider entry or p
   await act(async () => {});
   expect(screen.queryByRole("link", { name: "Rider profiles" })).toBeNull();
   expect(api.get.mock.calls.some(([url]) => url === "/riders" || url === "/practice/available")).toBe(false);
+});
+
+test("FF-16-R001 a 401 from the previous account cannot lock the new account on the same rider URL", async () => {
+  mockReader.role = "parent";
+  let rejectOld;
+  const fresh = { rider: { id: "r1", full_name: "Current rider" }, relationship: "guardian", horses: [],
+    lessons: { recent: 0, recent_days: 90, upcoming: 0 } };
+  api.get.mockImplementation(async () => new Promise((_resolve, reject) => { rejectOld = reject; }));
+  const view = render(page());
+  await waitFor(() => expect(rejectOld).toBeDefined());
+  mockReader = { ...mockReader, id: "two" };
+  api.get.mockImplementation(async url => ({ data: url.endsWith("/profile") ? fresh : { rider_id: "r1", pieces: [], gaps: [] } }));
+  view.rerender(page());
+  await screen.findByRole("heading", { name: "Current rider" });
+  await act(async () => rejectOld({ response: { status: 401 } }));
+  expect(screen.queryByRole("link", { name: "Sign in again" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Current rider" })).toBeInTheDocument();
 });
