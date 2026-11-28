@@ -174,6 +174,31 @@ def test_an_offer_is_answered_once(client, isolated_app_database, monkeypatch):
         assert _row(db, offered["id"]) == settled
 
 
+def test_an_answer_that_loses_to_a_withdrawal_changes_nothing(client, isolated_app_database, monkeypatch):
+    """The answer is written only while the offer is still pending as it was read. A withdrawal that lands after the
+    read and before the write wins, and the answer is refused."""
+    from core import delegation
+
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, True)
+    offered = _offer(client).json()
+    write = delegation.access_update
+
+    async def withdrawn_first(*args, **kwargs):
+        db.delegations.update_one({"id": offered["id"]}, {"$set": {"status": "revoked", "revoke_reason": "Race"}})
+        return await write(*args, **kwargs)
+
+    monkeypatch.setattr(delegation, "access_update", withdrawn_first)
+    r = _respond(client, offered["id"], "accept")
+    monkeypatch.setattr(delegation, "access_update", write)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "This offer has already been answered or withdrawn"
+    assert _row(db, offered["id"])["status"] == "revoked" and "accepted_at" not in _row(db, offered["id"])
+    assert _listing(client, GROOM)["active_for_me"] == []
+    assert _audited(db, offered["id"]) == ["delegation.offered"]
+
+
 def test_an_offer_nobody_answered_lapses_at_its_ends_at(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)
