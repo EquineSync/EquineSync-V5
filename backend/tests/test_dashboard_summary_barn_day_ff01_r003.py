@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import task_engine
-from core import barn_clock
+from core import barn_clock, care_dose_outcomes
 from core.auth import create_token
 from routes import dashboard
 
@@ -55,6 +55,11 @@ def _on_the_barns_clock(now: datetime, zone: str, days: int, hour: int, minute: 
 @pytest.fixture
 def clock(monkeypatch):
     """Pins the summary's own clock and the engine's to one instant."""
+    # The missed-dose count is not behind the dose switch, so these tests hold whatever the process sets it to. With
+    # it on, the dose check reads the real clock (core.care_dose_outcomes.check) and refuses a dose recorded at the
+    # pinned instant, in 2031, as a time ahead.
+    monkeypatch.delenv(care_dose_outcomes.ENV, raising=False)
+
     def pin(now: datetime) -> datetime:
         monkeypatch.setattr(dashboard, "_now_utc", lambda: now)
         monkeypatch.setattr(task_engine, "now_utc", lambda: now)

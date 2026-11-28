@@ -18,10 +18,18 @@ WITHHELD = ["feed_pending", "feed_today_total", "meds_due", "meds_missed", "stal
             "pending_service_requests", "open_incidents", "lessons_today", "avg_wellness"]
 
 
+@pytest.fixture(autouse=True)
+def one_instant(monkeypatch):
+    """The seed and the route read the same instant, so the barn's midnight can never fall between the two reads."""
+    now = dashboard._now_utc()
+    monkeypatch.setattr(dashboard, "_now_utc", lambda: now)
+
+
 def _seed(db, *, policy=None):
-    # FF-01-R003: the summary counts the barn's own day. This instant, read from the summary's own clock, is on
-    # that day whatever the barn's zone and whatever the hour. A feed seeded by the UTC date (noon UTC) fell
-    # outside the day of this barn, which stores no zone (core.barn_clock's default), in the hours after 00:00Z.
+    # FF-01-R003: the summary counts the barn's own day. This instant, read from the summary's own clock (held at
+    # one instant by the fixture above), is on that day whatever the barn's zone and whatever the hour. A feed seeded
+    # by the UTC date (noon UTC) fell outside the day of this barn, which stores no zone (core.barn_clock's default),
+    # in the hours after 00:00Z.
     at = dashboard._now_utc().isoformat()
     db.barns.insert_one({"id": BARN, "status": "active"})
     for role in STAFF + OWNER_SAFE + OTHERS:
