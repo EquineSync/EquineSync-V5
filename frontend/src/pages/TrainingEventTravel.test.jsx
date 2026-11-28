@@ -658,7 +658,7 @@ test.each([
   if (!staff && section === "transport") answers[base + "/logistics"] = { ...logistics, trips: [] };
   open(section, staff, {}, RenderBoundary);
   await act(async () => {});
-  expect(screen.queryByRole("alert")?.textContent).toContain("Event could not be loaded.");
+  expect(screen.queryByRole("alert")?.textContent ?? "").toContain("Event could not be loaded.");
   const path = base + (section === "transport" ? "/logistics" : "/estimate");
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain(path);
   answers[base] = valid;

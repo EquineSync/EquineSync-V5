@@ -10,7 +10,7 @@ const base = "/training-events/show-one";
 const first = { id: "obs-a", kind: "unloaded", horse_id: "h2", at: "2026-12-01T07:25", note: "First bay" };
 const second = { id: "obs-b", kind: "unloaded", horse_id: "h2", at: "2026-12-01T08:40", note: "Second bay" };
 const event = { id: "show-one", title: "Winter show", status: "closed", can_manage: true,
-  entries: ["h1", "h2"].map((id,i) => ({ id: "e"+i, state: "entered", horse_id: id, horse_name: "Horse " + (i+1) })) };
+  entries: ["h1", "h2"].map((id,i) => ({ id: "e"+i, state: "entered", rider_id: "r" + i, horse_id: id, horse_name: "Horse " + (i+1) })) };
 const trip = { id: "morning", version: 3, label: "Morning trailer", kind: "trailer", direction: "to_event",
   load: [{ horse_id: "h1", order: 1 }, { horse_id: "h2", order: 2 }], checklist: [], observations: [first,second],
   status: { departed: true, arrived: true, horses_loaded: ["h1"] } };
