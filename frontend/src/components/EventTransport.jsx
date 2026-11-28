@@ -67,7 +67,7 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
         {!status.departed && <button type="button" className="btn-secondary" onClick={() => setPanel("cancel")}>Cancel {trip.label}</button>}
       </div>}
       {writable && panel === "edit" && <TripForm {...{ trip, horses, staff, write, close }} />}
-      {panel === "observe" && <ObservationForm {...{ trip, horseName, write, close, correct }} />}
+      {panel === "observe" && <ObservationForm key={correct?.id || "new"} {...{ trip, horseName, write, close, correct }} />}
       {panel === "cancel" && <form onSubmit={cancel}><label>Reason for cancellation<input required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></label>
         <button className="btn-primary" type="submit">Confirm cancellation</button>{" "}<button type="button" onClick={close}>Keep trip</button></form>}
     </div>}
