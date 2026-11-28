@@ -58,6 +58,28 @@ function ReviewForm({ row, write, close }) {
   </form>;
 }
 
+function publicDetails(record) {
+  const result = record?.result;
+  return JSON.stringify([result?.outcome, result?.source?.kind, result?.source?.reference,
+    ...Object.keys(measures).map(key => result?.[key]), record?.review?.feedback, record?.review?.next_steps]);
+}
+
+function verifyPublication(row) {
+  const submitted = publicDetails(row);
+  return {
+    uncertain: "Publication is unconfirmed. The rider and authorized family may already be able to see this version.",
+    changed: "This result changed. Publication of the version you submitted could not be verified. Review the current result.",
+    retryLabel: "Retry this publication",
+    verify(data) {
+      const current = data.results.find(candidate => candidate.entry_id === row.entry_id);
+      if (current?.published?.record_version === row.version) {
+        return current.published.at && publicDetails(current.published.public) === submitted ? "confirmed" : "changed";
+      }
+      return current?.version === row.version ? "unconfirmed" : "changed";
+    },
+  };
+}
+
 function publicationContents(review) {
   if (review?.feedback && review?.next_steps) return "result, feedback and next steps";
   if (review?.feedback) return "result and feedback";
@@ -106,7 +128,7 @@ function Record({ row, entry, entryDivision, manage, write, duplicateName }) {
     </>;
   async function publish() {
     if (await write("post", "/entries/" + encodeURIComponent(row.entry_id) + "/publish-result",
-      { version: publicationVersion }, "Published the " + contents + " to the rider and authorized family.")) setPublicationVersion(null);
+      { version: publicationVersion }, "Published the " + contents + " to the rider and authorized family.", true, verifyPublication(row))) setPublicationVersion(null);
   }
   return <Card role="region" aria-label={name}>
     <h2 className="font-display text-xl" id={headingId}>{name}</h2>

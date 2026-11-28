@@ -61,18 +61,38 @@ function FocusOutcome({ children }) {
   return <div role="status" tabIndex={-1} ref={ref}>{children}</div>;
 }
 
+function VerifyChange({ data, recovery, settle, busy, reread }) {
+  const state = recovery.verify(data);
+  useLayoutEffect(() => {
+    if (state !== "unconfirmed") settle(data, state);
+  }, [data, state, settle]);
+  if (state !== "unconfirmed") return null;
+  return <fieldset disabled={busy} className="flex flex-wrap gap-3">
+    <button type="button" className="btn-secondary" onClick={reread}>Check current status</button>
+    <button type="button" className="btn-primary" onClick={recovery.repeat}>{recovery.retryLabel}</button>
+  </fieldset>;
+}
+
 function Section({ base, event, spec, scope, refreshEvent, setNotice }) {
   const [revision, refresh] = useState({ number: 0, tripRefusal: null });
   const [saved, setSaved] = useState(null);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState(false);
+  const [recovery, setRecovery] = useState(null);
   const pending = useRef(false);
   const attempts = useRef(new Map());
   const pick = useCallback(answer => {
     if (!spec.valid(answer, event, revision.tripRefusal)) return null;
     return spec.project ? spec.project(answer, event) : answer;
   }, [spec, event, revision.tripRefusal]);
-  async function write(method, suffix, body, success, versioned = true) {
+  const settle = useCallback((data, state) => {
+    attempts.current.delete(recovery.key);
+    setSaved(data);
+    setRecovery(null);
+    setNotice({ message: state === "confirmed" ? recovery.success : recovery.changed });
+  }, [recovery, setNotice]);
+  const reread = () => refresh(value => ({ ...value, number: value.number + 1 }));
+  async function write(method, suffix, body, success, versioned = true, verification) {
     if (pending.current || scope.locked) return false;
     const current = scope.capture();
     const key = JSON.stringify([method, suffix, body]);
@@ -86,8 +106,9 @@ function Section({ base, event, spec, scope, refreshEvent, setNotice }) {
       const { data } = await api[method](base + suffix, payload, scope.requestConfig);
       if (!current()) return false;
       const confirmed = pick(data);
-      if (!confirmed) throw new Error("Unreadable response");
+      if (!confirmed || (verification && verification.verify(confirmed) !== "confirmed")) throw new Error("Unverified response");
       ids.delete(key);
+      setRecovery(null);
       setSaved(confirmed);
       setNotice({ message: success });
       return true;
@@ -97,7 +118,7 @@ function Section({ base, event, spec, scope, refreshEvent, setNotice }) {
       if (kind === "signedOut") { scope.lock(); return false; }
       if (kind === "refused") { setSaved(null); setRefused(true); return false; }
       const status = error?.response?.status;
-      if (status >= 400 && status < 500) ids.delete(key);
+      if (status >= 400 && status < 500 && !verification) ids.delete(key);
       if (status === 409) {
         const code = error.response.data?.detail?.code;
         const tripStateChanged = code === "trip_departed" || code === "trip_cancelled";
@@ -117,6 +138,11 @@ function Section({ base, event, spec, scope, refreshEvent, setNotice }) {
       } else if (status === 422) {
         const explanation = error.response.data?.detail;
         setNotice({ message: validationMessages.get(explanation) || "Check the values and try again." });
+      } else if (verification && (!status || status === 408 || status >= 500)) {
+        setSaved(null);
+        setRecovery({ ...verification, key, success, repeat: () => write(method, suffix, body, success, versioned, verification) });
+        setNotice({ message: verification.uncertain });
+        reread();
       } else setNotice({ message: "The change could not be confirmed. You can try again." });
       return false;
     } finally {
@@ -127,7 +153,8 @@ function Section({ base, event, spec, scope, refreshEvent, setNotice }) {
   const View = spec.View;
   return <>
     <Read key={revision.number} path={base + spec.path} pick={pick} scope={scope} label={spec.title}>
-      {data => <fieldset className="min-w-0 space-y-5 [&_label]:grid [&_label]:gap-1 [&_input]:border [&_select]:border [&_textarea]:border [&_input]:p-2 [&_select]:p-2 [&_textarea]:p-2" disabled={busy}><legend className="sr-only">{spec.title}</legend>
+      {data => recovery ? <VerifyChange {...{ data, recovery, settle, busy, reread }} />
+        : <fieldset className="min-w-0 space-y-5 [&_label]:grid [&_label]:gap-1 [&_input]:border [&_select]:border [&_textarea]:border [&_input]:p-2 [&_select]:p-2 [&_textarea]:p-2" disabled={busy}><legend className="sr-only">{spec.title}</legend>
         <View event={event} data={saved || data} write={write} busy={busy} scope={scope} />
       </fieldset>}
     </Read>
