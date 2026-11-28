@@ -198,19 +198,19 @@ async def require_sender_for_minors(db, actor: Dict[str, Any], doc: Dict[str, An
 
 ATTACHMENT_NOT_CLAIMABLE = "An attachment was not found, not finished uploading, or already sent"
 # FF-31-R002 PR A: the commit's answer was lost and the message is not (yet) in the store, so the commit may still have
-# applied: the sender is told to check before sending again, never that the message failed. Its send command stays
-# pending (core.communication_commands), so the receipt says "not yet confirmed" until the message is found. The
-# composer keeps the draft on a 503, and its next Send press reads the receipt instead of sending
-# (frontend/src/hooks/useCommunicationDraft.js), which completes the draft once the message is found.
+# applied: the sender is told to check, never that the message failed, nor that it can be sent again. Its send
+# command stays pending (core.communication_commands), so the receipt says "not yet confirmed" until the message is
+# found. The composer keeps the draft on a 503, and its button then checks the receipt instead of sending ("Check
+# message"; frontend/src/hooks/useCommunicationDraft.js), which completes the draft once the message is found.
 MESSAGE_SEND_UNKNOWN = {"code": OUTCOME_UNKNOWN,
-                        "message": "We couldn't confirm this message was sent. Press Send to check before sending it "
-                                   "again."}
+                        "message": "We couldn't confirm this message was sent. Check the message to see whether it "
+                                   "went through."}
 # A database error before the commit, or a commit the server aborted: nothing was stored. The send command is declined
-# as any refused send is, so the draft can be sent again: the composer's next Send press reads the receipt, which says
-# nothing was stored and frees the draft, and the press after that sends it.
+# as any refused send is, so the draft can be sent again: the composer's button checks the receipt ("Check message"),
+# which says nothing was stored and frees the draft, and the next press sends it.
 MESSAGE_NOT_SENT = {"code": OUTCOME_NOT_SENT,
-                    "message": "This message wasn't sent: it couldn't be stored just now. Press Send to check, then "
-                               "send it again."}
+                    "message": "This message wasn't sent: it couldn't be stored just now. Check the message, then send "
+                               "it again."}
 # Another unfinished transaction holds one of the files (a send in progress, or a process that died holding it, which
 # the server ends after the transaction's lifetime, 60 s by default). Nothing was stored.
 ATTACHMENT_BUSY = {"code": OUTCOME_BUSY,
@@ -496,13 +496,15 @@ _TRANSACTIONS: set = set()
 
 
 def _hold(task) -> None:
-    """Keep a task referenced until it ends (shutdown drains these too), and read its outcome when it does."""
+    """Keep a task referenced until it ends (shutdown drains these too), and read its outcome when it does. A failure
+    the task didn't handle (its send may stay pending) is logged by its class only."""
     _TRANSACTIONS.add(task)
 
     def _done(finished) -> None:
         _TRANSACTIONS.discard(finished)
-        if not finished.cancelled():
-            finished.exception()
+        error = None if finished.cancelled() else finished.exception()
+        if error is not None:
+            logger.error("a message send's background work failed: %s", type(error).__name__)
     task.add_done_callback(_done)
 
 

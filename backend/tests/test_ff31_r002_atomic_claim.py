@@ -45,12 +45,12 @@ BACKEND = Path(__file__).resolve().parents[1]
 BARN = "barn_r002a"
 PDF = {"filename": "schedule.pdf", "mime_type": "application/pdf", "byte_size": 1234}
 UNKNOWN = {"code": "message_send_unknown",
-           "message": "We couldn't confirm this message was sent. Press Send to check before sending it again."}
+           "message": "We couldn't confirm this message was sent. Check the message to see whether it went through."}
 BUSY = {"code": "attachment_busy",
         "message": "One of these files is still held by a send that hasn't finished. Try again in a minute."}
 NOT_SENT = {"code": "message_not_sent",
-            "message": "This message wasn't sent: it couldn't be stored just now. "
-                       "Press Send to check, then send it again."}
+            "message": "This message wasn't sent: it couldn't be stored just now. Check the message, then send it "
+                       "again."}
 ATTEMPTS, PAUSES = 4, (0.05, 0.15, 0.4)
 NOT_STORED_RECEIPT = {"state": "rejected",
                       "message": "This send didn't go through and nothing was stored. Start a new send to try again."}
@@ -73,16 +73,18 @@ _HELD_OPERATIONS: list = []
 def replica_set(isolated_app_database):
     """The application database, on a server that runs transactions. Torn down before the database is cleared, it
     first waits for every driver operation a test held to finish, and for every transaction the test started (one may
-    outlive its cancelled request) to end. A held operation is waited for without a time limit: it runs on the
-    driver's own thread, which the transaction registry doesn't see, and the database is never cleared under it. Each
-    one is bounded anyway, by its hold's 10 s and the driver's own timeouts."""
+    outlive its cancelled request) to end. Held operations run on the driver's own thread, which the transaction
+    registry doesn't see, so the database is not cleared under one: they are waited for up to 60 s in all (each is
+    bounded by its hold's 10 s and the driver's own timeouts), past which the test fails instead of hanging the run."""
     if not isolated_app_database.client.admin.command("hello").get("setName"):
         if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
             pytest.fail("These tests need a MongoDB replica set; CI starts one.")
         pytest.skip("Needs a MongoDB replica set: a standalone server refuses transactions.")
     yield isolated_app_database
-    while _HELD_OPERATIONS:
-        _HELD_OPERATIONS.pop().wait()
+    held, _HELD_OPERATIONS[:] = list(_HELD_OPERATIONS), []
+    deadline = time.monotonic() + 60
+    unfinished = [operation for operation in held if not operation.wait(max(deadline - time.monotonic(), 0))]
+    assert not unfinished, f"{len(unfinished)} held driver operation(s) still running after 60 s"
     from core import provider_messaging
     assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20), provider_messaging._TRANSACTIONS
 
@@ -1782,14 +1784,20 @@ def test_a_background_decline_whose_try_ran_out_in_flight_may_still_have_landed(
     from core import communication_commands
     monkeypatch.setattr(communication_commands, "DECLINE_LATER_SECONDS", 0.3, raising=False)
     finished = threading.Event()
+    # The test closes ``gate`` before it returns: a write that started before then is registered (and waited for by
+    # the teardown); one that starts later (its call picked up by a worker thread only after the test gave up on it)
+    # writes nothing, so nothing can write while the database is cleared. A write that never starts leaves nothing to
+    # wait for.
+    gate = {"lock": threading.Lock(), "closed": False}
     original = pymongo.collection.Collection._update_retryable
 
     def applied_then_late(self, criteria, document, *args, **kwargs):
         if self.name != "message_send_commands" or criteria.get("_id") != key:
             return original(self, criteria, document, *args, **kwargs)
-        # Registered once the write has started, so the database is not cleared under it; a write that never starts
-        # (its call cancelled while still queued for a worker thread) leaves nothing for the teardown to wait for.
-        _HELD_OPERATIONS.append(finished)
+        with gate["lock"]:
+            if gate["closed"]:
+                raise RuntimeError("the test has ended: this write would land while the database is cleared")
+            _HELD_OPERATIONS.append(finished)
         try:
             result = original(self, criteria, document, *args, **kwargs)  # applied on the server
             time.sleep(2)  # its answer comes back after the decline's wait (0.3 s, and 1 s past it) has run out
@@ -1806,6 +1814,8 @@ def test_a_background_decline_whose_try_ran_out_in_flight_may_still_have_landed(
                                                         {"state": "rejected", "reason": "not_stored"})
             await asyncio.get_running_loop().run_in_executor(None, finished.wait, 10)  # the call in flight ends
         finally:
+            with gate["lock"]:
+                gate["closed"] = True
             motor_client.close()
 
     with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
@@ -2011,10 +2021,38 @@ def test_shutdown_waits_for_transactions_that_outlived_their_requests(monkeypatc
         return finished, set(provider_messaging._TRANSACTIONS)
 
     assert asyncio.run(scenario()) == ([True], set())
+    # Its 10 s run from the start of shutdown, not after the drains of the other work that runs after an answer
+    # (each bounded at 10 s, one after another): the transactions keep running meanwhile, so shutdown's worst case
+    # stays 20 s, not 30 s. It is awaited before the client closes.
     source = _code_only((BACKEND / "core" / "lifespan.py").read_text())
     shutdown = source[source.index("async def shutdown_db_client"):]
-    drain = shutdown.index("await asyncio.wait_for(provider_messaging.drain_transactions(), timeout=10)")
-    assert drain < shutdown.index("client.close()")
+    start = "drain_messages_by = asyncio.get_running_loop().time() + 10"
+    drain = ("await asyncio.wait_for(provider_messaging.drain_transactions(),\n"
+             "                                   timeout=max(drain_messages_by - asyncio.get_running_loop().time(), 0))")
+    assert start in shutdown and drain in shutdown, "the message drain's 10 s don't run from the start of shutdown"
+    assert shutdown.index(start) < shutdown.index("client_requests.drain_deliveries()")
+    assert shutdown.index(start) < shutdown.index("invite_holds.drain()")
+    assert shutdown.index(drain) < shutdown.index("client.close()")
+
+
+def test_a_held_background_task_that_fails_is_logged_by_its_class(caplog):
+    """A decline left to the background that fails for a reason it doesn't handle leaves its send pending; that is
+    logged (its class only, never its text), not dropped silently."""
+    from core import provider_messaging
+
+    async def scenario():
+        async def fails():
+            raise RuntimeError("text that names r2a_admin@example.test")
+        task = asyncio.ensure_future(fails())
+        provider_messaging._hold(task)
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0)  # the done callback runs
+
+    with caplog.at_level(logging.WARNING, logger="core.provider_messaging"):
+        asyncio.run(scenario())
+    logged = [r for r in caplog.records if r.name == "core.provider_messaging"]
+    assert [r.getMessage() for r in logged] == ["a message send's background work failed: RuntimeError"], logged
+    assert logged[0].levelno == logging.ERROR
 
 
 def _code_only(source):

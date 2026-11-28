@@ -66,11 +66,11 @@ docker start mongo-dev
 ```
 
 A `mongo-dev` container made earlier as a standalone (without `--replSet`)
-can't be turned into a member in place. Remove it first, which deletes its
-data, then run the two first-time commands above:
+can't be turned into a member in place. Remove it with its volumes first,
+which deletes its data, then run the two first-time commands above:
 
 ```bash
-docker rm -f mongo-dev
+docker rm -f -v mongo-dev
 ```
 
 The script can be run again safely: it accepts a set that is already initiated,
