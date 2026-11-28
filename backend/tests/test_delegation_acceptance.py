@@ -489,8 +489,9 @@ def test_with_the_switch_off_a_delegation_is_active_at_once_and_there_is_no_answ
     granted = r.json()
     assert granted["status"] == "active" and "offered_at" not in granted
     zone = timezone(timedelta(hours=-5))
-    sent = _offer(client, ends_at=(datetime.now(timezone.utc) + timedelta(hours=3)).astimezone(zone).isoformat())
-    assert sent.json()["ends_at"].endswith("+00:00"), sent.text  # #1761: stored in UTC whatever the switch
+    end = datetime.now(timezone.utc) + timedelta(hours=3)
+    sent = _offer(client, ends_at=end.astimezone(zone).isoformat())
+    assert sent.json()["ends_at"] == end.isoformat(), sent.text  # #1761: stored in UTC whatever the switch
     assert _listing(client, GROOM)["active_for_me"] == [CAP]
     assert all("lapsed" not in d for d in _listing(client, GROOM)["delegations"])
     assert _audited(db, granted["id"]) == ["delegation.granted"]

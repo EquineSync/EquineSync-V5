@@ -2,11 +2,11 @@
 
 Every reader that grants compares the stored ``starts_at`` and ``ends_at`` text with the time now in UTC: the session
 merge (``core/delegation.active_delegated_capabilities``), training programs (``core/training_programs``), the training
-log (``core/training_log_authority``) and lesson cover (``core/lesson_coverage_safety``, tested in
-``test_pc05_coverage_safety.py``). ISO strings in different offsets don't sort as the instants they name, so ``grant``
+log (``core/training_log_authority``) and lesson cover (``core/lesson_coverage_safety``, tested end to end and on
+its own window query in ``test_pc05_coverage_safety.py``). ISO strings in different offsets don't sort as the instants they name, so ``grant``
 stores both bounds in UTC, whatever ``IDENTITY_FEATURES=delegation_acceptance`` says.
 
-Each case below is wrong when the offset is kept:
+Each case below is wrong when the offset is kept, because each instant is within the offset's five hours of now:
 - a negative offset makes an end still ahead read as passed, and a start still ahead read as passed;
 - a positive offset makes an end that has passed read as ahead, and a start that has passed read as ahead.
 
@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -55,16 +54,18 @@ def _switch_off(monkeypatch):
 
 
 def _window(case):
-    """(starts_at, ends_at, live now, seconds to wait first) for a case, as the caller sends them."""
+    """(starts_at, ends_at, live now) for a case, as the caller sends them. grant accepts a window whose end has
+    already passed (it asks only that the end is after the start), so no case waits."""
     now = datetime.now(timezone.utc)
     if case == "end ahead, sent in -05:00":
-        return (now - timedelta(minutes=1)).isoformat(), (now + timedelta(minutes=30)).astimezone(WEST).isoformat(), True, 0
+        return (now - timedelta(minutes=1)).isoformat(), (now + timedelta(minutes=30)).astimezone(WEST).isoformat(), True
     if case == "end just passed, sent in +05:00":
-        return (now - timedelta(minutes=1)).isoformat(), (now + timedelta(seconds=2)).astimezone(EAST).isoformat(), False, 3
+        return ((now - timedelta(minutes=10)).isoformat(), (now - timedelta(minutes=1)).astimezone(EAST).isoformat(),
+                False)
     if case == "start ahead, sent in -05:00":
-        return (now + timedelta(minutes=30)).astimezone(WEST).isoformat(), (now + timedelta(days=1)).isoformat(), False, 0
+        return (now + timedelta(minutes=30)).astimezone(WEST).isoformat(), (now + timedelta(days=1)).isoformat(), False
     if case == "start passed, sent in +05:00":
-        return (now - timedelta(minutes=1)).astimezone(EAST).isoformat(), (now + timedelta(days=1)).isoformat(), True, 0
+        return (now - timedelta(minutes=1)).astimezone(EAST).isoformat(), (now + timedelta(days=1)).isoformat(), True
     raise AssertionError(case)
 
 
@@ -81,7 +82,7 @@ def test_a_delegation_sent_in_another_offset_is_live_exactly_between_its_real_in
     db = isolated_app_database
     _seed(db)
     _switch_off(monkeypatch)
-    starts_at, ends_at, live, wait = _window(case)
+    starts_at, ends_at, live = _window(case)
     r = client.post("/api/delegations", headers=_headers(TRAINER),
                     json={"to_user_id": GROOM[0], "capabilities": [CAP], "starts_at": starts_at, "ends_at": ends_at,
                           "reason": "Cover while away"})
@@ -91,8 +92,6 @@ def test_a_delegation_sent_in_another_offset_is_live_exactly_between_its_real_in
     # Stored in UTC, naming the same instants the caller sent.
     assert row["starts_at"] == datetime.fromisoformat(starts_at).astimezone(timezone.utc).isoformat(), row
     assert row["ends_at"] == datetime.fromisoformat(ends_at).astimezone(timezone.utc).isoformat(), row
-    if wait:
-        time.sleep(wait)
 
     # The session merge.
     listing = client.get("/api/delegations", headers=_headers(GROOM))
@@ -115,3 +114,18 @@ def test_a_delegation_sent_in_another_offset_is_live_exactly_between_its_real_in
     programs, log = asyncio.run(read())
     want = {TRAINER[0]} if live else set()
     assert programs == want and log == want, (case, programs, log)
+
+
+def test_a_window_at_the_edge_of_the_calendar_is_refused_not_failed(client, isolated_app_database, monkeypatch):
+    """A window whose UTC moment falls outside the dates Python can hold (year 9999 in a negative offset, year 1 in a
+    positive one) is refused with 422, as any date grant can't read is, and nothing is stored."""
+    db = isolated_app_database
+    _seed(db)
+    _switch_off(monkeypatch)
+    for starts_at, ends_at in (("9999-12-31T20:00:00-05:00", "9999-12-31T22:00:00-05:00"),
+                               ("0001-01-01T01:00:00+05:00", "0001-01-02T01:00:00+05:00")):
+        r = client.post("/api/delegations", headers=_headers(TRAINER),
+                        json={"to_user_id": GROOM[0], "capabilities": [CAP], "starts_at": starts_at, "ends_at": ends_at,
+                              "reason": "Cover while away"})
+        assert r.status_code == 422 and r.json()["detail"] == "Dates must be within the supported range", r.text
+    assert db.delegations.count_documents({}) == 0

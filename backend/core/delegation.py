@@ -60,7 +60,7 @@ def acceptance_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 def _lapsed(row: Dict[str, Any], now: datetime) -> bool:
     """An offer has lapsed once its end has passed, decided on the moment, not on the stored text, so a row with
-    another offset (one stored before #1761; new ones are stored in UTC) still lapses at its real end. One with no readable end has
+    another offset (written by hand: grant has always stored offers in UTC) still lapses at its real end. One with no readable end has
     lapsed."""
     try:
         end = _parse(row.get("ends_at"))
