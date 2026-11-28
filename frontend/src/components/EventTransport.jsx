@@ -42,7 +42,7 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
     <p>{status.arrived ? "Arrival recorded" : "Arrival not recorded"}</p>
     {manage && <><p>Responsible staff · {personName(trip.responsible_user_id)}</p>{trip.notes && <p>{trip.notes}</p>}</>}
     <ul>{load.map(row => <li key={row.horse_id}>
-      Loading order {row.order} · {horseName(row.horse_id)} · {(manage ? status.horses_loaded.includes(row.horse_id) : row.loaded) ? "Recorded loaded" : "Loading not recorded"}
+      Loading order {row.order} · {horseName(row.horse_id)} · {(manage ? status.horses_loaded.includes(row.horse_id) : row.loaded) ? "Recorded loaded" : "Not currently marked loaded"}
     </li>)}</ul>
     {manage && <>
       <h4 className="font-semibold mt-3">Preparation checklist</h4>
