@@ -69,6 +69,7 @@ from mailer import send as mailer_send
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
 from core import provider_payee as payee_rules
+from core.provider_checkout_lookup import METADATA_KEY as DESTINATION_METADATA_KEY  # the lookup's own key (Q35 on #1670)
 from core.provider_access import (
     is_provider_user,
     provider_service_provider_ids,
@@ -1076,6 +1077,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "metadata": {"provider_invoice_id": invoice_id, "payee_kind": payee_kind},
             },
             "metadata": {"provider_invoice_id": invoice_id,
+                         # FF-33-R001 (Q34 point 4, Q35 on #1670): the account this session pays, so the checkout lookup
+                         # compares a lost reply's session directly. Live, with no switch; nothing else changes.
+                         DESTINATION_METADATA_KEY: connect_account_id,
                          **({"payer_kind": payer_access["payer_kind"], "payer_id": str(payer_access["payer_id"] or ""),
                              "payer_basis_ref": payer_access["basis_ref"]} if payer_access else {})},
             "success_url": f"{base_url}/billing/provider-invoices/{invoice_id}?paid=1",

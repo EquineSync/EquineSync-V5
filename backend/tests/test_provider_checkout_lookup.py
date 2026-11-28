@@ -245,9 +245,15 @@ async def _checkout(c, row, rail="card"):
     return await c.post(f"/api/provider-invoices/{row['id']}/checkout", json={"payment_rail": rail})
 
 
-async def _lose_reply(c, world, row, rail="card", *, age_minutes=6):
+async def _lose_reply(c, world, row, rail="card", *, age_minutes=6, before_metadata=False):
+    """The checkout asks Stripe for its session and the reply is lost. With `before_metadata`, the session is one the
+    checkout made before it named its destination in the session's metadata (FF-33-R001's metadata PR): such a
+    session can still be in Stripe, and only the inference rule (Q34 point 2) can bind it unpaid."""
     with pytest.raises(stripe.APIConnectionError):
         await _checkout(c, row, rail)
+    if before_metadata:
+        from core import provider_checkout_lookup as plookup
+        world.fake.sessions[-1]["metadata"].pop(plookup.METADATA_KEY)
     if age_minutes:
         await _age(world.db, row, minutes=age_minutes)
 
@@ -561,7 +567,7 @@ def test_a_paid_session_binds_on_stripes_own_record(monkeypatch, case):
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
-        await _lose_reply(c, world, row)
+        await _lose_reply(c, world, row, before_metadata=True)  # made before the checkout named its destination: the rule it tests is for such sessions
         session = fake.sessions[-1]
         fake.pay(session)
         intent = fake.intents["pi_test_1"]
@@ -608,7 +614,7 @@ def test_an_invoice_with_no_stored_account_binds_only_on_stripes_record(monkeypa
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _unstore_payee_account(c, world, row_kind)
-        await _lose_reply(c, world, row)
+        await _lose_reply(c, world, row, before_metadata=True)  # made before the checkout named its destination: the rule it tests is for such sessions
         session = fake.sessions[-1]
         if case != "unpaid":
             fake.pay(session)
@@ -640,7 +646,7 @@ def test_an_unpaid_session_binds_only_by_inference_from_stored_facts(monkeypatch
     async def check(c, world):
         db = world.db
         row = await _issue(c, world)
-        await _lose_reply(c, world, row)
+        await _lose_reply(c, world, row, before_metadata=True)  # made before the checkout named its destination: the rule it tests is for such sessions
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
         claim = datetime.fromisoformat(held["financial_effect"]["started_at"])
         if case == "account_changed":
@@ -725,22 +731,52 @@ def test_a_session_that_names_its_destination_is_compared_directly(monkeypatch, 
 
 
 @pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+@pytest.mark.parametrize("case", ["account_stored", "no_stored_account"])
+def test_a_session_the_checkout_made_is_bound_by_the_destination_it_names(monkeypatch, case, rail):
+    """FF-33-R001's metadata PR (Q35 on #1670): where the reader meets the writer. A session made by the real checkout,
+    whose reply was lost, names its destination in its own metadata, so the lookup binds it by comparing that
+    account, not by inference: it carries no inference mark, and it binds even on an invoice that stores no payee
+    account, where the inference rule would leave it held (`payee_account_unrecorded`). A key the writer and the
+    reader spelled differently would fail here."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await (_unstore_payee_account(c, world, "before_kyc_3") if case == "no_stored_account"
+                     else _issue(c, world))
+        await _lose_reply(c, world, row, rail)
+        assert fake.sessions[-1]["metadata"]["provider_connect_account_id"] == ACCOUNT  # as Stripe stores it
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        assert ("payee_connect_account_id" in held) == (case == "account_stored")
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        stored = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        assert stored["checkout_lookup_bind"]["destination_basis"] == "session_metadata"
+        assert r.json()["action"]["destination_basis"] == "session_metadata"
+        assert stored["payee_connect_account_id"] == ACCOUNT
+        assert "inferred from stored data" not in r.json()["next_step"]
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("made", ["before_the_metadata", "naming_its_destination"])
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
 @pytest.mark.parametrize("case", ["confirmed", "paid_elsewhere"])
-def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destination(monkeypatch, case, rail):
+def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destination(monkeypatch, case, rail, made):
     """Q34 on #1670, point 3: when a lookup-bound session is paid, the payment webhook reads its PaymentIntent and
     confirms the destination against the recorded account before it marks the invoice paid: on a card, at
     checkout.session.completed; on a bank transfer, at checkout.session.async_payment_succeeded, which settles it.
     A different destination does not settle: the invoice stays held and the delivery is recorded as needing
-    reconciliation."""
+    reconciliation. That holds for every lookup-bound invoice (Q35): one bound by inference, from a session made
+    before the checkout named its destination, and one bound by the destination its session names."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
-        await _lose_reply(c, world, row, rail)
+        await _lose_reply(c, world, row, rail, before_metadata=made == "before_the_metadata")
         session = fake.sessions[-1]
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
         assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
-        assert (await db.provider_invoices.find_one({"id": row["id"]}))["checkout_lookup_bind"]["destination_basis"] == "inferred"
+        assert (await db.provider_invoices.find_one({"id": row["id"]}))["checkout_lookup_bind"]["destination_basis"] == (
+            "inferred" if made == "before_the_metadata" else "session_metadata")
         fake.pay(session)
         if case == "paid_elsewhere":
             fake.intents["pi_test_1"]["transfer_data"] = {"destination": "acct_someone_else"}
@@ -847,7 +883,7 @@ def test_a_practice_invoice_is_judged_on_the_practices_own_account(monkeypatch, 
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _bill_through_practice(c, world)
-        await _lose_reply(c, world, row)
+        await _lose_reply(c, world, row, before_metadata=True)  # made before the checkout named its destination: the rule it tests is for such sessions
         session = fake.sessions[-1]
         assert fake.made[session["id"]]["destination"] == PRACTICE_ACCOUNT
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
@@ -1475,7 +1511,7 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
-        await _lose_reply(c, world, row)
+        await _lose_reply(c, world, row, before_metadata=True)  # made before the checkout named its destination: the rule it tests is for such sessions
         capture_audit(monkeypatch, [])
         first = await _lookup(db, row)
         assert first.status_code == 200 and first.json()["verdict"] == "bound", first.text
