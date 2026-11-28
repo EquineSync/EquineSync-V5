@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 
 from core import barn_scope, billing_access, invoice_aging
 from core.account_route_context import resolve_read_facility_barn_id
+from core.barn_clock import barn_zone, local_day_bounds
 from core.billing_projection import MAX_CENTS, enrich_invoices
 from core.trainer_billing_authority import program_bound
 
@@ -112,14 +113,15 @@ _NOT_AUTHORIZED_BILLING = {"status": "not_authorized", "currency": "USD", "outst
 
 async def _withheld_summary(db, barn_id: str, visibility: Dict[str, Any]) -> Dict[str, Any]:
     """The summary for a role outside the barn's staff: every key kept, every barn-wide figure null except the horse
-    count when the policy shares it. Nothing else is read. Billing reads not authorized, as before."""
+    count when the policy shares it. Nothing else is read but the barn's zone, named as it is for staff (a zone name
+    says nothing about a horse). Billing reads not authorized, as before."""
     total = await db.horses.count_documents({"barn_id": barn_id}) if visibility.get("total_horses") else None
     return {
         "total_horses": total, "feed_pending": None, "feed_today_total": None, "meds_due": None, "meds_missed": None,
         "stall_rest": None, "active_injuries": None, "billing_summary": dict(_NOT_AUTHORIZED_BILLING),
         "overdue_invoices": 0, "overdue_amount": 0.0, "pending_service_requests": None, "open_incidents": None,
-        "lessons_today": None, "avg_wellness": None, "wellness_summary": None, "visibility": visibility,
-        "_source": "engine",
+        "lessons_today": None, "avg_wellness": None, "wellness_summary": None,
+        "timezone": str((await barn_zone(db, barn_id)).key), "visibility": visibility, "_source": "engine",
     }
 
 
@@ -180,7 +182,6 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         # FF-01-R003 (the lead, 28 Nov 2026): the summary's day is the barn's own day, the day GET /tasks/today serves
         # (core/barn_clock: the barn's zone, or the default zone for a barn with none), not the UTC day. For a barn in
         # US Central the UTC day turned over at 6 pm: that evening's feed dropped out and tomorrow morning's came in.
-        from core.barn_clock import barn_zone, local_day_bounds
         zone = await barn_zone(db, barn_id)
         today_start, today_end = local_day_bounds(_now_utc(), zone)
         today_start_iso = today_start.isoformat()
@@ -257,6 +258,8 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
             "lessons_today": lessons_today,
             "avg_wellness": avg_wellness,
             "wellness_summary": wellness_summary,
+            # FF-01-R006: the zone these figures are counted on, so the overview's badge tells its time on that clock.
+            "timezone": str(zone.key),
             "visibility": visibility,
             "_source": "engine",
         }
