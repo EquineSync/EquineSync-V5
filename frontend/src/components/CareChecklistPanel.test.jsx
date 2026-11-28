@@ -140,9 +140,12 @@ test("retained reviewed clarifications reopen as history without fresh authority
   expect(api.post).not.toHaveBeenCalled();
 });
 
-// FF-08-R007 (#1700): what this checklist never reads is named, and the model's withheld lines read as withheld.
+
+// FF-08-R007 (#1700, the lead's ruling (c)): what this checklist never reads is named; with the switch on the model only
+// points, and the screen says the app's own sentence for each kind beside the barn's own words.
 const NOTE = "This checklist doesn't read these and chose nothing for them. Record them from their own source.";
-const WITHHELD = "An AI line that named a number or an amount is not shown. Amounts come only from a recorded source.";
+const MODEL = "MODEL WROTE THIS: give her 7 mL";
+const PHOTO_NOTE = "Its observations, written by the photo extraction, were sent with this selection but are not shown here. Review them in AI Review.";
 async function openWith(extra) {
   api.get.mockImplementation(async path => {
     if (path.endsWith("/context")) return { data: copy(context) };
@@ -156,6 +159,17 @@ async function openWith(extra) {
   await userEvent.click(screen.getByRole("button", { name: "Reload this private proposal" }));
   await screen.findByText("AI-curated preparation proposal — not applied care");
 }
+const scoops = { source_id: "legacy:feeding", field: "text", start: 0, end: 8 };   // "2 scoops"
+const pointed = (proposal = {}) => ({
+  model_text_shown: false,
+  not_sources: [{ id: "medication", label: "Medication orders and doses", note: NOTE }],
+  original: { ...copy(view.original), photo: { job_id: "photo", label: "Private photo extraction", as_of: null, note: PHOTO_NOTE } },
+  proposal: { items: [{ source_ids: [source.id, legacy.id], stage: "preparation", sources: [source, legacy] }],
+              findings: [{ kind: "conflict", source_ids: [source.id, legacy.id], sources: [source, legacy], span: scoops },
+                         { kind: "unclear", source_ids: [legacy.id], sources: [legacy], span: null },
+                         { kind: "missing_detail", source_ids: [source.id], sources: [source], span: null }],
+              answer_checked: true, findings_not_shown: 0, source_references_valid: true, ...proposal },
+});
 
 test("the sources this checklist never reads are listed by name when the read names them", async () => {
   await openWith({ not_sources: [{ id: "medication", label: "Medication orders and doses", note: NOTE },
@@ -165,27 +179,74 @@ test("the sources this checklist never reads are listed by name when the read na
   expect(list).toHaveTextContent(`Supplements. ${NOTE}`);
 });
 
-test("a withheld AI line reads as withheld, never as an AI question or concern", async () => {
-  await openWith({ withheld_text: WITHHELD, withheld_lines: 2,
-                   proposal: { ...copy(view.proposal), items: [{ sources: [source, legacy], questions: [WITHHELD, "Which instruction is current?"] }],
-                               conflicts: [WITHHELD] } });
-  expect(screen.getAllByText(WITHHELD)).toHaveLength(2);
-  expect(screen.queryByText(`Unverified AI question: ${WITHHELD}`)).toBeNull();
-  expect(screen.queryByText(`Unverified AI concern: ${WITHHELD}`)).toBeNull();
-  expect(screen.getByText("Unverified AI question: Which instruction is current?")).toBeInTheDocument();
-  // the reader is told how many AI lines were left out and why, never the lines (lead, #1700, 24 Nov 06:56Z)
-  expect(screen.getByText("2 AI lines were left out because they name a number or an amount.")).toBeInTheDocument();
+test("each kind of finding reads as the app's own sentence beside the barn's own words", async () => {
+  await openWith(pointed());
+  expect(screen.getByText("These two instructions may conflict.")).toBeInTheDocument();
+  expect(screen.getByText("This instruction may be unclear:")).toBeInTheDocument();
+  expect(screen.getByText("A detail may be missing here:")).toBeInTheDocument();
+  const conflict = screen.getByText("These two instructions may conflict.").closest("div");
+  expect(conflict).toHaveTextContent("2 scoops in morning");   // the barn's legacy note, as recorded
+  expect(conflict).toHaveTextContent("amount_value");          // and the recorded feeding fields
 });
 
-test("with the switch on and nothing withheld, no count is shown", async () => {
-  await openWith({ withheld_text: WITHHELD, withheld_lines: 0 });
-  expect(screen.queryByText(/left out because/)).toBeNull();
+test("a span is highlighted in the barn's own text, and said in words too", async () => {
+  await openWith(pointed());
+  const marks = document.querySelectorAll("mark");
+  expect(marks).toHaveLength(1);
+  expect(marks[0]).toHaveTextContent(/^2 scoops$/);
+  expect(marks[0].closest("p")).toHaveTextContent("text: 2 scoops in morning (The part marked: “2 scoops”.)");
 });
 
-test("one withheld AI line is counted in the singular", async () => {
-  await openWith({ withheld_text: WITHHELD, withheld_lines: 1,
-                   proposal: { ...copy(view.proposal), conflicts: [WITHHELD] } });
-  expect(screen.getByText("1 AI line was left out because it names a number or an amount.")).toBeInTheDocument();
+test("offsets count characters, as the server does", async () => {
+  const horse = { ...legacy, values: { text: "\u{1F434} 2 scoops in morning" } };
+  await openWith(pointed({ findings: [{ kind: "unclear", source_ids: [legacy.id], sources: [horse],
+                                        span: { source_id: legacy.id, field: "text", start: 2, end: 10 } }] }));
+  expect(document.querySelector("mark")).toHaveTextContent(/^2 scoops$/);
+});
+
+test("nothing the model wrote reaches the screen, wherever a view carried it", async () => {
+  await openWith(pointed({
+    items: [{ source_ids: [source.id], stage: "preparation", sources: [source], questions: [MODEL] }],
+    findings: [{ kind: "unclear", source_ids: [legacy.id], sources: [legacy], span: null, note: MODEL, text: MODEL },
+               { kind: MODEL, source_ids: [legacy.id], sources: [legacy], span: null }],
+    conflicts: [MODEL], ambiguities: [MODEL], missing_information: [MODEL], questions: [MODEL], review_summary: MODEL,
+  }));
+  expect(document.body.textContent).not.toContain(MODEL);
+  expect(document.body.textContent).not.toContain("7 mL");
+  expect(screen.queryByText(/Unverified AI/)).toBeNull();
+  expect(screen.getAllByText("This instruction may be unclear:")).toHaveLength(1);   // the unknown kind shows nothing
+});
+
+test("the photo is shown by reference, never its observations", async () => {
+  await openWith(pointed());
+  expect(document.body.textContent).toContain(PHOTO_NOTE);
+  expect(screen.getByText("Photo extraction — not horse identification")).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("C? 2 scoops");
+  expect(screen.queryByText("Photo observations — uncertain, not horse identification")).toBeNull();
+});
+
+test("an answer the server could not check shows none of it, and says so", async () => {
+  await openWith(pointed({ items: [], findings: [], answer_checked: false, source_references_valid: false }));
+  expect(screen.getByRole("alert")).toHaveTextContent("The AI answer could not be checked, so none of it is shown. The clarifications below are the app's own.");
+  expect(screen.queryByText(/cites unavailable sources/)).toBeNull();
+  expect(screen.getByRole("checkbox", { name: /I verified/ })).toBeDisabled();
+});
+
+test.each([[2, "2 AI findings could not be checked and are not shown."], [1, "1 AI finding could not be checked and is not shown."]])(
+  "%i finding(s) the server dropped are counted, never shown", async (count, text) => {
+    await openWith(pointed({ findings_not_shown: count }));
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
+test("with nothing dropped, no count is shown", async () => {
+  await openWith(pointed());
+  expect(screen.queryByText(/could not be checked/)).toBeNull();
+});
+
+test("an item the server dropped leaves the proposal unconfirmable, in words", async () => {
+  await openWith(pointed({ source_references_valid: false }));
+  expect(screen.getByRole("alert")).toHaveTextContent("An AI checklist item could not be checked, so this proposal cannot be confirmed.");
+  expect(screen.getByRole("checkbox", { name: /I verified/ })).toBeDisabled();
 });
 
 test("with the switch off the read names no gaps and its lines read as before", async () => {
@@ -193,6 +254,7 @@ test("with the switch off the read names no gaps and its lines read as before", 
   expect(screen.queryByRole("list", { name: "This checklist doesn't read these" })).toBeNull();
   expect(screen.getByText("Unverified AI question: Which instruction is current?")).toBeInTheDocument();
   expect(screen.getByText("Unverified AI concern: Amounts disagree")).toBeInTheDocument();
-  expect(screen.queryByText(/is not shown/)).toBeNull();
-  expect(screen.queryByText(/left out because/)).toBeNull();
+  expect(screen.getByText("Photo observations — uncertain, not horse identification")).toBeInTheDocument();
+  expect(screen.queryByText(/may conflict|may be unclear|may be missing/)).toBeNull();
+  expect(document.querySelector("mark")).toBeNull();
 });
