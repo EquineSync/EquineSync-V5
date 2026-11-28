@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { useOperationalContext } from "./useOperationalRecovery";
-import { failureKind } from "../lib/readFailure";
+import { readFailure } from "../lib/readFailure";
 
 // FF-01-R003 (R003-3): the barn's own day, read once for the operating center. GET /tasks/today is the barn's local day
 // (task_engine.today_view, FD-27 fenced) and names it (`local_date`, `timezone`), so the cards that need "today" take the
 // barn's date from the server, never from the browser's clock (the lead, 23 Nov 2026). Only the newest read counts; a
 // change of person or barn (or a seal before a barn switch) clears it.
-// read: loading | answered (data, at) | failed (at, retrying) | refused
+// read: loading | answered (data, at) | failed (at, retrying) | refused | signedOut
+// FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended. The read becomes signedOut, with
+// no data and no time. A card that says a line for this read says to sign in again; one that only takes the barn's
+// zone from it falls back as it does on a failed read.
 export default function useBarnToday() {
   const [read, setRead] = useState({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -22,7 +25,9 @@ export default function useBarnToday() {
       .then((response) => { if (current()) setRead({ status: "answered", data: response?.data, at: new Date().toISOString() }); })
       .catch((error) => {
         if (!current()) return;
-        setRead(failureKind(error) === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
+        const kind = readFailure(error);
+        if (kind === "signedOut") { setRead({ status: "signedOut" }); return; }
+        setRead(kind === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
       });
   }, [capture, requestConfig, attempt]);
   return { read, retry, user };

@@ -219,7 +219,12 @@ function Review({ id, onChanged }) {
           This is the provider's answer to your own decline. Another platform admin or a super admin decides it.
         </p>
       )}
-      {decidable.length > 0 && !row.can_decide && row.decide_blocked !== "own_decline" && (
+      {row.account_deleted && (
+        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-account-deleted">
+          This provider's account was deleted{row.provider_deleted_at ? ` on ${fmtDate(row.provider_deleted_at)}` : ""}. The record of the check is kept for at least seven years from then. It can't be decided or reopened.
+        </p>
+      )}
+      {decidable.length > 0 && !row.can_decide && !row.account_deleted && row.decide_blocked !== "own_decline" && (
         <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-read-only">
           You can read this credential. Only a platform admin or a super admin decides it, and never their own.
         </p>
@@ -359,7 +364,7 @@ export default function AdminCredentials() {
                     <span className="block text-[11.5px] text-equinesync-graphite/55 break-all">{row.provider?.email}</span>
                   </span>
                   <span className="min-w-0 text-[13px] text-equinesync-graphite/75">
-                    {row.credential_label} · {KIND_LABEL[row.kind] || row.kind}
+                    {row.credential_label ? `${row.credential_label} · ` : ""}{KIND_LABEL[row.kind] || row.kind}
                     <span className="block text-[11.5px] text-equinesync-graphite/55">{STATUS_LABEL[row.effective_status] || row.effective_status} · sent {fmtDate(row.created_at)}</span>
                     {/* Q24-2: a waiting check is overdue after 3 working days; the server counts them. */}
                     {row.working_days_waiting != null && (

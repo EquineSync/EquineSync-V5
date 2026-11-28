@@ -249,7 +249,7 @@ def test_every_section_says_whether_it_reached_the_limit(client, barn, isolated_
     assert body["cut_off"] == dict.fromkeys(["owners", "riders", "invoices", "student_profiles", "guardian_links",
                                              "guardian_workflow_consents", "incidents", "horses_owned_reference",
                                              "audit_log_about_me", "subscription_history", "owner_tack",
-                                             "recurring_orders", "report_settings"], False)
+                                             "recurring_orders", "report_settings", "provider_credentials"], False)
     monkeypatch.setattr(account_lifecycle, "EXPORT_CAP", 1)
     isolated_app_database.incidents.insert_one({**isolated_app_database.incidents.find_one({"id": "inc_1"}, {"_id": 0}),
                                                 "id": "inc_2"})

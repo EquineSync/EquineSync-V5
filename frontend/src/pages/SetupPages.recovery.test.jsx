@@ -40,7 +40,8 @@ const view = (Page, path) => <MemoryRouter initialEntries={[path]}><InputRecover
 test('normal setup exposes migration without requesting AI or changing readiness', async () => {
   render(view(Onboarding, '/setup/facility')); await screen.findByLabelText('barn raw');
   expect(screen.getByRole('heading', { name: 'Migrate your existing records with AI' })).toBeInTheDocument();
-  expect(api.get.mock.calls.every(([path]) => path.startsWith('/onboarding/'))).toBe(true);
+  // FF-05-R005: the migration guide asks once whether inbox search can be offered. That read is not an AI request.
+  expect(api.get.mock.calls.map(([path]) => path).filter(path => !path.startsWith('/onboarding/'))).toEqual(['/inbox/gmail/capabilities']);
   await userEvent.click(screen.getByText('Open private workflows'));
   await screen.findByText('New workflow'); expect(api.get).toHaveBeenCalledWith('/ai/workflows');
   expect(api.post).not.toHaveBeenCalled(); expect(api.patch).not.toHaveBeenCalled();

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { barnDate, barnTime } from "../../lib/barnTime";
 import { Card, StatusPill } from "../Primitives";
+import SignInAgain from "../SignInAgain";
 import { DUE_STATE } from "./SmallCards";
 
 // FF-01-R003 (R003-3), the lead (23 Nov 2026, 06:40Z), SQ1: "Assigned to you" from GET /tasks/today, the viewer's own
@@ -56,6 +57,9 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
           </button>
         </div>
       )}
+      {/* FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 on the barn's day read means the sign-in has ended. The
+          rows and the "Checked" time are gone with the read, and the card says to sign in again. */}
+      {today.status === "signedOut" && <SignInAgain testid="assigned" />}
       {rows && rows.length === 0 && <p className="text-[13px] text-equine-inkMuted">Nothing assigned to you today.</p>}
       {shown.length > 0 && (
         <ul className="space-y-2">

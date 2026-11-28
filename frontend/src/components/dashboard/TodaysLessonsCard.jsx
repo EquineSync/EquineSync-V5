@@ -4,9 +4,10 @@ import { ArrowRight } from "lucide-react";
 import { api } from "../../lib/api";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { barnLocalDate } from "../../hooks/useBarnToday";
-import { failureKind } from "../../lib/readFailure";
+import { readFailure } from "../../lib/readFailure";
 import { barnTime } from "../../lib/barnTime";
 import { Card, StatusPill } from "../Primitives";
+import SignInAgain from "../SignInAgain";
 
 // FF-01-R003 (R003-3), the lead (23 Nov 2026), SQ2: today's lessons as entries with time and status. The staff GET
 // /lessons is FD-27 fenced and takes the barn's local day; the day comes from the server's own barn-local date (the
@@ -45,7 +46,7 @@ const stateOf = (lesson) => {
 };
 
 export default function TodaysLessonsCard({ today, onRetryDay }) {
-  // loading | answered (rows, at) | failed (at, retrying) | refused
+  // loading | answered (rows, at) | failed (at, retrying) | refused | signedOut
   const [read, setRead] = useState({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const { capture, requestConfig } = useOperationalContext(() => setRead({ status: "loading" }));
@@ -69,7 +70,11 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
       })
       .catch((error) => {
         if (!newest || !current()) return;
-        setRead(failureKind(error) === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
+        // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended. What the card showed is
+        // cleared (no failure line, no "Checked" time, no Try again) and it says to sign in again.
+        const kind = readFailure(error);
+        if (kind === "signedOut") { setRead({ status: "signedOut" }); return; }
+        setRead(kind === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
       });
     return () => { newest = false; };
   }, [capture, requestConfig, attempt, day]);
@@ -79,6 +84,9 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
   if (today.status === "refused" || read.status === "refused") return null;
   const failed = dayMissing || (day && read.status === "failed");
   const loading = today.status === "loading" || (day && read.status === "loading");
+  // The sign-in has ended (a 401 on the barn's day read, or on this day's lessons read): the card says so in place of
+  // its failure line.
+  const signedOut = today.status === "signedOut" || (day && read.status === "signedOut");
   const rows = day && read.status === "answered" ? read.rows : null;
   // When it was read, or tried: the barn's day read when that is what failed; a failed read keeps it while retried.
   const checkedAt = dayMissing ? today.at : rows || failed ? read.at : null;
@@ -100,6 +108,7 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
           </button>
         </div>
       )}
+      {signedOut && <SignInAgain testid="todays-lessons" />}
       {rows && rows.length === 0 && <p className="text-[13px] text-equine-inkMuted">No lessons today.</p>}
       {rows && rows.length > 0 && (
         <ul className="space-y-2">
