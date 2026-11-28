@@ -257,6 +257,19 @@ def test_a_trainer_who_has_left_the_barn_is_not_listed(on_mongo, ds, voids, monk
     on_mongo(scenario)
 
 
+def test_only_a_trainer_is_listed_a_manager_who_takes_the_childs_lesson_opens_as_management(on_mongo, ds, voids,
+                                                                                              monkeypatch):
+    # The reader rule opens a child's agreement, as the child's own trainer, for the role "trainer" only. A manager who
+    # teaches the lesson already opens every signed copy of the barn as its management, and is not listed here.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db, trainer_id="mgr", created_by_user_id="mgr", created_at=MADE)
+        assert (await shown(db))["trainers"] == []
+    on_mongo(scenario)
+
+
 def test_a_child_whose_profile_does_not_stand_has_nobody_listed(on_mongo, ds, voids, monkeypatch):
     switched_on(monkeypatch)
 
@@ -335,6 +348,31 @@ def test_with_the_switch_off_the_panel_answers_404(on_mongo, ds, voids, monkeypa
         assert (await panel(db)).status_code == 200
         monkeypatch.delenv("COMMS_FEATURES", raising=False)
         assert nothing_named(await panel(db))
+    on_mongo(scenario)
+
+
+def test_asked_directly_the_panel_refuses_with_the_switch_off_and_anyone_who_is_not_this_barns_management(
+        on_mongo, ds, voids, monkeypatch):
+    # The read loads nothing while the switch is off, and reads only the signed-in barn. The panel does not rest on
+    # either: asked directly, it makes both checks itself.
+    from core import signed_copy_footing, signed_copy_readers
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db, created_by_user_id="trina", created_at=MADE)
+        request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        manager = await db.users.find_one({"id": "mgr"}, {"_id": 0})
+        trina = await db.users.find_one({"id": "trina"}, {"_id": 0})
+        assert (await signed_copy_footing.panel(db, request=request, user=manager))["applies"] is True
+        for refused_user in (trina, {**manager, "barn_id": "barn-2"}, {}):
+            with pytest.raises(signed_copy_readers.NotFound):
+                await signed_copy_footing.panel(db, request=request, user=refused_user)
+        with pytest.raises(signed_copy_readers.NotFound):
+            await signed_copy_footing.panel(db, request=None, user=manager)
+        monkeypatch.delenv("COMMS_FEATURES", raising=False)
+        with pytest.raises(signed_copy_readers.NotFound):
+            await signed_copy_footing.panel(db, request=request, user=manager)
     on_mongo(scenario)
 
 
