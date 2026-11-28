@@ -12,9 +12,9 @@ What "runs" means here: the caller gets past the gate to the handler's next step
 exactly as the founder is at the same made-up target, in words that are not a gate's; a batch's pass runs once. A
 refused caller gets its gate's own status and words, never reaches the step-up or the pass, and every 403 on an audited
 router leaves an audited denial. An allowed role without a privileged session is refused by the session check (D-03):
-the gate's own, or on the care reminders the step-up's, as today. Each gate asks the table with its own route's key. The provider fee tier, the barn platform fee and the KYC
-override and review are also run against seeded targets, so an allowed caller's write takes effect and a refused
-caller's leaves the target as it was."""
+the gate's own, or on the care reminders the step-up's, as today. Each gate asks the table with its own route's key.
+The provider fee tier, the barn platform fee and the KYC override and review are also run against seeded targets, so an
+allowed caller's write takes effect and a refused caller's leaves the target as it was."""
 from __future__ import annotations
 
 import csv
@@ -93,7 +93,9 @@ PASSES = {
     "POST /api/admin/billing/dunning/tick": "dunning",
     "POST /api/admin/billing/kyc/reminders/run": "kyc_reminders",
     CARE_REMINDERS_RUN: "care_reminders",
-    PROVIDER_INVOICES_RUN: "provider_invoices",  # counted at the pass's service-plan step (its recurring and reminder steps run for real, on the test database)
+    # The provider-invoice run is counted at its pass's service-plan step; its recurring and reminder steps run for
+    # real, on the test database.
+    PROVIDER_INVOICES_RUN: "provider_invoices",
 }
 # The routers whose routes don't audit their own 403s today (APG-00 F-06-4): a refusal there leaves no denial row,
 # with the switch on or off. The matrix records their audit as P01-E3's (the provider-invoice run) and P01-E5's (the
@@ -595,8 +597,25 @@ def _asked_keys(handler) -> set:
             continue
         arg = node.args[position] if len(node.args) > position else next(
             (k.value for k in node.keywords if k.arg == name), None)
-        keys.add(arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else repr(arg))
+        keys.add(arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+                 else f"<not a literal: {ast.dump(arg) if arg is not None else None}>")
     return keys
+
+
+_METHODS = ("GET ", "POST ", "PUT ", "PATCH ", "DELETE ")
+
+
+def _is_route(fn) -> Optional[str]:
+    """``METHOD /api/path`` for a function decorated ``@router.<method>(path)``, else None."""
+    import ast
+
+    for deco in fn.decorator_list:
+        if (isinstance(deco, ast.Call) and isinstance(deco.func, ast.Attribute)
+                and isinstance(deco.func.value, ast.Name) and deco.func.value.id == "router"
+                and deco.func.attr in ("get", "post", "put", "patch", "delete") and deco.args
+                and isinstance(deco.args[0], ast.Constant)):
+            return f"{deco.func.attr.upper()} /api{deco.args[0].value}"
+    return None
 
 
 def test_each_h3_route_asks_the_table_with_its_own_key():
@@ -609,21 +628,22 @@ def test_each_h3_route_asks_the_table_with_its_own_key():
     for rel in ROUTE_FILES:
         tree = ast.parse((BACKEND / rel).read_text(encoding="utf-8"))
         for fn in ast.walk(tree):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for deco in fn.decorator_list:
-                if (isinstance(deco, ast.Call) and isinstance(deco.func, ast.Attribute)
-                        and isinstance(deco.func.value, ast.Name) and deco.func.value.id == "router"
-                        and deco.func.attr in ("get", "post", "put", "patch", "delete") and deco.args
-                        and isinstance(deco.args[0], ast.Constant)):
-                    route = f"{deco.func.attr.upper()} /api{deco.args[0].value}"
-                    for key in _asked_keys(fn):
-                        asked.setdefault(key, set()).add(route)
+            route = _is_route(fn) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+            if route:
+                for key in _asked_keys(fn):
+                    asked.setdefault(key, set()).add(route)
+        # A call that asks with a literal key anywhere outside a route handler (a shared helper asking on a handler's
+        # behalf) would hide which route it gates: only the helpers that take the key as a parameter may ask.
+        inside = {id(call) for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  and _is_route(fn) for call in ast.walk(fn) if isinstance(call, ast.Call)}
+        outside = sorted(f"{rel}:{call.lineno}" for call in ast.walk(tree) if isinstance(call, ast.Call)
+                         and id(call) not in inside and any(k.startswith(_METHODS) for k in _asked_keys(call)))
+        assert not outside, outside
     wrong = {key: sorted(asked.get(key, set())) for key in H3
              if asked.get(key, set()) != {key} | OTHER_ASKERS.get(key, set())}
     assert not wrong, wrong
     # Nothing asks with a key that isn't a literal, or that isn't a row the switch decides.
-    assert not {key for key in asked if not key.startswith(("GET ", "POST ", "PUT ", "PATCH ", "DELETE "))}, asked
+    assert not {key for key in asked if not key.startswith(_METHODS)}, asked
     assert set(asked) <= set(_pa().ENFORCED), sorted(set(asked) - set(_pa().ENFORCED))
 
 
