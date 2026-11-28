@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, List
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from core.barn_clock import barn_settings, zone_for
+from core.barn_clock import barn_zone
 from core.horse_scope import NOT_MERGED
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -90,13 +90,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ]
         upcoming_lessons = [row for row in lessons if not row.get("completed")]
 
-        # FF-01-R006 (R006-1c-3), the lead (28 Nov 2026): the zone of the barn this center reads (the request's barn,
-        # as barn_filter scopes every read above), so the page's "Updated" time is told on that barn's clock. A barn
-        # with no zone set reads on the default zone, as GET /tasks/today names it. When the request's barn id names no
-        # barn (a sign-up's own workspace has none), there is no barn's clock: no zone is given, and the page says the
-        # time is the viewer's own.
-        barn = await barn_settings(db, resolve_barn_id(user))
-        timezone = str(zone_for(barn.get("timezone")).key) if barn else None
+        # FF-01-R006 (R006-1c-3), the lead (28 Nov 2026): the badge names the clock the data was computed on. That is
+        # the zone of the barn this center reads (the request's barn, as barn_filter scopes every read above), from
+        # barn_zone, as GET /tasks/today names it for the same person: a barn with no zone set, or a sign-up's own
+        # workspace, reads on the default zone. Never empty, so the trainer's Today and this page tell one clock.
+        timezone = str((await barn_zone(db, resolve_barn_id(user))).key)
 
         return {
             "trainer": {
