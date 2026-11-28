@@ -52,6 +52,8 @@ test("'How cancelling works' lands on a section of the Terms page that explains 
   const { container } = render(<MemoryRouter><LegalPage doc="terms" /></MemoryRouter>);
   const section = [...container.querySelectorAll("section[id]")].find((s) => s.id === anchor);
   expect(section).toBeDefined();
-  const paragraphs = [...section.querySelectorAll("p")].map((p) => p.textContent).join(" ");
-  expect(paragraphs).toMatch(/\bcancel/i);
+  // A sentence about cancelling a plan, not any "cancel": section 8's "Reply STOP to cancel" (SMS) must not do (the
+  // independent read of #1754).
+  const sentences = [...section.querySelectorAll("p")].flatMap((p) => p.textContent.split(/(?<=\.)\s+/));
+  expect(sentences.filter((s) => /\bcancel/i.test(s) && /\b(subscription|plan)\b/i.test(s))).not.toHaveLength(0);
 });
