@@ -8,7 +8,8 @@ jest.mock("../lib/api", () => ({
 }));
 import { api } from "../lib/api";
 import SignedCopyFooting, {
-  CANNOT_READ, DOES_NOT_APPLY, NOBODY, NOT_AVAILABLE, TITLE,
+  CANNOT_READ, DOES_NOT_APPLY, FOOTING_NOT_RECORDED, NO_LONGER_HOLDS, NOBODY, NOT_AVAILABLE, OPENED_NOBODY, OPENED_TITLE,
+  TITLE,
 } from "./SignedCopyFooting";
 
 // #1747. Founder SC-3t: "Each lesson and place is recorded with who made it, so it can be checked afterwards."
@@ -342,4 +343,83 @@ test("closing and opening the panel reads again, so what it shows is what is tru
   await openPanel();                                   // opens and reads again
   expect(api.get).toHaveBeenCalledTimes(2);
   expect(screen.getByText(NOBODY)).toBeInTheDocument();
+});
+
+// ---------- #1747 PR 2: who has opened the signed copy, and on what footing ----------
+
+const anOpen = (fields = {}) => ({
+  by: person("Trina"), at: "2026-11-25T10:00:00+00:00", recorded: true, part: "document",
+  footing: { ground: "lesson", found: true, starts_at: "2026-12-01T16:00:00+00:00",
+    tie: { kind: "rider_record", rider_name: "Teen Rider" } },
+  holds: true, ...fields,
+});
+const openedBy = () => screen.getByRole("region", { name: OPENED_TITLE });
+
+test("every open by a trainer is listed as the server gives it, newest first: who, when, which part, the footing", async () => {
+  answering(answers([trainer([lesson()])], { opened: [
+    anOpen({ part: "certificate", at: "2026-11-26T09:00:00+00:00" }),
+    anOpen(),
+  ] }));
+  await show();
+  await openPanel();
+  const items = Array.from(openedBy().querySelectorAll("li")).map((li) => li.textContent);
+  expect(items).toEqual([
+    "Trina opened the signing certificate on DT(2026-11-26T09:00:00+00:00). "
+      + "On a lesson on DT(2026-12-01T16:00:00+00:00). Tied to the child by the rider record \"Teen Rider\".",
+    "Trina opened the signed agreement on DT(2026-11-25T10:00:00+00:00). "
+      + "On a lesson on DT(2026-12-01T16:00:00+00:00). Tied to the child by the rider record \"Teen Rider\".",
+  ]);
+  expect(screen.queryByText(NO_LONGER_HOLDS)).toBeNull();
+});
+
+test("a footing that no longer holds says so in words", async () => {
+  answering(answers([], { opened: [anOpen({ holds: false })] }));
+  await show();
+  await openPanel();
+  expect(openedBy()).toHaveTextContent(NO_LONGER_HOLDS);
+  expect(screen.getByText(NOBODY)).toBeInTheDocument();          // no trainer can open it now
+});
+
+test("an open from before footings were recorded reads footing not recorded, and says nothing of holding", async () => {
+  answering(answers([], { opened: [anOpen({ footing: null, holds: null })] }));
+  await show();
+  await openPanel();
+  expect(openedBy()).toHaveTextContent(`Trina opened the signed agreement on DT(2026-11-25T10:00:00+00:00). ${FOOTING_NOT_RECORDED}`);
+  expect(screen.queryByText(NO_LONGER_HOLDS)).toBeNull();
+});
+
+test("when no trainer has opened it, the part says so", async () => {
+  answering(answers([trainer([lesson()])], { opened: [] }));
+  await show();
+  await openPanel();
+  expect(openedBy()).toHaveTextContent(OPENED_NOBODY);
+  expect(OPENED_NOBODY).toBe("No trainer has opened this signed copy.");
+});
+
+test("a standing place, an agreement, and a record no longer on file are each said in words", async () => {
+  answering(answers([], { opened: [
+    anOpen({ footing: { ground: "standing_place", found: true, weekday: 1, start: "16:00",
+      tie: { kind: "rider_record", rider_name: "Teen Rider" } } }),
+    anOpen({ footing: { ground: "agreement", found: true, in_force_from: "2026-02-01", tie: { kind: "agreement" } } }),
+    anOpen({ footing: { ground: "lesson", found: false, starts_at: null, tie: { kind: "lesson" } }, holds: false }),
+    anOpen({ footing: { ground: "standing_place", found: false, weekday: null, start: null,
+      tie: { kind: "rider_record", rider_name: null } }, holds: false }),
+  ] }));
+  await show();
+  await openPanel();
+  const items = Array.from(openedBy().querySelectorAll("li")).map((li) => li.textContent);
+  expect(items[0]).toContain("On a standing place: Tuesdays at 16:00. Tied to the child by the rider record \"Teen Rider\".");
+  expect(items[1]).toContain("On a training agreement in force from D(2026-02-01). Tied to the child by the agreement, which names the child.");
+  expect(items[2]).toContain("On a lesson that is no longer on record. Tied to the child by the lesson itself, which names the child.");
+  expect(items[2]).toContain(NO_LONGER_HOLDS);
+  expect(items[3]).toContain("On a standing place that is no longer on record. Tied to the child by a rider record.");
+});
+
+test("an opener who is no longer a member, or whose account is gone, is still listed and marked", async () => {
+  answering(answers([], { opened: [anOpen({ by: person("Trina", false), holds: false }), anOpen({ by: person(null, false) })] }));
+  await show();
+  await openPanel();
+  const items = Array.from(openedBy().querySelectorAll("li")).map((li) => li.textContent);
+  expect(items[0]).toMatch(/^Trina \(not a current member of this barn\) opened the signed agreement/);
+  expect(items[1]).toMatch(/^A trainer whose name is not available \(not a current member of this barn\) opened the signed agreement/);
 });

@@ -10,10 +10,7 @@ One read, `GET /api/document-signatures/requests/{id}/trainer-grounds`, for the 
 is built from the records the rule itself rests on (core/child_rider_trainers hands them back), so what it lists is
 what the rule opens. Real Mongo; the agreement is the minor's kept one the SC-3 tests use.
 """
-import logging
-
 import pytest
-from pymongo.errors import AutoReconnect, OperationFailure
 
 from core import child_rider_trainers, lesson_openings
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
@@ -494,74 +491,59 @@ async def events_indexes(db):
             for info in await db.lesson_training_events.list_indexes().to_list(50)}
 
 
-def footing_log(caplog):
-    return [record.getMessage() for record in caplog.records if record.name == "core.signed_copy_footing"]
+def test_startup_makes_the_substitution_events_index_in_a_step_of_its_own():
+    # Lead, 28 Nov 2026 22:05Z: "move _index_substitutions out of the request path into core/lifespan's startup block
+    # (one _ensure_index_on_keys line in a step of its own), so a manager's first panel view never starts an index
+    # build." Its own step, beside the other lesson indexes: a failure costs only speed, so it is logged and never
+    # stops a boot. The keys are the ones the panel reads the events by.
+    import inspect
+    from core import lifespan, signed_copy_footing
+    assert getattr(signed_copy_footing, "EVENTS_INDEX", None) == EVENTS_KEYS
+    assert ('            try:\n'
+            '                await _ensure_index_on_keys(db.lesson_training_events, '
+            '[("record_id", 1), ("event_type", 1), ("created_at", 1)])\n'
+            '            except Exception:\n'
+            '                logger.exception("substitution-events index creation failed') in inspect.getsource(lifespan)
 
 
-def test_the_panel_makes_the_events_index_when_none_exists(on_mongo, ds, voids, monkeypatch, caplog):
-    # The panel reads each shown lesson's substitution events by lesson. Where no index on those keys exists, a read
-    # with a lesson to show makes one, and logs nothing. (Each scenario has a database of its own, made and dropped by
-    # on_mongo, so no other test's index is there.)
+def test_a_panel_read_makes_no_index(on_mongo, ds, voids, monkeypatch):
+    # A manager's view never starts an index build: with no index on the events, a read that shows a lesson leaves the
+    # indexes as they were. (Each scenario has a database of its own, made and dropped by on_mongo.)
     switched_on(monkeypatch)
 
     async def scenario(db, api):
         await the_childs_agreement(db, api, monkeypatch, rider=TIED)
         await a_lesson(db, created_by_user_id="trina", created_at=MADE)
-        assert EVENTS_KEYS not in (await events_indexes(db)).values()
-        assert [t["name"] for t in (await shown(db))["trainers"]] == ["Trina"]
-        assert EVENTS_KEYS in (await events_indexes(db)).values()
-    with caplog.at_level(logging.WARNING, logger="core.signed_copy_footing"):
-        on_mongo(scenario)
-    assert footing_log(caplog) == []
-
-
-def test_an_index_on_the_same_keys_made_by_hand_does_not_stop_the_panel(on_mongo, ds, voids, monkeypatch, caplog):
-    # MongoDB refuses a second index on the same keys under another name. Where one exists, made by hand or by Atlas,
-    # the panel makes no other, logs nothing and answers (as core/lifespan does for its own indexes).
-    switched_on(monkeypatch)
-
-    async def scenario(db, api):
-        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
-        await db.lesson_training_events.create_index(EVENTS_KEYS, name="made_by_hand")
+        await substituted(db, T1, "mgr", trainer="trina")
         before = await events_indexes(db)
-        await a_lesson(db, created_by_user_id="trina", created_at=MADE)
+        assert EVENTS_KEYS not in before.values()
         assert [t["name"] for t in (await shown(db))["trainers"]] == ["Trina"]
         assert await events_indexes(db) == before
-    with caplog.at_level(logging.WARNING, logger="core.signed_copy_footing"):
-        on_mongo(scenario)
-    assert footing_log(caplog) == []
+    on_mongo(scenario)
 
 
-@pytest.mark.parametrize("failure", ["refused-with-a-code", "a-lost-connection-with-no-code",
-                                     "an-error-from-outside-the-driver"])
-def test_when_the_events_index_cannot_be_made_the_panel_still_answers_and_the_log_says_why(on_mongo, ds, voids,
-                                                                                         monkeypatch, caplog, failure):
-    # An index is for speed. If it cannot be made, whatever the error, the panel answers without it, and the log names
-    # the error, with its code where it has one. Here the helper raises: the database user may not create indexes;
-    # the connection is lost (not an OperationFailure, and no code); an error that is not the driver's at all. Never
-    # the error's message, which can name the database. The stub is seen because the helper is imported each time the
-    # panel needs it; whether that import is inside the try (so that a failed import is caught too) is not tested here.
+def test_with_the_startup_index_the_panels_events_read_is_an_index_scan(on_mongo, ds, voids, monkeypatch):
+    # The read the panel makes for each shown lesson, through the index startup makes: only that lesson's events are
+    # examined, not every barn's.
     switched_on(monkeypatch)
-    error, said = {
-        "refused-with-a-code": (
-            OperationFailure("not authorized on equinesync to execute command { createIndexes: ... }", code=13),
-            "OperationFailure (code 13)"),
-        "a-lost-connection-with-no-code": (AutoReconnect("connection closed by equinesync-db:27017"), "AutoReconnect"),
-        "an-error-from-outside-the-driver": (RuntimeError("equinesync-db: the index helper failed"), "RuntimeError"),
-    }[failure]
-
-    async def cannot_make(collection, keys):
-        raise error
-
-    monkeypatch.setattr("core.lifespan._ensure_index_on_keys", cannot_make)
 
     async def scenario(db, api):
-        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
-        await a_lesson(db, created_by_user_id="trina", created_at=MADE)
-        assert [t["name"] for t in (await shown(db))["trainers"]] == ["Trina"]
-    with caplog.at_level(logging.WARNING, logger="core.signed_copy_footing"):
-        on_mongo(scenario)
-    assert footing_log(caplog) == [f"signed_copy_footing: the substitution events index was not made: {said}"]
+        from core import lifespan, signed_copy_footing
+        assert hasattr(signed_copy_footing, "EVENTS_INDEX") and hasattr(signed_copy_footing, "_substitutions_filter")
+        await lifespan._ensure_index_on_keys(db.lesson_training_events, signed_copy_footing.EVENTS_INDEX)
+        await db.lesson_training_events.insert_many(
+            [{"id": f"ev-other-{n}", "barn_id": BARN, "collection": "lessons", "record_id": f"les-other-{n}",
+              "event_type": "lesson.substituted", "created_at": T1, "metadata": {}} for n in range(40)]
+            + [{"id": f"ev-{n}", "barn_id": BARN, "collection": "lessons", "record_id": "les-1",
+                "event_type": "lesson.substituted", "created_at": at, "metadata": {}} for n, at in enumerate((T1, T2))])
+        plan = await db.command("explain", {"find": "lesson_training_events",
+                                            "filter": signed_copy_footing._substitutions_filter("les-1"),
+                                            "sort": dict(signed_copy_footing.SUBSTITUTIONS_SORT)},
+                                verbosity="executionStats")
+        assert "COLLSCAN" not in str(plan["queryPlanner"]["winningPlan"]), plan["queryPlanner"]["winningPlan"]
+        assert plan["executionStats"]["totalDocsExamined"] == 2
+        assert [e["created_at"] for e in await signed_copy_footing._substitutions(db, {"id": "les-1"})] == [T1, T2]
+    on_mongo(scenario)
 
 
 def test_a_standing_place_shows_each_edit_of_its_opening(on_mongo, ds, voids, monkeypatch):

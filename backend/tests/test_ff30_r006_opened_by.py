@@ -1,0 +1,261 @@
+"""#1747 PR 2: "Opened by". Every open of a child rider's signed copy by a trainer, for the barn's management, with
+the footing the trainer opened on, behind COMMS_FEATURES=docusign_signed_copies + signature_webhook_gate.
+
+Lead, 28 Nov 2026 (after 16:03Z): (i) a second part of the panel lists every open of this signed copy by a trainer,
+newest first: who, when, which part, read on the server from the required audit rows (READ_ACTION, resource_type
+document_request, resource_id the request), not through the audit route; empty: "No trainer has opened this signed
+copy." (ii) From this PR on, an open by a trainer records its footing in the same required row: the kind of ground, the
+id of the record that satisfied it, and what made the tie; older opens show "footing not recorded". (iii) The footing
+is marked "no longer holds" when it is not among today's grounds. Tests named: a trainer who opened then cancelled the
+lesson is still listed; a trainer who never opened is not; the row is written before the bytes; a family, a trainer
+and another barn get the 404.
+
+Real Mongo; the child's kept agreement and seeds are the SC-3 tests' (test_ff30_r006_child_rider_trainers).
+"""
+import pytest
+
+from core import audit, lesson_openings
+from core.signed_copy_readers import READ_ACTION
+from test_docusign_sending import BARN, ds, on_mongo, user  # noqa: F401 - fixtures
+from test_ff30_r006_child_rider_trainers import (CHILD, RIDER, a_lesson, a_place, an_agreement, opens,
+                                                 the_childs_agreement)
+from test_ff30_r006_f1c_readers import nothing_named, staff_side, switched_on
+from test_ff30_r006_signed_copies import PDF
+from test_ff30_r006_who_made_it import TIED, only, panel, person, shown
+from test_guardian_envelopes import voids  # noqa: F401 - a fixture
+from test_signer_copies import as_person
+
+UNTIED = {key: value for key, value in RIDER.items() if key != "student_profile_id"}   # a rider record that ties nothing
+
+
+async def read_rows(db):
+    """The required rows of opens of this request's signed copy, oldest first."""
+    return await db.audit_log.find({"action": READ_ACTION, "resource_id": "req-1"}, {"_id": 0}).sort("ts", 1).to_list(50)
+
+
+async def opened(db, who="trina", part=None):
+    response = await as_person(db, who, path=staff_side(part=part))
+    assert response.status_code == 200 and response.content == PDF, response.status_code
+    return (await read_rows(db))[-1]
+
+
+# ---------- (ii) the footing is recorded at the open, in the same required row ----------
+
+@pytest.mark.parametrize("ground", ["a-lesson-tied-by-the-rider-record", "a-lesson-that-names-the-child-itself",
+                                    "a-standing-place", "an-agreement-that-names-the-child"])
+def test_a_trainers_open_records_its_footing_in_the_required_row(on_mongo, ds, voids, monkeypatch, ground):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        if ground == "a-lesson-tied-by-the-rider-record":
+            await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+            await a_lesson(db)
+            footing = {"ground": "lesson", "record_id": "les-1", "tie": {"kind": "rider_record", "rider_id": "r-teen"}}
+        elif ground == "a-lesson-that-names-the-child-itself":
+            await the_childs_agreement(db, api, monkeypatch, rider=UNTIED)
+            await a_lesson(db, student_profile_id=CHILD)
+            footing = {"ground": "lesson", "record_id": "les-1", "tie": {"kind": "lesson"}}
+        elif ground == "a-standing-place":
+            await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+            await a_place(db)
+            footing = {"ground": "standing_place", "record_id": "lsc-1",
+                       "tie": {"kind": "rider_record", "rider_id": "r-teen"}}
+        else:
+            await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+            await an_agreement(db, beneficiary={"kind": "student", "id": CHILD})
+            footing = {"ground": "agreement", "record_id": "tba-1", "version": 1, "tie": {"kind": "agreement"}}
+        row = await opened(db)
+        assert row["actor_user_id"] == "trina" and row["resource_type"] == "document_request"
+        assert row["metadata"]["reader"] == "trainer" and row["metadata"]["part"] == "document"
+        assert row["metadata"].get("footing") == footing
+    on_mongo(scenario)
+
+
+def test_the_footing_recorded_is_the_first_ground_in_the_rules_order(on_mongo, ds, voids, monkeypatch):
+    # A lesson still to come, a standing place and an agreement all hold: the rule asks for a lesson first, so the
+    # lesson is what the open rests on.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await an_agreement(db, beneficiary={"kind": "student", "id": CHILD})
+        await a_place(db)
+        await a_lesson(db)
+        assert ((await opened(db))["metadata"].get("footing") or {}).get("ground") == "lesson"
+    on_mongo(scenario)
+
+
+def test_an_open_by_the_barns_management_records_no_footing(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        row = await opened(db, who="mgr")
+        assert row["metadata"]["reader"] == "management" and "footing" not in row["metadata"]
+    on_mongo(scenario)
+
+
+def test_no_bytes_go_out_to_a_trainer_without_the_row_that_records_the_footing(on_mongo, ds, voids, monkeypatch):
+    # The row is written before the bytes: when the audit store refuses it, the trainer gets a 503 and no PDF.
+    switched_on(monkeypatch)
+
+    async def unavailable(**kwargs):
+        raise audit.AuditUnavailable(kwargs["action"])
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        monkeypatch.setattr(audit, "record_required", unavailable)
+        refused = await as_person(db, "trina", path=staff_side())
+        assert refused.status_code == 503 and b"%PDF" not in refused.content
+        assert await read_rows(db) == []
+    on_mongo(scenario)
+
+
+# ---------- (i) the panel lists every open by a trainer, newest first ----------
+
+def test_every_open_by_a_trainer_is_listed_newest_first_with_who_when_which_part_and_the_footing(on_mongo, ds, voids,
+                                                                                                   monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        first = await opened(db)
+        second = await opened(db, part="certificate")
+        starts = (await db.lessons.find_one({"id": "les-1"}))["start_time"]
+        lesson = {"ground": "lesson", "found": True, "starts_at": starts,
+                  "tie": {"kind": "rider_record", "rider_name": "Teen Rider"}}
+        assert (await shown(db)).get("opened") == [
+            {"by": person("Trina"), "at": second["ts"], "recorded": True, "part": "certificate", "footing": lesson,
+             "holds": True},
+            {"by": person("Trina"), "at": first["ts"], "recorded": True, "part": "document", "footing": lesson,
+             "holds": True}]
+    on_mongo(scenario)
+
+
+def test_a_trainer_who_opened_and_then_cancelled_the_lesson_is_still_listed_and_it_no_longer_holds(on_mongo, ds, voids,
+                                                                                                    monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        await opened(db)
+        await db.lessons.update_one({"id": "les-1"}, {"$set": {"status": "cancelled"}})
+        assert not await opens(db)                                 # the ground is gone: the trainer cannot open now
+        answer = await shown(db)
+        assert answer["trainers"] == []
+        entry = only(answer.get("opened") or [])
+        assert entry["by"] == person("Trina") and entry["holds"] is False
+        assert entry["footing"]["ground"] == "lesson" and entry["footing"]["found"] is True
+    on_mongo(scenario)
+
+
+def test_a_trainer_who_never_opened_is_not_listed_and_nor_are_managements_own_opens(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)                                         # Trina could open it, and has not
+        await opened(db, who="mgr")
+        answer = await shown(db)
+        assert [t["name"] for t in answer["trainers"]] == ["Trina"]
+        assert answer.get("opened") == []
+    on_mongo(scenario)
+
+
+def test_an_open_from_before_footings_were_recorded_reads_footing_not_recorded(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        row = await opened(db)
+        await db.audit_log.update_one({"id": row["id"]}, {"$unset": {"metadata.footing": ""}})
+        entry = only((await shown(db)).get("opened") or [])
+        assert entry["footing"] is None and entry["holds"] is None and entry["by"] == person("Trina")
+    on_mongo(scenario)
+
+
+def test_the_footing_says_what_its_record_is_now_and_when_the_record_is_gone(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_place(db)
+        await opened(db)
+        place = only((await shown(db)).get("opened") or [])["footing"]
+        assert place == {"ground": "standing_place", "found": True, "weekday": 2, "start": "16:00",
+                         "tie": {"kind": "rider_record", "rider_name": "Teen Rider"}}
+        await db[lesson_openings.COMMITMENTS].delete_one({"id": "lsc-1"})
+        entry = only((await shown(db)).get("opened") or [])
+        assert entry["footing"] == {"ground": "standing_place", "found": False, "weekday": None, "start": None,
+                                    "tie": {"kind": "rider_record", "rider_name": "Teen Rider"}}
+        assert entry["holds"] is False
+    on_mongo(scenario)
+
+
+def test_an_agreements_footing_says_from_when_it_is_in_force_and_that_it_names_the_child(on_mongo, ds, voids,
+                                                                                         monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await an_agreement(db, beneficiary={"kind": "student", "id": CHILD}, effective_from="2026-02-01")
+        await opened(db)
+        entry = only((await shown(db)).get("opened") or [])
+        assert entry["footing"] == {"ground": "agreement", "found": True, "in_force_from": "2026-02-01",
+                                    "tie": {"kind": "agreement"}}
+        assert entry["holds"] is True
+    on_mongo(scenario)
+
+
+def test_an_opener_who_has_left_the_barn_is_named_marked_and_their_footing_no_longer_holds(on_mongo, ds, voids,
+                                                                                           monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        await opened(db)
+        await db.users.update_one({"id": "trina"}, {"$set": {"barn_id": "barn-2"}})     # she has moved barns
+        entry = only((await shown(db)).get("opened") or [])
+        assert entry["by"] == person("Trina", here=False) and entry["holds"] is False
+    on_mongo(scenario)
+
+
+def test_opens_of_another_request_or_in_another_barn_or_by_no_trainer_are_not_listed(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        row = await opened(db)
+        mine = {key: value for key, value in row.items() if key != "id"}
+        await db.audit_log.insert_many([
+            {**mine, "id": "other-request", "resource_id": "req-2"},
+            {**mine, "id": "other-barn", "barn_id": "barn-elsewhere"},
+            {**mine, "id": "a-guardian", "metadata": {**row["metadata"], "reader": "guardian"}},
+            {**mine, "id": "another-action", "action": "document_request.signed_copy.listed"},
+            {**mine, "id": "a-refusal", "outcome": "denied"}])
+        assert [entry["at"] for entry in (await shown(db)).get("opened") or []] == [row["ts"]]
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("who", ["mom", "teen", "trina", "another-barns-manager"])
+def test_who_opened_is_read_by_this_barns_management_only(on_mongo, ds, voids, monkeypatch, who):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        await opened(db)
+        if who == "another-barns-manager":
+            await db.users.insert_one({**user("other-mgr", role="barn_manager"), "barn_id": "barn-elsewhere"})
+            response = await panel(db, "other-mgr")
+        else:
+            response = await panel(db, who)
+        assert nothing_named(response), who
+    on_mongo(scenario)
