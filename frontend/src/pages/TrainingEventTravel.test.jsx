@@ -52,7 +52,7 @@ test("FF-17-R004 each trip separates its plan from physical loading and arrival 
   expect(screen.queryByText(/Stall 8/)).not.toBeNull();
   expect(screen.queryByText(/Planned departure.*2026-12-01 08:00/i)).not.toBeNull();
   expect(screen.queryByText(/Planned arrival.*2026-12-01 09:00/i)).not.toBeNull();
-  expect(screen.queryByText(/Loading order 1.*Raven.*Loading not recorded/i)).not.toBeNull();
+  expect(screen.queryByText(/Loading order 1.*Raven.*Not currently marked loaded/i)).not.toBeNull();
 });
 
 test("FF-17-R004 checking a preparation item sends its version once and focuses the confirmed outcome", async () => {
@@ -364,4 +364,19 @@ test("FF-17-R004 a refused staff directory offers the available trainer director
   fireEvent.click(await screen.findByRole("button", { name: "Add trip" }));
   await waitFor(() => expect(screen.queryByRole("option", { name: "Morgan Trainer" })).not.toBeNull());
   expect(api.get.mock.calls.some(([url]) => url === "/trainer/directory")).toBe(true);
+});
+
+test.each(["staff", "family"])("FF-17-R004 %s sees the latest loading state after a recorded unloading", async actor => {
+  const observations = ["loaded", "unloaded"].map((kind,i) => ({ id: "o" + i, kind, horse_id: "h1", at: "2026-12-01T0" + (7+i) + ":00" }));
+  const returned = actor === "staff" ? { ...trip, observations } : {
+    id: trip.id, kind: trip.kind, direction: trip.direction, label: trip.label, my_horses: [{ horse_id: "h1", order: 1, loaded: false }],
+    departed: false, arrived: false };
+  answers[base + "/logistics"] = { ...logistics, trips: [returned] };
+  open("transport", actor === "staff");
+  await screen.findByRole("heading", { name: trip.label });
+  if (actor === "staff") {
+    expect(screen.queryByRole("button", { name: "Correct loaded at 2026-12-01 07:00" })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Correct unloaded at 2026-12-01 08:00" })).not.toBeNull();
+  }
+  expect(screen.queryByText(/Loading order 1.*Raven/)?.textContent).toContain("Not currently marked loaded");
 });
