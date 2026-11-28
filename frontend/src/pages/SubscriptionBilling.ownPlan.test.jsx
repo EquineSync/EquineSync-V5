@@ -905,6 +905,20 @@ describe("a plan chosen at sign-up says that it renews and how to cancel", () =>
       .toBe("14-day free trial, then $29 / mo. You are not charged today.");
   });
 
+  // #1754: the words sit after the button in the page's order, so a keyboard or screen-reader user reaches the button
+  // first. The button is described by them: today's charge, then the renewal and the way to cancel.
+  test("each cycle's button is described by its own words, so they are heard before it is pressed", async () => {
+    mockUser = person("trainer");
+    api.get.mockImplementation(twoCycles);
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-btn-monthly")).toHaveAccessibleDescription(
+      "14-day free trial, then $29 / mo. You are not charged today. "
+      + "This plan renews automatically every month until you cancel. Cancel any time with Manage in Stripe on this page. How cancelling works");
+    expect(screen.getByTestId("subscription-own-pay-btn-annual")).toHaveAccessibleDescription(
+      `${screen.getByTestId("subscription-own-pay-words-annual").textContent} `
+      + "This plan renews automatically every year until you cancel. Cancel any time with Manage in Stripe on this page. How cancelling works");
+  });
+
   test("with no trial the plan is charged today and still says it renews", async () => {
     mockUser = person("service_provider");
     serve({ mine: awaiting("service_provider_premium", 0) });
@@ -950,6 +964,8 @@ describe("the Resume card says a plan renews and how to cancel", () => {
       // Before the button: read before it is pressed.
       const button = screen.getByTestId("subscription-resume-trainer_no_lesson-monthly");
       expect(terms.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      // #1754: and the button itself is described by them, for a person who reaches it by keyboard or reader.
+      expect(button).toHaveAccessibleDescription(RENEWS);
     });
 
   test("a barn's plan says it in the Resume card too, above the plan list's own words", async () => {
