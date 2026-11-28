@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import { Card, StatusPill } from "./Primitives";
 import { words } from "./EventSectionPage";
 
@@ -58,29 +58,63 @@ function ReviewForm({ row, write, close }) {
   </form>;
 }
 
+function publicationContents(review) {
+  if (review?.feedback && review?.next_steps) return "result, feedback and next steps";
+  if (review?.feedback) return "result and feedback";
+  if (review?.next_steps) return "result and next steps";
+  return "result";
+}
+
 function Record({ row, entry, entryDivision, manage, write }) {
   const [editing, setEditing] = useState("");
+  const [publicationVersion, setPublicationVersion] = useState(null);
+  const startButton = useRef(null);
+  const previewHeading = useRef(null);
+  const returnFocus = useRef(false);
+  const confirming = Boolean(manage && entry && row && !row.published_is_current && publicationVersion === row.version);
+  useLayoutEffect(() => {
+    if (confirming) previewHeading.current?.focus();
+    else if (returnFocus.current) {
+      returnFocus.current = false;
+      startButton.current?.focus();
+    }
+  }, [confirming]);
   const subject = row || entry;
   const name = [subject?.rider_name || "Rider", subject?.horse_name, row ? row.division : entryDivision].filter(Boolean).join(" · ");
   const result = row?.result;
   const status = !manage ? "Published" : row?.published ? (row.published_is_current ? "Published" : "Changes since publication") : row?.review ? "Reviewed" : "Recorded";
   const close = () => setEditing("");
-  return <Card role="region" aria-label={name}>
-    <h2 className="font-display text-xl">{name}</h2>
-    {result && <>
-      <StatusPill>{status}</StatusPill>
+  const contents = publicationContents(row?.review);
+  const savedContent = result && <>
       <p>{words(result.outcome)}</p>
       {result.source?.kind && result.source?.reference ? <><p>{sources[result.source.kind] || words(result.source.kind)}</p><p>{result.source.reference}</p></> : <p>Source not recorded</p>}
       <dl className="flex flex-wrap gap-4">{Object.entries(measures).filter(([key]) => result[key] != null).map(([key,[label]]) =>
         <div key={key}><dt>{label}</dt><dd>{result[key]}</dd></div>)}</dl>
       {row.review?.feedback && <div><h3 className="font-semibold">Feedback</h3><p>{row.review.feedback}</p></div>}
       {row.review?.next_steps && <div><h3 className="font-semibold">Next steps</h3><p>{row.review.next_steps}</p></div>}
-    </>}
-    {manage && entry && (!editing ? <div className="flex flex-wrap gap-3 mt-3">
+    </>;
+  async function publish() {
+    if (await write("post", "/entries/" + encodeURIComponent(row.entry_id) + "/publish-result",
+      { version: publicationVersion }, "Published the " + contents + " to the rider’s family.")) setPublicationVersion(null);
+  }
+  return <Card role="region" aria-label={name}>
+    <h2 className="font-display text-xl">{name}</h2>
+    {result && <StatusPill>{status}</StatusPill>}
+    {confirming ? <section aria-label="Publication preview" className="space-y-3">
+      <h3 className="font-semibold" tabIndex={-1} ref={previewHeading}>Review what the family will see</h3>
+      <p>The rider’s family will see the saved {contents} for {name}.</p>
+      {savedContent}
+      <p>Published information cannot be unpublished.</p>
+      <div className="flex flex-wrap gap-3">
+        <button className="btn-primary" type="button" onClick={publish}>Confirm publishing {contents} to family</button>
+        <button type="button" onClick={() => { returnFocus.current = true; setPublicationVersion(null); }}>Cancel publication</button>
+      </div>
+    </section> : savedContent}
+    {manage && entry && !confirming && (!editing ? <div className="flex flex-wrap gap-3 mt-3">
       <button type="button" className="btn-secondary" onClick={() => setEditing("result")}>{row ? "Edit result" : "Record result"} for {name}</button>
       {row && <button type="button" className="btn-secondary" onClick={() => setEditing("review")}>{row.review ? "Edit review" : "Add review"} for {name}</button>}
-      {row && !row.published_is_current && <button className="btn-primary" type="button"
-        onClick={() => write("post", "/entries/" + encodeURIComponent(row.entry_id) + "/publish-result", { version: row.version }, "Result published.")}>Publish result</button>}
+      {row && !row.published_is_current && <button className="btn-primary" type="button" ref={startButton}
+        onClick={() => setPublicationVersion(row.version)}>Publish {contents} to family…</button>}
     </div> : editing === "result" ? <ResultForm {...{ entry, row, write, close }} /> : <ReviewForm {...{ row, write, close }} />)}
   </Card>;
 }

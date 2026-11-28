@@ -5,10 +5,15 @@ const off = { available: false, results: false };
 let pending = null;
 function readCapabilities() {
   if (!pending) {
-    pending = Promise.resolve()
+    const request = Promise.resolve()
       .then(() => api.get("/training-events/capabilities"))
-      .then(({ data }) => ({ available: data?.available === true, results: data?.available === true && data?.results === true }))
-      .catch(() => { pending = null; return off; });
+      .then(response => {
+        const data = response?.data;
+        if (!data || typeof data !== "object") throw new Error("Missing training event capabilities");
+        return { available: data.available === true, results: data.available === true && data.results === true };
+      })
+      .catch(() => { if (pending === request) pending = null; return off; });
+    pending = request;
   }
   return pending;
 }

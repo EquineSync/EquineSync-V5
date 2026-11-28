@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Card } from "./Primitives";
 import EventStaffChoices from "./EventStaffChoices";
 import { words } from "./EventSectionPage";
-import { Attendance, attendanceLabel, DutyPlan, placedRiders } from "./EventDutyPlan";
+import { Attendance, attendanceLabel, DutyPlan, placedRiders, sectionName } from "./EventDutyPlan";
 
 import { isRecord, isText, isTextList } from "../hooks/useWidgetRead";
 
@@ -95,11 +95,12 @@ function Duties({ data, event, write, staff = [] }) {
   return <>
     <Card><h2 className="font-display text-xl">Attendance</h2><p>{attendanceLabel(data.attendance_rule)}</p>
       {manage ? <>
-        {data.fee_terms && <p>Work-fee terms · {data.fee_terms.reference} · Version {data.fee_terms.version}</p>}
+        {data.fee_terms && <><p>Work-fee terms · {data.fee_terms.reference} · Version {data.fee_terms.version}</p>
+          <p>The rider’s family must accept the work-fee terms. Families cannot accept them on the web yet.</p></>}
         <Attendance {...{ data, event, write }} />
       </> : <ul>{Object.entries(data.my_agreements).map(([id, a]) => <li key={id}>
         {event.my_entries?.find(r => r.rider_id === id)?.rider_name || "Rider"} · {words(a.scope)}
-        {a.sections?.length > 0 && " · " + a.sections.map(key => data.sections.find(s => s.key === key)?.title || words(key)).join(", ")}</li>)}</ul>}
+        {a.sections?.length > 0 && " · " + a.sections.map(key => sectionName(data.sections, key)).join(", ")}</li>)}</ul>}
     </Card>
     {manage && event.status !== "cancelled" && <Card>{editing ? <DutyPlan {...{ data, write }} close={() => edit(false)} /> :
       <button type="button" className="btn-secondary" onClick={() => edit(true)}>Edit duty plan</button>}</Card>}
@@ -108,7 +109,7 @@ function Duties({ data, event, write, staff = [] }) {
     {!manage && data.my_duties.length > 0 && <Card><h2 className="font-display text-xl">Your duties</h2>
       <ul>{data.my_duties.map(item => <DutyItem key={item.id} {...{ data, item, event, staff, write }} />)}</ul></Card>}
     {data.sections.map(section => <Card key={section.key}>
-      <h2 className="font-display text-xl">{section.title}</h2>
+      <h2 className="font-display text-xl">{sectionName(data.sections, section.key)}</h2>
       {manage && !section.enabled && <p>Omitted</p>}
       {manage && <ul>{section.items.map(item => <DutyItem key={item.id} {...{ data, item, event, section, staff, write }} />)}</ul>}
     </Card>)}

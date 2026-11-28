@@ -2,15 +2,20 @@ import React, { useLayoutEffect, useState } from "react";
 import { newOperationId } from "../lib/providerVisits";
 import { words } from "./EventSectionPage";
 
-const labels = { none: "No attendance agreement", sections: "Agreed sections", whole_event: "Whole-event attendance" };
+const labels = { none: "This plan does not require attendance agreements.", sections: "Agreed sections", whole_event: "Whole-event attendance" };
 export const attendanceLabel = rule => labels[rule] || words(rule);
+export function sectionName(sections, key) {
+  const section = sections.find(s => s.key === key);
+  if (!section) return words(key);
+  const matches = sections.filter(s => s.title === section.title);
+  return matches.length > 1 ? `${section.title} (section ${matches.indexOf(section) + 1} of ${matches.length})` : section.title;
+}
 export const placedRiders = event => [...new Map((event.entries || []).filter(e => e.state === "entered" || e.state === "waitlisted")
   .map(e => [e.rider_id, { id: e.rider_id, name: e.rider_name || "Rider name unavailable" }])).values()];
 
 export function DutyPlan({ data, write, close }) {
   const [version] = useState(data.version);
   const [rule, setRule] = useState(data.attendance_rule);
-  const [reference, setReference] = useState(data.fee_terms?.reference || "");
   const [sections, setSections] = useState(() => data.sections.map(s => ({ key: s.key, title: s.title, enabled: s.enabled,
     items: s.items.map(i => ({ formKey: i.id, id: i.id, label: i.label })) })));
   const change = (key, value) => setSections(all => all.map(s => s.key === key ? { ...s, ...value } : s));
@@ -18,23 +23,21 @@ export function DutyPlan({ data, write, close }) {
     e.preventDefault();
     const body = { version, attendance_rule: rule, sections: sections.map(s => ({ ...s,
       items: s.items.map(i => i.id ? { id: i.id, label: i.label } : { label: i.label }) })) };
-    if (reference !== (data.fee_terms?.reference || "")) body.fee_terms_reference = reference.trim() || null;
     if (await write("put", "/duties/plan", body, "Duty plan saved.")) close();
   }
   return <form onSubmit={save} className="space-y-4">
     <label>Attendance rule<select value={rule} onChange={e => setRule(e.target.value)}>
       {Object.entries(labels).map(([value,name]) => <option key={value} value={value}>{name}</option>)}</select></label>
-    <label>Work-fee terms reference<input value={reference} maxLength={300} onChange={e => setReference(e.target.value)} /></label>
-    {sections.map(s => <fieldset key={s.key} className="space-y-2 border-t py-3"><legend>{s.title || "New section"}</legend>
+    {sections.map(s => <fieldset key={s.key} className="space-y-2 border-t py-3"><legend>{sectionName(sections, s.key) || "New section"}</legend>
       <label>Section title<input required maxLength={80} value={s.title} onChange={e => change(s.key, { title: e.target.value })} /></label>
-      <label><input type="checkbox" checked={s.enabled} onChange={e => change(s.key, { enabled: e.target.checked })} /> Include {s.title}</label>
+      <label><input type="checkbox" checked={s.enabled} onChange={e => change(s.key, { enabled: e.target.checked })} /> Include {sectionName(sections, s.key)}</label>
       {s.items.map((item,index) => <div key={item.formKey} className="flex gap-3 items-end">
         <label>Duty {index + 1}<input required value={item.label} maxLength={120} onChange={e =>
           change(s.key, { items: s.items.map(i => i.formKey === item.formKey ? { ...i, label: e.target.value } : i) })} /></label>
         <button type="button" onClick={() => change(s.key, { items: s.items.filter(i => i.formKey !== item.formKey) })}>Remove duty {index + 1}</button>
       </div>)}
       <button type="button" className="btn-secondary" disabled={s.items.length >= 30} onClick={() => change(s.key,
-        { items: [...s.items, { formKey: newOperationId(), label: "" }] })}>Add duty to {s.title || "section"}</button>
+        { items: [...s.items, { formKey: newOperationId(), label: "" }] })}>Add duty to {sectionName(sections, s.key) || "section"}</button>
     </fieldset>)}
     <div className="flex gap-3 flex-wrap">
       <button type="button" className="btn-secondary" disabled={sections.length >= 10} onClick={() => setSections(rows => [...rows,
@@ -52,8 +55,11 @@ export function Attendance({ data, event, write }) {
     if (data.attendance_rule !== "sections") {
       setScope("whole_event");
       setSections([]);
+    } else {
+      const enabled = new Set(data.sections.filter(s => s.enabled).map(s => s.key));
+      setSections(previous => previous.every(key => enabled.has(key)) ? previous : previous.filter(key => enabled.has(key)));
     }
-  }, [data.attendance_rule]);
+  }, [data.attendance_rule, data.sections]);
   const riders = placedRiders(event);
   const recorded = Object.entries(data.agreements || {});
   async function save(e) {
@@ -66,7 +72,7 @@ export function Attendance({ data, event, write }) {
   return <>
     {recorded.length === 0 ? <p>No attendance agreements are recorded.</p> : <ul>{recorded.map(([id, a]) => {
       const name = event.entries?.find(entry => entry.rider_id === id && entry.rider_name)?.rider_name;
-      return <li key={id}>{name || "Rider name unavailable"} · {words(a.scope)}{a.sections?.length > 0 && " · " + a.sections.map(k => data.sections.find(s => s.key === k)?.title || words(k)).join(", ")}
+      return <li key={id}>{name || "Rider name unavailable"} · {words(a.scope)}{a.sections?.length > 0 && " · " + a.sections.map(k => sectionName(data.sections, k)).join(", ")}
       {a.fee_terms_version != null && " · Agreed terms version " + a.fee_terms_version}{" "}
       {name && <button className="underline" type="button" onClick={() => write("post", "/duties/attendance", { version: data.version, rider_id: id, scope: "withdrawn" },
         "Attendance withdrawn.")}>Withdraw agreement for {name}</button>}</li>;
@@ -77,7 +83,7 @@ export function Attendance({ data, event, write }) {
       <label>Agreed attendance<select value={scope} onChange={e => setScope(e.target.value)}><option value="whole_event">Whole event</option>
         {data.attendance_rule === "sections" && <option value="sections">Selected sections</option>}</select></label>
       {scope === "sections" && data.sections.filter(s => s.enabled).map(s => <label key={s.key}><input type="checkbox" checked={sections.includes(s.key)}
-        onChange={e => setSections(keys => e.target.checked ? [...keys, s.key] : keys.filter(k => k !== s.key))} />{s.title}</label>)}
+        onChange={e => setSections(keys => e.target.checked ? [...keys, s.key] : keys.filter(k => k !== s.key))} />{sectionName(data.sections, s.key)}</label>)}
       <button className="btn-primary" type="submit" disabled={!rider || (scope === "sections" && !sections.length)}>Record attendance</button>
     </form>}
   </>;

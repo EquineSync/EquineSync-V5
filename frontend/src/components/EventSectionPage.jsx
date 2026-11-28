@@ -15,6 +15,12 @@ const available = answer => typeof answer?.available === "boolean" ? answer : nu
 
 const versionConflicts = new Set(["trip_changed", "duties_changed", "result_changed", "itinerary_changed",
   "stabling_changed", "estimate_changed", "fee_terms_changed"]);
+const validationMessages = new Map([
+  ["source.reference is required.", "Enter the source reference."],
+  ["outcome must be completed, eliminated, retired or did_not_start.", "Choose the recorded result outcome."],
+  ["Record loading for a horse on this trip.", "Choose a horse on this trip before recording loading."],
+  ["Departure and arrival are recorded for the whole trip.", "Record departure or arrival for the whole trip."],
+]);
 const refusals = {
   agreement_in_use: "Unassign this rider’s duties before withdrawing the agreement.",
   attendance_not_agreed: "This rider has not agreed to attend this part of the event.",
@@ -32,8 +38,8 @@ const refusals = {
   observation_not_correctable: "Choose a current observation of the same kind and horse.",
   section_off: "This duty section is switched off.",
   too_many_observations: "The trip has reached its observation limit.",
-  trip_cancelled: "This trip is cancelled.",
-  trip_departed: "The trip has departed. Record subsequent changes as observations.",
+  trip_cancelled: "The trip was cancelled when you submitted this change.",
+  trip_departed: "A recorded departure prevented your earlier change.",
 };
 
 // Each section reads the server's own switch, event permission and view in that order.
@@ -55,20 +61,17 @@ function FocusOutcome({ children }) {
   return <div role="status" tabIndex={-1} ref={ref}>{children}</div>;
 }
 
-function Section({ base, event, spec, scope }) {
-  const [generation, refresh] = useState(0);
+function Section({ base, event, spec, scope, refreshEvent, setNotice }) {
+  const [revision, refresh] = useState({ number: 0, tripRefusal: null });
   const [saved, setSaved] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState(null);
   const [refused, setRefused] = useState(false);
-  const outcome = useRef(null);
   const pending = useRef(false);
   const attempts = useRef(new Map());
   const pick = useCallback(answer => {
-    if (!spec.valid(answer, event)) return null;
+    if (!spec.valid(answer, event, revision.tripRefusal)) return null;
     return spec.project ? spec.project(answer, event) : answer;
-  }, [spec, event]);
-  useLayoutEffect(() => { if (notice) outcome.current?.focus(); }, [notice]);
+  }, [spec, event, revision.tripRefusal]);
   async function write(method, suffix, body, success, versioned = true) {
     if (pending.current || scope.locked) return false;
     const current = scope.capture();
@@ -97,16 +100,23 @@ function Section({ base, event, spec, scope }) {
       if (status >= 400 && status < 500) ids.delete(key);
       if (status === 409) {
         const code = error.response.data?.detail?.code;
-        if (versionConflicts.has(code)) {
-          setSaved(null); refresh(value => value + 1);
-          setNotice({ message: "This event changed. Review the latest details before trying again." });
+        const tripStateChanged = code === "trip_departed" || code === "trip_cancelled";
+        if (code === "event_cancelled") {
+          setNotice({ message: "This event is cancelled. Any unsaved form entries were cleared." });
+          refreshEvent(value => value + 1);
+        } else if (tripStateChanged || versionConflicts.has(code)) {
+          const tripRefusal = tripStateChanged ? { code, suffix, version: body.version } : null;
+          const message = tripRefusal ? refusals[code] : "This event changed. Review the latest details before trying again.";
+          setSaved(null);
+          refresh(value => ({ number: value.number + 1, tripRefusal }));
+          setNotice({ message: message + " Any unsaved form entries were cleared." });
         } else {
-          const message = Object.hasOwn(refusals, code) ? refusals[code] : "This change could not be applied. Review the details before trying again.";
+          const message = Object.prototype.hasOwnProperty.call(refusals, code) ? refusals[code] : "This change could not be applied. Review the details before trying again.";
           setNotice({ message });
         }
       } else if (status === 422) {
         const explanation = error.response.data?.detail;
-        setNotice({ message: typeof explanation === "string" ? explanation : "Check the values and try again." });
+        setNotice({ message: validationMessages.get(explanation) || "Check the values and try again." });
       } else setNotice({ message: "The change could not be confirmed. You can try again." });
       return false;
     } finally {
@@ -116,8 +126,7 @@ function Section({ base, event, spec, scope }) {
   if (refused) return <FocusOutcome>{spec.title} is unavailable.</FocusOutcome>;
   const View = spec.View;
   return <>
-    {notice && <p className="py-2" ref={outcome} role="status" tabIndex={-1}>{notice.message}</p>}
-    <Read key={generation} path={base + spec.path} pick={pick} scope={scope} label={spec.title}>
+    <Read key={revision.number} path={base + spec.path} pick={pick} scope={scope} label={spec.title}>
       {data => <fieldset className="min-w-0 space-y-5 [&_label]:grid [&_label]:gap-1 [&_input]:border [&_select]:border [&_textarea]:border [&_input]:p-2 [&_select]:p-2 [&_textarea]:p-2" disabled={busy}><legend className="sr-only">{spec.title}</legend>
         <View event={event} data={saved || data} write={write} busy={busy} scope={scope} />
       </fieldset>}
@@ -128,15 +137,29 @@ function Section({ base, event, spec, scope }) {
 function Workspace({ id, spec }) {
   const scope = useOperationalContext();
   const base = "/training-events/" + encodeURIComponent(id);
-  const pickEvent = useCallback(answer => answer?.id === id && typeof answer.can_manage === "boolean" ? answer : null, [id]);
+  const [eventRevision, refreshEvent] = useState(0);
+  const [notice, setNotice] = useState(null);
+  const outcome = useRef(null);
+  useLayoutEffect(() => { if (notice) outcome.current?.focus(); }, [notice]);
+  const pickEvent = useCallback(answer => {
+    if (answer?.id !== id || typeof answer.can_manage !== "boolean" || typeof answer.title !== "string" ||
+      typeof answer.status !== "string" || (eventRevision > 0 && answer.status !== "cancelled")) return null;
+    const rows = answer.can_manage ? answer.entries : answer.my_entries;
+    const validRows = Array.isArray(rows) && rows.every(row => typeof row?.id === "string" &&
+      typeof row.rider_id === "string" && typeof row.state === "string" &&
+      [row.horse_id, row.rider_name, row.horse_name].every(value => value == null || typeof value === "string"));
+    return validRows ? answer : null;
+  }, [id, eventRevision]);
   if (scope.locked) return <FocusOutcome><SignInAgain testid="event-section" /></FocusOutcome>;
   return <main className="max-w-5xl space-y-4">
     <Link className="underline" to={base}>Back to event</Link>
+    {notice && <p className="py-2" ref={outcome} role="status" tabIndex={-1}>{notice.message}</p>}
     <Read path="/training-events/capabilities" pick={available} scope={scope} label={spec.title}>{cap =>
       cap.available && (!spec.switch || cap[spec.switch] === true)
-        ? <Read path={base} pick={pickEvent} scope={scope} label="Event">{event => <>
+        ? <Read key={eventRevision} path={base} pick={pickEvent} scope={scope} label="Event">{event => <>
           <PageHeader title={spec.title} subtitle={event.title} />
-          <Section {...{ base, event, spec, scope }} />
+          {event.status === "cancelled" && <p>This event is cancelled.</p>}
+          <Section {...{ base, event, spec, scope, refreshEvent, setNotice }} />
         </>}</Read>
         : <p role="status">{spec.title} is unavailable.</p>}
     </Read>
