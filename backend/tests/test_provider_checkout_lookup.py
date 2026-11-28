@@ -522,7 +522,7 @@ def test_an_invoice_with_no_stored_account_binds_only_on_stripes_record(monkeypa
 
 
 @pytest.mark.parametrize("case", ["account_unchanged", "account_changed", "account_missing", "since_unknown",
-                                  "since_after_the_claim"])
+                                  "since_after_the_claim", "since_equal_to_the_claim"])
 def test_an_unpaid_session_binds_only_by_inference_from_stored_facts(monkeypatch, case):
     """Q34 on #1670: an unpaid session's destination cannot be read, so a bind rests on an inference, made only
     when today's payee account is the invoice's stored one and stored data shows it unchanged since the claim:
@@ -542,6 +542,9 @@ def test_an_unpaid_session_binds_only_by_inference_from_stored_facts(monkeypatch
         if case == "since_after_the_claim":
             await db.users.update_one({"id": "vet"}, {"$set": {
                 "stripe_connect_created_at": (claim + timedelta(minutes=1)).isoformat()}})
+        if case == "since_equal_to_the_claim":  # the same instant, written by another helper: not "before"
+            await db.users.update_one({"id": "vet"}, {"$set": {
+                "stripe_connect_created_at": claim.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")}})
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
@@ -558,34 +561,55 @@ def test_an_unpaid_session_binds_only_by_inference_from_stored_facts(monkeypatch
             return
         assert (body["verdict"], body["bound"]) == ("mismatch", False)
         expected = {"account_changed": "payee_account_changed", "account_missing": "payee_account_missing",
-                    "since_unknown": "payee_account_unproven", "since_after_the_claim": "payee_account_unproven"}[case]
+                    "since_unknown": "payee_account_unproven", "since_after_the_claim": "payee_account_unproven",
+                    "since_equal_to_the_claim": "payee_account_unproven"}[case]
         assert [s["differs"] for s in body["sessions"]] == [[expected]]
         assert "the payee's account cannot be shown to be the one the checkout paid" in body["next_step"]
         await _unchanged(db, row, held)
     run(check, monkeypatch)
 
 
-@pytest.mark.parametrize("case", ["names_todays_account", "names_another_account"])
+@pytest.mark.parametrize("case", ["names_todays_account", "names_another_account", "differs_from_the_stored_account",
+                                  "paid_and_names_stripes_destination", "paid_and_names_another_account",
+                                  "not_an_account_id", "no_stored_account"])
 def test_a_session_that_names_its_destination_is_compared_directly(monkeypatch, case):
-    """A session that carries its destination in its metadata (Q34 on #1670, point 4) is compared directly, as
-    the barn lookup does; the inference is only for sessions made before the checkout wrote it."""
+    """Q35 on #1670: a session that carries its destination in its metadata (`provider_connect_account_id`) is
+    compared directly. Unpaid, it binds when the account named is today's payee account and the invoice's stored
+    one where there is one; that is not an inference, and with no account stored the metadata shows which account
+    the lost checkout named. Paid, Stripe's record governs, and metadata that differs from the PaymentIntent's
+    destination stays held. A value that is not an account id stays held: there is no fall back to the inference,
+    which here would bind (the provider's account was made long before the claim)."""
     async def check(c, world):
         db, fake = world.db, world.fake
-        row = await _issue(c, world)
+        row = await (_unstore_payee_account(c, world, "before_kyc_3") if case == "no_stored_account"
+                     else _issue(c, world))
         await _lose_reply(c, world, row)
-        await db.users.update_one({"id": "vet"}, {"$unset": {"stripe_connect_created_at": ""}})  # no inference
-        named = ACCOUNT if case == "names_todays_account" else "acct_someone_else"
-        fake.sessions[-1]["metadata"]["provider_connect_account_id"] = named
+        session = fake.sessions[-1]
+        named = {"names_another_account": "acct_someone_else", "paid_and_names_another_account": "acct_someone_else",
+                 "not_an_account_id": "the vet's account"}.get(case, ACCOUNT)
+        session["metadata"]["provider_connect_account_id"] = named
+        if case == "differs_from_the_stored_account":  # today's account is the one named, not the one stored
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"payee_connect_account_id": "acct_old"}})
+        if case.startswith("paid_"):
+            fake.pay(session)
         held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
         capture_audit(monkeypatch, [])
         r = await _lookup(db, row)
         assert r.status_code == 200, r.text
-        if case == "names_todays_account":
-            assert r.json()["verdict"] == "bound", r.text
+        body = r.json()
+        bound = {"names_todays_account": "session_metadata", "no_stored_account": "session_metadata",
+                 "paid_and_names_stripes_destination": "stripe"}
+        if case in bound:
+            assert body["verdict"] == "bound", r.text
             stored = await db.provider_invoices.find_one({"id": row["id"]})
-            assert stored["checkout_lookup_bind"]["destination_basis"] == "session_metadata"
+            assert stored["checkout_lookup_bind"]["destination_basis"] == bound[case]
+            assert stored["payee_connect_account_id"] == ACCOUNT
+            assert "inferred from stored data" not in body["next_step"]
             return
-        assert (r.json()["verdict"], [s["differs"] for s in r.json()["sessions"]]) == ("mismatch", [["destination"]])
+        expected = {"names_another_account": "destination", "differs_from_the_stored_account": "payee_account_changed",
+                    "paid_and_names_another_account": "destination_metadata_differs",
+                    "not_an_account_id": "destination_metadata_unreadable"}[case]
+        assert (body["verdict"], [s["differs"] for s in body["sessions"]]) == ("mismatch", [[expected]])
         await _unchanged(db, row, held)
     run(check, monkeypatch)
 
@@ -1098,6 +1122,37 @@ def test_a_failure_inside_the_bind_writes_nothing_and_the_next_lookup_binds(monk
         assert [a["outcome"] for a in _outcomes(sink)] == ["uncertain"]
         again = await _lookup(db, row)
         assert again.status_code == 200 and again.json()["verdict"] == "bound", again.text
+    run(check, monkeypatch)
+
+
+def test_a_bind_whose_commit_is_not_acknowledged_is_answered_from_its_row_next_time(monkeypatch):
+    """The bind's transaction commits, but its acknowledgement is lost, so the lookup answers 500 and says to run it
+    again (CodeRabbit on #1714). The next lookup finds the claim completed by that bind and answers from its row:
+    Stripe is not listed again, and no second row or completion is written."""
+    from core import provider_checkout_lookup as plookup
+
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        capture_audit(monkeypatch, [])
+        commit = plookup.bind_and_record
+
+        async def committed_then_lost(*args, **kwargs):
+            await commit(*args, **kwargs)
+            raise pymongo.errors.AutoReconnect("connection closed")
+        monkeypatch.setattr(plookup, "bind_and_record", committed_then_lost)
+        first = await _lookup(db, row)
+        monkeypatch.setattr(plookup, "bind_and_record", commit)
+        assert first.status_code == 500 and "Run the lookup again" in first.json()["detail"], first.text
+        stored = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        assert stored["financial_effect"] is None and len(stored["financial_effects"]) == 1
+        again = await _lookup(db, row)
+        assert again.status_code == 409, again.text
+        detail = again.json()["detail"]
+        assert detail["code"] == "already_bound_by_lookup" and detail["action"]["session_id"] == fake.sessions[-1]["id"]
+        assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
+        await _unchanged(db, row, stored)
     run(check, monkeypatch)
 
 
