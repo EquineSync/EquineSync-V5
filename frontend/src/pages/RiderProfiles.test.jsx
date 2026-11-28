@@ -340,3 +340,23 @@ test("FF-16-R001 a 401 from a previous rider locks the current rider in the same
   expect(screen.queryByRole("link", { name: "Sign in again" })?.getAttribute("href")).toBe("/login");
   expect(screen.queryByRole("heading", { name: "Jordan Rider" })).not.toBeInTheDocument();
 });
+
+test.each([
+  ["placing", "Placing", "Not applicable"],
+  ["score", "Score", "Unknown"],
+  ["faults", "Faults", "0"],
+  ["class_size", "Class size", undefined],
+])("FF-16-R009 a single history record shows the server's marked or recorded %s and omits an unmarked missing value",
+  async (_field, title, displayed) => {
+    replies[root + "/history"] = { ...history, pieces: [{
+      ...second, values: { outcome: "eliminated", placing: null, score: null, faults: 0, class_size: null },
+      not_applicable: ["placing"], unknown: ["score"],
+    }] };
+    show();
+    const choice = await screen.findByRole("checkbox", { name: "County Show · 2026-11-10" });
+    const record = within(choice.closest("li"));
+    const term = record.queryByText(title + " ·", { selector: "dt" });
+    if (displayed === undefined) expect(term).toBeNull();
+    else expect(term?.nextElementSibling?.textContent).toBe(displayed);
+    expect(screen.getByRole("button", { name: "Compare selected records" })).toBeDisabled();
+  });
