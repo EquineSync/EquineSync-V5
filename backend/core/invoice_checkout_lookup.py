@@ -459,7 +459,9 @@ async def earlier_bind(db, invoice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
     """The 409 answer to a lookup of a checkout an earlier lookup bound: that lookup's row, and the
     deliveries of the session's events received before now that are not recorded as applied. A session that
-    was paid when it was bound is answered as the bind was (Q33 on #1670)."""
+    was paid when it was bound is answered as the bind was (Q33 on #1670). A row from before rows kept the
+    session's payment status is answered as one that may be paid, never as one still to be paid."""
+    unknown = "session_payment_status" not in row
     paid = row.get("session_payment_status") == "paid"
     if resend is None:
         step = ("The webhook record could not be read, so deliveries of its events that may not have been applied "
@@ -471,6 +473,10 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
         step = ("No unapplied delivery of its events is on record here; its own webhooks finish the attempt. The "
                 "session was paid when it was bound; if the invoice still shows this attempt held, resend its events "
                 "from Stripe.")
+    elif unknown:
+        step = ("No unapplied delivery of its events is on record here; its own webhooks finish the attempt. Its "
+                "payment status was not recorded when it was bound, so it may already be paid; if the invoice still "
+                "shows this attempt held, resend its events from Stripe.")
     else:
         step = ("No unapplied delivery of its events is on record here; its own webhooks finish the attempt. If the "
                 "invoice still shows this attempt held once the session is paid or expired, resend its events from "
@@ -479,7 +485,7 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),
             "action": row, "events_to_resend": resend,
-            "next_step": (step + (SETTLE_NOT_BUILT if paid else "") + RESEND_LIMIT
+            "next_step": (step + (SETTLE_NOT_BUILT if paid or unknown else "") + RESEND_LIMIT
                           + resend_deadline(row.get("session_status"), row.get("session_expires_at")))}
 
 

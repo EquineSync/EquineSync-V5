@@ -124,30 +124,32 @@ def run(callback, monkeypatch, *, features="checkout_lookup"):
     async def go():
         mongo = AsyncIOMotorClient(url, serverSelectionTimeoutMS=3000)
         db = mongo["equinesync_provider_lookup_" + uuid4().hex[:12]]
-        actors = {"owner": {"id": "owner", "barn_id": "barn", "role": "horse_owner", "minor_status": "adult",
-                            "full_name": "Owner", "email": "owner@example.invalid", "account_status": "active"},
-                  "vet": {"id": "vet", "barn_id": "barn", "role": "veterinarian", "minor_status": "adult",
-                          "full_name": "Dr Vet", "email": "vet@example.invalid", "account_status": "active",
-                          "stripe_connect_account_id": ACCOUNT, "stripe_connect_created_at": ACCOUNT_SINCE}}
-        await db.users.insert_many([dict(a) for a in actors.values()])
-        await db.barns.insert_many([{"id": "barn", "name": "Barn"}, {"id": "vetbarn", "name": "Practice"}])
-        await db.horses.insert_one({"id": "horse", "name": "Bella", "barn_id": "barn", "owner_id": "owner"})
-        await db.horse_provider_assignments.insert_one({"id": "hpa", "horse_id": "horse", "barn_id": "barn",
-                                                        "provider_user_id": "vet", "status": "active",
-                                                        "category": "vet"})
-        actor = {"value": actors["owner"]}
-
-        async def current():
-            return dict(actor["value"])
-        app = FastAPI()
-        app.include_router(spp.build_router(db=db, get_current_user=current), prefix="/api")
-        world = SimpleNamespace(db=db, fake=fake, actors=actors, actor=actor)
         try:
+            actors = {"owner": {"id": "owner", "barn_id": "barn", "role": "horse_owner", "minor_status": "adult",
+                                "full_name": "Owner", "email": "owner@example.invalid", "account_status": "active"},
+                      "vet": {"id": "vet", "barn_id": "barn", "role": "veterinarian", "minor_status": "adult",
+                              "full_name": "Dr Vet", "email": "vet@example.invalid", "account_status": "active",
+                              "stripe_connect_account_id": ACCOUNT, "stripe_connect_created_at": ACCOUNT_SINCE}}
+            await db.users.insert_many([dict(a) for a in actors.values()])
+            await db.barns.insert_many([{"id": "barn", "name": "Barn"}, {"id": "vetbarn", "name": "Practice"}])
+            await db.horses.insert_one({"id": "horse", "name": "Bella", "barn_id": "barn", "owner_id": "owner"})
+            await db.horse_provider_assignments.insert_one({"id": "hpa", "horse_id": "horse", "barn_id": "barn",
+                                                            "provider_user_id": "vet", "status": "active",
+                                                            "category": "vet"})
+            actor = {"value": actors["owner"]}
+
+            async def current():
+                return dict(actor["value"])
+            app = FastAPI()
+            app.include_router(spp.build_router(db=db, get_current_user=current), prefix="/api")
+            world = SimpleNamespace(db=db, fake=fake, actors=actors, actor=actor)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
                 await callback(c, world)
         finally:
-            await mongo.drop_database(db.name)
-            mongo.close()
+            try:
+                await mongo.drop_database(db.name)
+            finally:
+                mongo.close()
     asyncio.run(go())
 
 
