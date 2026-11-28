@@ -875,6 +875,11 @@ def test_a_lookup_bound_settle_never_settles_over_a_return_or_another_payment(mo
         assert stored["status"] == "open" and {k: stored[k] for k in recorded} == recorded
         assert delivery["processing_status"] == "failed"
         assert "invoice_state_requires_reconciliation" in delivery["summary"]
+        # The failed delivery resent (as an operator would, from Stripe) fails the same way and settles nothing.
+        assert (await c.post(WEBHOOK, json=done)).status_code == 200
+        again = await db.provider_invoices.find_one({"id": row["id"]})
+        assert again["status"] == "open" and {k: again[k] for k in recorded} == recorded
+        assert (await db.provider_billing_events.find_one({"id": "evt_settled"}))["processing_status"] == "failed"
     run(check, monkeypatch)
 
 
