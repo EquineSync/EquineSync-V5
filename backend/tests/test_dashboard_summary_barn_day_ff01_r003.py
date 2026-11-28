@@ -12,16 +12,20 @@ reads as before, and a barn with no zone reads the default zone's day, as /tasks
 The clock is pinned, never read: the summary's own clock (routes.dashboard._now_utc) and the engine's
 (task_engine.now_utc, which GET /tasks/today and the skip route read) are set to one instant, and every time in the
 data is built from that instant on the barn's clock. Real app, normal JWTs, real MongoDB.
+
+Also here (issues #1749, items 2 and 3, and #1746): the lessons tile reads the starts the staff list of a day's lessons
+reads (GET /lessons?day=), every one of them however many there are, through an index the app's startup makes.
 """
 from __future__ import annotations
 
+import inspect
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
 
 import task_engine
-from core import barn_clock, care_dose_outcomes
+from core import barn_clock, care_dose_outcomes, lifespan
 from core.auth import create_token
 from routes import dashboard
 
@@ -354,3 +358,182 @@ def test_a_barn_with_no_zone_reads_the_day_tasks_today_reads(client, isolated_ap
     assert sorted(t["id"] for t in listed) == ["feed-noon", "feed-pm"]
     body = _summary(client, headers)
     assert (body["feed_pending"], body["feed_today_total"]) == (1, 2)
+
+
+# Ways a start is stored that no screen writes. POST /lessons takes ISO's basic form (a date with no dashes), as the
+# barn's wall time or as a UTC instant. A space after a start is not written by POST /lessons today; a row that
+# carries one is listed by GET /lessons?day=, which reads the start without it.
+STORED_AS_NO_SCREEN_WRITES = {
+    "in_isos_basic_form": lambda when: when.replace(tzinfo=None).strftime("%Y%m%dT%H%M%S"),
+    "in_isos_basic_form_as_a_utc_instant": lambda when: when.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+    "with_a_space_after_it": lambda when: when.replace(tzinfo=None).isoformat() + " ",
+}
+
+
+@pytest.mark.parametrize("written", sorted(STORED_AS_NO_SCREEN_WRITES))
+@pytest.mark.parametrize("start,on_the_day", [
+    pytest.param((0, 14, 0), True, id="this_afternoon"),
+    pytest.param((0, 0, 0), True, id="the_days_first_minute"),
+    pytest.param((0, 23, 59), True, id="the_days_last_minute"),
+    pytest.param((-1, 23, 59), False, id="the_last_minute_before_the_day"),
+    pytest.param((1, 0, 0), False, id="the_first_minute_after_the_day"),
+])
+def test_a_lesson_stored_in_isos_basic_form_or_with_a_space_after_it_counts_on_the_barns_own_day(
+        client, isolated_app_database, clock, start, on_the_day, written):
+    """The lead (issue #1749 item 2, 28 Nov 2026): "The dashboard's lessons tile reads fewer start forms than the staff
+    list of a day's lessons." and "So a lesson made by an API caller with a basic-form start is listed for the day and
+    not counted on the tile." A lesson today on the barn's clock stored either way is counted, at the day's first and
+    last minute too, and not a minute outside it."""
+    db, now = isolated_app_database, clock(_moment("evening"))
+    headers = _world(db)
+    when = _on_the_barns_clock(now, CENTRAL, *start)
+    db.lessons.insert_one({"id": "ff01r003day_lesson", "barn_id": BARN, "horse_id": HORSE, "status": "scheduled",
+                           "start_time": STORED_AS_NO_SCREEN_WRITES[written](when), "duration_min": 60})
+    assert _summary(client, headers)["lessons_today"] == (1 if on_the_day else 0)
+
+
+def test_the_tile_counts_the_lessons_the_staff_list_of_the_day_lists(client, isolated_app_database, clock):
+    """The lead (issue #1749 item 2, 28 Nov 2026): "Wanted: one shared read for the tile and the list, so they cannot
+    disagree." One barn at one pinned instant, 7 pm on its clock. Today's lessons are stored every way this file and
+    the list's own tests know: a UTC instant, the barn's offset, no offset, another zone's offset, ISO's basic form, a
+    space after the start, and a date alone; with a lesson a minute either side of the day each way, and another
+    barn's lesson. The tile's count is the number of rows GET /lessons?day=<the barn's own date> returns to the same
+    manager. No horse here is fenced from the manager and the day has fewer than 500 lessons, so the list's two own
+    rules (its fence and its 500) do not come into it."""
+    db, now = isolated_app_database, clock(_moment("evening"))
+    headers = _world(db)
+    day = now.astimezone(ZoneInfo(CENTRAL)).date()
+    on_the_day, outside = {}, {}
+    ways = {**WRITTEN_AT_THE_EDGES, **STORED_AS_NO_SCREEN_WRITES}
+    for hour, (way, write) in enumerate(sorted(ways.items()), start=9):
+        on_the_day[f"{way}-today"] = write(_on_the_barns_clock(now, CENTRAL, 0, hour))
+        on_the_day[f"{way}-the_days_first_minute"] = write(_on_the_barns_clock(now, CENTRAL, 0, 0, 0))
+        on_the_day[f"{way}-the_days_last_minute"] = write(_on_the_barns_clock(now, CENTRAL, 0, 23, 59))
+        outside[f"{way}-the_minute_before_the_day"] = write(_on_the_barns_clock(now, CENTRAL, -1, 23, 59))
+        outside[f"{way}-the_minute_after_the_day"] = write(_on_the_barns_clock(now, CENTRAL, 1, 0, 0))
+    on_the_day["a_date_alone"] = day.isoformat()
+    on_the_day["a_date_alone_in_isos_basic_form"] = day.strftime("%Y%m%d")
+    outside["the_date_before"] = (day - timedelta(days=1)).isoformat()
+    outside["the_date_after_in_isos_basic_form"] = (day + timedelta(days=1)).strftime("%Y%m%d")
+    db.lessons.insert_many(
+        [{"id": name, "barn_id": BARN, "horse_id": HORSE, "status": "scheduled", "start_time": start,
+          "duration_min": 60} for name, start in {**on_the_day, **outside}.items()]
+        + [{"id": "another_barns_lesson_today", "barn_id": "ff01r003day_another_barn", "status": "scheduled",
+            "start_time": _as_a_screen_writes(_on_the_barns_clock(now, CENTRAL, 0, 10)), "duration_min": 60}])
+
+    listed = client.get("/api/lessons", headers=headers, params={"day": day.isoformat()})
+    assert listed.status_code == 200, listed.text[:300]
+    # The list, as its own tests hold it: every lesson of the day and no other.
+    assert sorted(row["id"] for row in listed.json()) == sorted(on_the_day)
+    assert _summary(client, headers)["lessons_today"] == len(listed.json())
+
+
+def test_the_tile_counts_every_lesson_of_the_day_past_five_thousand(client, isolated_app_database, clock):
+    """The lead (issue #1749 item 3, 28 Nov 2026): "The tile's read stops at 5,000 rows without saying so." and "Past
+    that the count is low and nothing marks it." 5,001 lessons on the barn's day are counted as 5,001: the read has no
+    row cap."""
+    db, now = isolated_app_database, clock(_moment("evening"))
+    headers = _world(db)
+    start = _as_a_screen_writes(_on_the_barns_clock(now, CENTRAL, 0, 10))
+    db.lessons.insert_many([{"id": f"ff01r003day_lesson_{n}", "barn_id": BARN, "horse_id": HORSE,
+                             "status": "scheduled", "start_time": start, "duration_min": 60} for n in range(5001)])
+    assert _summary(client, headers)["lessons_today"] == 5001
+
+
+LESSONS_KEYS = [("barn_id", 1), ("start_time", 1)]
+
+
+def _lessons_indexes_on_barn_and_start(db):
+    """The lessons indexes on exactly (barn_id, start_time), whatever their names: {name: info}."""
+    return {name: info for name, info in db.lessons.index_information().items()
+            if [tuple(key) for key in info["key"]] == LESSONS_KEYS}
+
+
+def test_startup_makes_the_lessons_index_on_barn_and_start(client, isolated_app_database):
+    """The lead (issue #1746, 28 Nov 2026): "The index (barn_id, start_time) on lessons, created in the startup block
+    ... with a test that startup creates it and that the dashboard's read uses it (an explain on a seeded
+    collection)." The test client has run the app's startup against this database. Exactly one index on those keys,
+    found by its keys (core/lifespan._ensure_index_on_keys gives it MongoDB's own name), and not unique, so no row
+    already there can stop it being made."""
+    made = _lessons_indexes_on_barn_and_start(isolated_app_database)
+    assert len(made) == 1, sorted(isolated_app_database.lessons.index_information())
+    assert not next(iter(made.values())).get("unique")
+
+
+def test_the_lessons_index_is_made_in_a_startup_step_of_its_own_that_never_stops_a_boot():
+    """The lead (#1759, 28 Nov 2026, 22:01Z): "Use _ensure_index_on_keys in a step of its own, the file's newer
+    convention for exactly this case (its docstring says hand-made and Atlas indexes exist). A only moves the failure
+    where it skips nothing; B removes it." So an index on these keys made by hand under another name is left as it is,
+    and a failure to make it is logged by name and costs speed, never a start or another index."""
+    source = inspect.getsource(lifespan)
+    assert ('            try:\n'
+            '                await _ensure_index_on_keys(db.lessons, [("barn_id", 1), ("start_time", 1)])\n'
+            '            except Exception:\n'
+            '                logger.exception("lessons-by-barn index creation failed') in source
+    # Not in the trainer-elsewhere step, where its failure would skip the indexes after it.
+    step = source[source.index("for trainer_field in ("):source.index('logger.exception("trainer-elsewhere index')]
+    assert '("barn_id", 1), ("start_time", 1)' not in step
+
+
+def _stages(plan):
+    """Every stage of a query plan, whatever its shape."""
+    if isinstance(plan, dict):
+        if "stage" in plan:
+            yield plan
+        for value in plan.values():
+            yield from _stages(value)
+    elif isinstance(plan, list):
+        for value in plan:
+            yield from _stages(value)
+
+
+def test_the_tiles_read_of_lessons_scans_the_index_in_both_its_branches(
+        client, isolated_app_database, clock, monkeypatch):
+    """The lead (issue #1746, 28 Nov 2026): "a test that startup creates it and that the dashboard's read uses it (an
+    explain on a seeded collection)." Four thousand lessons across ten barns, forty days of them, the day before's and
+    the day after's stored in ISO's basic form. The read the summary itself sends is caught and explained: no
+    collection scan, both of its ranges (the dashed dates and the basic form's) bounded on the index startup made, and
+    only the keys of this barn's starts written in the window are read, not the barn's history."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    db, now = isolated_app_database, clock(_moment("evening"))
+    headers = _world(db)
+    rows = []
+    for barn in [BARN] + [f"ff01r003day_barn_{n}" for n in range(9)]:
+        for n in range(400):
+            # Ten a day, from twenty days before the barn's day to nineteen after.
+            days = n % 40 - 20
+            when = _on_the_barns_clock(now, CENTRAL, days, 8 + n % 10)
+            write = STORED_AS_NO_SCREEN_WRITES["in_isos_basic_form"] if days in (-1, 1) else _as_a_screen_writes
+            rows.append({"id": f"{barn}_lesson_{n}", "barn_id": barn, "status": "scheduled", "start_time": write(when),
+                         "duration_min": 60})
+    db.lessons.insert_many(rows)
+
+    sent, real = [], AsyncIOMotorCollection.find
+
+    def find(collection, *args, **kwargs):
+        if collection.name == "lessons":
+            sent.append(args)
+        return real(collection, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "find", find)
+    assert _summary(client, headers)["lessons_today"] == 10
+    monkeypatch.setattr(AsyncIOMotorCollection, "find", real)
+    assert len(sent) == 1, sent
+    query, projection = sent[0]
+
+    plan = db.command("explain", {"find": "lessons", "filter": query, "projection": projection},
+                      verbosity="executionStats")
+    winning = plan["queryPlanner"]["winningPlan"]
+    assert "COLLSCAN" not in str(winning), winning
+    scans = [stage for stage in _stages(winning) if stage["stage"] == "IXSCAN"]
+    (index_name,) = _lessons_indexes_on_barn_and_start(db)
+    assert scans and all(stage["indexName"] == index_name for stage in scans), winning
+    bounds = " ".join(str(stage["indexBounds"]["start_time"]) for stage in scans)
+    first = now.astimezone(ZoneInfo(CENTRAL)).date() - timedelta(days=2)
+    assert first.isoformat() in bounds and first.strftime("%Y%m%d") in bounds, bounds
+    assert "MinKey" not in bounds and "MaxKey" not in bounds, bounds
+    written_in_the_window = db.lessons.count_documents(query)
+    stats = plan["executionStats"]
+    # Five days of the barn's forty: ten starts a day, a few either side by the written date.
+    assert 40 <= written_in_the_window <= 70 and stats["nReturned"] == written_in_the_window
+    assert stats["totalKeysExamined"] <= written_in_the_window + 4, stats["totalKeysExamined"]
+    assert stats["totalDocsExamined"] <= written_in_the_window, stats["totalDocsExamined"]
