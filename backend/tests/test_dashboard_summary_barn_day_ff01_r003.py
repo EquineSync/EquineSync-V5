@@ -260,6 +260,52 @@ def test_a_utc_barns_missed_doses_are_read_by_the_utc_day_as_before(
     assert _summary(client, headers)["meds_missed"] == (1 if on_the_day else 0)
 
 
+AHEAD = "Pacific/Auckland"
+
+
+@pytest.mark.parametrize("slot,on_the_day", [
+    pytest.param((0, 16, 0), True, id="this_afternoon"),
+    pytest.param((0, 9, 0), True, id="this_morning"),
+    pytest.param((-1, 16, 0), False, id="yesterday_afternoon"),
+])
+def test_a_barn_ahead_of_utc_counts_its_own_day_too(client, isolated_app_database, clock, slot, on_the_day):
+    """A barn thirteen hours ahead of UTC, at 8 am: on the UTC clock it is still the evening before. By the UTC day
+    this afternoon was not today and yesterday afternoon was, and the lesson the form sent for this morning is written
+    with yesterday's date."""
+    db, now = isolated_app_database, clock(_moment("morning", AHEAD))
+    headers = _world(db, zone=AHEAD)
+    when = _on_the_barns_clock(now, AHEAD, *slot)
+    for category in ("feed", "medication"):
+        _task(db, f"{category}-to-do", category, when)
+        _task(db, f"{category}-done", category, when, "completed")
+    db.lessons.insert_many([
+        {"id": f"ff01r003day_lesson_{n}", "barn_id": BARN, "horse_id": HORSE, "status": "scheduled",
+         "start_time": write(when), "duration_min": 60} for n, write in enumerate(WRITTEN.values())])
+    body = _summary(client, headers)
+    counted = (body["feed_pending"], body["feed_today_total"], body["meds_due"], body["lessons_today"])
+    assert counted == ((1, 2, 1, 3) if on_the_day else (0, 0, 0, 0))
+
+
+@pytest.mark.parametrize("zone,moment,start,offset_hours,on_the_day", [
+    pytest.param(AHEAD, "morning", (0, 0, 30), -12, True, id="written_two_days_back_and_today_on_the_barns_clock"),
+    pytest.param("Pacific/Pago_Pago", "evening", (0, 23, 30), 14, True,
+                 id="written_two_days_on_and_today_on_the_barns_clock"),
+    pytest.param(AHEAD, "morning", (1, 13, 0), -12, False, id="written_today_and_tomorrow_on_the_barns_clock"),
+])
+def test_a_start_written_with_a_far_offset_counts_on_the_barns_day_alone(
+        client, isolated_app_database, clock, zone, moment, start, offset_hours, on_the_day):
+    """No screen writes these, but POST /lessons takes a start with any ISO offset (-12:00 to +14:00), so a start's
+    written date can be two days from the barn's. The read takes the starts written from two days before the barn's
+    day to three after, and each start's own day on the barn's clock decides."""
+    db, now = isolated_app_database, clock(_moment(moment, zone))
+    headers = _world(db, zone=zone)
+    when = _on_the_barns_clock(now, zone, *start)
+    written = when.astimezone(timezone(timedelta(hours=offset_hours))).isoformat()
+    db.lessons.insert_one({"id": "ff01r003day_lesson", "barn_id": BARN, "horse_id": HORSE, "status": "scheduled",
+                           "start_time": written, "duration_min": 60})
+    assert _summary(client, headers)["lessons_today"] == (1 if on_the_day else 0)
+
+
 def test_a_barn_with_no_zone_reads_the_day_tasks_today_reads(client, isolated_app_database, clock):
     """No zone on the barn: GET /tasks/today reads core.barn_clock's default zone, and so does the summary. The moment
     is 7 pm on that zone's clock."""
