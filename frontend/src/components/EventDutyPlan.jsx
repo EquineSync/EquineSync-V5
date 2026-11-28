@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useLayoutEffect, useState } from "react";
 import { newOperationId } from "../lib/providerVisits";
 import { words } from "./EventSectionPage";
 
@@ -48,6 +48,12 @@ export function Attendance({ data, event, write }) {
   const [rider, setRider] = useState("");
   const [scope, setScope] = useState("whole_event");
   const [sections, setSections] = useState([]);
+  useLayoutEffect(() => {
+    if (data.attendance_rule !== "sections") {
+      setScope("whole_event");
+      setSections([]);
+    }
+  }, [data.attendance_rule]);
   const riders = placedRiders(event);
   const recorded = Object.entries(data.agreements || {});
   async function save(e) {
