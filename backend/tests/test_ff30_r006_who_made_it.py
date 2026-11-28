@@ -15,7 +15,7 @@ import pytest
 from core import child_rider_trainers, lesson_openings
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
 from test_docusign_sending import BARN, ds, on_mongo, user  # noqa: F401 - fixtures
-from test_ff30_r006_child_rider_trainers import (CHILD, RIDER, a_lesson, a_place, an_agreement, opens, refused,
+from test_ff30_r006_child_rider_trainers import (CHILD, GUEST, RIDER, a_lesson, a_place, an_agreement, opens, refused,
                                                  the_childs_agreement, when)
 from test_ff30_r006_f1c_readers import adult_kept, nothing_named, switched_on
 from test_guardian_envelopes import voids  # noqa: F401 - a fixture
@@ -67,6 +67,7 @@ def test_each_lesson_is_shown_with_who_made_it_so_it_can_be_checked_afterwards(o
         assert ground["kind"] == "lesson"
         assert (ground["starts_at"], ground["rider_name"]) == (start, "Teen Rider")
         assert ground["made"] == {"how": "booked", "by": person("Trina"), "at": MADE, "recorded": True}
+        assert ground.get("changed") == []
     on_mongo(scenario)
 
 
@@ -119,6 +120,73 @@ def test_the_words_follow_how_the_lesson_was_made_and_say_no_more_than_the_recor
     on_mongo(scenario)
 
 
+# ---------- what was done to a lesson since it was made ----------
+
+@pytest.mark.parametrize("substituted", ["the-child-as-the-rider", "this-trainer-as-the-trainer",
+                                         "the-child-whose-rider-record-has-no-name"])
+def test_a_ground_a_substitution_made_shows_who_substituted(on_mongo, ds, voids, monkeypatch, substituted):
+    # The rule gives a lesson to the rider and trainer it now has, substitutes first. So a substitution can be what
+    # made the ground: management sees who substituted, beside who booked the lesson for someone else.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        tied = dict(TIED, full_name="") if substituted == "the-child-whose-rider-record-has-no-name" else TIED
+        await the_childs_agreement(db, api, monkeypatch, rider=tied)
+        sub = {"substitution_state": "substituted", "substituted_by_user_id": "trina",
+               "substituted_at": "2026-11-22T12:00:00+00:00"}
+        if substituted == "this-trainer-as-the-trainer":
+            await a_lesson(db, trainer_id="tom", substitute_trainer_id="trina", substitute_trainer_name="Trina",
+                           rider_name="Teen Rider", created_by_user_id="mgr", created_at=MADE,
+                           **{**sub, "substituted_by_user_id": "mgr"})
+            expected = {"kind": "substituted", "rider": False, "trainer": True, "by": person("Mia Manager"),
+                        "at": "2026-11-22T12:00:00+00:00", "recorded": True}
+        else:                                                       # booked for a guest; the child substituted in
+            await db.riders.insert_one(dict(GUEST))
+            await a_lesson(db, rider_id="r-guest", rider_name="Guest Rider", substitute_rider_id="r-teen",
+                           substitute_rider_name="Teen R.", created_by_user_id="mgr", created_at=MADE, **sub)
+            expected = {"kind": "substituted", "rider": True, "trainer": False, "by": person("Trina"),
+                        "at": "2026-11-22T12:00:00+00:00", "recorded": True}
+        trainer = only((await shown(db))["trainers"])
+        assert trainer["name"] == "Trina"
+        ground = only(trainer["grounds"])
+        assert ground["made"]["by"] == person("Mia Manager")
+        assert ground.get("changed") == [expected]
+        want = {"the-child-whose-rider-record-has-no-name": "Teen R.", "the-child-as-the-rider": "Teen Rider",
+                "this-trainer-as-the-trainer": "Teen Rider"}[substituted]
+        assert ground["rider_name"] == want                         # never the rider it was booked for
+        assert await opens(db) and await refused(db, "tom")
+    on_mongo(scenario)
+
+
+def test_a_lesson_moved_to_a_new_time_shows_who_moved_it_last(on_mongo, ds, voids, monkeypatch):
+    # A lesson that took place can be moved into the future, and is then a ground again.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        history = [{"from": when(-3), "to": when(-1), "at": "2026-11-21T08:00:00+00:00", "by_user_id": "mgr"},
+                   {"from": when(-1), "to": when(2), "at": "2026-11-23T08:00:00+00:00", "by_user_id": "trina"}]
+        await a_lesson(db, created_by_user_id="mgr", created_at=MADE, reschedule_history=history,
+                       rescheduled_at="2026-11-23T08:00:00+00:00")
+        ground = only(only((await shown(db))["trainers"])["grounds"])
+        assert ground.get("changed") == [{"kind": "moved", "times": 2, "by": person("Trina"),
+                                      "at": "2026-11-23T08:00:00+00:00", "recorded": True}]
+    on_mongo(scenario)
+
+
+def test_a_lesson_whose_completion_was_undone_shows_who_undid_it(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db, created_by_user_id="mgr", created_at=MADE, reopened_by_user_id="trina",
+                       reopened_at="2026-11-24T08:00:00+00:00")
+        ground = only(only((await shown(db))["trainers"])["grounds"])
+        assert ground.get("changed") == [{"kind": "reopened", "by": person("Trina"), "at": "2026-11-24T08:00:00+00:00",
+                                      "recorded": True}]
+    on_mongo(scenario)
+
+
 # ---------- each standing place, with who made it ----------
 
 def test_each_standing_place_is_shown_with_who_made_it_so_it_can_be_checked_afterwards(on_mongo, ds, voids, monkeypatch):
@@ -158,6 +226,21 @@ def test_an_agreement_in_force_is_shown_with_who_proposed_and_accepted_it_and_no
             "accepted": {"by": person("Mom"), "at": "2026-11-21T10:00:00+00:00", "recorded": True},
             "tie": {"kind": "agreement"}}
         assert "987654" not in response.text and "private-terms-text" not in response.text
+    on_mongo(scenario)
+
+
+def test_an_agreement_tied_through_a_rider_record_shows_that_record_and_when_it_ends(on_mongo, ds, voids,
+                                                                                   monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await an_agreement(db, beneficiary={"kind": "rider", "id": "r-teen"}, effective_through="2099-12-31",
+                           reviewed_by="trina", reviewed_at=MADE)
+        ground = only(only((await shown(db))["trainers"])["grounds"])
+        assert (ground["in_force_from"], ground["in_force_until"]) == ("2026-01-01", "2099-12-31")
+        assert ground["tie"] == {"kind": "rider_record", "rider_name": "Teen Rider", "by": person("Mia Manager"),
+                                 "at": ADDED, "recorded": True}
     on_mongo(scenario)
 
 
@@ -279,6 +362,19 @@ def test_a_child_whose_profile_does_not_stand_has_nobody_listed(on_mongo, ds, vo
         await db.student_profiles.update_one({"id": CHILD}, {"$set": {"archived_at": "2026-11-01T00:00:00Z"}})
         assert (await shown(db))["trainers"] == []
         assert await refused(db)
+    on_mongo(scenario)
+
+
+def test_the_five_lessons_shown_are_the_nearest_whatever_order_they_were_made_in(on_mongo, ds, voids, monkeypatch):
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        starts = {n: when(2 + n) for n in range(7)}
+        for n in (6, 3, 0, 5, 1, 4, 2):                             # made out of order
+            await a_lesson(db, id=f"les-{n}", start_time=starts[n], created_by_user_id="trina", created_at=MADE)
+        grounds = only((await shown(db))["trainers"])["grounds"]
+        assert [g["starts_at"] for g in grounds] == [starts[n] for n in range(5)]
     on_mongo(scenario)
 
 

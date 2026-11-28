@@ -12,9 +12,9 @@ jest.mock("../components/AgreementTextCard", () => () => null);
 jest.mock("../components/QuickAddSheet", () => () => null);
 import { api } from "../lib/api";
 import FormsSignatures from "./FormsSignatures";
+import { NOBODY, TITLE } from "../components/SignedCopyFooting";
 
 // #1747: under a kept signed copy on the manager's request list, "Trainers who can open the signed copy".
-const TITLE = "Trainers who can open the signed copy";
 const request = (id, extra = {}) => ({
   id, display_name: `Agreement ${id}`, status: "completed", workflow_kind: "provider_signature",
   minor_status: "minor_13_to_17", document_type: "boarding_facility_services_agreement", signer_roles: ["guardian"], ...extra,
@@ -61,6 +61,6 @@ test("opening the panel asks for that request's trainers, and only that request'
   await show();
   await act(async () => { fireEvent.click(within(row("r2")).getByRole("button", { name: TITLE })); });
   expect(asked()).toEqual(["/document-signatures/requests/r2/trainer-grounds"]);
-  expect(within(row("r2")).getByText("No trainer can open this signed copy now.")).toBeInTheDocument();
-  expect(within(row("r1")).queryByText("No trainer can open this signed copy now.")).toBeNull();
+  expect(within(row("r2")).getByText(NOBODY)).toBeInTheDocument();
+  expect(within(row("r1")).queryByText(NOBODY)).toBeNull();
 });

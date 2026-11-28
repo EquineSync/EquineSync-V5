@@ -53,7 +53,7 @@ test("each lesson is shown with who made it and who made the tie, so it can be c
 
 test.each([
   ["approved_request", "Approved by Mia Manager on D(2026-11-20) (a family's request)."],
-  ["waiting_list", "Placed from the waiting list; put on the list by Mia Manager on D(2026-11-20)."],
+  ["waiting_list", "Placed from the waiting list on D(2026-11-20). Put on the list by Mia Manager."],
   ["calendar_import", "Imported from a calendar by Mia Manager on D(2026-11-20)."],
 ])("the words follow how the lesson was made: %s", async (how, words) => {
   answering(answers([trainer([lesson({ how, ...who("Mia Manager") })])]));
@@ -102,8 +102,44 @@ test("someone who has left the barn is still named and marked, and an account th
   ])]));
   await show();
   await openPanel();
-  expect(screen.getByText("Booked by Olive Old (no longer at this barn) on D(2026-11-20).")).toBeInTheDocument();
-  expect(screen.getByText("Booked by name not available (no longer at this barn) on D(2026-11-19).")).toBeInTheDocument();
+  expect(screen.getByText("Booked by Olive Old (not a current member of this barn) on D(2026-11-20).")).toBeInTheDocument();
+  expect(screen.getByText("Booked by name not available (not a current member of this barn) on D(2026-11-19)."))
+    .toBeInTheDocument();
+});
+
+test("a place filled from the waiting list with no one on record says so, and keeps the date it was filled", async () => {
+  answering(answers([trainer([lesson({ how: "waiting_list", by: null, at: "2026-11-20", recorded: false })])]));
+  await show();
+  await openPanel();
+  expect(screen.getByText("Placed from the waiting list on D(2026-11-20). Put on the list by: not recorded.")).toBeInTheDocument();
+});
+
+test("what was done to a lesson since it was made is shown with who did it", async () => {
+  const changed = [
+    { kind: "substituted", rider: true, trainer: false, ...who("Trina", "2026-11-22") },
+    { kind: "moved", times: 2, ...who("Tom", "2026-11-23") },
+    { kind: "reopened", ...NOT_KEPT_ON_RECORD },
+  ];
+  answering(answers([trainer([{ ...lesson({ how: "booked", ...who("Mia Manager") }), changed }])]));
+  await show();
+  await openPanel();
+  expect(screen.getByText("Booked by Mia Manager on D(2026-11-20).")).toBeInTheDocument();
+  expect(screen.getByText("This lesson has a substitute rider. Last substitution by Trina on D(2026-11-22).")).toBeInTheDocument();
+  expect(screen.getByText("Its time has been changed 2 times. Time last changed by Tom on D(2026-11-23).")).toBeInTheDocument();
+  expect(screen.getByText("Completion undone by: not recorded.")).toBeInTheDocument();
+});
+
+test("a substitute trainer, or both, is said in words", async () => {
+  answering(answers([trainer([
+    { ...lesson(), changed: [{ kind: "substituted", rider: false, trainer: true, ...who("Mia Manager", "2026-11-22") }] },
+    { ...lesson(), changed: [{ kind: "substituted", rider: true, trainer: true, ...who("Mia Manager", "2026-11-23") }] },
+  ])]));
+  await show();
+  await openPanel();
+  expect(screen.getByText("This lesson has a substitute trainer. Last substitution by Mia Manager on D(2026-11-22)."))
+    .toBeInTheDocument();
+  expect(screen.getByText("This lesson has a substitute rider and trainer. Last substitution by Mia Manager on D(2026-11-23)."))
+    .toBeInTheDocument();
 });
 
 test("when no trainer can open it, the panel says so in words", async () => {
@@ -146,6 +182,30 @@ test("an ended sign-in clears the panel and says the one line every screen says"
   await openPanel();
   expect(screen.getByTestId("signed-copy-footing-r1-read-signed-out")).toHaveTextContent("Sign in again to see this.");
   expect(screen.queryByRole("button", { name: TITLE })).toBeNull();
+});
+
+test("a fresh read of the list closes the panel, so what it showed for the old row is gone", async () => {
+  answering(answers([trainer([lesson()])]));
+  const view = render(<SignedCopyFooting doc={KEPT} />);
+  await openPanel();
+  expect(screen.getByRole("heading", { name: "Trina" })).toBeInTheDocument();
+  await act(async () => { view.rerender(<SignedCopyFooting doc={{ ...KEPT }} />); });
+  expect(screen.queryByRole("heading", { name: "Trina" })).toBeNull();
+  expect(screen.getByRole("button", { name: TITLE })).toHaveAttribute("aria-expanded", "false");
+});
+
+test("while it reads again, the last answer is not shown beside it", async () => {
+  answering(answers([trainer([lesson()])]));
+  await show();
+  await openPanel();
+  await openPanel();                                   // closes
+  let finish;
+  api.get.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  await openPanel();                                   // opens; the read has not answered yet
+  expect(screen.getByRole("status")).toHaveTextContent("Reading…");
+  expect(screen.queryByRole("heading", { name: "Trina" })).toBeNull();
+  await act(async () => { finish({ data: answers([]) }); });
+  expect(screen.getByText(NOBODY)).toBeInTheDocument();
 });
 
 test("closing and opening the panel reads again, so what it shows is what is true now", async () => {
