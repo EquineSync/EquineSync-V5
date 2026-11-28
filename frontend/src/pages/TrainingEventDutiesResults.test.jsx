@@ -309,7 +309,8 @@ test.each(["duties", "results"])("FF-17 an ended sign-in while writing %s clears
 });
 
 test("FF-17-R011 a failed publication can be explicitly retried with the same request ID", async () => {
-  api.post.mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce({ data: results });
+  const confirmed = { ...result, version: 3, published: { at: "2026-12-02T18:00:00Z", record_version: 2 }, published_is_current: true };
+  api.post.mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce({ data: { ...results, results: [confirmed] } });
   open("results");
   fireEvent.click(await screen.findByRole("button", { name: "Publish result, feedback and next steps to family…" }));
   const publish = screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to family" });
@@ -362,6 +363,7 @@ test("FF-17-R009 family keeps only permitted agreement and duty fields and can d
   expect(headings).toContain("Jobs (section 1 of 2)");
   expect(headings).toContain("Jobs (section 2 of 2)");
   expect(screen.queryByText("Casey · sections · Jobs (section 1 of 2)")).not.toBeNull();
+  expect(screen.queryByText("Jobs (one of 2 sections with this name)")).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Record outcome for Check feed" }));
   expect(screen.queryByLabelText("Outcome note")?.value).toBe("");
 });
@@ -439,6 +441,7 @@ test("FF-17-R011 a changed saved version requires a new preview before publishin
   const updated = { ...result, version: 3, review: { feedback: "Updated saved feedback" } };
   page.rerender(screenFor(updated));
   expect(screen.queryByRole("region", { name: "Publication preview" })).toBeNull();
+  expect(document.activeElement?.textContent).toBe("The saved result changed. Review the current version before publishing.");
   expect(screen.queryAllByRole("button", { name: /^confirm publishing/i })).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "Publish result and feedback to family…" }));
   const preview = within(screen.getByRole("region", { name: "Publication preview" }));
@@ -496,4 +499,14 @@ test("FF-17-R009 omitting a selected section clears it from the attendance draft
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][1]).toEqual({ rider_id: "r1", version: 6, scope: "sections",
     sections: ["venue"], request_id: expect.any(String) });
+});
+
+test("FF-17-R011 an already published result without the comparison flag does not claim changes or invite republication", async () => {
+  const { published_is_current, ...saved } = result;
+  answers[base + "/results"] = { ...results, results: [{ ...saved, published: { at: "2026-12-02T18:00:00Z", record_version: 2 } }] };
+  open("results");
+  await screen.findByText("Signed sheet");
+  expect(screen.queryByText("Published")).not.toBeNull();
+  expect(screen.queryByText("Changes since publication")).toBeNull();
+  expect(screen.queryAllByRole("button", { name: /publish/i })).toHaveLength(0);
 });
