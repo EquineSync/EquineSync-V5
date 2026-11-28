@@ -18,6 +18,13 @@ With the switch off, a delegation is ``active`` at once, as before; an offer
 left from a time the switch was on can still be withdrawn. Rows that are
 ``active`` when the switch comes on stay ``active``.
 
+FF-04-R004 PR 2, with the switch on: a new offer tells the person it names in
+the app (``_tell_delegate``), and accepting re-checks the delegator
+(``_delegator_still_qualifies``, the lead's ruling 6 on #1672): an offer may
+have been made weeks earlier, so ``grant``'s check is made again at the moment
+of acceptance, and a refusal changes nothing. The listing says who may answer
+an offer and who may withdraw it.
+
 #1761: whatever the switch says, a new delegation's window is stored in UTC,
 because every reader that grants compares the stored ``starts_at`` and
 ``ends_at`` text with the time now in UTC, and ISO strings in different offsets
@@ -27,6 +34,7 @@ and each ends within 90 days.
 """
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
@@ -39,6 +47,8 @@ from fastapi import HTTPException
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.permissions import has_capability
 from core.tenancy import resolve_barn_id
+
+logger = logging.getLogger(__name__)
 
 COLLECTION = "delegations"
 DELEGABLE_CAPABILITIES = (
@@ -163,7 +173,51 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
         **({"offered_at": now} if offered else {}),
     }
     await final_insert(db, COLLECTION, row)
+    if offered:
+        await _tell_delegate(db, row)
     return row
+
+
+def _named(capabilities: List[str]) -> str:
+    return ", ".join(str(c).replace(":", " ").replace("_", " ") for c in capabilities)
+
+
+async def _tell_delegate(db, row: Dict[str, Any]) -> None:
+    """FF-04-R004 PR 2: the in-app notice of an offer, to the person it names, through the one notice writer, so C47
+    routes a minor's notice with their guardian. It is written after the offer is saved, once per offer (its id names
+    the offer). One that cannot be written is logged and leaves the offer standing: the card lists it all the same."""
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    caps = _named(row.get("capabilities") or [])
+    try:
+        await in_app_notices.insert_one(db, {
+            "id": f"delegation-offer:{row['id']}", "user_id": row["to_user_id"], "barn_id": row.get("barn_id"),
+            "event_id": row["id"], "event_type": "delegation.offered", "category": "delegation",
+            "title": f"Delegation offered: {caps}",
+            "summary": f"{row.get('from_name') or 'A colleague'} offers you {caps}. It grants nothing until you accept "
+                       "it. Accept or decline it in Settings, under Delegation, before it ends.",
+            "link": "/settings", "link_label": "Answer", "task_id": None, "subject_horse_ids": [],
+            "occurred_at": row["created_at"], "created_at": row["created_at"], "read_at": None,
+        })
+    except Exception:
+        logger.warning("delegation offer %s: the notice to the delegate was not written", row.get("id"), exc_info=True)
+
+
+async def _delegator_still_qualifies(db, row: Dict[str, Any]) -> bool:
+    """The lead's ruling 6 (#1672): ``grant``'s check, made again for the delegator when the offer is accepted. They
+    must be a current member at the offer's barn, in a role there that delegates, holding each capability now (by that
+    role, or by a delegation of their own that is live now, as their session would), and each must still be
+    delegable."""
+    from core.barn_members import ANY_ROLE, members
+    giver, barn_id = row.get("from_user_id"), row.get("barn_id")
+    if not isinstance(giver, str) or not giver:
+        return False
+    role = (await members(db, barn_id, ANY_ROLE, only=[giver])).get(giver)
+    if (role or "").strip().lower() not in DELEGATOR_ROLES:
+        return False
+    delegator: Dict[str, Any] = {"id": giver, "role": role, "barn_id": barn_id}
+    delegator["delegated_capabilities"] = await active_delegated_capabilities(db, delegator)
+    caps = row.get("capabilities") or []
+    return bool(caps) and all(c in DELEGABLE_CAPABILITIES and has_capability(delegator, c) for c in caps)
 
 
 async def respond(db, user: Dict[str, Any], delegation_id: str, *, decision: str,
@@ -184,6 +238,9 @@ async def respond(db, user: Dict[str, Any], delegation_id: str, *, decision: str
         raise HTTPException(409, "This offer has lapsed")
     now = moment.isoformat()
     if decision == "accept":
+        # Ruling 6: whether the delegator can still pass it on is decided now, not when it was offered.
+        if not await _delegator_still_qualifies(db, row):
+            raise HTTPException(409, "This offer can no longer be accepted")
         changes: Dict[str, Any] = {"status": "active", "accepted_at": now}
     elif decision == "decline":
         changes = {"status": "declined", "declined_at": now,
@@ -249,5 +306,13 @@ async def list_for(db, user: Dict[str, Any]) -> Dict[str, Any]:
         r["live"] = r.get("status") == "active" and r.get("starts_at", "") <= now < r.get("ends_at", "")
         if offers:  # FF-04-R004: an offer nobody answered by its ends_at has lapsed
             r["lapsed"] = r.get("status") == "pending" and _lapsed(r, moment)
-    return {"delegations": rows, "delegable_capabilities": list(DELEGABLE_CAPABILITIES),
-            "can_delegate": role in DELEGATOR_ROLES, "active_for_me": await active_delegated_capabilities(db, user)}
+        if r.get("status") == "pending":
+            # PR 2: who may answer it (the person it names, until it lapses; only with the switch on, as respond) and
+            # who may withdraw it (the delegator or a manager, as revoke, with the switch on or off).
+            r["can_respond"] = offers and r.get("to_user_id") == user.get("id") and not r["lapsed"]
+            r["can_withdraw"] = r.get("from_user_id") == user.get("id") or role in {"admin", "barn_manager"}
+    out = {"delegations": rows, "delegable_capabilities": list(DELEGABLE_CAPABILITIES),
+           "can_delegate": role in DELEGATOR_ROLES, "active_for_me": await active_delegated_capabilities(db, user)}
+    if offers:
+        out["acceptance_required"] = True  # PR 2: the card offers, and says it applies once accepted
+    return out
