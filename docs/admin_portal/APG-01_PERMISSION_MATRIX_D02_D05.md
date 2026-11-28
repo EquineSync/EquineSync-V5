@@ -35,6 +35,14 @@ Records step, 22 October 2026 (Codex REWORK R-483-01 … 04 and notes N-483-01 /
 - The other 37 changes, the checkout lookup above among them, are H2's and H3's.
 - Every admin route the app serves has a row here, except 35 added after 22 October. `backend/tests/test_platform_authority_h1.py` lists those 35, and a new route without a row fails it.
 
+**Amendment, 24 November 2026 (FF-42-R001 H2).** The 15 rows in the change table's critical-access, editor-alias and retention-apply groups are decided the same way, behind the same switch.
+- With the switch on, the eight critical actions and their six editor aliases run for the founder alone.
+- With the switch on, the retention run's dry run runs for SA PA, and its apply for SA alone.
+- An editor alias's command takes its roles from its own row, which follows its canonical handler. Its source and its receipts keep the adapter's roles, as their rows record. A command sent again with a request id its actor already used is answered from its stored receipt, as the receipt read is: it runs nothing again.
+- The portal tells each role which of these actions it may take, following the same gates, so the drawers offer no action the server refuses: `/me` says whether it may disable or re-enable a facility (`facilities_status_write`), and the user detail says whether it may approve, reject, suspend or reactivate that user (`users_write`).
+- With the switch off, each route keeps today's gate, which is what `current_allowed` records.
+- The other 22 changes are H3's.
+
 The matrix is `APG-01_PERMISSION_MATRIX_D02_D05.csv` (**144 rows**, plain LF, no BOM). It supersedes the `proposed_target_allowed` column of `APG-00_ROUTE_ROLE_ACTION_MATRIX.csv` as the target role policy; that file stays as the APG-00 baseline and the source of the `current_allowed` facts. Every row of the APG-00 matrix (100) is carried, plus the routes the Founder's D-08a table names that the APG-00 matrix lacked (the 22 admin editor commands, receipts and sources, the recovery inventory and rewrap, the operation receipt read), plus every other route on the P01-E audit inventory or the D-03 step-up inventory (the operation reconcile, the two P01-E editor aliases, the three notification entry points), plus the five outside-router follow-ups, plus the provider credential decision (Founder decision 25 Oct 2026, below). All 77 D-08a rows are present; the generator and the invariant test `backend/tests/test_permission_matrix_records.py` check that the matrix covers the whole `core/audit_policy.ALL_CLASSIFIED` set and the whole `core/privileged_session` step-up inventory, and that the policy examples below hold in the CSV.
 
 ## Inputs (all at `main` `4ff7e47`)
