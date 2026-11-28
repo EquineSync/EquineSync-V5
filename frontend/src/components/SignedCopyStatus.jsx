@@ -1,7 +1,9 @@
 import React, { useState } from "react";
 import { Download } from "lucide-react";
 import { StatusPill } from "./Primitives";
+import SignInAgain from "./SignInAgain";
 import { openProtectedFile } from "../lib/openProtectedFile";
+import { readFailure } from "../lib/readFailure";
 
 // FF-30-R006 F1c: where an agreement's stored signed copy stands, in words, and the two downloads for a reader the
 // server says may open it. The lists carry signed_copy_status only while the signed-copies switch is on, so with
@@ -14,6 +16,8 @@ export const SIGNED_COPY_LABEL = {
 const TONE = { kept: "success", checking: "warning", not_checked: "critical" };
 export const TEST_SIGNATURE = "Test signature (DocuSign sandbox), not a legal signature";
 export const CANNOT_OPEN = "This signed copy can't be opened right now. Try again in a moment.";
+// The server's one refusal: this person may no longer open it, or it is no longer the kept copy. No reason is named.
+export const NOT_AVAILABLE = "This signed copy is no longer available.";
 const PARTS = [
   { part: "document", label: "Download the signed agreement (PDF)", stem: "signed-agreement" },
   { part: "certificate", label: "Download the signing certificate (PDF)", stem: "signing-certificate" },
@@ -25,19 +29,22 @@ export const signedCopyPath = (doc, side) => (side === "staff"
 
 export default function SignedCopyStatus({ doc, side = "owner" }) {
   const [busy, setBusy] = useState("");
-  const [failed, setFailed] = useState(false);
+  // Why the last download didn't answer (lib/readFailure): "signedOut" (401), "refused" (403/404) or "failed".
+  const [failure, setFailure] = useState("");
   const label = SIGNED_COPY_LABEL[doc?.signed_copy_status];
   if (!label) return null;
+  // FF-01-R006: a 401 means the sign-in has ended. Clear what was shown and say the one line every screen says.
+  if (failure === "signedOut") return <SignInAgain testid={`signed-copy-${doc.id}`} />;
 
   const open = async ({ part, stem }) => {
     setBusy(part);
-    setFailed(false);
+    setFailure("");
     try {
       // My Documents names the card's barn, as its other reads do; the staff route reads the signed-in barn.
       const params = side !== "staff" && doc.barn_id ? { part, barn_id: doc.barn_id } : { part };
       await openProtectedFile(signedCopyPath(doc, side), `${stem}-${doc.id}.pdf`, { requestConfig: { params } });
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      setFailure(readFailure(error));
     } finally {
       setBusy("");
     }
@@ -49,7 +56,7 @@ export default function SignedCopyStatus({ doc, side = "owner" }) {
         <StatusPill tone={TONE[doc.signed_copy_status]}>{label}</StatusPill>
         {doc.signed_copy_test && <StatusPill tone="neutral">{TEST_SIGNATURE}</StatusPill>}
       </div>
-      {doc.signed_copy_can_open && (
+      {doc.signed_copy_can_open && failure !== "refused" && (
         <div className="flex flex-wrap gap-2">
           {PARTS.map((item) => (
             <button
@@ -65,8 +72,10 @@ export default function SignedCopyStatus({ doc, side = "owner" }) {
           ))}
         </div>
       )}
-      {failed && (
-        <div role="alert" className="text-[12.5px] text-equine-clay">{CANNOT_OPEN}</div>
+      {failure && (
+        <div role="alert" className="text-[12.5px] text-equine-clay">
+          {failure === "refused" ? NOT_AVAILABLE : CANNOT_OPEN}
+        </div>
       )}
     </div>
   );

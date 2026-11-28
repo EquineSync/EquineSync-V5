@@ -24,8 +24,9 @@ gets ``NotFound``, which the routes turn into one 404 that names nothing: the sa
 not exist, a copy that is not verified, a part that is not one, and the switch being off.
 
 The bytes are read back from the private store, checked against the hash recorded when they were kept, and given
-only after the audit row for the read is acknowledged (core/audit.record_required). The row carries ids and the
-hash, never a name or a title.
+only after the audit row for the read is acknowledged (core/audit.record_required). About the agreement the row
+holds ids and the hash: no title, and nobody else's name. Like every audit row it records who acted (their id, email
+address and role) and from where.
 """
 from __future__ import annotations
 
@@ -172,6 +173,11 @@ def _is_test(row: Dict[str, Any]) -> bool:
     return mode == envelopes.MODE_SANDBOX
 
 
+def _all_test(signed: List[Tuple[Dict[str, Any], str]], status: str) -> bool:
+    """Whether every copy this status speaks of is a sandbox signature. A live one is never called a test."""
+    return all(_is_test(copy) for copy, own in signed if own == status)
+
+
 def _own_standing(row: Dict[str, Any]) -> Optional[str]:
     """Where one envelope's signed copy stands: kept, being checked, could not be checked, or nothing to say."""
     from core import docusign_signed_copies as copies
@@ -214,9 +220,9 @@ async def standing(db, requests: List[Dict[str, Any]]) -> Dict[str, Dict[str, An
         if kept:
             out[row["id"]] = {"status": KEPT, "test": _is_test(kept), "copy": kept}
         elif any(status == CHECKING for _, status in signed):
-            out[row["id"]] = {"status": CHECKING, "test": _is_test(signed[0][0]), "copy": None}
+            out[row["id"]] = {"status": CHECKING, "test": _all_test(signed, CHECKING), "copy": None}
         elif signed and all(status == NOT_CHECKED for _, status in signed):
-            out[row["id"]] = {"status": NOT_CHECKED, "test": _is_test(signed[0][0]), "copy": None}
+            out[row["id"]] = {"status": NOT_CHECKED, "test": _all_test(signed, NOT_CHECKED), "copy": None}
     return out
 
 
@@ -234,7 +240,9 @@ async def annotate_staff_rows(db, *, rows: List[Dict[str, Any]], requests: List[
 
 async def annotate_signer_rows(db, *, documents: List[Dict[str, Any]], requests: List[Dict[str, Any]],
                                user: Dict[str, Any]) -> None:
-    """My Documents: where each signed copy stands, and whether this person may open a kept one."""
+    """My Documents: where each signed copy stands, and whether this person may open a kept one. The line is said
+    to everyone My Documents already shows the request to; only the downloads follow the reader rule. So a guardian
+    whose link has ended still reads "kept", with nothing to open."""
     seen = await standing(db, requests)
     by_id = {row["id"]: row for row in requests}
     for doc in documents:
