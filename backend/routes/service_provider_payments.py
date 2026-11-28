@@ -521,12 +521,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"id": invoice_id, "provider_user_id": user["id"]}, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Invoice not found")
-        # #1758: a refund already done under this request id is answered from its first result, before anything
-        # else is read or asked of Stripe (the invoice may be fully refunded by it, which would refuse it below).
+        # #1758: the claim's request id. An editor command's is its own. A caller's is kept in its own namespace,
+        # "direct-<id>", because the editor path settles a command whose answer was lost by finding a completed effect
+        # by request id and provider on any of the provider's invoices: a direct refund must never be that effect.
+        editor_request_id = getattr(request.state, "editor_request_id", None)
+        request_id = editor_request_id or (f"direct-{body.request_id}" if body.request_id else None)
+        # A refund already done under this request id is answered from its first result, before anything else is
+        # read or asked of Stripe (the invoice may be fully refunded by it, which would refuse it below).
         if body.request_id:
             done = next((effect for effect in existing.get("financial_effects") or []
                          if effect.get("kind") == "refund" and effect.get("state") == "completed"
-                         and effect.get("request_id") == body.request_id and effect.get("actor_id") == user["id"]), None)
+                         and effect.get("request_id") == request_id and effect.get("actor_id") == user["id"]), None)
             if done:
                 row = await db.provider_billing_actions.find_one(
                     {"invoice_id": invoice_id, "tier": "provider", "action": "refund",
@@ -557,10 +562,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         is_live = _require_live_provider_payments_guard()
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         from core import financial_effect_claims as effects
-        # The claim's id, and so Stripe's idempotency key below, are made from the request id: the caller's (#1758),
-        # else the editor command's, else a fresh one.
-        effect = await effects.claim(db.provider_invoices, existing, user=user, kind="refund",
-                                     request_id=body.request_id or getattr(request.state, "editor_request_id", None))
+        # The claim's id, and so Stripe's idempotency key below, are made from that request id, else a fresh one.
+        effect = await effects.claim(db.provider_invoices, existing, user=user, kind="refund", request_id=request_id)
         # reverse_transfer pulls the corresponding amount back out of the
         # provider's Connected Account balance (it was moved there by the
         # original destination charge); refund_application_fee returns
