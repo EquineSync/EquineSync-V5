@@ -563,3 +563,32 @@ test.each(["1.001", "1e2", "-1", "100000.01", ""])("FF-17-R006 an unsupported do
   fireEvent.click(screen.getByRole("button", { name: "Save estimate" }));
   expect(api.put).not.toHaveBeenCalled();
 });
+
+test("FF-17-R006 the family limit uses the family's own entry name and only the server's returned budget fields", async () => {
+  answers[base] = () => ({ ...event, can_manage: false, my_entries: event.entries,
+    entries: [{ ...event.entries[0], rider_name: "Private staff roster name" }] });
+  const raw = { ...estimates, shared_budgets: { r2: 12345 },
+    my_budgets: { r1: { max_cents: 250, share_with_trainer: false, set_by_user_id: "private" } } };
+  answers[base + "/estimate"] = raw;
+  open("costs", false);
+  await screen.findByText(estimates.label);
+  expect(screen.queryByRole("heading", { name: "Casey" })).not.toBeNull();
+  expect(screen.queryByText(/Private staff roster name/)).toBeNull();
+  expect(estimateFields(raw, { can_manage: false })).toEqual({ event_id: "e1", version: 3, label: estimates.label,
+    parties: estimates.parties, my_budgets: { r1: { max_cents: 250, share_with_trainer: false } } });
+});
+test("FF-17-R006 an existing eligible limit remains accessible without a current estimate for its party", async () => {
+  answers[base + "/estimate"] = { ...estimates, parties: {}, my_budgets: { r1: { max_cents: 10000000, share_with_trainer: false } } };
+  open("costs", false);
+  await screen.findByText(estimates.label);
+  expect(screen.queryByText("Family limit · $100000.00")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit limit for Casey" })).not.toBeNull();
+});
+test("FF-17-R006 an unreadable sharing setting withholds edits until the family can reread the limit", async () => {
+  answers[base + "/estimate"] = { ...estimates, my_budgets: { r1: { max_cents: 200 } } };
+  open("costs", false);
+  await act(async () => {});
+  expect(screen.queryByRole("button", { name: "Try again" })).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit limit for Casey" })).toBeNull();
+  expect(api.put).not.toHaveBeenCalled();
+});
