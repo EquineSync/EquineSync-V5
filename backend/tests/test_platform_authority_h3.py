@@ -449,9 +449,10 @@ WRITES = ("PUT /api/admin/billing/providers/{user_id}/fee-tier", "PUT /api/admin
 @pytest.mark.parametrize("key", WRITES)
 def test_a_policy_or_kyc_write_takes_effect_for_exactly_its_roles(_require_mongo, monkeypatch, key, on):
     """An allowed caller's write changes its target and is not refused; a refused caller's is refused by the gate and
-    changes nothing. On real MongoDB these four handlers answer 500 after their write today, because each returns the
-    ledger row it inserted, which the driver has stamped with an ObjectId `_id` (#1734, true on `main`); so this test
-    reads the effect from the target, and the status only to tell a gate's refusal from anything else."""
+    changes nothing. Until #1734 these four handlers answered 500 after their write on real MongoDB, because each
+    returned the ledger row it inserted, which the driver had stamped with an ObjectId `_id`. So this test reads the
+    effect from the target, and the status only to tell a gate's refusal from anything else; it holds either way.
+    `test_admin_billing_writes_answer_their_row.py` pins the 200 each now answers."""
     _switch(monkeypatch, on)
     seen = {"records": [], "denials": [], "step_ups": [], "passes": []}
     _patch(monkeypatch, seen)
