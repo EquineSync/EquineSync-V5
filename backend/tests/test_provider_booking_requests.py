@@ -373,7 +373,9 @@ def test_an_adverse_credential_is_a_named_warning_not_a_refusal(client, isolated
     # the owner side hears the same warning when someone else sent
     send(client, lid, MANAGER, horse_ids=["bk-h1"])
     told = db.notifications.find_one({"user_id": OWNER, "event_type": "provider_booking_request.share_asked"})
-    assert told and f"Warning: DVM (KY) reads {state}." in told["summary"]
+    # ... named by its kind: a stored notice holds nothing the provider typed (the lead, 24 Nov 2026, #1711)
+    assert told and f"Warning: Veterinary licence (KY) reads {state}." in told["summary"]
+    assert "DVM" not in told["summary"]
 
 
 def test_a_provider_who_already_has_every_horse_gets_a_visit_request_instead(client, isolated_app_database, enabled):
