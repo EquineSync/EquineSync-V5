@@ -336,6 +336,7 @@ test.each([["2026-11-01", "2026-11-01"], [null, "Date unknown"]])(
     expect(table.queryByRole("columnheader", { name: names[0] })).toBe(headers[1]);
     expect(table.queryByRole("columnheader", { name: names[2] })).toBe(headers[2]);
     expect(table.queryByRole("columnheader", { name: names[1] })).toBeNull();
+    expect(headers.slice(1).map(header => header.textContent)).toEqual([names[0], names[2]]);
   });
 
 test("FF-16-R009 publication changes require an explicitly outdated published result", async () => {
