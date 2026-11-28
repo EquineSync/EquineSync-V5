@@ -129,10 +129,7 @@ def test_the_dashboard_summary_counts_no_open_incident_on_a_fenced_horse(client,
     owner removed the reader, as the barn board's incident list does. An incident that names no horse, and a closed
     one, count as before."""
     monkeypatch.setenv("CARE_DASHBOARD_INCIDENT_FENCE_ENABLED", "true")
-    now = datetime.now(timezone.utc).isoformat()
-    db.incidents.insert_many([{"id": "i_yard", "barn_id": BARN, "title": "Gate broken", "occurred_at": now},
-                              {"id": "i_closed", "barn_id": BARN, "horse_id": "h_open", "status": "closed", "title": "Old",
-                               "occurred_at": now}])
+    _more_incidents(db)
     removed = client.get("/api/dashboard/summary", headers=h("mgr_removed"))
     assert removed.status_code == 200, removed.text
     assert removed.json()["open_incidents"] == 2   # i_open and i_yard; never i_fenced
