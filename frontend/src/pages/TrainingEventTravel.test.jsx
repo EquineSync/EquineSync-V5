@@ -667,3 +667,19 @@ test.each([
   expect(api.get.mock.calls.map(([url]) => url)).toContain(path);
   expect(screen.queryByText("Render failed.")).toBeNull();
 });
+
+test("FF-17-R004 a departure refusal cannot restore an unconfirmed non-departed trip from the same version", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "trip_departed" } } } });
+  open("transport");
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel First trailer" }));
+  fireEvent.change(screen.getByLabelText("Reason for cancellation"), { target: { value: "No longer needed" } });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+  await act(async () => {});
+  expect(screen.queryByRole("alert")?.textContent ?? "").toContain("Transport and stabling could not be loaded.");
+  expect(screen.queryByRole("button", { name: "Cancel First trailer" })).toBeNull();
+  answers[base + "/logistics"] = { ...logistics, trips: [{ ...trip, status: { ...trip.status, departed: true } }] };
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await act(async () => {});
+  expect(screen.queryByText("Departure recorded")).not.toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
