@@ -1421,8 +1421,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             logger.warning("shutdown: invitation sends not drained", extra={"error_class": type(exc).__name__})
         try:   # FF-31-R002 PR A: message transactions that outlived a cancelled request (core/provider_messaging)
             from core import provider_messaging
-            await asyncio.wait_for(provider_messaging.drain_transactions(),
-                                   timeout=max(drain_messages_by - asyncio.get_running_loop().time(), 0))
+            # Those still running once that time is spent (at once, if the drains above used it all) are cancelled.
+            await provider_messaging.drain_transactions(timeout=drain_messages_by - asyncio.get_running_loop().time())
         except Exception as exc:
             logger.warning("shutdown: message transactions not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")

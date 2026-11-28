@@ -483,11 +483,28 @@ async def _decline_unsent(db, doc: Dict[str, Any]) -> None:
                                                 {"state": "rejected", "reason": "not_stored"})
 
 
-async def drain_transactions() -> None:
-    """Wait for the transactions still running, including any whose request was cancelled (shutdown, tests)."""
+async def drain_transactions(timeout: Optional[float] = None) -> None:
+    """Wait for the transactions still running, including any whose request was cancelled (shutdown, tests), and the
+    background declines they started. With ``timeout`` (seconds, possibly none left), those still running once it is
+    spent are cancelled, as the event loop cancels any task at shutdown (one whose driver operation is still running
+    leaves its session to the server), and their cancellations are waited for at most 1 s more."""
     import asyncio
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
     while _TRANSACTIONS:
-        await asyncio.gather(*list(_TRANSACTIONS), return_exceptions=True)
+        running = list(_TRANSACTIONS)
+        if deadline is None:
+            await asyncio.gather(*running, return_exceptions=True)
+        elif deadline > loop.time():
+            await asyncio.wait(running, timeout=deadline - loop.time())
+        else:
+            stop_by = loop.time() + 1
+            while _TRANSACTIONS and loop.time() < stop_by:
+                running = list(_TRANSACTIONS)
+                for task in running:
+                    task.cancel()
+                await asyncio.wait(running, timeout=max(stop_by - loop.time(), 0.001))
+            return
 
 
 # Transaction tasks that are still running, kept referenced until they end: one outlives its request when the request

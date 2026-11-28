@@ -120,6 +120,15 @@ async def _decline_not_stored(db, key, rejected):
         raise
 
 
+def _cancelled_meanwhile() -> bool:
+    """Whether this task was cancelled while its last operation finished. On Python 3.11 ``asyncio.wait_for`` then
+    raises that operation's own outcome (here, its error) and drops the cancellation, which ``Task.cancelling()``
+    still counts."""
+    import asyncio
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
 def _decline_in_the_background(db, key, rejected, why):
     import asyncio
     import logging
@@ -164,6 +173,8 @@ async def _decline_later(db, key, rejected):
                         limit + 1.0)
                 return
             except (PyMongoError, asyncio.TimeoutError) as exc:
+                if _cancelled_meanwhile():  # shutdown's drain cancelled it as the write failed: stop, don't try again
+                    raise asyncio.CancelledError() from None
                 pause = DECLINE_PAUSES[min(tries, len(DECLINE_PAUSES) - 1)]
                 tries, failed = tries + 1, type(exc).__name__
             if _now() + pause >= give_up_at:

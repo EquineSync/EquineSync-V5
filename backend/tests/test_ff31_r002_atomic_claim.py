@@ -67,6 +67,8 @@ def _no_transaction_outlives_the_test():
 
 # Driver operations a test held on Motor's worker thread (``_hold_in_the_driver``), each set once it has finished.
 _HELD_OPERATIONS: list = []
+# How long, in all, a test's teardown waits for them before stopping the run.
+_HELD_WAIT_SECONDS = 60
 
 
 @pytest.fixture
@@ -75,16 +77,20 @@ def replica_set(isolated_app_database):
     first waits for every driver operation a test held to finish, and for every transaction the test started (one may
     outlive its cancelled request) to end. Held operations run on the driver's own thread, which the transaction
     registry doesn't see, so the database is not cleared under one: they are waited for up to 60 s in all (each is
-    bounded by its hold's 10 s and the driver's own timeouts), past which the test fails instead of hanging the run."""
+    bounded by its hold's 10 s and the driver's own timeouts). One still running after that (a stalled server) stops
+    the whole run, failing it: this database is shared with every later test, so none may run while that operation
+    can still write to it, and the run never hangs."""
     if not isolated_app_database.client.admin.command("hello").get("setName"):
         if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
             pytest.fail("These tests need a MongoDB replica set; CI starts one.")
         pytest.skip("Needs a MongoDB replica set: a standalone server refuses transactions.")
     yield isolated_app_database
     held, _HELD_OPERATIONS[:] = list(_HELD_OPERATIONS), []
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + _HELD_WAIT_SECONDS
     unfinished = [operation for operation in held if not operation.wait(max(deadline - time.monotonic(), 0))]
-    assert not unfinished, f"{len(unfinished)} held driver operation(s) still running after 60 s"
+    if unfinished:
+        pytest.exit(f"{len(unfinished)} held driver operation(s) still running after {_HELD_WAIT_SECONDS} s: the run "
+                    "stops, so no later test shares the database with them", returncode=1)
     from core import provider_messaging
     assert _wait_for(lambda: not provider_messaging._TRANSACTIONS, 20), provider_messaging._TRANSACTIONS
 
@@ -2027,12 +2033,76 @@ def test_shutdown_waits_for_transactions_that_outlived_their_requests(monkeypatc
     source = _code_only((BACKEND / "core" / "lifespan.py").read_text())
     shutdown = source[source.index("async def shutdown_db_client"):]
     start = "drain_messages_by = asyncio.get_running_loop().time() + 10"
-    drain = ("await asyncio.wait_for(provider_messaging.drain_transactions(),\n"
-             "                                   timeout=max(drain_messages_by - asyncio.get_running_loop().time(), 0))")
+    drain = "await provider_messaging.drain_transactions(timeout=drain_messages_by - asyncio.get_running_loop().time())"
     assert start in shutdown and drain in shutdown, "the message drain's 10 s don't run from the start of shutdown"
     assert shutdown.index(start) < shutdown.index("client_requests.drain_deliveries()")
     assert shutdown.index(start) < shutdown.index("invite_holds.drain()")
     assert shutdown.index(drain) < shutdown.index("client.close()")
+
+
+def test_a_drain_out_of_time_cancels_the_transactions_still_running(monkeypatch):
+    """Shutdown's drain whose time is already spent (the drains before it used it all) still cancels the transactions
+    still running before the database client closes, as one whose time runs out does; one given time waits for
+    them. A transaction task cancelled this way leaves a session still in use by the driver to the server."""
+    from core import provider_messaging
+    monkeypatch.setattr(provider_messaging, "_TRANSACTIONS", set())
+
+    async def scenario(timeout, runs_for):
+        async def held():
+            await asyncio.sleep(runs_for)
+        task = asyncio.ensure_future(held())
+        provider_messaging._hold(task)
+        await asyncio.sleep(0)  # the task has started
+        started = asyncio.get_running_loop().time()
+        await provider_messaging.drain_transactions(timeout=timeout)
+        return task.done(), task.cancelled(), asyncio.get_running_loop().time() - started
+
+    done, cancelled, took = asyncio.run(scenario(0, 30))
+    assert (done, cancelled) == (True, True) and took < 0.3, took
+    done, cancelled, took = asyncio.run(scenario(-2.5, 30))   # the drains before it overran its 10 s
+    assert (done, cancelled) == (True, True) and took < 0.3, took
+    done, cancelled, took = asyncio.run(scenario(0.5, 30))
+    assert (done, cancelled) == (True, True) and 0.45 <= took < 1.5, took
+    done, cancelled, took = asyncio.run(scenario(5, 0.2))
+    assert (done, cancelled) == (True, False) and took < 2, took
+
+
+def test_a_background_decline_cancelled_as_its_write_fails_stops_instead_of_trying_again(monkeypatch, caplog):
+    """Shutdown cancels a background decline in the same step as its write fails. On Python 3.11 ``asyncio.wait_for``
+    then raises the write's error instead of the cancellation; the decline still stops (cancelled, not confirmed)
+    rather than trying again past shutdown's drain."""
+    from core import communication_commands
+    from pymongo.errors import AutoReconnect
+    monkeypatch.setattr(communication_commands, "DECLINE_LATER_SECONDS", 3.0, raising=False)
+    calls = []
+
+    async def scenario():
+        written = asyncio.get_running_loop().create_future()
+
+        class Commands:
+            def update_one(self, *args, **kwargs):
+                calls.append(args)
+                return written
+
+        class Database:
+            message_send_commands = Commands()
+
+        task = asyncio.ensure_future(communication_commands._decline_later(
+            Database(), "r2a-race-" + "0" * 55, {"state": "rejected", "reason": "not_stored"}))
+        while not calls:
+            await asyncio.sleep(0)
+        written.set_exception(AutoReconnect("connection reset"))
+        task.cancel()  # the task resumes with both: the write's error and the cancellation
+        await asyncio.wait([task], timeout=5)
+        return task
+
+    with caplog.at_level(logging.WARNING, logger="core.communication_commands"):
+        task = asyncio.run(scenario())
+    assert task.cancelled(), "the decline went on after its cancellation"
+    assert len(calls) == 1, calls
+    logged = [r.getMessage() for r in caplog.records if r.name == "core.communication_commands"]
+    assert logged == ["send command r2a-race-000: its decline as not stored was cancelled, not confirmed; it may stay "
+                      "pending"], logged
 
 
 def test_a_held_background_task_that_fails_is_logged_by_its_class(caplog):
@@ -2292,7 +2362,9 @@ def test_a_request_cancelled_while_its_commit_fails_is_declined_only_if_nothing_
             if commit_outcome == "no_server_at_first_ask":
                 # The transaction is still open on the server: the decline lands once it has ended, when its session
                 # is next used (often by the decline itself) or after its lifetime. The test also ends it, in case the
-                # session isn't used again first.
+                # session isn't used again first, once the commit stub (still running: the request was cancelled
+                # before it failed the commit) has noted it.
+                assert _wait_for(lambda: lost, 5), "the commit stub never noted its session"
                 for lsid in lost:
                     _end_dead_session(db, lsid)
             from core import provider_messaging
