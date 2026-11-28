@@ -505,8 +505,14 @@ test("FF-17-R011 an already published result without the comparison flag does no
   const { published_is_current, ...saved } = result;
   answers[base + "/results"] = { ...results, results: [{ ...saved, published: { at: "2026-12-02T18:00:00Z", record_version: 2 } }] };
   open("results");
-  await screen.findByText("Signed sheet");
-  expect(screen.queryByText("Published")).not.toBeNull();
+  await act(async () => {});
+  const retry = screen.queryByRole("button", { name: "Try again" });
+  expect(retry).not.toBeNull();
   expect(screen.queryByText("Changes since publication")).toBeNull();
   expect(screen.queryAllByRole("button", { name: /publish/i })).toHaveLength(0);
+  answers[base + "/results"].results[0].published_is_current = true;
+  fireEvent.click(retry);
+  await act(async () => {});
+  expect(screen.queryByText("Published")).not.toBeNull();
+  expect(screen.queryByText("Signed sheet")).not.toBeNull();
 });
