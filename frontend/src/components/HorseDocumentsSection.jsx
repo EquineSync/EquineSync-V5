@@ -16,8 +16,9 @@ import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { CERTIFICATE_DOCUMENT_KIND } from "./CertificateVetName";
 import DocumentRemovalConfirm from "./DocumentRemovalConfirm";
 import { removedToast } from "../lib/documentRemoval";
-import { failureKind } from "../lib/readFailure";
+import { readFailure } from "../lib/readFailure";
 import ReadProblem from "./ReadProblem";
+import SignInAgain from "./SignInAgain";
 
 
 // FF-10-R007 slice 3 (CARE_DOCUMENT_REVIEW_ENABLED): where a document stands, as the API reports it. A document from
@@ -109,6 +110,9 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   // still hides the section (the viewer may not see this horse). A refusal takes the rows away and closes every open
   // question that names a document. A failure keeps the rows, marked stale. One horse per workspace (its key names the
   // horse), so another horse's rows are never shown here.
+  // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended (`error` is "signedOut"). Like a
+  // refusal it takes the rows away and closes every open question; the section then says to sign in again, with no
+  // "could not be loaded" and no Try again.
   const latest = useRef(0);
   const load = useCallback(() => {
     if (!horseId) return;
@@ -121,7 +125,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       .catch((e) => {
         if(!mine())return;
         setPending(false);
-        const kind = e?.response?.status === 404 ? "hidden" : failureKind(e);
+        const kind = e?.response?.status === 404 ? "hidden" : readFailure(e);
         if (kind !== "failed") { setData(null); closeOpen(); }
         setError(kind === "hidden" ? null : kind);
       });
@@ -236,7 +240,8 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       {data?.can_request && <OperationalRecoveryStatus editor={requestEditor} />}
       {reasonFor && <OperationalRecoveryStatus editor={reasonEditor} />}
       {files.error && <p role="alert">{files.error}</p>}
-      {error && <ReadProblem kind={error} what="Documents" testid={testid} stale={error === "failed" && Boolean(data)} onRetry={load} retrying={pending} />}
+      {error === "signedOut" && <SignInAgain testid={testid} />}
+      {error && error !== "signedOut" && <ReadProblem kind={error} what="Documents" testid={testid} stale={error === "failed" && Boolean(data)} onRetry={load} retrying={pending} />}
 
       {openRequests.length > 0 && (
         <div className="mb-3 rounded-lg border border-equine-amber/30 bg-equine-amber/5 p-3" data-testid={`${testid}-requests`}>
