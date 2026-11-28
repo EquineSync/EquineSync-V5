@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import functools
 import hashlib
 import json
+import logging
 import os
 import re
 import unicodedata
@@ -19,6 +20,8 @@ from core import care_editor_commands, recovery_care_editors
 from core.ai_minor_names import _is_reference, barn_minor_names, redactor, withheld_fields
 from core.ai_workflows import current_actor
 from core.tenancy import resolve_barn_id
+
+logger = logging.getLogger(__name__)
 
 SCHEMA = 'care-checklist:v1'
 REVIEWS = 'ai_care_checklist_reviews'
@@ -295,7 +298,9 @@ def horse_words(horse_name):
 #   Offsets count characters (code points), as the screen does.
 # What is kept is built from the server's own values: a selected source's id, a kind from KINDS, whole numbers. A span
 # that checks out against the text sent but not against the text shown (a young rider's name withheld, a note replaced
-# by the marker) keeps its finding, without the highlight.
+# by the marker) keeps its finding, without the highlight. Each drop has a rule's name (answer_keys, item_ids,
+# finding_kind, span_bounds and the rest, below), and each run logs one line with how many were dropped by each rule and
+# no text from the answer (lead, #1700, 28 Nov 17:40Z). The screen labels a span's field from its own table.
 KINDS = ('conflict', 'unclear', 'missing_detail')
 _IDS_FOR_KIND = {'conflict': 2, 'unclear': 1, 'missing_detail': 1}
 _ANSWER_KEYS = frozenset({'items', 'findings'})
@@ -321,61 +326,109 @@ def _selected(ids, sent, count=None):
 
 
 def _span(span, ids, sent, shown):
-    """The span as the server's own values; None when it is kept without its highlight, False when it is wrong."""
+    """(the span as the server's own values, None): None for the span when it is kept without its highlight. (None,
+    the rule's name) when it is wrong."""
     if not isinstance(span, dict) or set(span) != _SPAN_KEYS:
-        return False
+        return None, 'span_shape'
     source_id, field, start, end = span['source_id'], span['field'], span['start'], span['end']
-    if not isinstance(source_id, str) or source_id not in ids or not isinstance(field, str):
-        return False
+    if not isinstance(source_id, str) or source_id not in ids:
+        return None, 'span_source'
     values = sent[source_id].get('values')
-    text = values.get(field) if isinstance(values, dict) else None
-    if not isinstance(text, str) or not (_whole(start) and _whole(end)):
-        return False
+    text = values.get(field) if isinstance(field, str) and isinstance(values, dict) else None
+    if not isinstance(text, str):
+        return None, 'span_field'
+    if not (_whole(start) and _whole(end)):
+        return None, 'span_offsets'
     if not (0 <= start < end <= len(text) and end - start <= SPAN_LONGEST):
-        return False
+        return None, 'span_bounds'
     showing = shown.get(source_id, sent[source_id]).get('values')
     if not isinstance(showing, dict) or showing.get(field) != text:
-        return None
+        return None, None
     return {'source_id': sent[source_id]['id'], 'field': next(key for key in values if key == field),
-            'start': int(start), 'end': int(end)}
+            'start': int(start), 'end': int(end)}, None
 
 
 def _finding(row, sent, shown):
     if not isinstance(row, dict) or not set(row) <= _FINDING_KEYS or not {'kind', 'source_ids'} <= set(row):
-        return None
+        return None, 'finding_shape'
     if not isinstance(row['kind'], str) or row['kind'] not in KINDS:
-        return None
+        return None, 'finding_kind'
     kind = KINDS[KINDS.index(row['kind'])]
     ids = _selected(row['source_ids'], sent, _IDS_FOR_KIND[kind])
     if ids is None:
-        return None
-    span = None if row.get('span') is None else _span(row['span'], ids, sent, shown)
-    if span is False:
-        return None
-    return {'kind': kind, 'source_ids': ids, 'sources': [shown.get(key, sent[key]) for key in ids], 'span': span}
+        return None, 'finding_ids'
+    span, rule = (None, None) if row.get('span') is None else _span(row['span'], ids, sent, shown)
+    if rule:
+        return None, rule
+    return {'kind': kind, 'source_ids': ids, 'sources': [shown.get(key, sent[key]) for key in ids], 'span': span}, None
 
 
 def _item(row, sent, shown):
     if not isinstance(row, dict) or set(row) != _ITEM_KEYS:
-        return None
+        return None, 'item_shape'
     ids = _selected(row['source_ids'], sent)
-    return None if ids is None else {'source_ids': ids, 'stage': 'preparation',
-                                     'sources': [shown.get(key, sent[key]) for key in ids]}
+    if ids is None:
+        return None, 'item_ids'
+    return {'source_ids': ids, 'stage': 'preparation', 'sources': [shown.get(key, sent[key]) for key in ids]}, None
+
+
+def answer_problem(answer):
+    """Why the whole answer is dropped, as the rule's name; None when its shape is right."""
+    if answer is None:
+        return 'answer_missing'   # none kept: the model wrote none, or one too large to keep
+    if not isinstance(answer, dict):
+        return 'answer_not_an_object'
+    if not set(answer) <= _ANSWER_KEYS:
+        return 'answer_keys'
+    items, findings = answer.get('items', []), answer.get('findings', [])
+    if not isinstance(items, list) or not isinstance(findings, list):
+        return 'answer_lists'
+    if max(len(items), len(findings)) > MOST_ENTRIES:
+        return 'answer_size'
+    return None
 
 
 def checked_answer(answer, sent, shown):
-    """The model's answer, checked: its items and findings as the server's own values, and how many of each were
-    dropped; None when its shape is wrong as a whole. ``sent`` and ``shown`` map a selected source's id to the source
-    as sent to the model and as the screen shows it."""
-    if not isinstance(answer, dict) or not set(answer) <= _ANSWER_KEYS:
+    """The model's answer, checked: its items and findings as the server's own values, how many of each were dropped,
+    and how many by each rule; None when its shape is wrong as a whole. ``sent`` and ``shown`` map a selected source's
+    id to the source as sent to the model and as the screen shows it."""
+    if answer_problem(answer):
         return None
+    dropped = {}
+
+    def kept(rows, check):
+        out = []
+        for row in rows:
+            value, rule = check(row, sent, shown)
+            if rule:
+                dropped[rule] = dropped.get(rule, 0) + 1
+            else:
+                out.append(value)
+        return out
+
     items, findings = answer.get('items', []), answer.get('findings', [])
-    if not isinstance(items, list) or not isinstance(findings, list) or max(len(items), len(findings)) > MOST_ENTRIES:
-        return None
-    kept_items = [row for row in (_item(row, sent, shown) for row in items) if row is not None]
-    kept_findings = [row for row in (_finding(row, sent, shown) for row in findings) if row is not None]
+    kept_items, kept_findings = kept(items, _item), kept(findings, _finding)
     return {'items': kept_items, 'findings': kept_findings, 'items_dropped': len(items) - len(kept_items),
-            'findings_dropped': len(findings) - len(kept_findings)}
+            'findings_dropped': len(findings) - len(kept_findings), 'dropped': dropped}
+
+
+def log_check(job_view, sources):
+    """One log line per run (lead, #1700, 28 Nov 17:40Z): how many items and findings were dropped, and by which rule,
+    with no text from the answer, so a model that starts answering in prose shows from outside."""
+    result = job_view.get('draft_result') if isinstance(job_view, dict) else None
+    raw = result.get('care_checklist') if isinstance(result, dict) else None
+    if not isinstance(raw, dict) or 'answer' not in raw:
+        return   # no answer kept for the check: the run failed, or was parsed with the switch off
+    sent = {row['id']: row for row in sources}
+    problem = answer_problem(raw['answer'])
+    if problem:
+        logger.info('care checklist answer dropped whole: job=%s rule=%s', job_view.get('id'), problem)
+        return
+    checked = checked_answer(raw['answer'], sent, sent)
+    logger.info('care checklist answer checked: job=%s items_kept=%d items_dropped=%d findings_kept=%d '
+                'findings_dropped=%d dropped_by_rule=%s', job_view.get('id'), len(checked['items']),
+                checked['items_dropped'], len(checked['findings']), checked['findings_dropped'],
+                json.dumps(checked['dropped'], sort_keys=True))
 
 
 def pointed(answer, sent, shown):
@@ -565,6 +618,8 @@ class Checklists:
             request, actor, care_context=metadata)
         await current_care_actor(self.db, user, horse_id)
         if gaps and isinstance(response, dict) and 'job' in response:
+            if not response.get('create_replayed'):   # one log line per run, not per replay
+                log_check(response['job'], sources)
             response = {**response, 'job': withhold_job(response['job'])}
         return {**response, 'request_id': body.request_id}
 

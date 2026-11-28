@@ -521,11 +521,38 @@ DROPPED_FINDINGS = [
 ]
 
 
-@pytest.mark.parametrize('finding', [row for _, row in DROPPED_FINDINGS], ids=[name for name, _ in DROPPED_FINDINGS])
-def test_a_finding_with_anything_but_a_kind_selected_ids_and_offsets_is_dropped(finding):
-    """One wrong finding is dropped and counted; the answer's other findings are kept."""
+# The rule each one is dropped by, as the server names it in its log line (lead, #1700, 28 Nov 17:40Z)
+RULE_OF = {
+    **dict.fromkeys(['a-sentence-beside-it', 'a-question-beside-it', 'a-number-beside-it', 'a-list-of-words-beside-it',
+                     'no-kind', 'no-ids', 'a-finding-that-is-a-sentence', 'a-finding-that-is-a-number',
+                     'a-finding-that-is-a-list'], 'finding_shape'),
+    **dict.fromkeys(['a-kind-not-on-the-list', 'a-kind-in-capitals', 'a-sentence-for-a-kind', 'a-number-for-a-kind',
+                     'a-list-for-a-kind'], 'finding_kind'),
+    **dict.fromkeys(['an-id-not-selected', 'a-sentence-for-an-id', 'a-number-for-an-id', 'a-list-for-an-id', 'ids-not-a-list',
+                     'an-empty-list-of-ids', 'a-repeated-id', 'a-conflict-with-one-source', 'a-conflict-with-three-sources',
+                     'an-unclear-with-two-sources', 'a-missing-detail-with-two-sources'], 'finding_ids'),
+    **dict.fromkeys(['a-span-with-words-of-its-own', 'a-span-missing-its-end', 'a-span-that-is-a-sentence',
+                     'a-span-that-is-a-list'], 'span_shape'),
+    **dict.fromkeys(['a-span-on-a-source-the-finding-does-not-cite', 'a-span-on-a-source-not-selected'], 'span_source'),
+    **dict.fromkeys(['a-span-on-a-number', 'a-span-on-a-field-not-recorded', 'a-span-on-a-field-given-as-a-number',
+                     'a-span-on-a-field-given-as-a-list'], 'span_field'),
+    **dict.fromkeys(['a-span-start-as-text', 'a-span-end-as-text', 'a-span-start-as-a-fraction', 'a-span-end-as-a-fraction',
+                     'a-span-start-as-true', 'a-span-end-as-true'], 'span_offsets'),
+    **dict.fromkeys(['a-span-past-the-end', 'a-span-of-length-zero', 'a-span-backwards', 'a-span-before-the-start',
+                     'a-span-over-the-whole-of-a-long-note', 'a-span-one-longer-than-allowed'], 'span_bounds'),
+}
+
+
+def test_every_dropped_finding_has_its_rule():
+    assert set(RULE_OF) == {name for name, _ in DROPPED_FINDINGS}
+
+
+@pytest.mark.parametrize('name,finding', DROPPED_FINDINGS, ids=[name for name, _ in DROPPED_FINDINGS])
+def test_a_finding_with_anything_but_a_kind_selected_ids_and_offsets_is_dropped(name, finding):
+    """One wrong finding is dropped and counted under its rule; the answer's other findings are kept."""
     checked = care.checked_answer({'items': [], 'findings': [GOOD, finding, GOOD]}, SENT, SENT)
     assert checked['findings'] == [GOOD_SHOWN, GOOD_SHOWN] and checked['findings_dropped'] == 1
+    assert checked['dropped'] == {RULE_OF[name]: 1}
     assert '7 mL' not in json.dumps(checked)
 
 
@@ -578,15 +605,24 @@ WHOLE_ANSWER_DROPPED = [
 ]
 
 
-@pytest.mark.parametrize('answer', [row for _, row in WHOLE_ANSWER_DROPPED], ids=[name for name, _ in WHOLE_ANSWER_DROPPED])
-def test_an_answer_whose_shape_is_wrong_as_a_whole_is_dropped_whole(answer):
+WHOLE_RULE_OF = {'a-sentence': 'answer_not_an_object', 'a-number': 'answer_not_an_object', 'a-list': 'answer_not_an_object',
+                 'nothing': 'answer_missing', 'a-summary-beside-it': 'answer_keys', 'questions-beside-it': 'answer_keys',
+                 'a-dose-beside-it': 'answer_keys', 'items-not-a-list': 'answer_lists', 'findings-not-a-list': 'answer_lists',
+                 'findings-as-one-finding': 'answer_lists', 'too-many-findings': 'answer_size', 'too-many-items': 'answer_size'}
+
+
+@pytest.mark.parametrize('name,answer', WHOLE_ANSWER_DROPPED, ids=[name for name, _ in WHOLE_ANSWER_DROPPED])
+def test_an_answer_whose_shape_is_wrong_as_a_whole_is_dropped_whole(name, answer):
     assert care.checked_answer(answer, SENT, SENT) is None
+    assert care.answer_problem(answer) == WHOLE_RULE_OF[name]
 
 
 def test_the_most_findings_and_items_an_answer_may_hold_are_kept():
     checked = care.checked_answer({'items': [{'source_ids': ['legacy:feeding']}] * 30, 'findings': [GOOD] * 30}, SENT, SENT)
     assert len(checked['items']) == 30 and len(checked['findings']) == 30
-    assert care.checked_answer({}, SENT, SENT) == {'items': [], 'findings': [], 'items_dropped': 0, 'findings_dropped': 0}
+    assert care.checked_answer({}, SENT, SENT) == {'items': [], 'findings': [], 'items_dropped': 0, 'findings_dropped': 0,
+                                                    'dropped': {}}
+    assert care.answer_problem({}) is None
 
 
 @pytest.mark.parametrize('item', [{'source_ids': ['profile:medications']}, {'source_ids': BOTH, 'questions': ['Is 7 mL right?']},
@@ -596,10 +632,13 @@ def test_the_most_findings_and_items_an_answer_may_hold_are_kept():
                          ids=['an-id-not-selected', 'questions-beside-it', 'a-stage-beside-it', 'no-ids', 'a-number-for-an-id',
                               'a-repeated-id', 'empty', 'a-sentence', 'a-list', 'more-ids-than-a-selection-holds',
                               'a-list-holding-the-key'])
-def test_an_item_with_anything_but_selected_ids_is_dropped(item):
+def test_an_item_with_anything_but_selected_ids_is_dropped(item, request):
     checked = care.checked_answer({'items': [{'source_ids': ['legacy:feeding']}, item]}, SENT, SENT)
     assert checked['items'] == [{'source_ids': ['legacy:feeding'], 'stage': 'preparation', 'sources': [SENT['legacy:feeding']]}]
     assert checked['items_dropped'] == 1 and '7 mL' not in json.dumps(checked)
+    shape = request.node.callspec.id in ('questions-beside-it', 'a-stage-beside-it', 'empty', 'a-sentence', 'a-list',
+                                         'a-list-holding-the-key')
+    assert checked['dropped'] == {'item_shape' if shape else 'item_ids': 1}
 
 
 def test_a_dropped_item_leaves_the_proposal_unconfirmable(monkeypatch):
@@ -636,17 +675,15 @@ def test_how_many_findings_were_dropped_is_not_sent_only_that_some_were(monkeypa
     assert not any(type(value) is int for value in view['proposal'].values())   # no number of the model's choosing
 
 
-def test_with_the_switch_on_the_original_source_route_refuses_a_checklist_job(monkeypatch):
-    """The review at f0a7c106: the route serves the text exactly as it was sent, photo observations included, and the
-    photo extraction's model wrote those. With the switch on it refuses a checklist job; the Care read shows the
-    sources as sent, and the photo by reference."""
+def test_with_the_switch_on_the_original_source_route_still_serves_a_checklist_job_as_sent(monkeypatch):
+    """The lead, #1700, 28 Nov 17:40Z: "The original-source route keeps serving the text exactly as sent, as the
+    record of what was sent." The panel never calls it; the Care read shows the photo by reference."""
     monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
     db, user, extractor, c = pointing_setup(WELL_FORMED)
     job, view, _ = prepare(c, **photo_rows(db, user))
     response = c.get('/api/ai/draft-jobs/' + job['id'] + '/original-source')
-    assert response.status_code == 404 and 'Bucket holds' not in response.text
-    assert response.headers['cache-control'] == 'private, no-store'
-    assert c.get(ROOT + '/jobs/' + job['id']).status_code == 200   # the lane's own read still opens the original
+    assert response.status_code == 200 and 'Bucket holds 2 scoops' in response.json()['source']['text']
+    assert 'Bucket holds' not in json.dumps(c.get(ROOT + '/jobs/' + job['id']).json())
 
 
 def test_with_the_switch_off_the_original_source_route_serves_a_checklist_job_as_before(monkeypatch):
@@ -655,6 +692,50 @@ def test_with_the_switch_off_the_original_source_route_serves_a_checklist_job_as
     job, view, _ = prepare(c, **photo_rows(db, user))
     response = c.get('/api/ai/draft-jobs/' + job['id'] + '/original-source')
     assert response.status_code == 200 and 'Bucket holds 2 scoops' in response.json()['source']['text']
+
+
+def checklist_logs(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == 'core.ai_care_checklists']
+
+
+def test_each_run_logs_what_was_dropped_and_by_which_rule_with_no_text_from_the_answer(monkeypatch, caplog):
+    """The lead, #1700, 28 Nov 17:40Z: one log line per run, with how many findings and items were dropped and for
+    which rule, so a model that starts answering in prose shows from outside. A replay and later reads add none."""
+    import logging
+    caplog.set_level(logging.INFO, logger='core.ai_care_checklists')
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    answer = {'items': [{'source_ids': BOTH}, {'source_ids': ['invented']}, {'source_ids': BOTH, 'questions': [MODEL]}],
+              'findings': [*WELL_FORMED['findings'], {'kind': 'unclear', 'source_ids': ['legacy:feeding'], 'note': MODEL},
+                           {'kind': MODEL, 'source_ids': ['legacy:feeding']},
+                           {'kind': 'unclear', 'source_ids': ['legacy:feeding'], 'span': {**ON_SCOOPS, 'end': 900}}]}
+    db, actor, extractor, c = pointing_setup(answer)
+    job, view, body = prepare(c)
+    everything_answered(c, job, body)
+    c.get(ROOT + '/jobs/' + job['id'])
+    [line] = checklist_logs(caplog)
+    assert line == ('care checklist answer checked: job=%s items_kept=1 items_dropped=2 findings_kept=3 '
+                    'findings_dropped=3 dropped_by_rule={"finding_kind": 1, "finding_shape": 1, "item_ids": 1, '
+                    '"item_shape": 1, "span_bounds": 1}' % job['id'])
+    assert MODEL not in line and 'mL' not in line
+
+
+def test_an_answer_dropped_whole_is_logged_once_with_its_rule(monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger='core.ai_care_checklists')
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = pointing_setup({'items': [{'source_ids': BOTH}], 'summary': MODEL})
+    job, view, body = prepare(c)
+    everything_answered(c, job, body)
+    assert checklist_logs(caplog) == ['care checklist answer dropped whole: job=%s rule=answer_keys' % job['id']]
+
+
+def test_with_the_switch_off_no_check_is_logged(monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger='core.ai_care_checklists')
+    monkeypatch.delenv(care.SOURCE_GAPS_ENV, raising=False)
+    db, actor, extractor, c = amount_setup()
+    prepare(c)
+    assert checklist_logs(caplog) == []
 
 
 def test_an_answer_stored_before_the_switch_went_on_is_dropped_whole(monkeypatch):

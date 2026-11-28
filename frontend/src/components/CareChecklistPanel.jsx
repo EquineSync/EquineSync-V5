@@ -21,6 +21,26 @@ function Source({ source }) {
 const SAYS = new Map([["conflict", "These two instructions may conflict."], ["unclear", "This instruction may be unclear:"],
   ["missing_detail", "A detail may be missing here:"]]);
 
+// The app's own label for each recorded field a span can name (lead, #1700, 28 Nov 17:40Z): a field is labelled from
+// this table, keyed by the value the server checked, never from the string itself; one it doesn't list has no label.
+const FIELD_LABELS = new Map([
+  ["text", "Instruction"],
+  ["amount_unit", "Amount unit"], ["grain_feed_type", "Grain or feed type"], ["horse_preferences", "Horse preferences"],
+  ["prep_instructions", "Preparation instructions"], ["schedule", "Schedule"], ["sensitivities", "Sensitivities"],
+  ["staff_only_warnings", "Staff-only warnings"],
+  ["access_type", "Access type"], ["allergy_restriction_notes", "Allergy and restriction notes"],
+  ["exception_notes", "Exception notes"], ["hay_type", "Hay type"], ["quantity_per_feeding", "Quantity per feeding"],
+  ["quantity_unit", "Quantity unit"], ["source_location", "Source location"],
+  ["avoid", "Avoid"], ["buddies", "Buddies"], ["catching_notes", "Catching notes"], ["grass_restrictions", "Grass restrictions"],
+  ["injury_risk_notes", "Injury risk notes"], ["pasture_paddock_assignment", "Pasture or paddock"],
+  ["required_apparel", "Required apparel"], ["turnout_group", "Turnout group"], ["weather_rules", "Weather rules"],
+  ["clipping_notes", "Clipping notes"], ["farrier_behavior", "Farrier behavior"],
+  ["grooming_sensitivities", "Grooming sensitivities"], ["injection_behavior", "Injection behavior"],
+  ["known_risks", "Known risks"], ["required_staff_experience_level", "Required staff experience"],
+  ["tacking_preferences", "Tacking preferences"], ["trailer_loading_notes", "Trailer loading notes"],
+  ["vet_behavior", "Vet behavior"],
+]);
+
 function Marked({ source, span }) {
   const values = source?.values;
   const text = values && Object.prototype.hasOwnProperty.call(values, span.field) ? values[span.field] : null;
@@ -28,7 +48,8 @@ function Marked({ source, span }) {
   const chars = Array.from(text);   // offsets count characters (code points), as the server's do
   if (!Number.isInteger(span.start) || !Number.isInteger(span.end) || span.start < 0 || span.start >= span.end || span.end > chars.length) return null;
   const part = chars.slice(span.start, span.end).join("");
-  return <p>{span.field}: {chars.slice(0, span.start).join("")}<mark>{part}</mark>{chars.slice(span.end).join("")} <span>(The part marked: “{part}”.)</span></p>;
+  const label = FIELD_LABELS.get(span.field);
+  return <p>{label && `${label}: `}{chars.slice(0, span.start).join("")}<mark>{part}</mark>{chars.slice(span.end).join("")} <span>(The part marked: “{part}”.)</span></p>;
 }
 
 function Finding({ finding }) {

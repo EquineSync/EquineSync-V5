@@ -194,7 +194,7 @@ test("a span is highlighted in the barn's own text, and said in words too", asyn
   const marks = document.querySelectorAll("mark");
   expect(marks).toHaveLength(1);
   expect(marks[0]).toHaveTextContent(/^2 scoops$/);
-  expect(marks[0].closest("p")).toHaveTextContent("text: 2 scoops in morning (The part marked: “2 scoops”.)");
+  expect(marks[0].closest("p")).toHaveTextContent("Instruction: 2 scoops in morning (The part marked: “2 scoops”.)");
 });
 
 test("offsets count characters, as the server does", async () => {
@@ -283,4 +283,22 @@ test("a span is highlighted only in the source it names, when both sources have 
   const marks = document.querySelectorAll("mark");
   expect(marks).toHaveLength(1);
   expect(marks[0]).toHaveTextContent(/^2 scoops$/);
+});
+
+// The lead, #1700, 28 Nov 17:40Z: a span's field is labelled from the app's own table, keyed by the checked value,
+// never from the string itself.
+test("a span's field is labelled from the app's own table", async () => {
+  const feeding = { ...source, values: { ...source.values, prep_instructions: "Soak the beet pulp overnight" } };
+  await openWith(pointed({ findings: [{ kind: "unclear", source_ids: [source.id], sources: [feeding],
+                                        span: { source_id: source.id, field: "prep_instructions", start: 0, end: 4 } }] }));
+  expect(document.querySelector("mark").closest("p")).toHaveTextContent(/^Preparation instructions: Soak the beet pulp overnight/);
+});
+
+test("a field the app has no label for is marked without a label, never with its own name", async () => {
+  const odd = { ...legacy, values: { text: "2 scoops in morning", "Give her 7 mL": "2 scoops in morning" } };
+  await openWith(pointed({ findings: [{ kind: "unclear", source_ids: [legacy.id], sources: [odd],
+                                        span: { source_id: legacy.id, field: "Give her 7 mL", start: 0, end: 8 } }] }));
+  const line = document.querySelector("mark").closest("p");
+  expect(line).toHaveTextContent(/^2 scoops in morning \(The part marked: “2 scoops”\.\)$/);
+  expect(line.textContent).not.toContain("Give her");
 });
