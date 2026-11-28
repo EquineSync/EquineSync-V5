@@ -10,6 +10,16 @@ const emptySegment = () => ({ category: "", minutes: "" });
 const button = "underline min-h-[44px] focus-visible:outline";
 const input = "border rounded p-2 min-h-[44px]";
 
+function matchesActualWork(actual, expected) {
+  return actual?.performer_user_id === expected.performer_user_id &&
+    Array.isArray(actual?.segments) && actual.segments.length === expected.segments.length &&
+    expected.segments.every((segment, index) => {
+      const recorded = actual.segments[index];
+      return recorded?.category === segment.category &&
+        (recorded.measured_minutes ?? null) === (segment.measured_minutes ?? null);
+    });
+}
+
 function CompletionForm({ roster, retryRoster, busy, save }) {
   const [performer, setPerformer] = useState("");
   const [segments, setSegments] = useState([emptySegment()]);
@@ -148,20 +158,17 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
         { version: row.version, request_id: idFor([row.id, row.version, action, fields]), ...fields }, requestConfig);
       if (!mounted.current) return;
       if (data?.id !== row.id || data.horse_id !== row.horse_id || data.date !== row.date || data.slot !== row.slot ||
-          data.state !== "completed" || !Array.isArray(data.completion?.segments) ||
+          data.state !== "completed" ||
           !(Number.isInteger(data.version) && data.version > row.version)) throw new Error();
       const actual = data.completion;
+      // Notes and brief decisions apply to the actual work already on this session.
+      const expected = action === "complete" ? fields : row.completion;
+      if (!matchesActualWork(actual, expected)) throw new Error();
       if (action === "notes" && (actual.notes_pending !== false || actual.notes !== fields.notes)) throw new Error();
-      if (action === "brief-update" && actual.brief_update?.state !== (fields.decision === "accept" ? "accepted" : "declined")) throw new Error();
-      if (action === "complete") {
-        const matches = actual.segments.length === fields.segments.length && fields.segments.every((segment, index) => {
-          const recorded = actual.segments[index];
-          return recorded?.category === segment.category &&
-            (recorded.measured_minutes ?? null) === (segment.measured_minutes ?? null);
-        });
-        if (!matches || actual.performer_user_id !== fields.performer_user_id ||
-            actual.notes_pending !== !fields.notes || (actual.notes ?? null) !== (fields.notes ?? null)) throw new Error();
-      }
+      if (action === "brief-update" && (actual.brief_update?.state !== (fields.decision === "accept" ? "accepted" : "declined") ||
+          actual.brief_update.text !== (fields.text ?? null))) throw new Error();
+      if (action === "complete" && (actual.notes_pending !== !fields.notes ||
+          (actual.notes ?? null) !== (fields.notes ?? null))) throw new Error();
       reset();
       onUpdate(data);
       setOutcome({ ok: true, text: success });

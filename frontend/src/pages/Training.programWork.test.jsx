@@ -26,7 +26,7 @@ const denied = status => Promise.reject({ response: { status, data: { detail: "p
 const ok = data => Promise.resolve({ data });
 const click = name => fireEvent.click(screen.getByRole("button", { name }));
 const change = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-function setup(queue = () => ok(empty), programs = () => ok({ items: [] }), user = coach) {
+function setup(queue = () => ok(empty), programs = () => ok({ items: [] }), user = coach, renderOptions) {
   useAuth.mockReturnValue({ user });
   api.get.mockImplementation((url, config) => {
     if (url === "/training-programs") return programs();
@@ -36,14 +36,14 @@ function setup(queue = () => ok(empty), programs = () => ok({ items: [] }), user
     if (url === "/trainer/directory") return ok({ items: [{ id: "tr1", full_name: "Avery" }, { id: "tr2", full_name: "Robin" }] });
     return ok([]);
   });
-  return render(<MemoryRouter><Training /></MemoryRouter>);
+  return render(<MemoryRouter><Training /></MemoryRouter>, renderOptions);
 }
 async function openQueue() {
   const entry = await screen.findByRole("button", { name: "Training work" });
   await act(async () => { fireEvent.click(entry); });
 }
-async function seeCompleted() {
-  setup(d => ok({ ...empty, date: d, settled_for_this_day: d === earlier ? [completed] : [] }));
+async function seeCompleted(renderOptions) {
+  setup(d => ok({ ...empty, date: d, settled_for_this_day: d === earlier ? [completed] : [] }), undefined, coach, renderOptions);
   await openQueue();
   change("Review day", earlier);
   const session = await screen.findByRole("button", { name: /Review session/ });
@@ -157,7 +157,7 @@ test.each([["Accept brief update", "accept"], ["Decline brief update", "decline"
     const state = decision === "accept" ? "accepted" : "declined";
     expect(screen.getByLabelText("Brief update text")).toHaveValue(completed.suggested_update);
     change("Brief update text", "Worked quietly.");
-    api.post.mockResolvedValue({ data: { ...completed, version: 5, completion: { ...completed.completion, brief_update: { state, published: false, stale: false } } } });
+    api.post.mockResolvedValue({ data: { ...completed, version: 5, completion: { ...completed.completion, brief_update: { state, text: decision === "accept" ? "Worked quietly." : null, published: false, stale: false } } } });
     click(button);
     expect(await screen.findByText("Brief update " + state + ".")).toHaveFocus();
     expect(api.post).toHaveBeenCalledWith("/training-work/work1/brief-update",
@@ -306,4 +306,84 @@ test("keyboard focus follows the selected session and returns to the refreshed q
   click("Return to queue");
   await screen.findByRole("button", { name: /Record completion/ });
   expect(screen.getByRole("heading", { name: "Training work" })).toHaveFocus();
+});
+
+// A rejected malformed receipt must leave the old session mounted. A boundary
+// makes a rendering crash observable as a DOM assertion, including on React 19.
+class ReceiptBoundary extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed ? <p>Session rendering failed.</p> : this.props.children;
+  }
+}
+
+test.each([
+  ["notes", "a null segment", [null]],
+  ["notes", "a populated mismatch", [{ category: "ride", measured_minutes: 4 }]],
+  ["brief-update", "a null segment", [null]],
+  ["brief-update", "a populated mismatch", [{ category: "ride", measured_minutes: 4 }]],
+])("R005 %s receipt with %s cannot replace the recorded actual work", async (action, _case, segments) => {
+  await seeCompleted({ wrapper: ReceiptBoundary, onCaughtError: () => {} });
+  const words = "Practised transitions.";
+  const notes = action === "notes";
+  const actionFields = notes ? { notes: words, notes_pending: false } :
+    { brief_update: { state: "accepted", text: words, published: false, stale: false } };
+  api[notes ? "put" : "post"].mockResolvedValue({ data: { ...completed, version: 5,
+    completion: { ...completed.completion, ...actionFields, segments } } });
+  change(notes ? "Session notes" : "Brief update text", words);
+  await act(async () => { click(notes ? "Save notes" : "Accept brief update"); });
+  expect(screen.queryByText("The save could not be confirmed. Try again.")).toBeInTheDocument();
+  expect(screen.getByText("The save could not be confirmed. Try again.")).toHaveFocus();
+  expect(screen.getByText("Lunge · 15 min")).toBeVisible();
+  expect(screen.queryByText("Session rendering failed.")).toBeNull();
+  expect(screen.queryByText(notes ? "Session notes saved." : "Brief update accepted.")).toBeNull();
+});
+
+test("R005 an accepted brief receipt with different wording cannot confirm the chosen update", async () => {
+  await seeCompleted();
+  change("Brief update text", "Chose these words.");
+  api.post.mockResolvedValue({ data: { ...completed, version: 5, completion: { ...completed.completion,
+    brief_update: { state: "accepted", text: "Different words.", published: false, stale: false } } } });
+  await act(async () => click("Accept brief update"));
+  expect(screen.queryByText("The save could not be confirmed. Try again.")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("Chose these words.")).toBeVisible();
+  expect(screen.queryByText("Brief update accepted.")).toBeNull();
+});
+
+test.each([["user", { ...coach, id: "other-trainer" }], ["barn", { ...coach, barn_id: "barn2" }]])(
+  "R003 a same-role %s switch clears the selected session and repeats the programs probe", async (_dimension, nextUser) => {
+    const session = { ...completed, completion: { ...completed.completion, notes_pending: false, notes: "Previous session notes." } };
+    let answer;
+    const programs = jest.fn().mockImplementationOnce(() => ok({ items: [] }))
+      .mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const queue = jest.fn().mockImplementationOnce(() => ok({ ...empty, settled_for_this_day: [session] })).mockImplementation(() => ok(empty));
+    const page = setup(queue, programs);
+    await openQueue();
+    fireEvent.click(await screen.findByRole("button", { name: /Review session/ }));
+    expect(await screen.findByText("Previous session notes.")).toBeVisible();
+    useAuth.mockReturnValue({ user: nextUser });
+    page.rerender(<MemoryRouter><Training /></MemoryRouter>);
+    await waitFor(() => expect(programs).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText("Previous session notes.")).toBeNull();
+    expect(screen.queryByRole("button", { name: /training work/i })).toBeNull();
+    await act(async () => answer({ data: { items: [] } }));
+    await openQueue();
+    expect(await screen.findByText("No open work for this day.")).toBeVisible();
+    expect(screen.queryByText("Previous session notes.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Accept brief update" })).toBeNull();
+  }
+);
+
+test("R005 a notes receipt that changes only the performer cannot replace the recorded attribution", async () => {
+  await seeCompleted();
+  expect(await screen.findByText("Recorded performer · Robin")).toBeVisible();
+  change("Session notes", "Kept a steady tempo.");
+  api.put.mockResolvedValue({ data: { ...completed, version: 5, completion: { ...completed.completion,
+    performer_user_id: "tr1", notes_pending: false, notes: "Kept a steady tempo." } } });
+  await act(async () => click("Save notes"));
+  expect(screen.queryByText("The save could not be confirmed. Try again.")).toBeInTheDocument();
+  expect(screen.getByText("Recorded performer · Robin")).toBeVisible();
+  expect(screen.getByDisplayValue("Kept a steady tempo.")).toBeVisible();
+  expect(screen.queryByText("Session notes saved.")).toBeNull();
 });
