@@ -482,9 +482,9 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
                 "payment status was not recorded when it was bound, so it may already be paid; if the invoice still "
                 "shows this attempt held, resend its events from Stripe.")
     else:
-        step = ("No unapplied delivery of its events is on record here; its own webhooks finish the attempt. If the "
-                "invoice still shows this attempt held once the session is paid or expired, resend its events from "
-                "Stripe.")
+        step = ("No unapplied delivery of its events is on record here; its own webhooks finish the attempt. The "
+                "session was not paid when it was bound, so it may since have been paid or expired; if the invoice "
+                "still shows this attempt held, resend its events from Stripe.")
     return {"code": ALREADY_BOUND,
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),

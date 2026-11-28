@@ -938,6 +938,56 @@ def test_a_lookup_bound_authorisation_never_replaces_another_payment(monkeypatch
     run(check, monkeypatch)
 
 
+@pytest.mark.parametrize("case", ["another_intent_recorded", "same_intent_recorded", "no_intent_recorded",
+                                  "ordinary_checkout_another_intent", "marker_names_no_session_another_intent",
+                                  "later_ordinary_session_another_intent"])
+def test_a_lookup_bound_return_never_replaces_another_payment(monkeypatch, case):
+    """CodeRabbit on #1714 (51d08267): a bank transfer's return (checkout.session.async_payment_failed) on a
+    lookup-bound invoice that already records another PaymentIntent fails for reconciliation: the invoice is left as it
+    was, no returned-payment fee is recorded and no one is told, as the authorisation and the paid event refuse it. The
+    same PaymentIntent, or none, is returned as before. An ordinary checkout's return is unchanged, and so is a later
+    session an ordinary checkout recorded on an invoice whose marker names the session the lookup bound."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        if case.startswith("ordinary"):
+            fake.lose_reply = False
+            assert (await _checkout(c, row, "bank_transfer")).status_code == 200
+        else:
+            await _lose_reply(c, world, row, "bank_transfer")
+            capture_audit(monkeypatch, [])
+            r = await _lookup(db, row)
+            assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        session = fake.sessions[-1]
+        fake.pay(session)
+        if case.startswith("marker_names_no_session"):
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$unset": {"checkout_lookup_bind.session_id": ""}})
+        if case.startswith("later_ordinary_session"):
+            # A later session an ordinary checkout recorded (once FF-33-R001 PR 4's release lets one be made).
+            session = fake.add(amount_total=session["amount_total"], status="complete", payment_status="unpaid",
+                               payment_intent="pi_later", payment_method_types=["us_bank_account"])
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"stripe_checkout_session_id": session["id"]}})
+        recorded = {"same_intent_recorded": session["payment_intent"], "no_intent_recorded": None}.get(case, "pi_another")
+        await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {
+            "settlement_status": "processing", **({"stripe_payment_intent_id": recorded} if recorded else {})}})
+        held = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        returned = _event("evt_returned", "checkout.session.async_payment_failed", session, row,
+                          payment_status="unpaid", payment_intent=session["payment_intent"])
+        assert (await c.post(WEBHOOK, json=returned)).status_code == 200
+        delivery = await db.provider_billing_events.find_one({"id": "evt_returned"})
+        stored = await db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        told = await db.notifications.count_documents({"event_type": "provider_invoice.payment_returned"})
+        if case in ("another_intent_recorded", "marker_names_no_session_another_intent"):
+            assert delivery["processing_status"] == "failed"
+            assert "invoice_state_requires_reconciliation" in delivery["summary"]
+            assert stored == held and told == 0
+            return
+        assert (delivery["processing_status"], stored["status"], stored["settlement_status"],
+                stored["stripe_payment_intent_id"]) == ("ok", "open", "returned", session["payment_intent"])
+        assert stored["returned_payment_fee_due_cents"] > 0 and told >= 1
+    run(check, monkeypatch)
+
+
 def test_a_server_without_a_stripe_key_answers_503_and_changes_nothing(monkeypatch):
     """CodeRabbit on #1714: with the switch on but no Stripe key configured, the lookup answers 503 before anything is
     looked up or written, never an unhandled error; the invoice stays held."""
@@ -1227,6 +1277,9 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
         assert "its payment webhooks finish the attempt" in detail["next_step"]
         assert "does not release a provider invoice yet" in detail["next_step"]
         assert "paid or expired" not in detail["next_step"]
+        # CodeRabbit on #1714 (51d08267): the row keeps the status the session had when it was bound.
+        assert "was not paid when it was bound, so it may since have been paid" in detail["next_step"]
+        assert "once the session is paid" not in detail["next_step"]
         assert "stays pending until the settle step" not in detail["next_step"]  # the session is not paid
         assert "inferred from stored data" in detail["next_step"]  # an inferred bind is answered as one again
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1

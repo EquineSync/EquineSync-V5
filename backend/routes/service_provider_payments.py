@@ -1191,6 +1191,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
         if not _provider_session_matches(existing, obj) or existing.get('status') not in {'open', 'overdue'}:
             return ledger.STATUS_FAILED, f"invoice_return_requires_reconciliation {invoice_id}", invoice_id
+        bound_by_lookup = existing.get('checkout_lookup_bind') or {}
+        if (bound_by_lookup and bound_by_lookup.get('session_id') in (None, obj.get('id'))
+                and existing.get('stripe_payment_intent_id') not in (None, obj.get('payment_intent'))):
+            # A lookup-bound invoice that already records another PaymentIntent keeps it: no fee, no notice, as the
+            # authorisation and the paid event refuse it (CodeRabbit on #1714); ordinary checkouts are unchanged.
+            return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
         if existing.get('settlement_status') == 'returned': return ledger.STATUS_OK, f"invoice_payment_returned {invoice_id}", invoice_id
         ts = _iso(_now())
         changed = await db.provider_invoices.update_one(

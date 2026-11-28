@@ -1430,7 +1430,10 @@ def test_a_lookup_again_after_a_bind_says_what_it_could_read(monkeypatch, case):
             assert detail["events_to_resend"] is None and "could not be read" in detail["next_step"]
         else:
             assert detail["events_to_resend"] == [] and "No unapplied delivery" in detail["next_step"]
-            assert "once the session is paid or expired" in detail["next_step"]
+            # CodeRabbit on #1714 (51d08267): the row keeps the status the session had when it was bound, so the
+            # answer says so, as the paid and unknown branches do, and never speaks of the payment as still to come.
+            assert "was not paid when it was bound, so it may since have been paid or expired" in detail["next_step"]
+            assert "once the session is paid" not in detail["next_step"]
         assert "stays pending until the settle step" not in detail["next_step"]  # an open session, not paid
         assert "for 15 days after the event was created" in detail["next_step"]
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
