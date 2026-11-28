@@ -841,10 +841,40 @@ def test_a_lookup_bound_transfer_settles_even_when_its_authorisation_lands_durin
         if case == "returned_during_the_check":
             assert (stored["status"], stored["settlement_status"], delivery["processing_status"]) == (
                 "open", "returned", "failed")
-            assert "invoice_changed_during_settlement" in delivery["summary"]
+            assert "invoice_state_requires_reconciliation" in delivery["summary"]
             return
         assert (stored["status"], stored["settlement_status"], delivery["processing_status"]) == ("paid", "settled", "ok")
         assert stored["stripe_payment_intent_id"] == session["payment_intent"]
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("case", ["returned_before", "another_intent_before"])
+def test_a_lookup_bound_settle_never_settles_over_a_return_or_another_payment(monkeypatch, case):
+    """CodeRabbit on #1714: a lookup-bound invoice already returned, or already recording another PaymentIntent, when
+    the paid event is first read is never marked paid over it: the delivery fails for reconciliation, before Stripe
+    is read, and what is recorded stays as it was."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row, "bank_transfer")
+        session = fake.sessions[-1]
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        fake.pay(session)
+        recorded = ({"settlement_status": "returned", "stripe_payment_intent_id": session["payment_intent"]}
+                    if case == "returned_before" else
+                    {"settlement_status": "processing", "stripe_payment_intent_id": "pi_another"})
+        await db.provider_invoices.update_one({"id": row["id"]}, {"$set": recorded})
+        fake.intent_error = stripe.APIConnectionError("must not be read")
+        done = _event("evt_settled", "checkout.session.async_payment_succeeded", session, row, payment_status="paid",
+                      payment_intent=session["payment_intent"])
+        assert (await c.post(WEBHOOK, json=done)).status_code == 200
+        stored = await db.provider_invoices.find_one({"id": row["id"]})
+        delivery = await db.provider_billing_events.find_one({"id": "evt_settled"})
+        assert stored["status"] == "open" and {k: stored[k] for k in recorded} == recorded
+        assert delivery["processing_status"] == "failed"
+        assert "invoice_state_requires_reconciliation" in delivery["summary"]
     run(check, monkeypatch)
 
 
