@@ -54,20 +54,29 @@ const madeWords = (made) => {
 
 // What was done to a ground since it was made, where it is on record with who did it. A change the server does not
 // name, or a substitution of neither rider nor trainer, says nothing.
-const SUBSTITUTED = {
-  rider: "The rider was substituted",
-  trainer: "The trainer was substituted",
-  both: "The rider and the trainer were substituted",
+// What one substitution did to the rider or the trainer: "substituted", or "restored" (the booked one put back).
+const DID = {
+  rider: { substituted: "the rider was substituted", restored: "the booked rider was put back" },
+  trainer: { substituted: "the trainer was substituted", restored: "the booked trainer was put back" },
+};
+const capitalized = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+const substitutionWords = (change) => {
+  if (change.rider === "substituted" && change.trainer === "substituted") return "The rider and the trainer were substituted";
+  const parts = [DID.rider[change.rider], DID.trainer[change.trainer]].filter(Boolean);
+  return parts.length ? capitalized(parts.join(" and ")) : "";
+};
+// What the lesson now has, where the record of its substitutions is not complete.
+const nowWords = (change) => {
+  const parts = [change.rider === "substituted" && "rider", change.trainer === "substituted" && "trainer"].filter(Boolean);
+  return parts.length ? `It now has a substitute ${parts.join(" and ")}.` : "It now has the rider and the trainer it was booked with.";
 };
 export const changeWords = (change) => {
   if (change.kind === "substituted") {
-    const which = change.rider && change.trainer ? "both" : change.rider ? "rider" : change.trainer ? "trainer" : "";
-    if (!which) return null;
-    if (change.only_last) {
-      const parts = which === "both" ? "rider and trainer" : which;
-      return `This lesson has a substitute ${parts}. ${whoWords("Last substitution by", change)}. No earlier substitution is on record.`;
-    }
-    return `${whoWords(`${SUBSTITUTED[which]} by`, change)}.`;
+    const did = substitutionWords(change);
+    return did ? `${whoWords(`${did} by`, change)}.` : null;
+  }
+  if (change.kind === "substitutions_incomplete") {
+    return `Not every substitution of this lesson is on record. ${nowWords(change)} ${whoWords("The last substitution was made by", change)}.`;
   }
   if (change.kind === "moved") {
     return `${whoWords(`Time changed from ${fmtDateTime(change.from)} to ${fmtDateTime(change.to)} by`, change)}.`;
@@ -76,7 +85,10 @@ export const changeWords = (change) => {
     return `${change.count} earlier ${change.count === 1 ? "change of time is" : "changes of time are"} on record and not shown.`;
   }
   if (change.kind === "reopened") return `${whoWords("Completion last undone by", change)}.`;
-  if (change.kind === "opening_changed") return `${whoWords("Its opening was last changed by", change)}.`;
+  if (change.kind === "opening_edited") return `${whoWords("Its opening was edited by", change)}.`;
+  if (change.kind === "earlier_opening_edits") {
+    return `${change.count} earlier ${change.count === 1 ? "edit of its opening is" : "edits of its opening are"} on record and not shown.`;
+  }
   return null;
 };
 

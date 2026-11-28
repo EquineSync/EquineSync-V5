@@ -67,7 +67,7 @@ async def _lesson_tie(db, lesson: Dict[str, Any], rider_id: Optional[str], rider
     record. That record's student profile and the lesson's own must name this child: one of them at least, and not
     two different ones. Once a substitute rider takes the lesson, the lesson's own id (written for the rider it was
     booked for) says nothing about who rides it. A "substitute" who is the booked rider is none: the Lessons screen
-    sends the current rider with every substitution, and the app reads that as no substitute (core/lesson_outcome,
+    sends the booked rider unless another is picked, and the app reads that as no substitute (core/lesson_outcome,
     core/lesson_move_requests). What is handed back says which id ties it: the rider record when that record names
     the child, else the lesson itself."""
     from core import rider_access
