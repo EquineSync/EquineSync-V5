@@ -83,7 +83,7 @@ def _today(row) -> Dict[str, Any]:
 def test_h1_enforces_exactly_its_25_rows():
     pa = _pa()
     assert len(H1) == 25 and len(set(H1)) == 25
-    assert set(pa.ENFORCED) == set(H1)
+    assert set(pa.H1) == set(H1) and set(H1) <= set(pa.ENFORCED)  # H2's test holds ENFORCED to H1 and H2 together
     assert set(H1) <= set(pa.AUTHORITY)
     # ... and they are the companion document's first three change groups, route for route.
     table = (MATRIX.with_suffix(".md")).read_text(encoding="utf-8")
@@ -112,8 +112,8 @@ def test_roles_are_the_route_s_own_when_off_and_the_matrix_s_when_on(monkeypatch
     monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
     assert pa.roles(key) == pa.roles(key, ("billing_admin",)) == ("platform_admin", "super_admin")
     assert not pa.barn_role_gate_applies()
-    with pytest.raises(KeyError):  # a route H1 doesn't enforce can't ask for the matrix's roles
-        pa.roles("POST /api/admin/portal/users/{user_id}/approve")
+    with pytest.raises(KeyError):  # a route the switch doesn't decide can't ask for the matrix's roles
+        pa.roles("POST /api/notifications/drain")
 
 
 # ---------------------------------------------------------------- over HTTP

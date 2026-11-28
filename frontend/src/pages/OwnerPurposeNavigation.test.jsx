@@ -173,5 +173,7 @@ test('changing the selected horse hides previous health data until the new horse
   api.get.mockImplementation(()=>new Promise(()=>{}));fireEvent.click(screen.getByRole('button',{name:'Select another horse'}));
   expect(screen.queryByText('Recorded health fact')).not.toBeInTheDocument();
   expect(screen.getByTestId('owner-care-loading')).toBeInTheDocument();
-  expect(api.get).toHaveBeenLastCalledWith('/horse-ledger/other/owner-summary',expect.objectContaining({_expectedUser:'owner',_expectedBarn:'barn'}));
+  // The newest care read is the new horse's (other reads, such as its correction requests, may follow it).
+  const summaries=api.get.mock.calls.filter(([url])=>String(url).endsWith('/owner-summary'));
+  expect(summaries[summaries.length-1]).toEqual(['/horse-ledger/other/owner-summary',expect.objectContaining({_expectedUser:'owner',_expectedBarn:'barn'})]);
 });

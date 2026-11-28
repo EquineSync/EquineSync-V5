@@ -386,13 +386,18 @@ def register(router, ctx) -> None:
     #     these endpoints — only `barns` is touched.
     # ==================================================================
 
-    def _require_facility_writer(user):
+    def _require_facility_writer(user, key=None):
         """Mutation gate: must be `super_admin` or `platform_admin`.
         Falls back to the generic 403 surfaced by `require_platform_role`
         for non-platform users, then layers a tighter writer-role check
-        on top — the response detail stays generic to avoid leaking the
-        permission matrix to non-writers."""
-        require_platform_role(user)
+        on top, whose detail ("Insufficient platform role.") names no role.
+
+        FF-42-R001 H2: disable and re-enable pass their route ``key``. With
+        ``IDENTITY_FEATURES=platform_role_matrix`` on, the gate checks the
+        matrix's roles for it (super_admin only) and refuses as every platform
+        gate does, naming the role ("Platform role required: super_admin");
+        the facility edit passes no key and is unchanged."""
+        require_platform_role(user, *(platform_authority.roles(key) if key else ()))
         if platform_role(user) not in _FACILITY_WRITER_ROLES:
             raise HTTPException(403, "Insufficient platform role.")
 
@@ -461,7 +466,7 @@ def register(router, ctx) -> None:
                  "reason_details": "<optional, max 200 chars>"}`.
         Re-running on an already-disabled facility → 409.
         """
-        _require_facility_writer(user)
+        _require_facility_writer(user, "POST /api/admin/portal/facilities/{barn_id}/disable")  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
 
         try:
@@ -536,7 +541,7 @@ def register(router, ctx) -> None:
         preserved for audit context. Re-running on an active facility
         → 409.
         """
-        _require_facility_writer(user)
+        _require_facility_writer(user, "POST /api/admin/portal/facilities/{barn_id}/reenable")  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
 
         barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "status": 1})
