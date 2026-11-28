@@ -41,18 +41,23 @@ test.each(["new", "another correction"])("FF-17-R004 choosing a correction after
   if (start === "new") {
     fireEvent.click(await screen.findByRole("button", { name: "Record observation for Morning trailer" }));
     fireEvent.change(screen.getByLabelText("Observation"), { target: { value: "arrived" } });
-    fireEvent.change(screen.getByLabelText("Observed at the barn"), { target: { value: "2026-12-01T12:12" } });
+    fireEvent.change(screen.getByLabelText("Observed at (barn time)"), { target: { value: "2026-12-01T12:12" } });
     fireEvent.change(screen.getByLabelText("Observation note"), { target: { value: "Unsaved new observation" } });
   } else {
     fireEvent.click(await screen.findByRole("button", { name: correct(first) }));
-    fireEvent.change(screen.getByLabelText("Observed at the barn"), { target: { value: "2026-12-01T07:30" } });
+    fireEvent.change(screen.getByLabelText("Observed at (barn time)"), { target: { value: "2026-12-01T07:30" } });
     fireEvent.change(screen.getByLabelText("Reason for correction"), { target: { value: "First correction draft" } });
     fireEvent.click(screen.getByLabelText("Retract this observation"));
   }
+  const switchTarget = screen.queryByRole("button", { name: correct(second) });
+  expect(switchTarget?.disabled).toBe(true);
+  fireEvent.click(switchTarget);
+  expect(screen.queryByLabelText("Observed at (barn time)")?.value).toBe(start === "new" ? "2026-12-01T12:12" : "2026-12-01T07:30");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
   fireEvent.click(screen.getByRole("button", { name: correct(second) }));
   expect(screen.queryByLabelText("Observation")?.value).toBe("unloaded");
   expect(screen.queryByLabelText("Observed horse")?.value).toBe("h2");
-  expect(screen.queryByLabelText("Observed at the barn")?.value).toBe("2026-12-01T08:40");
+  expect(screen.queryByLabelText("Observed at (barn time)")?.value).toBe("2026-12-01T08:40");
   expect(screen.queryByLabelText("Reason for correction")?.value).toBe("");
   expect(screen.queryByLabelText("Retract this observation")?.checked).toBe(false);
   fireEvent.change(screen.getByLabelText("Reason for correction"), { target: { value: "Confirmed against second bay" } });

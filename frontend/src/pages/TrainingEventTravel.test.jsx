@@ -17,7 +17,7 @@ const trip = { id: "t1", version: 4, kind: "trailer", direction: "to_event", lab
 const logistics = { event_id: "e1", trips: [trip], stabling: [{ horse_id: "h1", stall: "Stall 8", nights: ["2026-12-01"], version: 2 }], flags: [] };
 const line = { kind: "hauling", label: "Hauling", basis: "shared", cents: 334,
   inputs: { amount_cents: 1000, parties: 3 }, method: "10.00 shared equally by 3 parties; 1 remaining cent(s) to the first parties" };
-const estimates = { event_id: "e1", version: 3, estimate_version: "a4", label: "Estimate only: not an invoice, a charge or a promised price.",
+const estimates = { my_budgets: {}, event_id: "e1", version: 3, estimate_version: "a4", label: "Estimate only: not an invoice, a charge or a promised price.",
   parties: { r1: { lines: [line], total_cents: 334 } }, items: [{ id: "c1", label: "Hauling", kind: "hauling", amount_cents: 1000, basis: "shared" }] };
 const itinerary = { group: { event: { id: "e1", title: "Harvest Show" }, divisions: ["Open"], duty_sections: [], attendance_rule: "optional",
   trips: [{ label: "Group bus", direction: "to_event" }], roster: null }, personal: { entries: [{ entry_id: "en1", rider_name: "Casey", state: "entered",
@@ -28,7 +28,7 @@ const itinerary = { group: { event: { id: "e1", title: "Harvest Show" }, divisio
 let answers;
 function open(section, staff = true, actor = {}) {
   mockUser = { id: "actor", role: staff ? "trainer" : "parent", barn_id: "local", minor_status: "adult", ...actor };
-  if (!staff) answers[base] = { ...event, can_manage: false, entries: undefined, my_entries: event.entries };
+  if (!staff && typeof answers[base] !== "function") answers[base] = { ...answers[base], can_manage: false, entries: undefined, my_entries: answers[base].my_entries || event.entries };
   return render(<MemoryRouter initialEntries={[base + "/" + section]}><Routes>
     <Route path={"/training-events/:eventId/" + section} element={<TrainingEventTravel section={section} />} />
   </Routes></MemoryRouter>);
@@ -49,7 +49,7 @@ test("FF-17-R004 each trip separates its plan from physical loading and arrival 
   expect(screen.queryByText(/Arrival not recorded/i)).not.toBeNull();
   expect(screen.queryByText(/Departure not recorded/i)).not.toBeNull();
   expect(screen.queryAllByText(/Raven/).length).toBeGreaterThan(0);
-  expect(screen.queryByText(/Stall 8/)).not.toBeNull();
+  expect(screen.queryByText(/Stall 8.*2026-12-01/)).not.toBeNull();
   expect(screen.queryByText(/Planned departure.*2026-12-01 08:00/i)).not.toBeNull();
   expect(screen.queryByText(/Planned arrival.*2026-12-01 09:00/i)).not.toBeNull();
   expect(screen.queryByText(/Loading order 1.*Raven.*Not currently marked loaded/i)).not.toBeNull();
@@ -77,14 +77,13 @@ test("FF-17-R006 the adult sees the server’s estimate, shared inputs and party
     { kind: "coaching", label: "Coaching", basis: "per_rider", cents: 921, inputs: { amount_cents: 921 }, method: "9.21 per rider" }], total_cents: 1255 } }, my_budgets: { r1: { max_cents: 57613, share_with_trainer: false } } };
   open("costs", false);
   await waitFor(() => expect(screen.queryByText(line.method)).not.toBeNull());
-  expect(screen.queryByText("Hauling · 3.34")).not.toBeNull();
-  expect(screen.queryByText("Coaching · 9.21")).not.toBeNull();
-  expect(screen.queryByText("Estimated total · 12.55")).not.toBeNull();
-  expect(screen.queryByText(/Base amount · 10.00.*Parties: 3/)).not.toBeNull();
+  expect(screen.queryByText("Hauling · $3.34")).not.toBeNull();
+  expect(screen.queryByText("Coaching · $9.21")).not.toBeNull();
+  expect(screen.queryByText("Estimated total · $12.55")).not.toBeNull();
+  expect(screen.queryByText(/Base amount · \$10\.00.*Parties: 3/)).not.toBeNull();
   expect(screen.queryByText(estimates.label)).not.toBeNull();
-  expect(screen.queryByRole("button", { name: /save estimate/i })).toBeNull();
-  expect(screen.queryByText(/576\.13|57613/)).toBeNull();
-  expect(screen.queryAllByDisplayValue(/576\.13|57613/)).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "Edit estimate" })).toBeNull();
+  expect(screen.queryByText("Family limit · $576.13")).not.toBeNull();
 });
 
 test("FF-17-R007 personal duties, approvals and ride time are separate from the shared itinerary", async () => {
@@ -141,7 +140,7 @@ test("FF-17-R004 a family sees its own trip order and observed state without sta
   open("transport", false);
   await screen.findByText("Morning trip");
   expect(screen.queryByText(/private trip note|private checklist item|private observation|private flag/i)).toBeNull();
-  expect(screen.queryByRole("button", { name: /save trip|create trip/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /add trip|edit morning trip|record observation|edit stabling/i })).toBeNull();
   expect(screen.queryByText(/Loading order 2.*Raven.*Recorded loaded/i)).not.toBeNull();
 });
 
@@ -176,9 +175,11 @@ test("FF-17-R004 staff can plan rider transport separately from observed horse l
   api.post.mockResolvedValue({ data: logistics });
   open("transport");
   fireEvent.click(await screen.findByRole("button", { name: "Add trip" }));
+  expect(screen.queryByLabelText("Planned departure (barn time)")).not.toBeNull();
+  expect(screen.queryByLabelText("Planned arrival (barn time)")).not.toBeNull();
   fireEvent.change(screen.getByLabelText("Trip label"), { target: { value: "Second bus" } });
   fireEvent.change(screen.getByLabelText("Trip type"), { target: { value: "rider_transport" } });
-  fireEvent.change(screen.getByLabelText("Planned departure at the barn"), { target: { value: "2026-12-02T08:00" } });
+  fireEvent.change(screen.getByLabelText("Planned departure (barn time)"), { target: { value: "2026-12-02T08:00" } });
   fireEvent.click(screen.getByRole("button", { name: "Save trip" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   const [url, body] = api.post.mock.calls[0];
@@ -197,6 +198,8 @@ test("FF-17-R004 a changed trip sends its saved version and an explicit cancella
   await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1));
   expect(api.patch.mock.calls[0].slice(0, 2)).toEqual([base + "/trips/t1", expect.objectContaining({ version: 4, label: "Revised trailer" })]);
   fireEvent.click(await screen.findByRole("button", { name: "Cancel First trailer" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+  expect(api.post).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("Reason for cancellation"), { target: { value: "Carrier unavailable" } });
   fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
@@ -210,7 +213,7 @@ test("FF-17-R004 observation and stabling writes use the selected horse and actu
   fireEvent.click(await screen.findByRole("button", { name: "Record observation for First trailer" }));
   fireEvent.change(screen.getByLabelText("Observation"), { target: { value: "loaded" } });
   fireEvent.change(screen.getByLabelText("Observed horse"), { target: { value: "h1" } });
-  fireEvent.change(screen.getByLabelText("Observed at the barn"), { target: { value: "2026-12-01T08:10" } });
+  fireEvent.change(screen.getByLabelText("Observed at (barn time)"), { target: { value: "2026-12-01T08:10" } });
   fireEvent.click(screen.getByRole("button", { name: "Save observation" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0].slice(0, 2)).toEqual([base + "/trips/t1/observations", expect.objectContaining({
@@ -226,24 +229,26 @@ test("FF-17-R006 changing a shared estimate submits the planned amount and basis
   api.put.mockResolvedValue({ data: estimates });
   open("costs");
   fireEvent.click(await screen.findByRole("button", { name: "Edit estimate" }));
-  fireEvent.change(screen.getByLabelText("Amount in cents"), { target: { value: "1200" } });
+  const amount = screen.queryByLabelText("Amount in dollars");
+  expect(amount?.value).toBe("10.00");
+  fireEvent.change(amount, { target: { value: "300.29" } });
   fireEvent.click(screen.getByRole("button", { name: "Save estimate" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   expect(api.put.mock.calls[0].slice(0, 2)).toEqual([base + "/estimate", expect.objectContaining({
-    version: 3, items: [{ kind: "hauling", label: "Hauling", amount_cents: 1200, basis: "shared" }] })]);
+    version: 3, items: [{ kind: "hauling", label: "Hauling", amount_cents: 30029, basis: "shared" }] })]);
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("FF-17-R006 the minor's direct cost URL does not read or render an estimate", async () => {
-  open("costs", false, { role: "rider", minor_status: "minor_13_to_17" });
+test.each(["minor_13_to_17", null])("FF-17-R006 the %s age rider's direct cost URL does not read or render an estimate", async status => {
+  open("costs", false, { role: "rider", minor_status: status });
   await act(async () => {});
   expect(screen.queryByText(/unavailable/i)).not.toBeNull();
   expect(api.get.mock.calls.map(([path]) => path)).not.toContain(base + "/estimate");
 });
 
-test.each([true, false])("FF-17-R006 estimate-only state strips budget properties for staff=%s", can_manage => {
+test("FF-17-R006 the staff estimate projection drops family-only budget properties", () => {
   const answer = { ...estimates, shared_budgets: { r1: 81400 }, my_budgets: { r1: { max_cents: 57613 } } };
-  const view = estimateFields(answer, { can_manage });
+  const view = estimateFields(answer, { can_manage: true });
   expect(view.parties.r1.total_cents).toBe(334);
   expect(Object.keys(view)).not.toContain("shared_budgets");
   expect(Object.keys(view)).not.toContain("my_budgets");
@@ -298,7 +303,7 @@ test("FF-17-R007 a late itinerary acknowledgment cannot repopulate a new account
   expect(screen.queryAllByText(/Casey|Put away boots|Itinerary acknowledged\./)).toHaveLength(0);
 });
 
-test.each([["transport", "No transport trips are planned."], ["costs", "No party estimates are available for this event."],
+test.each([["transport", "No transport trips are planned for your horses."], ["costs", "No party estimates are available for this event."],
   ["itinerary", "No entries are on your itinerary."]])("FF-17 %s gives its own empty state after a successful read", async (section, empty) => {
   answers[base + "/logistics"] = { event_id: event.id, trips: [], stabling: [], flags: [] };
   answers[base + "/estimate"] = { ...estimates, parties: {}, items: undefined };
@@ -319,8 +324,10 @@ test("FF-17-R004 after event cancellation staff can record and correct an actual
   const correct = screen.queryByRole("button", { name: /Correct loaded at/ });
   expect(correct).not.toBeNull();
   fireEvent.click(correct);
+  fireEvent.click(screen.getByRole("button", { name: "Save observation" }));
+  expect(api.post).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("Reason for correction"), { target: { value: "Checked the signed time" } });
-  fireEvent.change(screen.getByLabelText("Observed at the barn"), { target: { value: "2026-12-01T08:10" } });
+  fireEvent.change(screen.getByLabelText("Observed at (barn time)"), { target: { value: "2026-12-01T08:10" } });
   fireEvent.click(screen.getByRole("button", { name: "Save observation" }));
   await waitFor(() => expect(screen.queryByText("Observation saved.")).toHaveFocus());
   expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/trips/t1/observations", expect.objectContaining({
@@ -343,13 +350,13 @@ test("FF-17-R004 after event cancellation staff may cancel a not-departed trip a
   expect(screen.queryAllByRole("button", { name: /record observation for first trailer|cancel first trailer/i })).toHaveLength(0);
 });
 
-test("FF-17-R007 actual own loading position and current acknowledgment stay private to the personal view", async () => {
+test("FF-17-R007 planned loading order and current acknowledgment stay within the personal itinerary", async () => {
   answers[base + "/itinerary"] = { ...itinerary, acknowledged_version: itinerary.itinerary_version, location_sharing: {
     ...itinerary.location_sharing, consented: true, can_consent: true }, personal: { ...itinerary.personal,
     trips: [{ label: "My bus", direction: "to_event", my_horses: [{ horse_name: "Raven", order: 2 }] }] } };
   open("itinerary", false);
   const personal = await screen.findByRole("region", { name: "Your itinerary" });
-  expect(within(personal).queryByText(/Loading order 2.*Raven/)).not.toBeNull();
+  expect(within(personal).queryByText(/Planned loading order 2.*Raven/)).not.toBeNull();
   expect(within(screen.getByRole("region", { name: "Group itinerary" })).queryByText(/My bus|Raven/)).toBeNull();
   expect(screen.queryByText(/you have acknowledged this version/i)).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Acknowledge itinerary" })).toBeNull();
@@ -396,4 +403,163 @@ test.each([
   expect(screen.queryByText(/PRIVATE COPY|Trip cancelled\./)).toBeNull();
   expect(api.get.mock.calls.filter(([url]) => url === base + "/logistics")).toHaveLength(1);
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test.each([true, false])("FF-17-R004 empty transport and stabling scope the message to the viewer (staff=%s)", async staff => {
+  answers[base + "/logistics"] = { event_id: "e1", trips: [], flags: [], stabling: [] };
+  open("transport", staff);
+  await screen.findByRole("heading", { name: "Stabling" });
+  expect(screen.queryByText(staff ? "No transport trips are planned." : "No transport trips are planned for your horses.")).not.toBeNull();
+  expect(screen.queryByText(staff ? "No stabling is recorded." : "No stabling is recorded for your horses.")).not.toBeNull();
+});
+
+test("FF-17-R007 the empty personal itinerary only describes the family's horses while the group trip remains visible", async () => {
+  open("itinerary", false);
+  const mine = within(await screen.findByRole("region", { name: "Your itinerary" }));
+  expect(mine.queryByText("No trips are planned for your horses.")).not.toBeNull();
+  expect(within(screen.getByRole("region", { name: "Group itinerary" })).queryByText(/Group bus/)).not.toBeNull();
+});
+
+test("FF-17-R004 checklist and correction actions wait for the trainer to keep or discard a typed trip edit", async () => {
+  answers[base + "/logistics"] = { ...logistics, trips: [{ ...trip, observations: [{ id: "o1", kind: "loaded", at: "2026-12-01T08:05", horse_id: "h1" }] }] };
+  api.patch.mockResolvedValue({ data: answers[base + "/logistics"] });
+  open("transport");
+  fireEvent.click(await screen.findByRole("button", { name: "Edit First trailer" }));
+  fireEvent.change(screen.getByLabelText("Trip notes"), { target: { value: "Keep my revised notes" } });
+  const checklist = screen.getByRole("button", { name: "Mark Bring feed done" });
+  const correct = screen.getByRole("button", { name: /Correct loaded/ });
+  expect([checklist.disabled, correct.disabled]).toEqual([true, true]);
+  fireEvent.click(checklist); fireEvent.click(correct);
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("Trip notes")?.value).toBe("Keep my revised notes");
+  expect(screen.queryByText(/save or cancel.*before/i)).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Save trip" }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1));
+  expect(api.patch.mock.calls[0][1]).toMatchObject({ version: 4, notes: "Keep my revised notes" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Mark Bring feed done" })?.disabled).toBe(false));
+});
+
+test.each([["transport", "First trailer"], ["costs", "Estimate lines"], ["itinerary", "Group itinerary"]])(
+  "FF-17 %s explains that the event was cancelled", async (section, ready) => {
+    answers[base] = { ...event, status: "cancelled" };
+    answers[base + "/itinerary"] = { ...itinerary, personal: null };
+    open(section);
+    await screen.findByRole("heading", { name: ready });
+    expect(screen.queryByText("This event is cancelled.")).not.toBeNull();
+  });
+
+test("FF-17-R007 the newer cancelled group itinerary also announces cancellation", async () => {
+  answers[base + "/itinerary"] = { ...itinerary, group: { ...itinerary.group, event: { ...itinerary.group.event, status: "cancelled" } } };
+  open("itinerary", false);
+  await screen.findByRole("heading", { name: "Group itinerary" });
+  expect(screen.queryByText("This event is cancelled.")).not.toBeNull();
+});
+
+test.each([base, base + "/estimate"])("FF-17-R006 a 401 on read %s clears the event and offers sign-in", async path => {
+  answers[path] = () => Promise.reject({ response: { status: 401 } });
+  open("costs", false);
+  await act(async () => {});
+  expect(screen.queryByRole("link", { name: "Sign in again" })?.getAttribute("href")).toBe("/login");
+  expect(screen.queryByRole("main")).toBeNull();
+  expect(screen.queryAllByText(/Harvest Show|Casey|Hauling/)).toHaveLength(0);
+});
+
+test.each([["source.reference is required.", "Enter the source reference."],
+  ["Internal value PRIVATE_FIELD", "Check the values and try again."]])("FF-17 a 422 gives a plain-language outcome for %s", async (detail, message) => {
+  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail } } });
+  open("transport");
+  fireEvent.click(await screen.findByRole("button", { name: "Mark Bring feed done" }));
+  await waitFor(() => expect(document.activeElement?.textContent).toBe(message));
+  expect(screen.queryByText(detail)).toBeNull();
+});
+
+test("FF-17-R006 the child's limit explains that any guardian can see and change it; both guardians read and edit the same rider key", async () => {
+  let current = { ...estimates, items: undefined, my_budgets: {} };
+  answers[base + "/estimate"] = () => current;
+  const writes = [];
+  api.put.mockImplementation(async (path, body) => {
+    writes.push([mockUser.id, path, body.rider_id, body.version, body.max_cents, body.share_with_trainer]);
+    current = { ...current, version: current.version + 1,
+      my_budgets: { ...current.my_budgets, [body.rider_id]: { max_cents: body.max_cents, share_with_trainer: body.share_with_trainer } } };
+    return { data: current };
+  });
+  const first = open("costs", false, { id: "guardian-a" });
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText("This limit is shared by Casey's family. Any guardian of Casey can see it and change it.")).not.toBeNull();
+  const edit = async amount => {
+    const button = screen.queryByRole("button", { name: "Edit limit for Casey" });
+    expect(button).not.toBeNull();
+    fireEvent.click(button);
+    fireEvent.change(screen.getByLabelText("Family limit in dollars"), { target: { value: amount } });
+    fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
+    await waitFor(() => expect(screen.queryByText("Family limit saved.")).not.toBeNull());
+  };
+  await edit("300");
+  first.unmount();
+  const second = open("costs", false, { id: "guardian-b" });
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText("Family limit · $300.00")).not.toBeNull();
+  await edit("325.29");
+  second.unmount();
+  open("costs", false, { id: "guardian-a" });
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText("Family limit · $325.29")).not.toBeNull();
+  expect(writes).toEqual([["guardian-a", base + "/budget", "r1", 3, 30000, false],
+    ["guardian-b", base + "/budget", "r1", 4, 32529, false]]);
+});
+
+test.each([false, true])("FF-17-R006 a currently shared family limit preserves its disclosure unless the adult requests revocation (%s)", async stop => {
+  const saved = { ...estimates, items: undefined, my_budgets: { r1: { max_cents: 100, share_with_trainer: true } } };
+  answers[base + "/estimate"] = saved;
+  api.put.mockResolvedValue({ data: saved });
+  open("costs", false);
+  await screen.findByRole("heading", { name: "Casey" });
+  const edit = screen.queryByRole("button", { name: "Edit limit for Casey" });
+  expect(edit).not.toBeNull();
+  fireEvent.click(edit);
+  expect(screen.queryByLabelText("Family limit in dollars")?.value).toBe("1.00");
+  const revoke = screen.queryByRole("checkbox", { name: "Stop sharing with staff" });
+  expect(revoke).not.toBeNull();
+  if (stop) fireEvent.click(revoke);
+  fireEvent.change(screen.getByLabelText("Family limit in dollars"), { target: { value: "0" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+  expect(api.put.mock.calls[0].slice(0,2)).toEqual([base + "/budget", { rider_id: "r1",
+    version: 3, max_cents: 0, share_with_trainer: !stop, request_id: expect.any(String) }]);
+});
+
+test("FF-17-R006 the proposed sharing audience is withheld for a private limit; removing the maximum is explicit", async () => {
+  const saved = { ...estimates, items: undefined, my_budgets: { r1: { max_cents: 0, share_with_trainer: false } } };
+  answers[base + "/estimate"] = saved;
+  api.put.mockResolvedValue({ data: { ...saved, my_budgets: {} } });
+  open("costs", false);
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText("Family limit · $0.00")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Edit limit for Casey" }));
+  expect(screen.queryAllByRole("checkbox", { name: /shar/i })).toHaveLength(0);
+  expect(screen.queryByText("If you share it, the event's trainer and the barn's management can see it.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Remove limit" }));
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+  expect(api.put.mock.calls[0].slice(0,2)).toEqual([base + "/budget", { rider_id: "r1",
+    version: 3, max_cents: null, share_with_trainer: false, request_id: expect.any(String) }]);
+});
+
+test("FF-17-R006 a family may set only a server-returned eligible party's limit, irrespective of the event roster", async () => {
+  answers[base] = { ...event, my_entries: [...event.entries, { ...event.entries[0], rider_id: "r2", rider_name: "Other entry" }] };
+  answers[base + "/estimate"] = { ...estimates, my_budgets: {} };
+  open("costs", false);
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByRole("button", { name: "Edit limit for Casey" })).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit limit for Other entry" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit estimate" })).toBeNull();
+});
+
+test.each(["1.001", "1e2", "-1", "100000.01", ""])("FF-17-R006 an unsupported dollar estimate %p cannot produce a rounded or out-of-range write", async value => {
+  open("costs");
+  fireEvent.click(await screen.findByRole("button", { name: "Edit estimate" }));
+  const amount = screen.queryByLabelText("Amount in dollars");
+  expect(amount).not.toBeNull();
+  fireEvent.change(amount, { target: { value } });
+  fireEvent.click(screen.getByRole("button", { name: "Save estimate" }));
+  expect(api.put).not.toHaveBeenCalled();
 });
