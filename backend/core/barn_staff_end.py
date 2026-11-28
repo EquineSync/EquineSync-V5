@@ -129,8 +129,9 @@ async def _end_grants_here(db, uid: str, barn_id: str, actor: Dict[str, Any], no
         {"barn_id": barn_id, "status": "active", "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid}]},
         {"$set": {"status": "revoked", "revoked_by": actor.get("id"), "revoked_at": now,
                   "revocation_reason": ENDED_REASON}, "$inc": {"version": 1}})
-    delegations = await db[delegation.COLLECTION].update_many(
-        {"barn_id": barn_id, "status": "active", "$or": [{"from_user_id": uid}, {"to_user_id": uid}]},
+    delegations = await db[delegation.COLLECTION].update_many(  # FF-04-R004: offers not yet answered end too
+        {"barn_id": barn_id, "status": {"$in": list(delegation.OPEN_STATUSES)},
+         "$or": [{"from_user_id": uid}, {"to_user_id": uid}]},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": actor.get("id"),
                   "revoked_by_name": who, "revoke_reason": ENDED_REASON}})
     from core.care_review_delegation import end_for
