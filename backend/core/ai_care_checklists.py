@@ -202,7 +202,11 @@ _TOKEN = re.compile(r'([a-z]+)|([%#])')
 # A two-digit clock time is a time only in a line with none of these ("confirm the 07:00 feed", not "give 10:00 g").
 _LOUD = _UNITS | _A_UNITS | _GIVING | _MEDICINES | _words('g l u mcg dosing dosed medicate medicated treat treated')
 _TIME_LEADS = _words('the at by until till before after from')   # "the 07:00 feed", "in by 21:00"
-_SPELLED = sorted(_NUMBER_WORDS | _words('first') | _JOINERS, key=len, reverse=True)
+_SPELLED = _NUMBER_WORDS | _words('first') | _JOINERS
+_PARTS_BY_LETTER = {letter: sorted(part for part in _SPELLED if part[0] == letter) for letter in {p[0] for p in _SPELLED}}
+_LONG_NUMBERS = sorted(word for word in _NUMBER_WORDS if len(word) >= 4 and word not in _WEAK_NUMBERS)   # "eight.."
+# Invisible characters that aren't marks: Hangul fillers, the braille blank, and other default-ignorable code points.
+_FILLER_CHARS = frozenset('\u115f\u1160\u3164\uffa0\u2800\u034f\u17b4\u17b5\u180e')
 _HAY_LIKE = _words('hay')
 _WHOLE_DOSES = _words('dose doses ration rations')   # "give the full dose"
 _MEDICINE_ONLY = _words('single')   # a count only beside a medicine: "a single bute", not "a single dose recorded"
@@ -219,19 +223,20 @@ _HAY_THINGS = _words('net nets waste bucket buckets feeder feeders rack racks ba
 
 @functools.lru_cache(maxsize=8192)
 def _spelled(word):
-    """Number words run together, alone or before a word: "twentyfive", "fivehundred", "twoml", "twentysomething";
-    not "tender" or "oneself" (a three-letter number word needs a unit or a dose word after it)."""
-    k, parts, first, rests = 0, 0, '', []
-    while k < len(word):
-        part = next((part for part in _SPELLED if word.startswith(part, k)), None)
-        if part is None:
-            break
-        k, parts, first = k + len(part), parts + 1, first or part
-        rests.append(word[k:])   # what follows each part: "two" + "aspirin", though "a" is a part too
-    rest = word[k:]
-    long_number = len(first) >= 4 and first in _NUMBER_WORDS and first not in _WEAK_NUMBERS
-    return bool(parts) and ((not rest and parts > 1) or (rest and long_number)
-                            or any(r in _UNITS or r in _GLUED or r in _CHANGED_BROAD for r in rests))
+    """Number words run together, alone or before a word: "twentyfive", "eighthundred", "twoml", "twentysomething";
+    not "tender" or "oneself" (a three-letter number word needs a unit or a dose word after it). Every way of
+    splitting the word into number words is tried, in one pass over its positions: "eighth" doesn't hide "eight"."""
+    reached = {0: 0}   # where a run of number words can end -> how many words got there (1, or 2 for two or more)
+    for k in range(len(word)):
+        if k in reached:
+            for part in _PARTS_BY_LETTER.get(word[k], ()):
+                if word.startswith(part, k):
+                    end = k + len(part)
+                    reached[end] = max(reached.get(end, 0), min(reached[k] + 1, 2))
+    rests = [word[k:] for k in reached if k]   # what follows a run: "two" + "aspirin", though "a" is a part too
+    long_number = any(word.startswith(number) and len(word) > len(number) for number in _LONG_NUMBERS)
+    return bool(rests) and (reached.get(len(word), 0) > 1 or long_number
+                            or any(rest in _UNITS or rest in _GLUED or rest in _CHANGED_BROAD for rest in rests))
 
 
 @functools.lru_cache(maxsize=8192)
@@ -408,7 +413,10 @@ def names_an_amount(text):
     text = unicodedata.normalize('NFKD', text)                                    # letters apart from their marks
     if len(text) > _LONGEST:
         return True
-    text = text.lower()   # an invisible or combining mark inside a word ("tw\u00f3", "t\u200bwo") is squeezed out below
+    # invisible and combining marks go after lower(), which can add one (\u0130): "tw\u00f3", "t\u200bwo" read as "two",
+    # and "r\u200bug" as "rug", not "r" and the unit "ug"
+    text = ''.join(ch for ch in text.lower()
+                   if unicodedata.category(ch) not in ('Cf', 'Mn', 'Mc', 'Me') and ch not in _FILLER_CHARS)
     if _FOREIGN_LETTER.search(text) or _symbol_in_a_word(text):
         return True                                                               # a look-alike, another script, "f|ve"
     squeezed = _SPACED_LETTERS.sub(lambda match: match.group(0).replace(' ', ''),

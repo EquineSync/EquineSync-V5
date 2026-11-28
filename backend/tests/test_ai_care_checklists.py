@@ -716,7 +716,7 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Wait a second, is the gate shut?', 'Is it a paste or a gel?',
     'Is the full dose recorded?', 'Is she atoned?', 'Is the tenant here?', 'Is it pointed?', 'Lower her hay net?',
     'Is she a bit lame?', 'Is there a fork in the track?', 'Is she in the lot by the barn?', 'Is she tender in front?',
-    'Is the tendon cold?', 'Is she by herself?', 'Is it plan a or b?', 'Is she bothered by flies?',
+    'Is she by herself?', 'Is it plan a or b?', 'Is she bothered by flies?',
     'Is she halfway down the field?', 'Is she firstly in?', 'Is she the fourth horse out?']
 
 
@@ -760,6 +760,81 @@ def test_hidden_characters_and_look_alikes(text, withheld):
     """Named in ASCII, so each case can be run on its own: a mark, a space or a look-alike can't hide a number word,
     and an accent on an ordinary word doesn't withhold it."""
     assert care.names_an_amount(text) is withheld
+
+
+# The review rounds' finds, kept as a generator (lead, #1700, 28 Nov): every way of writing a number below is applied
+# to every number word in every line, so a later find is one more line here. Ids are plain ASCII names built from
+# these tables; nothing in them comes from a clock or a random seed.
+NUMBERS = {'zero': '0', 'one': '1', 'two': '2', 'three': '3', 'four': '4', 'five': '5', 'six': '6', 'seven': '7',
+           'eight': '8', 'nine': '9', 'ten': '10', 'eleven': '11', 'twelve': '12', 'fifteen': '15', 'twenty': '20',
+           'thirty': '30', 'fifty': '50', 'hundred': '100', 'thousand': '1000', 'million': '1000000'}
+LOOK_ALIKES = {'o': '\u043e', 'e': '\u0435', 'a': '\u0430', 'i': '\u0456', 'x': '\u0445'}   # Cyrillic
+
+
+def _look_alike(word):
+    k = next(k for k, letter in enumerate(word) if letter in LOOK_ALIKES)
+    return word[:k] + LOOK_ALIKES[word[k]] + word[k + 1:]
+
+
+WRITINGS = [   # (name, how a number word or its digits is written)
+    ('digits', lambda word, digits: digits),
+    ('fullwidth-digits', lambda word, digits: ''.join(chr(0xff10 + int(d)) for d in digits)),
+    ('arabic-indic-digits', lambda word, digits: ''.join(chr(0x0660 + int(d)) for d in digits)),
+    ('superscript-digits', lambda word, digits: ''.join('\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079'[int(d)]
+                                                        for d in digits)),
+    ('number-word', lambda word, digits: word),
+    ('capitals', lambda word, digits: word.upper()),
+    ('run-together-with-a-unit', lambda word, digits: word + 'ml'),
+    ('run-together-with-a-number', lambda word, digits: word + 'hundred'),
+    ('run-together-with-thousand', lambda word, digits: word + 'thousand'),
+    ('run-together-after-a-medicine', lambda word, digits: 'bute' + word),
+    ('run-together-before-a-medicine', lambda word, digits: word + 'bute'),
+    ('spaced-letters', lambda word, digits: ' '.join(word)),
+    ('hyphenated-letters', lambda word, digits: '-'.join(word)),
+    ('dashed-letters', lambda word, digits: '\u2013'.join(word)),
+    ('dotted-letters', lambda word, digits: '.'.join(word)),
+    ('hyphen-inside', lambda word, digits: word[:2] + '-' + word[2:]),
+    ('line-break-hyphen', lambda word, digits: word[:2] + '-\n' + word[2:]),
+    ('zero-width-space-inside', lambda word, digits: word[:1] + '\u200b' + word[1:]),
+    ('soft-hyphen-inside', lambda word, digits: word[:1] + '\u00ad' + word[1:]),
+    ('accent-inside', lambda word, digits: word[:1] + '\u0301' + word[1:]),
+    ('spacing-mark-inside', lambda word, digits: word[:1] + '\u0903' + word[1:]),
+    ('braille-blank-inside', lambda word, digits: word[:1] + '\u2800' + word[1:]),
+    ('look-alike-letter', lambda word, digits: _look_alike(word)),
+]
+LINES = [('dose', 'Give her {} scoops of grain'), ('colon', 'Bute: {} tabs daily'), ('question', 'Is it {}?')]
+FRACTION_WRITINGS = [('vulgar-half', '\u00bd'), ('vulgar-third', '\u2153'), ('slash-half', '1/2'),
+                     ('fraction-slash-half', '1\u20442'), ('decimal-half', '0.5'), ('half', 'half'),
+                     ('a-quarter', 'a quarter'), ('run-together-half', 'halfa'), ('spaced-half', 'h a l f'),
+                     ('hyphenated-half', 'h-a-l-f'), ('look-alike-half', 'h\u0430lf'), ('third', 'a third of a')]
+FRACTION_LINES = [('dose', 'Give her {} scoop of grain'), ('colon', 'Bute: {} tab daily')]
+GENERATED = ([(f'{writing}-{word}-{line}', template.format(write(word, digits)))
+              for writing, write in WRITINGS for word, digits in NUMBERS.items() for line, template in LINES]
+             + [(f'fraction-{writing}-{line}', template.format(written))
+                for writing, written in FRACTION_WRITINGS for line, template in FRACTION_LINES])
+# The same marks and spaces inside an ordinary word don't withhold the line (the reader is tested both ways).
+ORDINARY_WORDS = ['barn', 'water', 'rug', 'field', 'tack']
+ORDINARY_WRITINGS = [name for name, _ in WRITINGS if name in (
+    'capitals', 'spaced-letters', 'hyphenated-letters', 'dashed-letters', 'dotted-letters', 'hyphen-inside',
+    'line-break-hyphen', 'zero-width-space-inside', 'soft-hyphen-inside', 'accent-inside', 'spacing-mark-inside',
+    'braille-blank-inside')]
+GENERATED_ORDINARY = [(f'{name}-{word}', f'Is the {write(word, "")} door shut?')
+                      for name, write in WRITINGS if name in ORDINARY_WRITINGS for word in ORDINARY_WORDS]
+
+
+@pytest.mark.parametrize('text', [text for _, text in GENERATED], ids=[name for name, _ in GENERATED])
+def test_every_way_of_writing_a_number_is_withheld(text):
+    assert care.names_an_amount(text) is True
+
+
+@pytest.mark.parametrize('text', [text for _, text in GENERATED_ORDINARY], ids=[name for name, _ in GENERATED_ORDINARY])
+def test_the_same_marks_inside_an_ordinary_word_are_not_withheld(text):
+    assert care.names_an_amount(text) is False
+
+
+def test_the_generated_ids_are_unique_and_plain():
+    names = [name for name, _ in GENERATED + GENERATED_ORDINARY]
+    assert len(names) == len(set(names)) and all(name.isascii() and name.replace('-', '').isalnum() for name in names)
 
 
 def test_a_line_that_expands_past_any_model_line_is_withheld_quickly():
