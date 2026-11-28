@@ -618,12 +618,15 @@ def test_a_guardian_copy_replaced_after_a_trainer_opened_it_leaves_that_open_lis
         assert first["metadata"]["copy_request_id"] == moms["id"]
         dad, _ = await children(db)
         await keep(db, monkeypatch, dad["id"])
+        # The two copies were kept at different times (the kit keeps both at one fixed moment): dad's later.
+        await db[REQUESTS].update_one({"id": dad["id"]}, {"$set": {"signed_copy.fetched_at": "2026-11-25T08:00:00+00:00"}})
         await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {f"{guardian_envelopes.CONSENT_FIELD}.row_id": dad["id"]}})
         second = await opened(db, who="tom")
         assert second["metadata"]["copy_request_id"] == dad["id"]
         listed = (await shown(db)).get("opened") or []
         assert [(entry["by"]["name"], entry["at"]) for entry in listed] == [("Tom", second["ts"]), ("Trina", first["ts"])]
         assert listed[0].get("earlier_copy", "absent") is None
+        assert moms["signed_copy"]["fetched_at"] != "2026-11-25T08:00:00+00:00"
         assert listed[1].get("earlier_copy") == {"kept_at": moms["signed_copy"]["fetched_at"]}
         assert listed[1]["footing"]["ground"] == "lesson"               # what was recorded at that open
     on_mongo(scenario)
@@ -648,4 +651,36 @@ def test_a_trainer_here_by_a_membership_still_holds_a_childs_footing(on_mongo, d
         assert response.status_code == 200 and response.content == PDF
         entry = only((await shown(db)).get("opened") or [])
         assert entry["by"] == person("Gus Guest") and entry["footing"]["ground"] == "lesson" and entry["holds"] is True
+    on_mongo(scenario)
+
+
+
+def test_an_earlier_copys_date_is_read_only_from_a_guardian_copy_of_this_request_in_this_barn(on_mongo, ds, voids,
+                                                                                                monkeypatch):
+    # Opens that name a copy which is not a guardian copy of this request in this barn are still marked as an earlier
+    # copy, with no date: the date is read only from this request's own guardian copies. An open with no copy named is
+    # not guessed to be an earlier one.
+    switched_on(monkeypatch)
+    from core import guardian_envelopes
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        row = await opened(db)
+        mine = {key: value for key, value in row.items() if key != "id"}
+        await db.audit_log.delete_many({"id": row["id"]})
+        kept = {"signed_copy": {"state": "verified", "fetched_at": "2026-11-21T08:00:00+00:00"}}
+        await db[REQUESTS].insert_many([
+            {"id": "copy-of-another-request", "barn_id": BARN, guardian_envelopes.PARENT_FIELD: "req-2", **kept},
+            {"id": "copy-in-another-barn", "barn_id": "barn-elsewhere", guardian_envelopes.PARENT_FIELD: "req-1", **kept}])
+        times = {"copy-of-another-request": "2026-11-28T10:00:00+00:00", "copy-in-another-barn": "2026-11-28T09:00:00+00:00"}
+        await db.audit_log.insert_many(
+            [{**mine, "id": f"open-{cid}", "ts": at, "metadata": {**row["metadata"], "copy_request_id": cid}}
+             for cid, at in times.items()]
+            + [{**mine, "id": "open-of-no-copy", "ts": "2026-11-28T08:00:00+00:00",
+                "metadata": {key: value for key, value in row["metadata"].items() if key != "copy_request_id"}}])
+        listed = (await shown(db)).get("opened") or []
+        assert [entry["at"] for entry in listed] == [*times.values(), "2026-11-28T08:00:00+00:00"]
+        assert [entry.get("earlier_copy", "absent") for entry in listed] == [{"kept_at": None}, {"kept_at": None}, None]
     on_mongo(scenario)
