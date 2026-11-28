@@ -1,0 +1,170 @@
+// FF-13-R003. The programs read determines whether Training offers this workspace.
+// All queue dates come from a barn-local server answer or an explicit day selection.
+import React, { useEffect, useRef, useState } from "react";
+import { api } from "../lib/api";
+import { readFailure } from "../lib/readFailure";
+import { Card, StatusPill } from "./Primitives";
+import SignInAgain from "./SignInAgain";
+import TrainingWorkPlan from "./TrainingWorkPlan";
+import TrainingWorkSession from "./TrainingWorkSession";
+import { isRow } from "../hooks/useWidgetRead";
+import { activityName } from "../lib/trainingWork";
+
+function Unavailable({ kind, focus = false }) {
+  const ref = useRef(null);
+  useEffect(() => { if (focus) ref.current?.focus(); }, [focus, kind]);
+  return <div ref={ref} tabIndex={-1}>
+    {kind === "signedOut" ? <SignInAgain testid="program-work" /> : <p role="status">Training work is unavailable.</p>}
+  </div>;
+}
+
+const actionClass = "min-h-[44px] underline focus-visible:outline";
+function validWork(row) {
+  return isRow(row) && typeof row.horse_id === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.date) &&
+    Number.isInteger(row.slot) && Number.isInteger(row.version) && ["open", "completed", "exception"].includes(row.state) &&
+    (row.state !== "completed" || (Array.isArray(row.completion?.segments) && row.completion.segments.every(segment => typeof segment?.category === "string")));
+}
+
+function WorkList({ title, items, empty, truncated, horseName, onSelect }) {
+  return <section aria-label={title} className="mt-5">
+    <h3 className="font-medium">{title}</h3>
+    {items.length === 0 ? <p className="text-equine-inkMuted">{truncated ? "No items shown in this part of the limited queue." : empty}</p> : (
+      <ul className="divide-y divide-equine-hairline">
+        {items.map(row => (
+          <li key={row.id} className="flex flex-wrap items-center gap-x-3 py-2">
+            <span>{horseName(row.horse_id)}</span>
+            <time dateTime={row.date}>{row.date}</time>
+            <span>Slot {row.slot}</span>
+            <span>Planned activity · {activityName(row.planned_category)}</span>
+            <StatusPill tone={row.state === "completed" ? "success" : "neutral"}>
+              {{ open: "Open", completed: "Completed", exception: "Exception recorded" }[row.state]}
+            </StatusPill>
+            {onSelect && row.state !== "exception" && <button className={actionClass} type="button"
+              aria-label={(row.state === "open" ? "Record completion" : "Review session") + " for " + horseName(row.horse_id) + ", " + row.date + ", slot " + row.slot}
+              onClick={() => onSelect(row)}>{row.state === "open" ? "Record completion" : "Review session"}</button>}
+          </li>
+        ))}
+      </ul>
+    )}
+  </section>;
+}
+
+function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChange }) {
+  const [today, setToday] = useState("");
+  const [day, setDay] = useState("");
+  const [read, setRead] = useState({ status: "loading" });
+  const [retry, setRetry] = useState(0);
+  const [planning, setPlanning] = useState(false);
+  const [selected, setSelected] = useState(null);
+  const generation = useRef(0);
+  const horseName = id => horses.find(h => h.id === id)?.name || id;
+  useEffect(() => {
+    const current = ++generation.current;
+    async function load() {
+      setRead({ status: "loading" });
+      try {
+        let requested = day;
+        if (!requested) {
+          const { data } = await api.get("/training/loggable-horses", requestConfig);
+          if (generation.current !== current) return;
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(data?.date)) throw new Error();
+          requested = data.date;
+          setToday(requested);
+        }
+        const { data } = await api.get("/training-work/queue", { ...requestConfig, params: { date: requested } });
+        if (generation.current !== current) return;
+        if (data?.date !== requested || ![data.open, data.outside_enrollment, data.settled_for_this_day]
+          .every(rows => Array.isArray(rows) && rows.every(validWork))) throw new Error();
+        setRead({ status: "ready", data });
+      } catch (error) {
+        if (generation.current !== current) return;
+        const kind = readFailure(error);
+        if (kind === "failed") setRead({ status: "failed" });
+        else onUnavailable(kind);
+      }
+    }
+    load();
+    return () => { generation.current++; };
+  }, [day, requestConfig, retry, onUnavailable]);
+
+  function chooseDay(next) {
+    generation.current++;
+    setSelected(null);
+    setPlanning(false);
+    setRead({ status: "loading" });
+    setDay(next);
+  }
+  function update(row) {
+    setSelected(row);
+    setRead(previous => {
+      if (previous.status !== "ready") return previous;
+      const data = previous.data;
+      const settled = data.settled_for_this_day.filter(item => item.id !== row.id);
+      if (row.date === data.date) settled.push(row);
+      return { status: "ready", data: { ...data, open: data.open.filter(item => item.id !== row.id), settled_for_this_day: settled } };
+    });
+  }
+  function review(row) {
+    setSelected(row);
+    setPlanning(false);
+  }
+  const data = read.data;
+  return <Card hover={false} className="mb-5" data-sentry-block>
+    <h2 className="font-display text-2xl">Training work</h2>
+    <fieldset disabled={busy}>
+      {today && <label className="flex flex-wrap items-center gap-2 mt-3">Review day
+        <input type="date" className="border rounded p-2" value={day || today} max={today}
+          onChange={event => { if (event.target.value) chooseDay(event.target.value); }} />
+      </label>}
+      {read.status === "loading" && <p role="status">Loading training work…</p>}
+      {read.status === "failed" && <p role="alert">Training work could not be loaded.{" "}
+        <button className={actionClass} onClick={() => setRetry(n => n + 1)}>Try again</button></p>}
+      {data && <>
+        <button type="button" className={actionClass} aria-expanded={planning}
+          onClick={() => { setPlanning(!planning); setSelected(null); }}>{planning ? "Close work planner" : "Plan day-assigned work"}</button>
+        {selected ? <TrainingWorkSession key={selected.id} row={selected} user={user} requestConfig={requestConfig}
+          horseName={horseName(selected.horse_id)} onBusyChange={onBusyChange} onUpdate={update} onUnavailable={onUnavailable}
+          onClose={() => { setSelected(null); setRetry(n => n + 1); }} /> : <>
+          {data.truncated && <p role="status">This queue is limited. More work may be recorded.</p>}
+          <WorkList truncated={data.truncated} title="Open work for this day" empty="No open work for this day." items={data.open.filter(r => !r.carried_from_earlier_day)}
+            horseName={horseName} onSelect={review} />
+          <WorkList truncated={data.truncated} title="Earlier open work" empty="No earlier work is still open." items={data.open.filter(r => r.carried_from_earlier_day)}
+            horseName={horseName} onSelect={review} />
+          <WorkList truncated={data.truncated} title="Outside the enrollment period" empty="No open work outside its enrollment period." items={data.outside_enrollment} horseName={horseName} />
+          <WorkList truncated={data.truncated} title="Settled for this day" empty="No outcomes recorded for this day." items={data.settled_for_this_day}
+            horseName={horseName} onSelect={review} />
+        </>}
+      </>}
+    </fieldset>
+    {planning && <TrainingWorkPlan user={user} requestConfig={requestConfig} today={today}
+      onSaved={() => setRetry(n => n + 1)} onUnavailable={onUnavailable} onBusyChange={onBusyChange} />}
+  </Card>;
+}
+
+export default function TrainingWorkQueue({ user, requestConfig, horses }) {
+  const [status, setStatus] = useState("checking");
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    api.get("/training-programs", requestConfig).then(({ data }) => {
+      if (live) setStatus(Array.isArray(data?.items) ? "offered" : "failed");
+    }).catch(error => {
+      if (!live) return;
+      const kind = readFailure(error);
+      setStatus(kind === "refused" ? "hidden" : kind);
+    });
+    return () => { live = false; };
+  }, [requestConfig, attempt]);
+  if (status === "checking" || status === "hidden") return null;
+  if (status === "refused" || status === "signedOut") return <Unavailable kind={status} focus={open} />;
+  if (status === "failed") return <p role="alert">Training work could not be checked.{" "}
+    <button className={actionClass} onClick={() => { setStatus("checking"); setAttempt(n => n + 1); }}>Try again</button></p>;
+  return <>
+    <button type="button" className={actionClass} disabled={busy} aria-expanded={open} onClick={() => setOpen(!open)}>
+      {open ? "Close training work" : "Training work"}
+    </button>
+    {open && <DayQueue user={user} requestConfig={requestConfig} horses={horses} onUnavailable={setStatus} busy={busy} onBusyChange={setBusy} />}
+  </>;
+}

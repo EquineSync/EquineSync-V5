@@ -1,0 +1,269 @@
+// FF-13-R003–R005 through the Training Log, with the server's day and role-scoped reads.
+import React from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import Training from "./Training";
+
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, fmtDate: s => s, track: jest.fn() }));
+jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
+jest.mock("../components/QuickAddSheet", () => () => null);
+jest.mock("../components/TrainingLogDraft", () => () => null);
+jest.mock("sonner", () => ({ toast: { error: jest.fn() } }));
+
+const day = "2030-01-09";
+const earlier = "2030-01-06";
+const openRow = { id: "work1", version: 3, horse_id: "h1", trainer_user_id: "tr1", date: earlier,
+  slot: 2, planned_category: "ride", state: "open", carried_from_earlier_day: true };
+const completed = { ...openRow, state: "completed", version: 4, suggested_update: earlier + ": lunge 15 min, hand walk.",
+  completion: { performer_user_id: "tr2", segments: [{ category: "lunge", measured_minutes: 15 }, { category: "hand_walk", measured_minutes: null }],
+    notes: null, notes_pending: true, brief_update: null } };
+const coach = { role: "trainer", id: "tr1", barn_id: "barn1", full_name: "Avery" };
+const bound = { _expectedUser: "tr1", _expectedBarn: "barn1" };
+const empty = { date: day, open: [], outside_enrollment: [], settled_for_this_day: [], truncated: false };
+const denied = status => Promise.reject({ response: { status, data: { detail: "private information" } } });
+const ok = data => Promise.resolve({ data });
+const click = name => fireEvent.click(screen.getByRole("button", { name }));
+const change = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+function setup(queue = () => ok(empty), programs = () => ok({ items: [] }), user = coach) {
+  useAuth.mockReturnValue({ user });
+  api.get.mockImplementation((url, config) => {
+    if (url === "/training-programs") return programs();
+    if (url === "/training/loggable-horses") return ok({ date: day, restricted: false, horse_ids: null });
+    if (url === "/training-work/queue") return queue(config.params.date);
+    if (url === "/horses") return ok([{ id: "h1", name: "Comet" }]);
+    if (url === "/trainer/directory") return ok({ items: [{ id: "tr1", full_name: "Avery" }, { id: "tr2", full_name: "Robin" }] });
+    return ok([]);
+  });
+  return render(<MemoryRouter><Training /></MemoryRouter>);
+}
+async function openQueue() {
+  const entry = await screen.findByRole("button", { name: "Training work" });
+  await act(async () => { fireEvent.click(entry); });
+}
+async function seeCompleted() {
+  setup(d => ok({ ...empty, date: d, settled_for_this_day: d === earlier ? [completed] : [] }));
+  await openQueue();
+  change("Review day", earlier);
+  const session = await screen.findByRole("button", { name: /Review session/ });
+  await act(async () => { fireEvent.click(session); });
+}
+beforeEach(() => jest.resetAllMocks());
+
+test("R003 staff enter the queue from Training and read the barn day and earlier unresolved work with its original day", async () => {
+  setup(() => ok({ ...empty, open: [openRow, { ...openRow, id: "w2", date: day, carried_from_earlier_day: false }],
+    outside_enrollment: [{ ...openRow, id: "w3" }], truncated: true }));
+  await openQueue();
+  const past = await screen.findByRole("region", { name: "Earlier open work" });
+  expect(past).toHaveTextContent(earlier);
+  expect(past).toHaveTextContent("Comet");
+  expect(within(past).getByText("Open")).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Open work for this day" })).toHaveTextContent(day);
+  expect(screen.getByRole("region", { name: "Outside the enrollment period" })).not.toHaveTextContent("Record completion");
+  expect(screen.getByText(/queue is limited/i)).toBeVisible();
+  expect(api.get).toHaveBeenCalledWith("/training-work/queue", { ...bound, params: { date: day } });
+  expect(screen.queryByText(/^missed$/i)).toBeNull();
+});
+
+test("R003 a pending read says loading and an answered empty queue names the work day", async () => {
+  let answer;
+  setup(() => new Promise(resolve => { answer = resolve; }));
+  await openQueue();
+  expect(await screen.findByText("Loading training work…")).toBeVisible();
+  await waitFor(() => expect(answer).toBeDefined());
+  expect(screen.queryByText(/No open work/)).toBeNull();
+  await act(async () => answer({ data: empty }));
+  expect(await screen.findByText("No open work for this day.")).toBeVisible();
+});
+
+test.each([403, 404])("R003 programs refused or switched off (%i) offers no entry", async status => {
+  setup(undefined, () => denied(status));
+  await act(async () => {});
+  expect(api.get).toHaveBeenCalledWith("/training-programs", bound);
+  expect(screen.queryByRole("button", { name: "Training work" })).toBeNull();
+  expect(api.get.mock.calls.some(([url]) => url === "/training-work/queue")).toBe(false);
+});
+test.each(["barn_owner", "rider", "guardian", "groom"])("R003 the %s role sees no work entry and makes no program probe", async role => {
+  setup(undefined, undefined, { ...coach, role });
+  await act(async () => {});
+  expect(api.get.mock.calls.some(([url]) => url === "/training-programs")).toBe(false);
+  expect(screen.queryByRole("button", { name: "Training work" })).toBeNull();
+});
+
+test("R003 a failed read can be retried and cannot appear empty", async () => {
+  setup(jest.fn().mockImplementationOnce(() => denied(500)).mockImplementation(() => ok(empty)));
+  await openQueue();
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("No open work for this day.")).toBeVisible();
+});
+test.each([[401, "Sign in again"], [403, "Training work is unavailable."], [404, "Training work is unavailable."]])(
+  "R003 changing days clears the old queue on %i and says a neutral outcome", async (status, message) => {
+    setup(d => d === day ? ok({ ...empty, open: [openRow] }) : denied(status));
+    await openQueue();
+    await screen.findByRole("button", { name: /Record completion/ });
+    change("Review day", earlier);
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.queryByText("Slot 2")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Record completion/ })).toBeNull();
+    expect(screen.queryByText("private information")).toBeNull();
+  }
+);
+
+test("R004 records the actual performer and segments on the identified horse, occurrence and date, with optional measured minutes", async () => {
+  let finish;
+  api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  setup(() => ok({ ...empty, open: [openRow] }));
+  await openQueue();
+  fireEvent.click(await screen.findByRole("button", { name: /Record completion/ }));
+  expect(await screen.findByRole("option", { name: "Robin" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Actual activity 1")).toHaveValue("");
+  change("Actual performer", "tr2");
+  change("Actual activity 1", "lunge");
+  change("Measured minutes 1 (optional)", "15");
+  click("Add segment");
+  change("Actual activity 2", "hand_walk");
+  click("Save completion");
+  expect(screen.getByRole("button", { name: "Save completion" })).toBeDisabled();
+  click("Save completion");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith("/training-work/work1/complete", {
+    request_id: expect.any(String), version: 3, performer_user_id: "tr2",
+    segments: [{ category: "lunge", measured_minutes: 15 }, { category: "hand_walk" }],
+  }, bound);
+  await act(async () => finish({ data: completed }));
+  expect(await screen.findByText("Completion saved.")).toHaveFocus();
+  expect(screen.getByText("Notes pending")).toBeVisible();
+  expect(screen.getByText("Recorded performer · Robin")).toBeVisible();
+  expect(screen.getByText("Lunge · 15 min")).toBeVisible();
+  expect(screen.getByText("Hand walk", { selector: "li" })).toBeVisible();
+  expect(screen.getByText(/Planned activity.*Ride/)).toBeVisible();
+  expect(screen.getByText("Comet", { selector: "h3" })).toBeVisible();
+});
+test("R005 later notes update the same session and use its latest version", async () => {
+  await seeCompleted();
+  change("Session notes", "Settled into the exercise.");
+  api.put.mockResolvedValue({ data: { ...completed, version: 5, completion: { ...completed.completion, notes_pending: false, notes: "Settled into the exercise." } } });
+  click("Save notes");
+  expect(await screen.findByText("Session notes saved.")).toHaveFocus();
+  expect(api.put).toHaveBeenCalledWith("/training-work/work1/notes", { request_id: expect.any(String), version: 4, notes: "Settled into the exercise." }, bound);
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Save notes" })).toBeNull();
+});
+
+test.each([["Accept brief update", "accept"], ["Decline brief update", "decline"]])(
+  "R005 %s is an explicit decision on the suggestion and leaves owner publication separate", async (button, decision) => {
+    await seeCompleted();
+    const state = decision === "accept" ? "accepted" : "declined";
+    expect(screen.getByLabelText("Brief update text")).toHaveValue(completed.suggested_update);
+    change("Brief update text", "Worked quietly.");
+    api.post.mockResolvedValue({ data: { ...completed, version: 5, completion: { ...completed.completion, brief_update: { state, published: false, stale: false } } } });
+    click(button);
+    expect(await screen.findByText("Brief update " + state + ".")).toHaveFocus();
+    expect(api.post).toHaveBeenCalledWith("/training-work/work1/brief-update",
+      { version: 4, request_id: expect.any(String), decision, ...(decision === "accept" ? { text: "Worked quietly." } : {}) }, bound);
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/^sent$|^published$/i)).toBeNull();
+  }
+);
+test("R005 an ended sign-in after a write clears the session and its draft", async () => {
+  await seeCompleted();
+  change("Session notes", "Private draft");
+  api.put.mockImplementation(() => denied(401));
+  click("Save notes");
+  expect(await screen.findByRole("link", { name: "Sign in again" })).toBeVisible();
+  expect(screen.queryByDisplayValue("Private draft")).toBeNull();
+  expect(screen.queryByLabelText("Brief update text")).toBeNull();
+});
+
+test("R005 a duplicate click is held and an uncertain notes save retries with the same id", async () => {
+  let fail;
+  api.put.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+    .mockResolvedValueOnce({ data: { ...completed, version: 5, completion: { ...completed.completion, notes_pending: false, notes: "One entry." } } });
+  await seeCompleted();
+  change("Session notes", "One entry.");
+  click("Save notes");
+  expect(screen.getByRole("button", { name: "Close training work" })).toBeDisabled();
+  expect(screen.getByLabelText("Review day")).toBeDisabled();
+  click("Save notes");
+  expect(api.put).toHaveBeenCalledTimes(1);
+  await act(async () => fail(new Error("Connection closed")));
+  expect(await screen.findByText("The save could not be confirmed. Try again.")).toHaveFocus();
+  click("Save notes");
+  expect(await screen.findByText("Session notes saved.")).toHaveFocus();
+  expect(api.put.mock.calls[0]).toEqual(api.put.mock.calls[1]);
+});
+
+test("R005 a conflicting save keeps the other person's version and requires another queue read", async () => {
+  api.put.mockImplementationOnce(() => denied(409));
+  await seeCompleted();
+  change("Session notes", "One entry.");
+  click("Save notes");
+  expect(await screen.findByText(/session changed/i)).toHaveFocus();
+  expect(screen.queryByRole("button", { name: "Save notes" })).toBeNull();
+  click("Return to queue");
+  expect(await screen.findByRole("button", { name: /Review session/ })).toBeVisible();
+  expect(api.get.mock.calls.filter(([url, config]) => url === "/training-work/queue" && config.params.date === earlier)).toHaveLength(2);
+});
+
+test("R005 a malformed write receipt cannot announce notes saved", async () => {
+  api.put.mockResolvedValue({ data: { ...completed, version: 5 } });
+  await seeCompleted();
+  change("Session notes", "Needs confirmation");
+  click("Save notes");
+  expect(await screen.findByText("The save could not be confirmed. Try again.")).toHaveFocus();
+  expect(screen.getByDisplayValue("Needs confirmation")).toBeVisible();
+});
+
+test("R003 an invalid or out-of-order queue never replaces the day being reviewed", async () => {
+  let finish;
+  const late = () => new Promise(resolve => { finish = resolve; });
+  setup(d => d === day ? late() : ok({ date: earlier, open: [], outside_enrollment: [], settled_for_this_day: null }));
+  await openQueue();
+  await waitFor(() => expect(finish).toBeDefined());
+  change("Review day", earlier);
+  expect(await screen.findByText("Training work could not be loaded.")).toBeVisible();
+  await act(async () => finish({ data: { ...empty, open: [openRow] } }));
+  expect(screen.queryByRole("button", { name: /Record completion/ })).toBeNull();
+  expect(screen.queryByText("No open work for this day.")).toBeNull();
+});
+
+test("R003 a truncated queue cannot certify an empty day", async () => {
+  setup(() => ok({ ...empty, truncated: true, open: [openRow] }));
+  await openQueue();
+  const region = await screen.findByRole("region", { name: "Open work for this day" });
+  expect(region).toHaveTextContent("No items shown in this part of the limited queue.");
+  expect(region).not.toHaveTextContent("No open work for this day.");
+});
+
+test("R003 a malformed work item offers a retry instead of rendering a partial queue", async () => {
+  setup(() => ok({ ...empty, open: [{ id: "broken" }] }));
+  await openQueue();
+  expect(await screen.findByRole("button", { name: "Try again" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Record completion/ })).toBeNull();
+});
+
+test("R003 the planner opens from the queue and reads the selected horse's enrollments", async () => {
+  setup();
+  const otherRead = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => url === "/horses/h1/training-enrollments"
+    ? ok({ horse_id: "h1", items: [] }) : otherRead(url, config));
+  await openQueue();
+  click("Plan day-assigned work");
+  await screen.findByRole("option", { name: "Comet" });
+  change("Horse", "h1");
+  expect(await screen.findByText("No accepted enrollments are available to plan work for this horse.")).toBeVisible();
+  expect(api.get).toHaveBeenCalledWith("/horses/h1/training-enrollments", bound);
+});
+
+test("R003 a response from a previous barn cannot expose the earlier queue or a write control", async () => {
+  let finish;
+  const page = setup(() => new Promise(resolve => { finish = resolve; }));
+  await openQueue();
+  await waitFor(() => expect(finish).toBeDefined());
+  useAuth.mockReturnValue({ user: { ...coach, barn_id: "second-barn", role: "barn_owner" } });
+  page.rerender(<MemoryRouter><Training /></MemoryRouter>);
+  await act(async () => finish({ data: { ...empty, open: [openRow] } }));
+  expect(screen.queryByRole("button", { name: /Record completion|Training work/ })).toBeNull();
+  expect(screen.queryByText(earlier)).toBeNull();
+});

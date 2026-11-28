@@ -9,6 +9,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import useFinanceEditor from "../hooks/useFinanceEditor";
 import FinanceRecovery from "../components/FinanceRecovery";
 import SoftWarning from "../components/SoftWarning";
+import TrainingWorkQueue from "../components/TrainingWorkQueue";
 import TrainingLogDraft from "../components/TrainingLogDraft";
 import { normalizeStaffDirectory, staffOptions } from "../lib/staffDirectory";
 
@@ -139,6 +140,10 @@ function TrainingWorkspace() {
           </button>
         }
       />
+
+      {["admin", "barn_manager", "trainer"].includes(scope.user?.role) && (
+        <TrainingWorkQueue user={scope.user} requestConfig={requestConfig} horses={horses} />
+      )}
 
       {sessions.length === 0 ? (
         <Empty>
