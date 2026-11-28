@@ -27,6 +27,14 @@ from privileged_session_support import proven_verdict
 from routes.admin_billing_actions import build_router as build_admin_router
 from routes.barn_invoice_payments import build_router as webhook_router
 from test_designated_adult_payers import accept, invoice, scenario
+# Q33's sentence for a session paid at the bind, written out: the one for a session that may have been paid since
+# shares its words (CodeRabbit on #1714), and a constant imported from the module would follow any change to them
+# (mutant B09 survived that way).
+PAID_Q33 = (" If its payment event can no longer be resent, the invoice stays pending until the settle step for paid "
+            "sessions exists (FF-33-R001, Q33 on #1670).")
+# And Q33's sentence for a session not paid at the bind, said as a possibility, written out for the same reason.
+IF_PAID_Q33 = (" If it has since been paid and its payment event can no longer be resent, the invoice stays pending "
+               "until the settle step for paid sessions exists (FF-33-R001, Q33 on #1670).")
 
 LOOKUP = "/api/admin/billing/invoices/{}/checkout-lookup"
 BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "role": "admin", "barn_id": "primary"}
@@ -96,6 +104,7 @@ async def _setup(c, actors, actor, monkeypatch, fake, *, features="checkout_look
     monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: fake)
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_no_provider")
     monkeypatch.setenv("FINANCE_FEATURES", features)
+    monkeypatch.delenv("IDENTITY_FEATURES", raising=False)  # today's billing set, whatever the shell has (CodeRabbit)
     monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
     monkeypatch.delenv("STRIPE_BARN_INVOICE_CONNECT_WEBHOOK_SECRET", raising=False)
     return made.json(), assignment
@@ -164,6 +173,162 @@ def test_switched_off_the_lookup_is_absent_and_a_lost_reply_stays_held(monkeypat
         assert fake.list_calls == [] and await db.billing_actions.count_documents({}) == 0
         assert (await _checkout(c, row)).status_code == 409  # still held, exactly as before this change
         assert len(fake.created) == 1
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("status", ["open", "complete", "expired", "not_recorded", "expired_row_without_payment_status"])
+def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
+    """CodeRabbit on #1714 and the seventh independent review: a lookup again answers from the bind's row, whose
+    statuses are the session's when it was bound. An open, unpaid session may since have been paid or expired; a
+    complete, unpaid one is a bank transfer, which settles or is returned; one already expired releases the invoice by
+    its expiry event. None of them is spoken of as still to be paid."""
+    from core import invoice_checkout_lookup as lookup_mod
+    row = {"lookup_id": "lk_1", "session_id": "cs_1", "session_payment_status": "unpaid",
+           "session_expires_at": 1_700_000_000}
+    if status == "expired_row_without_payment_status":  # a row from before rows kept the payment status
+        row.pop("session_payment_status")
+        row["session_status"] = "expired"
+    elif status != "not_recorded":
+        row["session_status"] = status
+    step = lookup_mod.already_bound(row, [])["next_step"]
+    if status == "expired_row_without_payment_status":  # the eighth review: an expired session was never paid
+        status = "expired"
+        assert "may already be paid" not in step and lookup_mod.SETTLE_NOT_BUILT not in step, step
+    # The eleventh review: an open session may still be open, or have become a bank transfer since returned, so its
+    # resend is asked only once it was paid, expired, settled or returned.
+    asked = (" If it was paid or has expired, or completed as a bank transfer that has since settled or been returned, "
+             "and the invoice still shows this attempt held, resend its events from Stripe.")
+    want = {"open": "was open and unpaid when it was bound, so it may since have been paid or expired; its own webhooks "
+                    "finish the attempt either way, as an expiry releases the invoice." + asked,
+            "complete": "was complete but not yet paid when it was bound: a bank transfer, which "
+                        "checkout.session.async_payment_succeeded settles or checkout.session.async_payment_failed "
+                        "marks returned. If it has settled or been returned",
+            "expired": "had already expired unpaid when it was bound, so its expiry event releases the invoice. If "
+                       "the invoice still shows this attempt held, resend that event from Stripe.",
+            "not_recorded": "was not paid when it was bound, so it may since have been paid or expired." + asked}[status]
+    assert want in step, step
+    assert "once the session is paid" not in step
+    if status in ("complete", "expired"):
+        assert "may since have been paid" not in step, step
+
+
+def test_every_answer_is_true_for_what_the_session_can_still_do():
+    """The tenth independent review: each barn answer, at the bind and on a lookup again, read against what can still
+    happen to the session. A record that could not be read is never said to show no unapplied delivery; Stripe's
+    resend limits come only with a resend to make; a bank transfer still to settle is not taken for a lost event; and
+    a row whose session was open or expired at the bind is never called possibly paid, whatever it kept."""
+    import re
+    from datetime import datetime, timezone
+    from core import invoice_checkout_lookup as lookup_mod
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+    future, past = int(now.timestamp()) + 3600, int(now.timestamp()) - 3600
+    resend_word = re.compile(r"\bresend\b")  # any instruction to resend, however worded (CodeRabbit on f308073c)
+    wrong = []
+    for status, expires, payments in (("open", future, ("unpaid",)), ("open", past, ("unpaid",)),
+                                      ("complete", future, ("paid", "unpaid")), ("expired", past, ("unpaid",))):
+        for payment in payments:
+            for resend in (None, [], [{"id": "evt_a"}]):
+                session = {"id": "cs_1", "status": status, "payment_status": payment, "expires_at": expires}
+                answers = [("bind", payment, lookup_mod.bound_next_step(session, resend, now=now))]
+                for kept in (payment, None):  # a row from before rows kept the payment status
+                    row = {"lookup_id": "lk_1", "session_id": "cs_1", "session_status": status,
+                           "session_expires_at": expires, **({"session_payment_status": kept} if kept else {})}
+                    answers.append((f"again-{kept or 'not kept'}", kept, lookup_mod.already_bound(row, resend)["next_step"]))
+                # A row from #1676, before rows kept the session's status or payment status (the eleventh review):
+                # it may already be paid, and is answered so.
+                first = lookup_mod.already_bound({"lookup_id": "lk_1", "session_id": "cs_1", "session_expires_at": expires},
+                                                 resend)["next_step"]
+                if "may already be paid" not in first or lookup_mod.SETTLE_NOT_BUILT not in first:
+                    wrong.append((("again-neither kept", resend), "a row that kept neither status is not called possibly paid"))
+                answers.append(("again-neither kept", None, first))
+                for fn, kept, text in answers:
+                    case = (fn, status, payment, resend)
+                    low, without_limit = text.lower(), text.replace(lookup_mod.RESEND_LIMIT, "")
+                    if resend is None and "no unapplied delivery" in low:
+                        wrong.append((case, "claims an unreadable record shows no unapplied delivery"))
+                    # The webhook answers 200 to a delivery it records as not applied, so Stripe shows it delivered:
+                    # with the record unreadable, the operator resends those too (CodeRabbit on f308073c).
+                    if resend is None and ("shows as delivered" not in low or "any that failed" in low):
+                        wrong.append((case, "an unreadable record's resend left to the deliveries Stripe shows failed"))
+                    # Q33 on #1670: a session not paid at the bind may since have been paid; where its resend limits
+                    # are named, the answer says what follows if its payment event can no longer be resent.
+                    expired_then = fn != "again-neither kept" and status == "expired"
+                    if (kept != "paid" and not expired_then and lookup_mod.RESEND_LIMIT in text
+                            and lookup_mod.SETTLE_NOT_BUILT not in text and lookup_mod.SETTLE_IF_PAID not in text):
+                        wrong.append((case, "a session that may since have been paid is not told what follows past the limits"))
+                    if lookup_mod.SETTLE_IF_PAID in text and (kept == "paid" or expired_then
+                                                              or lookup_mod.SETTLE_NOT_BUILT in text):
+                        wrong.append((case, "a session paid, possibly paid, or expired at the bind told what follows if paid since"))
+                    asked = bool(resend_word.search(without_limit.lower()))
+                    if lookup_mod.RESEND_LIMIT in text and not asked:
+                        wrong.append((case, "names the resend limits with no resend to make"))
+                    if asked and lookup_mod.RESEND_LIMIT not in text:  # the eleventh review: both ways
+                        wrong.append((case, "asks for a resend without Stripe's resend limits"))
+                    if fn != "again-neither kept" and status == "open" and resend == []:
+                        # Nothing is listed and the session may still be open: a resend is asked only once something
+                        # has happened to it, and a lookup again names a bank transfer since returned. Whole words, so
+                        # "unpaid" is no such condition (the twelfth review).
+                        asking = [s for s in without_limit.lower().split(". ") if resend_word.search(s)]
+                        if [s for s in asking if not re.search(r"\b(paid|settled|returned|expired)\b", s)]:
+                            wrong.append((case, "asks an open session with nothing listed for a resend unconditionally"))
+                        if fn.startswith("again") and "returned" not in low:
+                            wrong.append((case, "an open session asked about again omits a bank transfer since returned"))
+                        # A barn expiry releases the invoice, so its lost event is asked for (the twelfth review).
+                        if fn.startswith("again") and not any(re.search(r"\bexpired\b", s) for s in asking):
+                            wrong.append((case, "an open session asked about again is not asked for its expiry event"))
+                    # Past its expiry time, an open session may still have been completed first: the barn's answer
+                    # says so, as the provider's does (the fourteenth review), beside what follows if it was paid.
+                    if (fn == "bind" and status == "open" and expires == past and not resend
+                            and "unless it was completed first" not in low):
+                        wrong.append((case, "an open session past its expiry time said to be released whatever came first"))
+                    if status == "complete" and payment == "unpaid" and kept:
+                        if "bank transfer" not in low or "returned" not in low:
+                            wrong.append((case, "a bank transfer still to settle is not named as one"))
+                        if resend == [] and "settled or been returned" not in low:
+                            wrong.append((case, "asks for a resend before the transfer has settled or been returned"))
+                    if (fn != "again-neither kept" and status in ("open", "expired")
+                            and ("may already be paid" in low or lookup_mod.SETTLE_NOT_BUILT in text)):
+                        wrong.append((case, "a session open or expired at the bind called possibly paid"))
+    assert not wrong, wrong
+
+
+def test_a_server_without_a_stripe_key_answers_503_and_changes_nothing(monkeypatch):
+    """CodeRabbit on #1714: with the switch on but no Stripe key configured, the barn lookup answers 503 before anything
+    is looked up or written, never an unhandled error; the checkout stays held."""
+    from core.stripe_client import stripe_client as real_client
+
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        monkeypatch.setattr("routes.admin_billing_actions.stripe_client", real_client)
+        monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 503 and "Stripe is not configured" in r.text, r.text
+        assert await db.billing_actions.count_documents({}) == 0
+        assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("switches, opens", [("provider_checkout_lookup", False),
+                                             ("checkout_lookup,provider_checkout_lookup", True)],
+                         ids=["provider_switch_only", "both"])
+def test_the_barn_lookup_answers_to_its_own_switch_only(monkeypatch, switches, opens):
+    """Q36 on #1714: the barn lookup keeps FINANCE_FEATURES=checkout_lookup and never reads the provider route's
+    switch, so switching on one surface never opens the other (FD-2026-09-20-13)."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, features=switches, db=db)
+        await _lose_reply(c, db, row)
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        if opens:
+            assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+            return
+        assert r.status_code == 404, r.text
+        assert fake.list_calls == [] and await db.billing_actions.count_documents({}) == 0
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -336,6 +501,8 @@ def test_an_event_answered_before_the_bind_is_named_and_applies_when_resent(monk
         assert "resend" in body["next_step"]
         assert "from its Dashboard for 15 days after the event was created" in body["next_step"]
         assert "`stripe events resend` for 30" in body["next_step"]
+        # Q33 on #1670: until the settle step exists, a paid bind says what happens if its event cannot be resent.
+        assert PAID_Q33 in body["next_step"]
         async with _hooks(db) as hook:  # Stripe resends the event it was answered for
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=done)).status_code == 200
         paid = await db.invoices.find_one({"id": row["id"]})
@@ -1317,6 +1484,10 @@ def test_a_lookup_whose_answer_was_lost_answers_again_without_binding(monkeypatc
         assert "resend them from Stripe" in detail["next_step"]
         assert "evt_early" in detail["next_step"] and "evt_late" in detail["next_step"]
         assert "from its Dashboard for 15 days after the event was created" in detail["next_step"]
+        # The session was paid when it was bound (Q33 on #1670): the answer says the invoice stays pending until the
+        # settle step exists if the payment event can no longer be resent, as the bind's own answer did.
+        assert entry["session_payment_status"] == "paid"
+        assert PAID_Q33 in detail["next_step"]
         # Answered from the earlier lookup's row: Stripe is not read, nothing is bound or recorded again.
         assert len(fake.list_calls) == 1 and len(sink) == audited
         assert await db.billing_actions.count_documents({}) == 1
@@ -1325,6 +1496,30 @@ def test_a_lookup_whose_answer_was_lost_answers_again_without_binding(monkeypatc
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=done)).status_code == 200
         paid = await db.invoices.find_one({"id": row["id"]})
         assert paid["status"] == "paid" and paid["financial_command"] is None
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_lookup_again_on_a_row_that_kept_no_payment_status_does_not_call_it_unpaid(monkeypatch):
+    """A bind row written before rows kept the session's payment status (CodeRabbit on #1714): a lookup again says
+    the status was not recorded and the session may already be paid, gives the settle-step sentence (Q33 on #1670),
+    and does not speak of the session as one still to be paid."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        fake.sessions[0].update(status="complete", payment_status="paid", payment_intent="pi_paid")
+        capture_audit(monkeypatch, [])
+        first = await _lookup(db, row)
+        assert first.status_code == 200 and first.json()["verdict"] == "bound", first.text
+        await db.billing_actions.update_many({}, {"$unset": {"session_payment_status": ""}})
+        again = await _lookup(db, row)
+        assert again.status_code == 409, again.text
+        detail = again.json()["detail"]
+        assert detail["events_to_resend"] == [] and "session_payment_status" not in detail["action"]
+        step = detail["next_step"]
+        assert "payment status was not recorded" in step and "may already be paid" in step
+        assert "once the session is paid or expired" not in step
+        assert PAID_Q33 in step
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -1360,6 +1555,13 @@ def test_a_lookup_again_after_a_bind_says_what_it_could_read(monkeypatch, case):
             assert detail["events_to_resend"] is None and "could not be read" in detail["next_step"]
         else:
             assert detail["events_to_resend"] == [] and "No unapplied delivery" in detail["next_step"]
+            # CodeRabbit on #1714 (51d08267): the row keeps the status the session had when it was bound, so the
+            # answer says so, as the paid and unknown branches do, and never speaks of the payment as still to come.
+            assert "unpaid when it was bound, so it may since have been paid or expired" in detail["next_step"]
+            assert "once the session is paid" not in detail["next_step"]
+        # An open session, not paid at the bind: no paid session's Q33 sentence, but what follows if it has been
+        # paid since (CodeRabbit on #1714).
+        assert PAID_Q33 not in detail["next_step"] and IF_PAID_Q33 in detail["next_step"]
         assert "for 15 days after the event was created" in detail["next_step"]
         assert len(fake.list_calls) == 1 and await db.billing_actions.count_documents({}) == 1
     asyncio.run(scenario(check, monkeypatch))
