@@ -920,3 +920,66 @@ describe("a plan chosen at sign-up says that it renews and how to cancel", () =>
     expect(screen.queryByRole("link", { name: "How cancelling works" })).toBeNull();
   });
 });
+
+// CodeRabbit and the independent review of the merge with main (#1671, 28 Nov 2026): the Resume card's cycle buttons
+// start a Checkout for a plan that renews, and a person who sees only their own plan has no plan list on the page, so
+// none of its words either. The card says a plan renews and how to cancel, before its buttons, wherever they are.
+describe("the Resume card says a plan renews and how to cancel", () => {
+  const RENEWS = "A plan renews automatically each billing period until you cancel. "
+    + "Cancel any time with Manage in Stripe on this page. How cancelling works";
+  const ownPlan = (status, extra = {}) => ({ ...extra, barn_id: "acct_owner_x",
+    subscription: stripePlan("trainer_no_lesson", { status }), account: OWN });
+
+  test.each(["canceled", "unpaid", "incomplete_expired"])(
+    "a person's own %s plan says it before the cycle buttons, the only place the page says it", async (status) => {
+      mockUser = person("trainer");
+      serve({ mine: ownPlan(status) });
+      await show();
+      const terms = screen.getByTestId("subscription-resume-terms");
+      expect(terms.textContent).toBe(RENEWS);
+      // A person's own plan has no plan list on the page: these are the page's only renewal words.
+      expect(screen.queryByTestId("subscription-plan-grid-terms")).toBeNull();
+      const links = screen.getAllByRole("link", { name: "How cancelling works" });
+      expect(links).toHaveLength(1);
+      expect(links[0]).toHaveAttribute("href", "/terms#payments");
+      // Before the button: read before it is pressed.
+      const button = screen.getByTestId("subscription-resume-trainer_no_lesson-monthly");
+      expect(terms.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+  test("a barn's plan says it in the Resume card too, above the plan list's own words", async () => {
+    mockUser = person("barn_manager");
+    serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn", { status: "unpaid" }), account: { scope: "barn" } } });
+    await show();
+    const terms = screen.getByTestId("subscription-resume-terms");
+    expect(terms.textContent).toBe(RENEWS);
+    const listTerms = screen.getByTestId("subscription-plan-grid-terms");
+    expect(terms.compareDocumentPosition(listTerms) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test("a past-due plan starts no Checkout, so its Resume card adds no renewal words", async () => {
+    mockUser = person("trainer");
+    serve({ mine: ownPlan("past_due", IN_FORCE) });
+    await show();
+    expect(screen.getByTestId("subscription-resume-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-resume-terms")).toBeNull();
+  });
+
+  test("with the plan list unread there is no cycle button, so the Resume card adds no renewal words", async () => {
+    mockUser = person("trainer");
+    serve({ mine: ownPlan("unpaid"), billingReads: "refused" });
+    await show();
+    expect(screen.getByTestId("subscription-resume-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-resume-terms")).toBeNull();
+  });
+
+  test("inside the app the Resume card starts no Checkout, so it adds no renewal words", async () => {
+    mockNative = true;
+    mockUser = person("trainer");
+    serve({ mine: ownPlan("unpaid") });
+    await show();
+    expect(screen.getByTestId("subscription-resume-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-resume-terms")).toBeNull();
+    expect(screen.queryByRole("link", { name: "How cancelling works" })).toBeNull();
+  });
+});

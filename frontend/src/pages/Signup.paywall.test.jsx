@@ -182,6 +182,31 @@ test("a custom contract is not bought here, so nothing is said about it renewing
   expect(screen.queryByTestId("signup-purchase-terms")).toBeNull();
 });
 
+// The mutant run of 28 Nov 2026: each of the two reasons a plan says nothing about renewing needs a plan the other
+// reason does not also hide. The catalog's contract plan lists no price, so the test above cannot tell them apart.
+test("a custom contract that lists a price is still not bought here, so nothing is said about it renewing", async () => {
+  const enterprise = ALL_PLANS.find((plan) => plan.tier_code === "enterprise");
+  const before = { ...enterprise };
+  Object.assign(enterprise, { monthly_price_cents: 250000 });
+  try {
+    await toPlanStepAs("barn_owner", BARN_FIELDS, { paymentRequired: true });
+    expect(screen.getByTestId("signup-purchase-terms")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("signup-tier-enterprise"));
+    expect(screen.queryByTestId("signup-purchase-terms")).toBeNull();
+  } finally {
+    Object.keys(enterprise).forEach((key) => delete enterprise[key]);
+    Object.assign(enterprise, before);
+  }
+});
+
+test("a plan with no price is not bought, so nothing is said about it renewing", async () => {
+  await toPlanStepAs("trainer", TRAINER_FIELDS, { paymentRequired: false });
+  fireEvent.click(screen.getByTestId("signup-tier-trainer_no_lesson"));
+  expect(screen.getByTestId("signup-purchase-terms").textContent).toBe(RENEWS_MONTHLY);
+  fireEvent.click(screen.getByTestId("signup-tier-free"));
+  expect(screen.queryByTestId("signup-purchase-terms")).toBeNull();
+});
+
 // CodeRabbit on #1671: when the chosen cycle cannot be bought, the checkout bills the first cycle that can (and the
 // page says so beside the button). The renewal words must name that same cycle, not the one that was picked.
 test("the renewal words name the cycle the checkout will bill when the chosen cycle cannot be bought", async () => {
