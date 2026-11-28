@@ -30,13 +30,14 @@ HORSE = "ff01r003day_horse"
 CENTRAL = "America/Chicago"
 
 # The barn's clock at each pinned moment: a fixed day and wall time, read in the barn's zone. Winter and summer, so the
-# day's bounds follow the barn's offset on that date (UTC-6, then UTC-5), never a fixed one.
+# day's bounds follow the barn's offset on that date (UTC-6, then UTC-5), never a fixed one. At 7 pm in winter the UTC
+# day turned over an hour ago; at 7 pm in daylight time it is midnight UTC exactly.
 MOMENTS = {
     "morning": ((2031, 1, 15), (8, 0)),
-    "evening": ((2031, 1, 15), (19, 0)),            # 7 pm: the UTC day turned over an hour ago
+    "evening": ((2031, 1, 15), (19, 0)),
     "before_midnight": ((2031, 1, 15), (23, 59)),
     "after_midnight": ((2031, 1, 16), (0, 1)),
-    "summer_evening": ((2031, 7, 15), (19, 0)),     # 7 pm in daylight time is midnight UTC exactly
+    "summer_evening": ((2031, 7, 15), (19, 0)),
 }
 
 
@@ -159,9 +160,10 @@ def test_feed_and_medication_count_on_the_barns_own_day_and_no_other(
     db, now = isolated_app_database, clock(_moment(moment))
     headers = _world(db)
     when = _on_the_barns_clock(now, CENTRAL, *slot)
+    # One still to do and one done in each category: the done one is in the day's feed total, never pending or due.
     for category in ("feed", "medication"):
         _task(db, f"{category}-to-do", category, when)
-        _task(db, f"{category}-done", category, when, "completed")   # in the day's total, never pending or due
+        _task(db, f"{category}-done", category, when, "completed")
     body = _summary(client, headers)
     counted = (body["feed_pending"], body["feed_today_total"], body["meds_due"])
     assert counted == ((1, 2, 1) if on_the_day else (0, 0, 0))
@@ -182,7 +184,8 @@ def test_a_refused_dose_is_missed_on_the_barns_day_it_was_recorded(
     db, now = isolated_app_database, clock(_moment(moment))
     headers = _world(db)
     when = _on_the_barns_clock(now, CENTRAL, *recorded)
-    for category in ("medication", "feed"):   # a refused feed is never a missed dose
+    # A dose and a feed, each refused at that time: a refused feed is never a missed dose.
+    for category in ("medication", "feed"):
         _task(db, f"{category}-refused", category, when - timedelta(minutes=30))
         refused = client.post(f"/api/tasks/{category}-refused/skip", headers=headers,
                               json={"client_completion_id": f"ff01r003day-{category}", "refused": True,
@@ -258,9 +261,10 @@ def test_a_utc_barns_missed_doses_are_read_by_the_utc_day_as_before(
 
 
 def test_a_barn_with_no_zone_reads_the_day_tasks_today_reads(client, isolated_app_database, clock):
-    """No zone on the barn: GET /tasks/today reads core.barn_clock's default zone, and so does the summary."""
+    """No zone on the barn: GET /tasks/today reads core.barn_clock's default zone, and so does the summary. The moment
+    is 7 pm on that zone's clock."""
     default = barn_clock.DEFAULT_TIMEZONE
-    db, now = isolated_app_database, clock(_moment("evening", default))   # 7 pm on the default zone's clock
+    db, now = isolated_app_database, clock(_moment("evening", default))
     headers = _world(db, zone=None)
     _task(db, "feed-noon", "feed", _on_the_barns_clock(now, default, 0, 12), "completed")
     _task(db, "feed-pm", "feed", _on_the_barns_clock(now, default, 0, 17))
