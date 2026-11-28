@@ -1137,13 +1137,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     async def _mark_provider_invoice_paid(invoice_id: str, obj: Dict[str, Any], *, settled: bool = False):
         paid_to, confirmed = None, False  # the PaymentIntent's destination, read from Stripe once per delivery
-        for attempt in range(LOOKUP_SETTLE_ATTEMPTS):
+        for _attempt in range(LOOKUP_SETTLE_ATTEMPTS):
             existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
             if existing is None:
                 return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
-            if attempt and (existing.get("settlement_status") == "returned"
-                            or existing.get("stripe_payment_intent_id") not in (None, obj.get("payment_intent"))):
-                break  # read again only to settle the same attempt: never over a return or another payment
             if not _provider_session_matches(existing, obj) or obj.get('payment_status') != 'paid' or not obj.get('payment_intent'):
                 return ledger.STATUS_FAILED, f"invoice_session_requires_reconciliation {invoice_id}", invoice_id
             if existing.get('status') == 'paid' and existing.get('stripe_payment_intent_id') == obj['payment_intent']:
@@ -1152,6 +1149,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
             bound_by_lookup = existing.get("checkout_lookup_bind") or {}
             checked = bool(bound_by_lookup) and bound_by_lookup.get("session_id") in (None, obj.get("id"))
+            if checked and (existing.get("settlement_status") == "returned"
+                            or existing.get("stripe_payment_intent_id") not in (None, obj.get("payment_intent"))):
+                # A lookup-bound attempt settles only as itself: never over a return, nor over another PaymentIntent
+                # recorded on the invoice, on the first read or on a read again (CodeRabbit on #1714).
+                return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
             if checked:
                 # FF-33-R001 (Q34 on #1670, point 3): the session the checkout lookup bound settles only once Stripe's
                 # PaymentIntent shows the money went to the recorded account. Ordinary checkouts are not read again,
