@@ -608,3 +608,28 @@ test.each([2, 3])("FF-17-R011 a different frozen snapshot at version %s cannot c
   expect(screen.queryByRole("button", { name: "Retry this publication" })).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+test("FF-17-R011 matching recipient names without usable rider identifiers do not offer publication", async () => {
+  answers[base] = { ...event, entries: [entry, { ...entry, id: "en2" }] };
+  answers[base + "/results"] = { ...results, results: [{ ...result, rider_id: " " }, { ...result, entry_id: "en2", rider_id: null }] };
+  open("results");
+  await screen.findAllByText("Signed sheet");
+  expect(screen.queryAllByRole("button", { name: /^publish/i })).toHaveLength(0);
+  expect(screen.queryAllByText("Publication is unavailable because the recipient cannot be identified from this result.")).toHaveLength(2);
+});
+
+test.each(["older view", "incomplete receipt"])("FF-17-R011 a %s cannot resolve or replay an uncertain newer publication", async kind => {
+  const uncertain = kind === "older view" ? { ...result, version: 1 } : { ...result, version: 3, published_is_current: true,
+    published: { at: "2026-12-02T18:00:00Z", record_version: 2 } };
+  api.post.mockImplementationOnce(async () => { answers[base + "/results"] = { ...results, results: [uncertain] }; throw Error("Lost"); });
+  open("results");
+  await screen.findByText("Signed sheet");
+  fireEvent.click(screen.getByRole("button", { name: "Publish result, feedback and next steps to rider and authorized family…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" }));
+  await act(async () => {});
+  expect(screen.queryByText("Publication is unconfirmed. The rider and authorized family may already be able to see this version.")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry this publication" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Check current status" })).not.toBeNull();
+  expect(screen.queryAllByText(/^(Reviewed|Recorded|Published)$/)).toHaveLength(0);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
