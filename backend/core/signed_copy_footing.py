@@ -114,13 +114,17 @@ def _opening_edits(opening: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 async def _index_substitutions(db) -> None:
     """The substitution events are read by lesson. An index on those keys is made only if none exists under any name
-    (core/lifespan's own rule: MongoDB refuses a second index on the same keys under another name, and one made by
-    hand or by Atlas serves the read as well). If it cannot be made, that is logged and the read goes on without it."""
-    from core.lifespan import _ensure_index_on_keys
+    (core/lifespan's own rule: MongoDB refuses a second index on the same keys under another name). One that exists is
+    left as it is, whatever its options; a partial, sparse or hidden one may not serve this read. If the index cannot
+    be made, the error's type and code are logged (never its message, which can name the database) and the read goes
+    on without it."""
     try:
+        from core.lifespan import _ensure_index_on_keys
         await _ensure_index_on_keys(db.lesson_training_events, [("record_id", 1), ("event_type", 1), ("created_at", 1)])
     except Exception as exc:  # noqa: BLE001 - an index is for speed; the panel answers without it
-        logger.warning("signed_copy_footing: the substitution events index was not made: %s", type(exc).__name__)
+        code = getattr(exc, "code", None)
+        logger.warning("signed_copy_footing: the substitution events index was not made: %s%s", type(exc).__name__,
+                       f" (code {code})" if code is not None else "")
 
 
 async def _substitutions(db, lesson: Dict[str, Any]) -> List[Dict[str, Any]]:
