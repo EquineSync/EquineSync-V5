@@ -1,10 +1,11 @@
 // FF-01-R006 (R006-1c-3): the trainer center's "Updated" badge tells its time on the clock of the barn the center reads,
-// with the zone from the center's own answer; with none, on the viewer's clock, and it says so.
+// with the zone from the center's own answer.
 // Lead's record, 23 Nov 2026, 22:08Z: "LastSyncedBadge barn clock goes to R006-1c."
 // The lead, 28 Nov 2026, 22:32Z: "TRAINER ZONE: one backend field on /trainer/operating-center's answer, the zone of the
-// barn the center reads. For a trainer the center reads with no barn, the same rule as 3."
-// Rule 3: "PROVIDER: the viewer's own zone, as barnTime does, and the badge says which clock it is ("your time"), never
-// a bare HH:MM that could be read as the barn's."
+// barn the center reads."
+// The lead, 28 Nov 2026, 23:00Z: "the badge names the clock the data was computed on ... So the center's timezone is
+// never null". The center always names a zone. The answer with no zone below is the page's own fallback, for an API
+// older than the field (the page and the API deploy apart): the viewer's clock, and the badge says so ("your time").
 // The real badge; the clock is pinned (modern fake timers), and the barn zone and instant read the same on any machine.
 // The page's panels are stood in for; any read other than the center's is refused, so a card that reads for itself
 // shows nothing.
