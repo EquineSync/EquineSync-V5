@@ -182,9 +182,9 @@ def test_every_open_by_a_trainer_is_listed_newest_first_with_who_when_which_part
                   "tie": {"kind": "rider_record", "rider_name": "Teen Rider"}}
         assert (await shown(db)).get("opened") == [
             {"by": person("Trina"), "at": second["ts"], "recorded": True, "part": "certificate", "footing": lesson,
-             "holds": True},
+             "holds": True, "earlier_copy": None},
             {"by": person("Trina"), "at": first["ts"], "recorded": True, "part": "document", "footing": lesson,
-             "holds": True}]
+             "holds": True, "earlier_copy": None}]
     on_mongo(scenario)
 
 
@@ -308,8 +308,7 @@ def test_opens_of_another_request_or_in_another_barn_or_by_no_trainer_are_not_li
             {**mine, "id": "a-guardian", "metadata": {**row["metadata"], "reader": "guardian"}},
             {**mine, "id": "another-action", "action": "document_request.signed_copy.listed"},
             {**mine, "id": "a-refusal", "outcome": "denied"},
-            {**mine, "id": "another-resource", "resource_type": "horse_document"},
-            {**mine, "id": "an-earlier-copy", "metadata": {**row["metadata"], "copy_request_id": "an-earlier-copy"}}])
+            {**mine, "id": "another-resource", "resource_type": "horse_document"}])
         assert [entry["at"] for entry in (await shown(db)).get("opened") or []] == [row["ts"]]
     on_mongo(scenario)
 
@@ -369,7 +368,8 @@ def test_on_an_adults_agreement_who_opened_is_listed_and_an_ended_link_no_longer
         answer = await shown(db)
         assert (answer["applies"], answer["why"]) == (False, "adult")
         assert answer.get("opened") == [{"by": person("Trina"), "at": row["ts"], "recorded": True, "part": "document",
-                                          "footing": {"ground": "client_link", "found": True}, "holds": True}]
+                                          "footing": {"ground": "client_link", "found": True}, "holds": True,
+                                          "earlier_copy": None}]
         await db[trainer_clients.LINKS].update_one({"id": "link-trina-owner"},
                                                    {"$set": {"state": trainer_clients.ENDED, "live": False}})
         assert only((await shown(db)).get("opened") or [])["holds"] is False
@@ -592,4 +592,38 @@ def test_opens_at_the_same_instant_keep_a_fixed_order(on_mongo, ds, voids, monke
             {**mine, "id": "a-open", "ts": at, "metadata": {**row["metadata"], "part": "document"}},
             {**mine, "id": "b-open", "ts": at, "metadata": {**row["metadata"], "part": "certificate"}}])
         assert [entry["part"] for entry in (await shown(db)).get("opened") or []] == ["certificate", "document"]
+    on_mongo(scenario)
+
+
+
+# ---------- the lead, 28 Nov 2026: the opens of an earlier signed copy of this agreement ----------
+
+def test_a_guardian_copy_replaced_after_a_trainer_opened_it_leaves_that_open_listed_and_marked(on_mongo, ds, voids,
+                                                                                                  monkeypatch):
+    # Lead: "a replaced copy is the same case as a cancelled lesson, and an open of the earlier copy saw the same
+    # child's agreement." Trina opens mom's counted copy. Then dad's copy is kept and counted instead, and Tom opens
+    # it. Trina's open is still listed, marked "an earlier signed copy of this agreement" with that copy's date;
+    # Tom's is not marked.
+    switched_on(monkeypatch)
+    from core import guardian_envelopes
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
+    from test_ff30_r006_f1c_readers import keep
+    from test_guardian_envelopes import children
+
+    async def scenario(db, api):
+        moms = await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        await a_place(db, trainer="tom")
+        first = await opened(db)
+        assert first["metadata"]["copy_request_id"] == moms["id"]
+        dad, _ = await children(db)
+        await keep(db, monkeypatch, dad["id"])
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {f"{guardian_envelopes.CONSENT_FIELD}.row_id": dad["id"]}})
+        second = await opened(db, who="tom")
+        assert second["metadata"]["copy_request_id"] == dad["id"]
+        listed = (await shown(db)).get("opened") or []
+        assert [(entry["by"]["name"], entry["at"]) for entry in listed] == [("Tom", second["ts"]), ("Trina", first["ts"])]
+        assert listed[0].get("earlier_copy", "absent") is None
+        assert listed[1].get("earlier_copy") == {"kept_at": moms["signed_copy"]["fetched_at"]}
+        assert listed[1]["footing"]["ground"] == "lesson"               # what was recorded at that open
     on_mongo(scenario)

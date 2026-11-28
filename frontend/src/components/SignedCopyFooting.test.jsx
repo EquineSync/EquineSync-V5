@@ -470,3 +470,17 @@ test("a horse footing with no known way it held, and a tie of no known kind, say
   expect(items[1]).toBe("Trina opened the signed agreement on DT(2026-11-25T10:00:00+00:00). "
     + "On a lesson on DT(2026-12-01T16:00:00+00:00).");
 });
+
+test("an open of an earlier signed copy of this agreement is marked, with that copy's date where there is one", async () => {
+  answering(answers([], { opened: [
+    anOpen({ earlier_copy: null }),
+    anOpen({ earlier_copy: { kept_at: "2026-11-20T09:00:00+00:00" } }),
+    anOpen({ earlier_copy: { kept_at: null } }),
+  ] }));
+  await show();
+  await openPanel();
+  const items = Array.from(openedBy().querySelectorAll("li")).map((li) => li.textContent);
+  expect(items[0]).not.toMatch(/earlier signed copy/);
+  expect(items[1]).toContain("An earlier signed copy of this agreement, kept on D(2026-11-20T09:00:00+00:00).");
+  expect(items[2]).toContain("An earlier signed copy of this agreement.");
+});
