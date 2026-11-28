@@ -13,7 +13,7 @@ what the rule opens. Real Mongo; the agreement is the minor's kept one the SC-3 
 import logging
 
 import pytest
-from pymongo.errors import OperationFailure
+from pymongo.errors import AutoReconnect, OperationFailure
 
 from core import child_rider_trainers, lesson_openings
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
@@ -494,26 +494,18 @@ async def events_indexes(db):
             for info in await db.lesson_training_events.list_indexes().to_list(50)}
 
 
-async def no_events_index(db):
-    """Drop any index on the keys the panel reads the events by. conftest clears rows between tests, not indexes, so
-    one made by an earlier test (or by the panel itself) would otherwise still be there."""
-    for name, keys in (await events_indexes(db)).items():
-        if keys == EVENTS_KEYS:
-            await db.lesson_training_events.drop_index(name)
-
-
 def footing_log(caplog):
     return [record.getMessage() for record in caplog.records if record.name == "core.signed_copy_footing"]
 
 
 def test_the_panel_makes_the_events_index_when_none_exists(on_mongo, ds, voids, monkeypatch, caplog):
     # The panel reads each shown lesson's substitution events by lesson. Where no index on those keys exists, a read
-    # with a lesson to show makes one, and logs nothing.
+    # with a lesson to show makes one, and logs nothing. (Each scenario has a database of its own, made and dropped by
+    # on_mongo, so no other test's index is there.)
     switched_on(monkeypatch)
 
     async def scenario(db, api):
         await the_childs_agreement(db, api, monkeypatch, rider=TIED)
-        await no_events_index(db)
         await a_lesson(db, created_by_user_id="trina", created_at=MADE)
         assert EVENTS_KEYS not in (await events_indexes(db)).values()
         assert [t["name"] for t in (await shown(db))["trainers"]] == ["Trina"]
@@ -530,26 +522,32 @@ def test_an_index_on_the_same_keys_made_by_hand_does_not_stop_the_panel(on_mongo
 
     async def scenario(db, api):
         await the_childs_agreement(db, api, monkeypatch, rider=TIED)
-        await no_events_index(db)
         await db.lesson_training_events.create_index(EVENTS_KEYS, name="made_by_hand")
         before = await events_indexes(db)
         await a_lesson(db, created_by_user_id="trina", created_at=MADE)
         assert [t["name"] for t in (await shown(db))["trainers"]] == ["Trina"]
         assert await events_indexes(db) == before
-        await no_events_index(db)                                   # no hand-made index is left for later tests
     with caplog.at_level(logging.WARNING, logger="core.signed_copy_footing"):
         on_mongo(scenario)
     assert footing_log(caplog) == []
 
 
+@pytest.mark.parametrize("failure", ["refused-with-a-code", "a-lost-connection-with-no-code"])
 def test_when_the_events_index_cannot_be_made_the_panel_still_answers_and_the_log_says_why(on_mongo, ds, voids,
-                                                                                         monkeypatch, caplog):
-    # An index is for speed. If it cannot be made (here the database user may not create indexes), the panel answers
-    # without it, and the log names the error and its code. Never the error's message, which can name the database.
+                                                                                         monkeypatch, caplog, failure):
+    # An index is for speed. If it cannot be made, whatever the error (here the database user may not create indexes,
+    # or the connection is lost, which is not an OperationFailure and has no code), the panel answers without it, and
+    # the log names the error, with its code where it has one. Never the error's message, which can name the database.
     switched_on(monkeypatch)
+    error, said = {
+        "refused-with-a-code": (
+            OperationFailure("not authorized on equinesync to execute command { createIndexes: ... }", code=13),
+            "OperationFailure (code 13)"),
+        "a-lost-connection-with-no-code": (AutoReconnect("connection closed by equinesync-db:27017"), "AutoReconnect"),
+    }[failure]
 
     async def cannot_make(collection, keys):
-        raise OperationFailure("not authorized on equinesync to execute command { createIndexes: ... }", code=13)
+        raise error
 
     monkeypatch.setattr("core.lifespan._ensure_index_on_keys", cannot_make)
 
@@ -559,8 +557,7 @@ def test_when_the_events_index_cannot_be_made_the_panel_still_answers_and_the_lo
         assert [t["name"] for t in (await shown(db))["trainers"]] == ["Trina"]
     with caplog.at_level(logging.WARNING, logger="core.signed_copy_footing"):
         on_mongo(scenario)
-    assert footing_log(caplog) == [
-        "signed_copy_footing: the substitution events index was not made: OperationFailure (code 13)"]
+    assert footing_log(caplog) == [f"signed_copy_footing: the substitution events index was not made: {said}"]
 
 
 def test_a_standing_place_shows_each_edit_of_its_opening(on_mongo, ds, voids, monkeypatch):
