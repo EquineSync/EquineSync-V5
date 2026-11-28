@@ -479,6 +479,7 @@ DROPPED_FINDINGS = [
     ('an-id-not-selected', {**GOOD, 'source_ids': ['profile:medications'], 'span': None}),
     ('a-sentence-for-an-id', {**GOOD, 'source_ids': ['Give her 7 mL.'], 'span': None}),
     ('a-number-for-an-id', {**GOOD, 'source_ids': [7], 'span': None}),
+    ('a-list-for-an-id', {**GOOD, 'source_ids': [['legacy:feeding']], 'span': None}),
     ('ids-not-a-list', {**GOOD, 'source_ids': 'legacy:feeding'}),
     ('an-empty-list-of-ids', {**GOOD, 'source_ids': [], 'span': None}),
     ('a-repeated-id', {'kind': 'conflict', 'source_ids': ['legacy:feeding', 'legacy:feeding']}),
@@ -509,6 +510,7 @@ DROPPED_FINDINGS = [
                             'span': {'source_id': 'profile:feeding', 'field': 'amount_value', 'start': 0, 'end': 1}}),
     ('a-span-on-a-field-not-recorded', span(field='dose')),
     ('a-span-on-a-field-given-as-a-number', span(field=7)),
+    ('a-span-on-a-field-given-as-a-list', span(field=['text'])),
     ('a-span-with-words-of-its-own', {**GOOD, 'span': {**ON_SCOOPS, 'text': 'Give her 7 mL.'}}),
     ('a-span-missing-its-end', {**GOOD, 'span': {key: value for key, value in ON_SCOOPS.items() if key != 'end'}}),
     ('a-span-that-is-a-sentence', {**GOOD, 'span': 'Give her 7 mL.'}),
@@ -590,9 +592,10 @@ def test_the_most_findings_and_items_an_answer_may_hold_are_kept():
 @pytest.mark.parametrize('item', [{'source_ids': ['profile:medications']}, {'source_ids': BOTH, 'questions': ['Is 7 mL right?']},
                                   {'source_ids': BOTH, 'stage': 'administer'}, {'source_ids': []}, {'source_ids': [7]},
                                   {'source_ids': ['legacy:feeding', 'legacy:feeding']}, {}, 'Give her 7 mL.', ['legacy:feeding'],
-                                  {'source_ids': ['legacy:feeding'] * 9}],
+                                  {'source_ids': ['legacy:feeding'] * 9}, ['source_ids']],
                          ids=['an-id-not-selected', 'questions-beside-it', 'a-stage-beside-it', 'no-ids', 'a-number-for-an-id',
-                              'a-repeated-id', 'empty', 'a-sentence', 'a-list', 'more-ids-than-a-selection-holds'])
+                              'a-repeated-id', 'empty', 'a-sentence', 'a-list', 'more-ids-than-a-selection-holds',
+                              'a-list-holding-the-key'])
 def test_an_item_with_anything_but_selected_ids_is_dropped(item):
     checked = care.checked_answer({'items': [{'source_ids': ['legacy:feeding']}, item]}, SENT, SENT)
     assert checked['items'] == [{'source_ids': ['legacy:feeding'], 'stage': 'preparation', 'sources': [SENT['legacy:feeding']]}]
