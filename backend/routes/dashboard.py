@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone, timedelta
 import math
-import os
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 
@@ -17,15 +16,6 @@ from core import barn_scope, billing_access, invoice_aging
 from core.account_route_context import resolve_read_facility_barn_id
 from core.billing_projection import MAX_CENTS, enrich_invoices
 from core.trainer_billing_authority import program_bound
-
-
-# FD-27 (#1700): off unless CARE_DASHBOARD_INCIDENT_FENCE_ENABLED. With it on, the summary's open-incident count leaves
-# out a horse whose owner removed the reader, as the barn board's incident list and the stall-rest count already do.
-INCIDENT_FENCE_ENV = "CARE_DASHBOARD_INCIDENT_FENCE_ENABLED"
-
-
-def incident_fence_enabled(env=None) -> bool:
-    return ((os.environ if env is None else env).get(INCIDENT_FENCE_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _now_utc() -> datetime:
@@ -120,10 +110,13 @@ _NOT_AUTHORIZED_BILLING = {"status": "not_authorized", "currency": "USD", "outst
                            "review_required_count": 0}
 
 
-async def _withheld_summary(db, barn_id: str, visibility: Dict[str, Any]) -> Dict[str, Any]:
+async def _withheld_summary(db, user, barn_id: str, visibility: Dict[str, Any]) -> Dict[str, Any]:
     """The summary for a role outside the barn's staff: every key kept, every barn-wide figure null except the horse
-    count when the policy shares it. Nothing else is read. Billing reads not authorized, as before."""
-    total = await db.horses.count_documents({"barn_id": barn_id}) if visibility.get("total_horses") else None
+    count when the policy shares it. Nothing else is read. Billing reads not authorized, as before. FD-27: the shared
+    count leaves out a horse whose owner removed the reader."""
+    from core.horse_scope import fence_clause
+    total = (await db.horses.count_documents({"barn_id": barn_id, **await fence_clause(db, user, "id", barn_id)})
+             if visibility.get("total_horses") else None)
     return {
         "total_horses": total, "feed_pending": None, "feed_today_total": None, "meds_due": None, "meds_missed": None,
         "stall_rest": None, "active_injuries": None, "billing_summary": dict(_NOT_AUTHORIZED_BILLING),
@@ -174,18 +167,26 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
             from core.account_context import resolve_active_context
             context = await resolve_active_context(db, user, requested_account_id=barn_id)
             if not context.get("active_context"):
-                return await _withheld_summary(db, barn_id, {"scope": "left"})
+                return await _withheld_summary(db, user, barn_id, {"scope": "left"})
         visibility = await pulse.summary_visibility(db, barn_id, user.get("role"))
         if visibility["scope"] != "staff":
-            return await _withheld_summary(db, barn_id, visibility)
+            return await _withheld_summary(db, user, barn_id, visibility)
 
-        total_horses = await db.horses.count_documents({"barn_id": barn_id})
-        from core.horse_scope import fence_clause   # FD-27: a horse whose owner removed the reader is not counted
+        # FD-27 (lead, #1700, 28 Nov 22:37Z): every count below of horse records leaves out a horse whose owner removed
+        # the reader, as the barn board's lists do. The fenced ids are read once; for everyone the fence doesn't reach
+        # the list is empty and every query is unchanged.
+        from core.horse_scope import fenced_horse_ids
+        fenced = await fenced_horse_ids(db, user, barn_id)
+
+        def fence(field):   # core.horse_scope.fence_clause's clause, on the ids read above
+            return {field: {"$nin": fenced}} if fenced else {}
+
+        total_horses = await db.horses.count_documents({"barn_id": barn_id, **fence("id")})
         stall_rest = await db.horses.count_documents({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]},
-                                                      **await fence_clause(db, user, "id", barn_id)})
+                                                      **fence("id")})
         from core.clinical_corrections import NOT_MARKED   # FF-06-R008-A: an injury marked as never real isn't counted
         active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]},
-                                                             **NOT_MARKED})
+                                                             **NOT_MARKED, **fence("horse_id")})
 
         # FF-01-R003 (the lead, 28 Nov 2026): the summary's day is the barn's own day, the day GET /tasks/today serves
         # (core/barn_clock: the barn's zone, or the default zone for a barn with none), not the UTC day. For a barn in
@@ -197,12 +198,12 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         today_end_iso = today_end.isoformat()
 
         feed_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
-                  "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}}
+                  "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}, **fence("linked_horse_ids")}
         feed_today_total = await db.tasks.count_documents(feed_q)
         feed_pending = await db.tasks.count_documents({**feed_q, "status": {"$nin": ["completed", "skipped", "cancelled"]}})
 
         med_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "medication",
-                 "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}}
+                 "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}, **fence("linked_horse_ids")}
         meds_due = await db.tasks.count_documents({**med_q, "status": {"$nin": ["completed", "skipped", "cancelled"]}})
         # Doses refused or not given that were recorded today, whatever day they were scheduled (an evening dose may
         # be recorded after midnight); only medication counts (it counted every category's refusals and skips).
@@ -214,13 +215,12 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         missed_ids = sorted({r["task_id"] for r in missed_rows if isinstance(r.get("task_id"), str)})
         meds_missed = await db.tasks.count_documents({
             "tenant_id": tenant_id, "barn_id": barn_id, "category": "medication", "id": {"$in": missed_ids},
+            **fence("linked_horse_ids"),
         }) if missed_ids else 0
 
         pending_sr = await db.service_requests.count_documents({"barn_id": barn_id, "status": "pending"})
-        # FD-27, with CARE_DASHBOARD_INCIDENT_FENCE_ENABLED on: an open incident on a horse whose owner removed the
-        # reader is not counted, as the barn board's incident list and the stall-rest count above. Off: as before.
-        incident_fence = await fence_clause(db, user, "horse_id", barn_id) if incident_fence_enabled() else {}
-        open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"}, **incident_fence})
+        open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"},
+                                                             **fence("horse_id")})
         # Lessons today, on the barn's own day too (it matched the written date against the UTC date). A lesson's start
         # is stored as it was sent: a UTC instant from the Lessons form, the barn's wall time with or without its
         # offset from elsewhere. So its written date can be a day off the barn's: the read takes a few days either side
@@ -248,7 +248,7 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         overdue_invoices = billing["overdue_invoice_count"]
         overdue_amount = None if billing["overdue_cents"] is None else billing["overdue_cents"] / 100
 
-        wellness_list = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "wellness_score": 1}).to_list(1001)
+        wellness_list = await db.horses.find({"barn_id": barn_id, **fence("id")}, {"_id": 0, "wellness_score": 1}).to_list(1001)
         avg_wellness, wellness_summary = _wellness_summary(wellness_list, total_horses)
 
         return {

@@ -124,33 +124,84 @@ def _more_incidents(db):
                                "occurred_at": now}])
 
 
-def test_the_dashboard_summary_counts_no_open_incident_on_a_fenced_horse(client, db, monkeypatch):
-    """FD-27, with CARE_DASHBOARD_INCIDENT_FENCE_ENABLED on: the summary's open-incident count leaves out a horse whose
-    owner removed the reader, as the barn board's incident list does. An incident that names no horse, and a closed
-    one, count as before."""
-    monkeypatch.setenv("CARE_DASHBOARD_INCIDENT_FENCE_ENABLED", "true")
+def summary(client, user):
+    response = client.get("/api/dashboard/summary", headers=h(user))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+# FD-27 on /dashboard/summary (lead, #1700, 28 Nov 22:37Z): every count of horse records leaves out a horse whose owner
+# removed the reader. mgr_removed is fenced from h_fenced; mgr_other, in the same barn, is fenced from nothing, so they
+# count as before; h_open has no fence and is counted for both.
+
+def test_the_summary_counts_no_open_incident_on_a_fenced_horse(client, db):
+    """An incident that names no horse still counts, and a closed one doesn't."""
     _more_incidents(db)
-    removed = client.get("/api/dashboard/summary", headers=h("mgr_removed"))
-    assert removed.status_code == 200, removed.text
-    assert removed.json()["open_incidents"] == 2   # i_open and i_yard; never i_fenced
-    assert client.get("/api/dashboard/summary", headers=h("mgr_other")).json()["open_incidents"] == 3
+    assert summary(client, "mgr_removed")["open_incidents"] == 2   # i_open and i_yard; never i_fenced
+    assert summary(client, "mgr_other")["open_incidents"] == 3
 
 
-def test_with_the_switch_off_the_dashboard_summary_counts_open_incidents_as_before(client, db, monkeypatch):
-    monkeypatch.delenv("CARE_DASHBOARD_INCIDENT_FENCE_ENABLED", raising=False)
-    _more_incidents(db)
-    removed = client.get("/api/dashboard/summary", headers=h("mgr_removed"))
-    assert removed.status_code == 200, removed.text
-    assert removed.json()["open_incidents"] == 3   # as on main: i_fenced, i_open and i_yard
-    assert client.get("/api/dashboard/summary", headers=h("mgr_other")).json()["open_incidents"] == 3
+def test_the_summary_counts_no_horse_whose_owner_removed_the_reader(client, db):
+    assert summary(client, "mgr_removed")["total_horses"] == 1
+    assert summary(client, "mgr_other")["total_horses"] == 2
 
 
-@pytest.mark.parametrize("value,on", [("true", True), (" On ", True), ("1", True), ("YES", True), ("0", False),
-                                      ("false", False), ("", False), ("off", False), ("enabled", False)])
-def test_the_incident_fence_switch_reads_only_an_explicit_on(value, on):
-    from routes.dashboard import INCIDENT_FENCE_ENV, incident_fence_enabled
-    assert incident_fence_enabled({INCIDENT_FENCE_ENV: value}) is on
-    assert incident_fence_enabled({}) is False
+def test_the_summary_counts_no_feed_task_of_a_fenced_horse(client, db):
+    """A task on the fenced horse and another is left out, as the barn board's feed list does; one with no horse
+    still counts."""
+    removed, other = summary(client, "mgr_removed"), summary(client, "mgr_other")
+    assert (removed["feed_today_total"], removed["feed_pending"]) == (2, 2)   # t_open and t_yard
+    assert (other["feed_today_total"], other["feed_pending"]) == (4, 4)       # and t_fenced, t_both
+
+
+def _medication_tasks(db):
+    now = datetime.now(timezone.utc)
+    for tid, horses in (("m_fenced", ["h_fenced"]), ("m_open", ["h_open"]), ("m_yard", [])):
+        db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "title": tid, "category": "medication",
+                             "status": "scheduled", "priority": "standard", "scheduled_at": now.isoformat(),
+                             "window_start": now.isoformat(), "window_end": (now + timedelta(hours=1)).isoformat(),
+                             "linked_horse_ids": horses})
+    return now
+
+
+def test_the_summary_counts_no_medication_due_for_a_fenced_horse(client, db):
+    _medication_tasks(db)
+    assert summary(client, "mgr_removed")["meds_due"] == 2   # m_open and m_yard
+    assert summary(client, "mgr_other")["meds_due"] == 3
+
+
+def test_the_summary_counts_no_missed_dose_of_a_fenced_horse(client, db):
+    now = _medication_tasks(db)
+    for tid in ("m_fenced", "m_open"):
+        db.task_completions.insert_one({"id": "c_" + tid, "tenant_id": "default", "barn_id": BARN, "task_id": tid,
+                                        "outcome": "refused", "completed_at": now.isoformat()})
+    assert summary(client, "mgr_removed")["meds_missed"] == 1
+    assert summary(client, "mgr_other")["meds_missed"] == 2
+
+
+def test_the_summary_counts_no_active_injury_of_a_fenced_horse(client, db):
+    db.injuries.insert_many([{"id": "inj_fenced", "barn_id": BARN, "horse_id": "h_fenced", "status": "active"},
+                             {"id": "inj_open", "barn_id": BARN, "horse_id": "h_open", "status": "active"}])
+    assert summary(client, "mgr_removed")["active_injuries"] == 1
+    assert summary(client, "mgr_other")["active_injuries"] == 2
+
+
+def test_the_summary_wellness_reads_no_fenced_horse(client, db):
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"wellness_score": 20}})
+    db.horses.update_one({"id": "h_open"}, {"$set": {"wellness_score": 80}})
+    removed, other = summary(client, "mgr_removed"), summary(client, "mgr_other")
+    assert removed["avg_wellness"] == 80 and removed["wellness_summary"]["total_horses"] == 1
+    assert removed["wellness_summary"]["observed_horses"] == 1 and removed["wellness_summary"]["status"] == "ready"
+    assert other["avg_wellness"] == 50 and other["wellness_summary"]["observed_horses"] == 2
+
+
+def test_the_summary_counts_stay_the_same_for_a_reader_fenced_from_nothing(client, db):
+    """No fence anywhere in the barn: every count is as before (here, as for the reader fenced from nothing)."""
+    db.horses.update_one({"id": "h_fenced"}, {"$unset": {"removed_custodian_user_ids": ""}})
+    removed, other = summary(client, "mgr_removed"), summary(client, "mgr_other")
+    for key in ("total_horses", "feed_today_total", "feed_pending", "meds_due", "meds_missed", "stall_rest",
+                "active_injuries", "open_incidents", "lessons_today", "avg_wellness"):
+        assert removed[key] == other[key], key
 
 
 def test_community_help_routes_to_the_current_trainer(client, db):
