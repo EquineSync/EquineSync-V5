@@ -29,7 +29,7 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
   const suffix = "/trips/" + encodeURIComponent(trip.id);
   const status = manage ? trip.status : trip;
   const load = manage ? trip.load : trip.my_horses;
-  const edit = writable && !trip.cancelled;
+  const activeTrip = manage && !trip.cancelled;
   async function cancel(e) {
     e.preventDefault();
     if (await write("post", suffix + "/cancel", { version: trip.version, reason }, "Trip cancelled.")) close();
@@ -50,23 +50,23 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
       <ul>{trip.checklist.map(item => <li key={item.id} className="py-1">
         {item.label} · {item.done ? "Done" : "Open"}{item.horse_id && " · " + horseName(item.horse_id)}
         {item.responsible_user_id && " · " + personName(item.responsible_user_id)}{" "}
-        {edit && <button type="button" className="underline" onClick={() => write("post", suffix + "/checklist/" + encodeURIComponent(item.id),
+        {writable && <button type="button" className="underline" onClick={() => write("post", suffix + "/checklist/" + encodeURIComponent(item.id),
           { version: trip.version, done: !item.done }, "Checklist updated.")}>Mark {item.label} {item.done ? "open" : "done"}</button>}
       </li>)}</ul>
       <h4 className="font-semibold mt-3">Observations</h4>
       {trip.observations.length === 0 && <p>No physical observations have been recorded.</p>}
       <ul>{trip.observations.map(o => <li key={o.id}>{words(o.kind)} · {wallTime(o.at)}{o.horse_id && " · " + horseName(o.horse_id)}
         {o.corrected_by && " · Superseded"}{o.retracted && " · Retracted"}{o.note && " · " + o.note}{" "}
-        {edit && !o.corrected_by && <button type="button" className="underline" onClick={() => { setCorrect(o); setPanel("observe"); }}>Correct {words(o.kind)} at {wallTime(o.at)}</button>}
+        {activeTrip && !o.corrected_by && <button type="button" className="underline" onClick={() => { setCorrect(o); setPanel("observe"); }}>Correct {words(o.kind)} at {wallTime(o.at)}</button>}
       </li>)}</ul>
     </>}
-    {edit && <div className="mt-3">
+    {activeTrip && <div className="mt-3">
       {!panel && <div className="flex flex-wrap gap-3">
-        <button type="button" className="btn-secondary" onClick={() => setPanel("edit")}>Edit {trip.label}</button>
+        {writable && <button type="button" className="btn-secondary" onClick={() => setPanel("edit")}>Edit {trip.label}</button>}
         <button type="button" className="btn-secondary" onClick={() => setPanel("observe")}>Record observation for {trip.label}</button>
         {!status.departed && <button type="button" className="btn-secondary" onClick={() => setPanel("cancel")}>Cancel {trip.label}</button>}
       </div>}
-      {panel === "edit" && <TripForm {...{ trip, horses, staff, write, close }} />}
+      {writable && panel === "edit" && <TripForm {...{ trip, horses, staff, write, close }} />}
       {panel === "observe" && <ObservationForm {...{ trip, horseName, write, close, correct }} />}
       {panel === "cancel" && <form onSubmit={cancel}><label>Reason for cancellation<input required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></label>
         <button className="btn-primary" type="submit">Confirm cancellation</button>{" "}<button type="button" onClick={close}>Keep trip</button></form>}
