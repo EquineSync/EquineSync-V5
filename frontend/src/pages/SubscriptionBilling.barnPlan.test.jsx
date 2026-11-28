@@ -69,3 +69,33 @@ test("the plan list says a plan renews and how to cancel, above the plans", asyn
   const grid = screen.getByTestId("subscription-plan-grid");
   expect(terms.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
+
+// CodeRabbit on #1671 (28 Nov 2026): the words belong above a list that can start a Checkout. A list whose only plans
+// are sold by contract, or have no cycle on sale yet, starts none, so it says nothing of renewing (the same rule the
+// sign-up page follows). With one plan to buy among them, the words are there.
+const CONTRACT = { tier_code: "enterprise", name: "Enterprise", monthly_price_cents: 0, contact_sales: true };
+const NOT_ON_SALE = { tier_code: "starter_barn", name: "Starter", monthly_price_cents: 6999 };
+const withPlans = (plans) => (path) => (path === "/billing/plans" ? Promise.resolve({ data: plans }) : barnWithNoPlan(path));
+
+test.each([
+  ["only a plan sold by contract", [CONTRACT]],
+  ["only a plan with no cycle on sale", [NOT_ON_SALE]],
+  ["a contract and a plan with no cycle on sale", [CONTRACT, NOT_ON_SALE]],
+])("a plan list with %s says nothing about renewing", async (_what, plans) => {
+  mockUser = manager({});
+  api.get.mockImplementation(withPlans(plans));
+  render(view());
+  // The list itself is there, with its cards: only the renewal words are left out.
+  expect(await screen.findByTestId("subscription-plan-grid")).toHaveTextContent(plans[0].name);
+  expect(screen.queryByTestId("subscription-plan-grid-terms")).toBeNull();
+  expect(screen.queryByRole("link", { name: "How cancelling works" })).toBeNull();
+});
+
+test("a plan list with one plan to buy beside a contract and a plan not on sale still says a plan renews", async () => {
+  mockUser = manager({});
+  api.get.mockImplementation(withPlans([CONTRACT, NOT_ON_SALE, PLANS[1]]));
+  render(view());
+  await screen.findByTestId("subscription-plan-grid");
+  expect(screen.getByTestId("subscription-plan-grid-terms").textContent).toBe(
+    "A plan renews automatically each billing period until you cancel. Cancel any time with Manage in Stripe on this page. How cancelling works");
+});
