@@ -57,6 +57,8 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
   const [planning, setPlanning] = useState(false);
   const [selected, setSelected] = useState(null);
   const generation = useRef(0);
+  const heading = useRef(null);
+  const returning = useRef(false);
   const horseName = id => horses.find(h => h.id === id)?.name || id;
   useEffect(() => {
     const current = ++generation.current;
@@ -87,6 +89,19 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     return () => { generation.current++; };
   }, [day, requestConfig, retry, onUnavailable]);
 
+  useEffect(() => {
+    if (returning.current && read.status !== "loading") {
+      heading.current?.focus();
+      returning.current = false;
+    }
+  }, [read]);
+
+  function returnToQueue() {
+    returning.current = true;
+    setRead({ status: "loading" });
+    setSelected(null);
+    setRetry(n => n + 1);
+  }
   function chooseDay(next) {
     generation.current++;
     setSelected(null);
@@ -110,7 +125,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
   }
   const data = read.data;
   return <Card hover={false} className="mb-5" data-sentry-block>
-    <h2 className="font-display text-2xl">Training work</h2>
+    <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">Training work</h2>
     <fieldset disabled={busy}>
       {today && <label className="flex flex-wrap items-center gap-2 mt-3">Review day
         <input type="date" className="border rounded p-2" value={day || today} max={today}
@@ -124,7 +139,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
           onClick={() => { setPlanning(!planning); setSelected(null); }}>{planning ? "Close work planner" : "Plan day-assigned work"}</button>
         {selected ? <TrainingWorkSession key={selected.id} row={selected} user={user} requestConfig={requestConfig}
           horseName={horseName(selected.horse_id)} onBusyChange={onBusyChange} onUpdate={update} onUnavailable={onUnavailable}
-          onClose={() => { setSelected(null); setRetry(n => n + 1); }} /> : <>
+          onClose={returnToQueue} /> : <>
           {data.truncated && <p role="status">This queue is limited. More work may be recorded.</p>}
           <WorkList truncated={data.truncated} title="Open work for this day" empty="No open work for this day." items={data.open.filter(r => !r.carried_from_earlier_day)}
             horseName={horseName} onSelect={review} />

@@ -267,3 +267,43 @@ test("R003 a response from a previous barn cannot expose the earlier queue or a 
   expect(screen.queryByRole("button", { name: /Record completion|Training work/ })).toBeNull();
   expect(screen.queryByText(earlier)).toBeNull();
 });
+
+test.each([
+  ["another category", [{ category: "ride", measured_minutes: null }]],
+  ["another measured duration", [{ category: "lunge", measured_minutes: 25 }]],
+  ["a malformed segment", [null]],
+])("R004 a receipt with %s cannot confirm the submitted actual work", async (_, segments) => {
+  setup(() => ok({ ...empty, open: [openRow] }));
+  await openQueue();
+  fireEvent.click(await screen.findByRole("button", { name: /Record completion/ }));
+  await screen.findByRole("option", { name: "Robin" });
+  change("Actual performer", "tr2");
+  change("Actual activity 1", "lunge");
+  api.post.mockResolvedValue({ data: { ...completed, completion: { ...completed.completion, segments } } });
+  click("Save completion");
+  expect(await screen.findByText("The save could not be confirmed. Try again.")).toHaveFocus();
+  expect(screen.queryByText("Completion saved.")).toBeNull();
+});
+
+test("R005 staff can read saved session notes after reopening the same completed session", async () => {
+  const existing = { ...completed, completion: { ...completed.completion, notes_pending: false, notes: "Practised transitions." } };
+  setup(d => ok({ ...empty, date: d, settled_for_this_day: d === earlier ? [existing] : [] }));
+  await openQueue();
+  change("Review day", earlier);
+  const view = await screen.findByRole("button", { name: /Review session/ });
+  await act(async () => { fireEvent.click(view); });
+  expect(screen.getByText("Practised transitions.")).toBeVisible();
+  expect(screen.getByLabelText("Brief update text")).toHaveValue(completed.suggested_update);
+});
+
+test("keyboard focus follows the selected session and returns to the refreshed queue", async () => {
+  setup(() => ok({ ...empty, open: [openRow] }));
+  await openQueue();
+  const view = await screen.findByRole("button", { name: /Record completion/ });
+  view.focus();
+  await act(async () => { fireEvent.click(view); });
+  expect(screen.getByRole("heading", { name: "Comet" })).toHaveFocus();
+  click("Return to queue");
+  await screen.findByRole("button", { name: /Record completion/ });
+  expect(screen.getByRole("heading", { name: "Training work" })).toHaveFocus();
+});

@@ -73,6 +73,10 @@ function AfterCompletion({ row, busy, save, performerName }) {
       {activityName(segment.category)}{segment.measured_minutes != null && " · " + segment.measured_minutes + " min"}
     </li>)}</ul>
     <StatusPill tone="neutral">{actual.notes_pending ? "Notes pending" : "Notes recorded"}</StatusPill>
+    {!actual.notes_pending && actual.notes && <div>
+      <h4 className="font-medium">Session notes</h4>
+      <p className="whitespace-pre-wrap">{actual.notes}</p>
+    </div>}
     {actual.notes_pending && <form onSubmit={event => {
       event.preventDefault();
       if (notes.trim()) save("notes", { notes: notes.trim() }, "Session notes saved.");
@@ -108,8 +112,10 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
   const inFlight = useRef(false);
   const mounted = useRef(false);
   const message = useRef(null);
+  const heading = useRef(null);
   useEffect(() => {
     mounted.current = true;
+    heading.current?.focus();
     return () => { mounted.current = false; };
   }, []);
   useEffect(() => { if (outcome) message.current?.focus(); }, [outcome]);
@@ -141,12 +147,21 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
       const { data } = await api[method](`/training-work/${encodeURIComponent(row.id)}/${action}`,
         { version: row.version, request_id: idFor([row.id, row.version, action, fields]), ...fields }, requestConfig);
       if (!mounted.current) return;
-      if (data?.id !== row.id || data.state !== "completed" || !Array.isArray(data.completion?.segments) ||
+      if (data?.id !== row.id || data.horse_id !== row.horse_id || data.date !== row.date || data.slot !== row.slot ||
+          data.state !== "completed" || !Array.isArray(data.completion?.segments) ||
           !(Number.isInteger(data.version) && data.version > row.version)) throw new Error();
       const actual = data.completion;
       if (action === "notes" && (actual.notes_pending !== false || actual.notes !== fields.notes)) throw new Error();
       if (action === "brief-update" && actual.brief_update?.state !== (fields.decision === "accept" ? "accepted" : "declined")) throw new Error();
-      if (action === "complete" && actual.performer_user_id !== fields.performer_user_id) throw new Error();
+      if (action === "complete") {
+        const matches = actual.segments.length === fields.segments.length && fields.segments.every((segment, index) => {
+          const recorded = actual.segments[index];
+          return recorded?.category === segment.category &&
+            (recorded.measured_minutes ?? null) === (segment.measured_minutes ?? null);
+        });
+        if (!matches || actual.performer_user_id !== fields.performer_user_id ||
+            actual.notes_pending !== !fields.notes || (actual.notes ?? null) !== (fields.notes ?? null)) throw new Error();
+      }
       reset();
       onUpdate(data);
       setOutcome({ ok: true, text: success });
@@ -166,7 +181,7 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
 
   return <section aria-label="Training session" className="mt-4 border-t border-equine-hairline pt-4 sentry-block" data-sentry-block>
     <div className="flex flex-wrap items-center justify-between">
-      <h3 className="font-display text-xl">{horseName}</h3>
+      <h3 ref={heading} tabIndex={-1} className="font-display text-xl">{horseName}</h3>
       <button type="button" className={button} disabled={busy} onClick={onClose}>Return to queue</button>
     </div>
     <p><time dateTime={row.date}>{row.date}</time> · Slot {row.slot}</p>
