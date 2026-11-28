@@ -7,6 +7,7 @@ import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
 import DocuSignSendAction, { SENDABLE_MODES, canSend, copiesNotSent } from "../components/DocuSignSendAction";
 import SignedCopyStatus from "../components/SignedCopyStatus";
+import SignedCopyFooting from "../components/SignedCopyFooting";
 
 const STATUSES = ["draft", "sent", "signed", "expired"];
 const STATUS_TONE = { draft: "neutral", sent: "warning", signed: "success", expired: "critical" };
@@ -254,6 +255,7 @@ export default function FormsSignatures() {
                     <StatusPill tone="warning">{request.status}</StatusPill>
                   </div>
                   <SignedCopyStatus doc={request} side="staff" />
+                  <SignedCopyFooting doc={request} />
                   {canSend(request, sendMode) && (
                     <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion} />
                   )}
