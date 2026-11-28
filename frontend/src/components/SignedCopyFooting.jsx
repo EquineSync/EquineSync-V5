@@ -1,0 +1,140 @@
+import React, { useEffect, useState } from "react";
+import SignInAgain from "./SignInAgain";
+import { api, fmtDate, fmtDateTime } from "../lib/api";
+import { readFailure } from "../lib/readFailure";
+
+// #1747: under a kept signed copy, the barn's management can see which trainers can open it now, and on what footing.
+// Founder SC-3t (28 Nov 2026): "Each lesson and place is recorded with who made it, so it can be checked afterwards."
+// For each ground the server says the ground, who made it, and who made the tie to the child. The words here follow the
+// record and say no more than it does. Only the management of the request's barn is answered; nothing is asked until
+// the panel is opened.
+export const TITLE = "Trainers who can open the signed copy";
+export const NOBODY = "No trainer can open this signed copy now.";
+export const NOT_RECORDED = "not recorded";
+export const NO_NAME = "name not available";
+export const LEFT = "no longer at this barn";
+export const CANNOT_READ = "This couldn't be read right now. Try again in a moment.";
+export const NOT_AVAILABLE = "This is no longer available.";
+export const DOES_NOT_APPLY = {
+  not_kept: "There is no signed copy to open yet.",
+  adult: "This list is for a child's agreement. An adult's agreement is opened by the rider's own trainer, through their "
+    + "client link. That is not shown here.",
+  lease: "This list is for a child's agreement that names no horse. A lease is opened by the horse's own trainers. "
+    + "They are not shown here.",
+};
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const KIND_WORD = { lesson: "lessons", standing_place: "standing places", agreement: "training agreements" };
+// How a lesson was made: the words before the person's name.
+const MADE = {
+  booked: "Booked by",
+  approved_request: "Approved by",
+  waiting_list: "Placed from the waiting list; put on the list by",
+  calendar_import: "Imported from a calendar by",
+  placed: "Placed by",
+};
+const AFTER = { approved_request: " (a family's request)" };
+
+const personWords = (person) => {
+  const name = person?.name || NO_NAME;
+  return person?.here === false ? `${name} (${LEFT})` : name;
+};
+const onDate = (at) => (at ? ` on ${fmtDate(at)}` : "");
+
+// "Booked by Mia Manager on 20 Nov 2026", or, with no maker on the record, "Booked by: not recorded".
+export const whoWords = (lead, who, after = "") => (who?.recorded
+  ? `${lead} ${personWords(who.by)}${onDate(who.at)}${after}`
+  : `${lead}: ${NOT_RECORDED}${after}`);
+
+export const tieWords = (tie) => {
+  if (tie?.kind === "lesson") return "Tied to the child by the lesson itself, which names the child. It was set when the lesson was made.";
+  if (tie?.kind === "agreement") return "Tied to the child by the agreement, which names the child.";
+  const record = tie?.rider_name ? `the rider record "${tie.rider_name}"` : "a rider record";
+  return `Tied to the child by ${record}. ${whoWords("Added by", tie)}.`;
+};
+
+export const groundWords = (ground) => {
+  if (ground.kind === "lesson") {
+    return [`Lesson on ${fmtDateTime(ground.starts_at)}${ground.rider_name ? ` with ${ground.rider_name}` : ""}`,
+      `${whoWords(MADE[ground.made?.how] || MADE.booked, ground.made, AFTER[ground.made?.how] || "")}.`];
+  }
+  if (ground.kind === "standing_place") {
+    const day = WEEKDAYS[ground.weekday] ? `${WEEKDAYS[ground.weekday]}s` : "Every week";
+    return [`Standing place: ${day}${ground.start ? ` at ${ground.start}` : ""}${ground.held_from ? `, held from ${fmtDate(ground.held_from)}` : ""}`,
+      `${whoWords(MADE.placed, ground.made)}.`];
+  }
+  const until = ground.in_force_until ? ` until ${fmtDate(ground.in_force_until)}` : "";
+  return [`Training agreement in force from ${fmtDate(ground.in_force_from)}${until}`,
+    `${whoWords("Proposed by", ground.proposed)}. ${whoWords("Accepted by", ground.accepted)}.`];
+};
+
+export default function SignedCopyFooting({ doc }) {
+  const [open, setOpen] = useState(false);
+  const [answer, setAnswer] = useState(null);
+  // Why the read didn't answer (lib/readFailure): "signedOut" (401), "refused" (403/404) or "failed".
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+  // What was read belongs to the row it was read for: a fresh read of the list closes the panel and asks again.
+  useEffect(() => { setOpen(false); setAnswer(null); setFailure(""); }, [doc]);
+  // Only a kept copy can be opened, so only a kept copy has anyone to list.
+  if (doc?.signed_copy_status !== "kept") return null;
+  if (failure === "signedOut") return <SignInAgain testid={`signed-copy-footing-${doc.id}`} />;
+
+  const read = async () => {
+    setBusy(true);
+    setFailure("");
+    try {
+      const { data } = await api.get(`/document-signatures/requests/${doc.id}/trainer-grounds`);
+      setAnswer(data);
+    } catch (error) {
+      setAnswer(null);
+      setFailure(readFailure(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next) read();
+  };
+  const panelId = `signed-copy-footing-panel-${doc.id}`;
+
+  return (
+    <div className="mt-2" data-testid={`signed-copy-footing-${doc.id}`}>
+      <button type="button" className="text-[12.5px] underline text-equine-ink min-h-11" onClick={toggle}
+        aria-expanded={open} aria-controls={panelId}>
+        {TITLE}
+      </button>
+      {open && (
+        <div id={panelId} className="mt-1 space-y-3 text-[12.5px] text-equine-ink">
+          {busy && <div role="status" className="text-equine-inkMuted">Reading…</div>}
+          {failure && <div role="alert" className="text-equine-clay">{failure === "refused" ? NOT_AVAILABLE : CANNOT_READ}</div>}
+          {answer && answer.applies === false && <div>{DOES_NOT_APPLY[answer.why] || DOES_NOT_APPLY.not_kept}</div>}
+          {answer && answer.applies && answer.trainers.length === 0 && <div>{NOBODY}</div>}
+          {answer && answer.applies && answer.trainers.map((trainer, t) => (
+            <section key={`${trainer.name}-${t}`} aria-label={personWords(trainer)}>
+              <h4 className="font-medium">{personWords(trainer)}</h4>
+              <ul className="mt-1 space-y-2">
+                {trainer.grounds.map((ground, g) => {
+                  const [what, made] = groundWords(ground);
+                  return (
+                    <li key={`${ground.kind}-${g}`} className="border-l-2 border-equine-hairline pl-2">
+                      <div className="font-medium">{what}</div>
+                      <div>{made}</div>
+                      <div>{tieWords(ground.tie)}</div>
+                    </li>
+                  );
+                })}
+              </ul>
+              {(trainer.more || []).map((kind) => (
+                <div key={kind} className="mt-1 text-equine-inkMuted">
+                  {`More ${KIND_WORD[kind] || "records"} are on record than the ${answer.limit} shown.`}
+                </div>
+              ))}
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
