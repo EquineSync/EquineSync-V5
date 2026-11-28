@@ -464,6 +464,39 @@ def test_a_value_that_is_not_an_id_is_never_asked_of_the_database(on_mongo, ds, 
     on_mongo(scenario)
 
 
+@pytest.mark.parametrize("shape", ["no-version-is-in-force", "a-stray-value-among-the-versions",
+                                   "a-bare-id-where-the-beneficiarys-record-belongs"])
+def test_an_agreement_the_rule_cannot_read_gives_no_ground_and_raises_nothing(on_mongo, ds, voids, monkeypatch, shape):
+    # Asked directly, the agreement ground answers "no ground" for an agreement with no version in force, and for stored
+    # data the billing routes never write. It does not raise: a trainer would meet that as an error page, and the open
+    # would fail for a reason that is not the rule's.
+    from core import child_rider_trainers
+    switched_on(monkeypatch)
+    real = {"version": 1, "status": "accepted", "effective_from": "2026-01-01", "effective_through": None,
+            "beneficiary": {"kind": "student", "id": CHILD}, "payer_user_id": "mom", "accepted_by": "mom",
+            "source_hash": "terms-1", "accepted_source_hash": "terms-1"}
+    later = {"version": 2, "status": "pending", "effective_from": "2099-01-01",
+             "beneficiary": {"kind": "student", "id": CHILD}}
+    versions = {"no-version-is-in-force": [{**real, "effective_through": "2026-06-30"}],
+                "a-stray-value-among-the-versions": [real, "terms-1"],
+                "a-bare-id-where-the-beneficiarys-record-belongs": [{**real, "beneficiary": CHILD}, later]}[shape]
+
+    async def answer(db):
+        try:
+            return await child_rider_trainers.agreement_in_force(
+                db, barn_id=BARN, student_profile_id=CHILD, riders={"r-teen": dict(RIDER)}, trainer_id="trina")
+        except AttributeError as raised:
+            return raised
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch)
+        await an_agreement(db, beneficiary={"kind": "student", "id": CHILD})
+        assert await answer(db) is True                             # as the billing routes store it, it is a ground
+        await db.trainer_billing_agreements.update_one({"id": "tba-1"}, {"$set": {"versions": versions}})
+        assert await answer(db) is False, shape
+    on_mongo(scenario)
+
+
 def test_with_the_switch_off_a_ground_opens_nothing(on_mongo, ds, voids, monkeypatch):
     switched_on(monkeypatch)
 
