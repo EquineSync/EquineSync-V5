@@ -230,20 +230,56 @@ GROUNDS = (lesson_to_come, standing_place, agreement_in_force)
 FINDERS = (lessons_to_come, standing_places, agreements_in_force)    # the same three, handing back their records
 
 
-async def qualifies(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> bool:
-    """Whether this trainer is this child's own trainer now: a current member of the barn with one ground at least."""
+async def _asked(db, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> Optional[Dict[str, Dict[str, Any]]]:
+    """What is asked before any ground: the ids are strings, the trainer is a current member of the barn, and the
+    child's profile stands. The child's rider records ({} when there are none), or None where a check fails."""
     from core import trainer_authority
     if not all(isinstance(value, str) and value for value in (barn_id, student_profile_id, trainer_id)):
-        return False
+        return None
     if not await trainer_authority.current_here(db, barn_id, trainer_id):
-        return False
+        return None
     if not await profile_stands(db, barn_id, student_profile_id):
+        return None
+    return await rider_rows(db, barn_id, student_profile_id)
+
+
+async def qualifies(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> bool:
+    """Whether this trainer is this child's own trainer now: a current member of the barn with one ground at least."""
+    riders = await _asked(db, barn_id, student_profile_id, trainer_id)
+    if riders is None:
         return False
-    riders = await rider_rows(db, barn_id, student_profile_id)
     for ground in GROUNDS:
         if await ground(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders, trainer_id=trainer_id):
             return True
     return False
+
+
+async def first_record(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> Optional[Dict[str, Any]]:
+    """The record this trainer is this child's own trainer on now, or None: what ``qualifies`` asks, then the grounds in
+    its order (a lesson still to come, a standing place, an agreement in force), the first record found, with what
+    ties it to the child. A trainer's open records it (#1747 PR 2), so the open and its record are one answer."""
+    riders = await _asked(db, barn_id, student_profile_id, trainer_id)
+    if riders is None:
+        return None
+    for finder in FINDERS:
+        found = await finder(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders,
+                             trainer_id=trainer_id, limit=1)
+        if found:
+            return found[0]
+    return None
+
+
+async def records_now(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any, limit: int) -> List[Dict[str, Any]]:
+    """Every record this trainer is this child's own trainer on now, up to ``limit`` of each kind: what ``qualifies``
+    asks, then each ground. For the barn's management, to say whether a footing recorded at an open still holds."""
+    riders = await _asked(db, barn_id, student_profile_id, trainer_id)
+    if riders is None:
+        return []
+    facts: List[Dict[str, Any]] = []
+    for finder in FINDERS:
+        facts += await finder(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders,
+                              trainer_id=trainer_id, limit=limit)
+    return facts
 
 
 async def footing(db, *, barn_id: Any, student_profile_id: Any, limit: int = 5) -> List[Dict[str, Any]]:

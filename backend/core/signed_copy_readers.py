@@ -26,7 +26,8 @@ not exist, a copy that is not verified, a part that is not one, and the switch b
 
 The bytes are read back from the private store, checked against the hash recorded when they were kept, and given
 only after the audit row for the read is acknowledged (core/audit.record_required). About the agreement the row
-holds ids and the hash: no title, and nobody else's name. Like every audit row it records who acted (their id, email
+holds ids and the hash: no title, and nobody else's name. For a trainer it also holds the ground the open rested on,
+by ids (#1747 PR 2): the kind of ground, the record that satisfied it, and what tied it to the child. Like every audit row it records who acted (their id, email
 address and role) and from where.
 """
 from __future__ import annotations
@@ -42,6 +43,7 @@ READ_ACTION = "document_request.signed_copy.read"
 DOCUMENT, CERTIFICATE = "document", "certificate"
 PARTS = {DOCUMENT: "signed-agreement", CERTIFICATE: "signing-certificate"}      # part -> the served file's name
 SIGNER, GUARDIAN, MANAGEMENT, TRAINER = "signer", "guardian", "management", "trainer"
+HORSE, CLIENT_LINK = "horse", "client_link"          # a trainer's grounds besides a child's (core/child_rider_trainers)
 KEPT, CHECKING, NOT_CHECKED = "kept", "checking", "not_checked"
 
 
@@ -69,8 +71,30 @@ async def kept_copy(db, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
          f"{copies.FIELD}.state": copies.VERIFIED}, {"_id": 0})
 
 
+def _child_footing(fact: Dict[str, Any]) -> Dict[str, Any]:
+    """A child's ground as a trainer's open records it (#1747 PR 2): the kind of ground, the id of the record that
+    satisfied it (and an agreement's version), and what ties it to the child."""
+    from core import child_rider_trainers as rule
+    record, tie = fact["record"], fact["tie"]
+    footing: Dict[str, Any] = {"ground": fact["kind"], "record_id": record.get("id")}
+    if fact["kind"] == rule.AGREEMENT:
+        footing["version"] = (fact.get("version") or {}).get("version")
+    footing["tie"] = ({"kind": rule.BY_RIDER_RECORD, "rider_id": (tie.get("rider") or {}).get("id")}
+                      if tie["kind"] == rule.BY_RIDER_RECORD else {"kind": tie["kind"]})
+    return footing
+
+
 async def own_trainer(db, *, request: Dict[str, Any], copy: Dict[str, Any], user: Dict[str, Any]) -> bool:
-    """Founder SC-2r: "that horse's or rider's own trainers", on the facts C72 already counts (lead, 27 Nov 2026):
+    """Whether this user is that horse's or rider's own trainer for this copy (``trainer_footing``)."""
+    return await trainer_footing(db, request=request, copy=copy, user=user) is not None
+
+
+async def trainer_footing(db, *, request: Dict[str, Any], copy: Dict[str, Any],
+                          user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The ground this user opens the copy on as that horse's or rider's own trainer, or None. A trainer's open records
+    it in its required row (#1747 PR 2).
+
+    Founder SC-2r: "that horse's or rider's own trainers", on the facts C72 already counts (lead, 27 Nov 2026):
 
     * the horse: the agreement's ``horse_id`` is on this trainer's roster (trainer_authority.roster: the owner side's
       grant, a client link, a training enrollment that covers today, or the trainer owning the horse);
@@ -89,27 +113,30 @@ async def own_trainer(db, *, request: Dict[str, Any], copy: Dict[str, Any], user
     from core import guardian_envelopes, leasee_grants, trainer_authority
     uid, barn_id = user.get("id"), request.get("barn_id")
     if (user.get("role") or "").strip().lower() != "trainer" or not isinstance(uid, str) or not uid:
-        return False
+        return None
     horse_id = request.get("horse_id")
     if horse_id:
         if horse_id in await trainer_authority.roster(db, barn_id, uid):
-            return True
+            return {"ground": HORSE, "record_id": horse_id, "by": "roster"}
         if trainer_authority.ASSIGNMENT_COUNTS:
             horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0})
             if horse and leasee_grants.is_assigned_trainer(user, horse):
-                return True
+                return {"ground": HORSE, "record_id": horse_id, "by": "assignment"}
     if copy.get(guardian_envelopes.PARENT_FIELD):
         # A child rider's agreement. One that names a horse is opened through the horse only (above). For one that
-        # does not, founder SC-3, SC-3r and SC-3s say which trainer is the child's own (core/child_rider_trainers).
+        # does not, founder SC-3, SC-3r and SC-3s say which trainer is the child's own (core/child_rider_trainers):
+        # the record it finds first is the one the open rests on.
         if horse_id:
-            return False
+            return None
         from core import child_rider_trainers
-        return await child_rider_trainers.qualifies(
+        fact = await child_rider_trainers.first_record(
             db, barn_id=barn_id, student_profile_id=request.get("subject_student_profile_id"), trainer_id=uid)
+        return _child_footing(fact) if fact else None
     subject = request.get("subject_user_id")
     if not subject or not await trainer_authority.current_here(db, barn_id, uid):
-        return False
-    return await trainer_authority.active_link(db, barn_id=barn_id, trainer_user_id=uid, client_user_id=subject) is not None
+        return None
+    link = await trainer_authority.active_link(db, barn_id=barn_id, trainer_user_id=uid, client_user_id=subject)
+    return {"ground": CLIENT_LINK, "record_id": link.get("id")} if link is not None else None
 
 
 def manages(user: Dict[str, Any], request: Dict[str, Any]) -> bool:
@@ -121,24 +148,32 @@ def manages(user: Dict[str, Any], request: Dict[str, Any]) -> bool:
 
 
 async def reader(db, *, request: Dict[str, Any], copy: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
+    """What this person is to this agreement's kept copy, or None (``reading``)."""
+    return (await reading(db, request=request, copy=copy, user=user))[0]
+
+
+async def reading(db, *, request: Dict[str, Any], copy: Dict[str, Any],
+                  user: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     """What this person is to this agreement's kept copy, or None: the issuing barn's management (a management role
     whose barn, by the resolver the barn filter uses, is the request's), a signer (an adult's agreement), a guardian
-    verified now (a minor's agreement), or that horse's or rider's own trainer. Each ground is checked here, against
-    the request itself: none rests on how the caller loaded ``request``."""
+    verified now (a minor's agreement), or that horse's or rider's own trainer, with the ground the trainer opens on
+    (one answer, so the open records the ground it was let in on). Each ground is checked here, against the request
+    itself: none rests on how the caller loaded ``request``."""
     from core import guardian_envelopes, signer_copies
     uid = str(user.get("id") or "")
     if not uid:
-        return None
+        return None, None
     if manages(user, request):
-        return MANAGEMENT
+        return MANAGEMENT, None
     if copy.get(guardian_envelopes.PARENT_FIELD):
         if await guardian_envelopes.still_verified(db, request, uid):
-            return GUARDIAN
+            return GUARDIAN, None
     else:
         sent = await signer_copies.sent_copy(db, request=request, user_id=uid)
         if sent is not None and sent.get("id") == copy.get("id"):
-            return SIGNER
-    return TRAINER if await own_trainer(db, request=request, copy=copy, user=user) else None
+            return SIGNER, None
+    footing = await trainer_footing(db, request=request, copy=copy, user=user)
+    return (TRAINER, footing) if footing is not None else (None, None)
 
 
 async def _stored_bytes(key: Optional[str]) -> Optional[bytes]:
@@ -162,7 +197,7 @@ async def open_part(db, *, request: Optional[Dict[str, Any]], user: Dict[str, An
     if not request or not copies.enabled() or part not in PARTS:
         raise NotFound()
     copy = await kept_copy(db, request)
-    kind = await reader(db, request=request, copy=copy, user=user) if copy else None
+    kind, footing = await reading(db, request=request, copy=copy, user=user) if copy else (None, None)
     if not kind:
         raise NotFound()
     signed = copy.get(copies.FIELD) or {}
@@ -175,7 +210,8 @@ async def open_part(db, *, request: Optional[Dict[str, Any]], user: Dict[str, An
     await audit.record_required(
         action=READ_ACTION, user=user, request=http_request, barn_id=request.get("barn_id"),
         resource_type="document_request", resource_id=request.get("id"),
-        metadata={"part": part, "reader": kind, "copy_request_id": copy.get("id"), "sha256": recorded}, _db=db)
+        metadata={"part": part, "reader": kind, "copy_request_id": copy.get("id"), "sha256": recorded,
+                  **({"footing": footing} if kind == TRAINER else {})}, _db=db)
     return data, f"{PARTS[part]}-{re.sub(r'[^A-Za-z0-9_-]', '', str(request.get('id') or ''))}.pdf"
 
 

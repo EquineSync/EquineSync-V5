@@ -608,6 +608,13 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await db.lesson_standing_commitments.create_index([("opening_id", 1), ("ends_on", 1)], name="lesson_commitments_by_opening_only")
             except Exception:
                 logger.exception("trainer-elsewhere index creation failed; reads across barns stay correct, only slower")
+            # core/signed_copy_footing reads each shown lesson's substitution events by lesson (EVENTS_INDEX there), so
+            # the index is made here and a manager's first panel view never starts an index build (#1747, the lead,
+            # 28 Nov 2026). Its own step: a failure costs only speed, so it is logged and never stops a boot.
+            try:
+                await _ensure_index_on_keys(db.lesson_training_events, [("record_id", 1), ("event_type", 1), ("created_at", 1)])
+            except Exception:
+                logger.exception("substitution-events index creation failed; the panel's reads stay correct, only slower")
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")
