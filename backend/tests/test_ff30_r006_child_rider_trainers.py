@@ -27,6 +27,7 @@ RIDER = {"id": "r-teen", "barn_id": BARN, "full_name": "Teen Rider", "student_pr
          "minor_status": "minor_13_to_17"}
 SIBLING = {"id": "r-sib", "barn_id": BARN, "full_name": "Sib Rider", "student_profile_id": "sp-sib",
            "minor_status": "minor_13_to_17"}
+GUEST = {"id": "r-guest", "barn_id": BARN, "full_name": "Guest Rider"}       # a rider record with no student profile
 
 
 def when(days):
@@ -182,12 +183,12 @@ def test_a_lesson_that_is_not_a_ground_opens_nothing(on_mongo, ds, voids, monkey
         elif case == "an-ended-rider-record":
             rider["archived_at"] = "2026-11-01T00:00:00Z"
             lesson = {"student_profile_id": CHILD}
-        elif case == "a-substitute-rider-took-the-lesson":          # booked for the child; the sibling rides it
-            lesson = {"student_profile_id": CHILD, "substitute_rider_id": "r-sib"}
+        elif case == "a-substitute-rider-took-the-lesson":          # booked for the child; a guest rides it. The
+            lesson = {"student_profile_id": CHILD, "substitute_rider_id": "r-guest"}   # lesson's own id is the booked rider's
         elif case == "a-lesson-with-a-time-that-cannot-be-read":
             lesson = {"start_time": "next Tuesday"}
         await the_childs_agreement(db, api, monkeypatch, rider=rider)
-        await db.riders.insert_one(dict(SIBLING))
+        await db.riders.insert_many([dict(SIBLING), dict(GUEST)])
         await a_lesson(db, **lesson)
         assert await refused(db), case
         assert await reads(db) == []
@@ -221,8 +222,10 @@ def test_a_standing_place_that_starts_later_has_not_ended(on_mongo, ds, voids, m
     on_mongo(scenario)
 
 
-@pytest.mark.parametrize("case", ["a-place-that-ended-yesterday", "a-place-in-another-trainers-lessons",
-                                  "a-rider-record-without-the-tie", "another-childs-place", "a-place-in-another-barn"])
+@pytest.mark.parametrize("case", [
+    "a-place-that-ended-yesterday", "a-place-in-another-trainers-lessons", "a-rider-record-without-the-tie",
+    "another-childs-place", "a-place-in-another-barn", "an-ended-rider-record",
+    "the-childs-rider-record-is-another-barns", "the-childs-place-ended-and-another-child-holds-the-opening"])
 def test_a_standing_place_that_is_not_a_ground_opens_nothing(on_mongo, ds, voids, monkeypatch, case):
     switched_on(monkeypatch)
 
@@ -235,12 +238,20 @@ def test_a_standing_place_that_is_not_a_ground_opens_nothing(on_mongo, ds, voids
             place = {"trainer": "tom"}
         elif case == "another-childs-place":
             place = {"rider": "r-sib"}
+        elif case == "an-ended-rider-record":
+            rider["archived_at"] = "2026-11-01T00:00:00Z"
+        elif case == "the-childs-rider-record-is-another-barns":
+            rider["barn_id"] = "barn-2"
         await the_childs_agreement(db, api, monkeypatch, rider=rider)
         await db.riders.insert_one(dict(SIBLING))
-        if case == "a-place-that-ended-yesterday":
-            today = date.fromisoformat(await lesson_openings._barn_today(db, BARN))
+        today = date.fromisoformat(await lesson_openings._barn_today(db, BARN))
+        if case in ("a-place-that-ended-yesterday", "the-childs-place-ended-and-another-child-holds-the-opening"):
             place = {"status": "ended", "ends_on": (today - timedelta(days=1)).isoformat()}
         await a_place(db, **place)
+        if case == "the-childs-place-ended-and-another-child-holds-the-opening":
+            await db[lesson_openings.COMMITMENTS].insert_one({
+                "id": "lsc-2", "barn_id": BARN, "opening_id": "op-1", "rider_id": "r-sib", "status": "active",
+                "starts_on": today.isoformat(), "ends_on": None})
         if case == "a-place-in-another-barn":
             await db[lesson_openings.COMMITMENTS].update_one({"id": "lsc-1"}, {"$set": {"barn_id": "barn-2"}})
             await db[lesson_openings.OPENINGS].update_one({"id": "op-1"}, {"$set": {"barn_id": "barn-2"}})
