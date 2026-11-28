@@ -28,6 +28,7 @@ export const OPENED_TITLE = "Opened by";
 export const OPENED_NOBODY = "No trainer has opened this signed copy.";
 export const FOOTING_NOT_RECORDED = "Footing not recorded.";
 export const NO_LONGER_HOLDS = "This footing no longer holds.";
+export const EARLIER_COPY = "An earlier signed copy of this agreement";
 const PART_WORDS = { document: "signed agreement", certificate: "signing certificate" };
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const KIND_WORD = { lesson: "lessons", standing_place: "standing places", agreement: "training agreements" };
@@ -242,6 +243,9 @@ export default function SignedCopyFooting({ doc }) {
                 {answer.opened.map((entry, o) => (
                   <li key={`${entry.at}-${o}`} className="border-l-2 border-equine-hairline pl-2">
                     {`${openedWords(entry)} ${footingWords(entry.footing)}`}
+                    {entry.earlier_copy && (
+                      <div>{`${EARLIER_COPY}${entry.earlier_copy.kept_at ? `, kept on ${fmtDate(entry.earlier_copy.kept_at)}` : ""}.`}</div>
+                    )}
                     {entry.holds === false && <div className="font-medium">{NO_LONGER_HOLDS}</div>}
                   </li>
                 ))}
