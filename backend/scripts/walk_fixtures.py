@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 import fcntl
 from hashlib import sha256
 import json
@@ -20,7 +21,7 @@ TEST_ORIGIN = "https://equinesync-api-app-development.onrender.com"
 
 CASES = {
     "two-barn-member": ("Member", "Switch between the two designated barns (FF-01-R001, FF-01-R005, FF-12-R008, FF-04-R002)"),
-    "change-account": ("Change", "Use the disposable account for identity and settings changes"),
+    "change-account": ("Change", "Open Settings on the disposable account. Sign-in email changes require support."),
     "close-account": ("Close", "Use a separate eligible account for the closure walk"),
     "horse-owner": ("Owner", "Sign in as the horse's owner (FF-18-R004)"),
     "owned-horse": ("Horse", "Walk ownership with the horse's own account (FF-18-R004)"),
@@ -119,6 +120,78 @@ class Reply:
         return 200 <= self.status < 300
 
 
+def definite_refusal(path, reply):
+    """Only app responses known to precede a grant, delivery or record creation."""
+    if not 400 <= reply.status < 500:
+        return False
+    body = reply.object()
+    detail = body.get("detail")
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if path == "horses":
+        return ("detail" in body and body.get("code") == "quick_add_rejected"
+                and code not in ("quick_add_pending", "quick_add_mismatch"))
+    if path == "onboarding/commands/staff-invite":
+        return code == "onboarding_command_rejected" and isinstance(detail.get("message"), str)
+    if path in ("auth/signup", "invites/accept", "me/referral") and reply.status == 422 and isinstance(detail, list):
+        # The request validator names body fields. A storage overflow also
+        # returns a list, but its location is ["request"] and effects can be unknown.
+        return bool(detail) and all(isinstance(e, dict) and isinstance(e.get("type"), str)
+            and isinstance(e.get("msg"), str) and isinstance(e.get("loc"), list)
+            and e["loc"][:1] == ["body"] for e in detail)
+    if path == "auth/signup":
+        if reply.status == 429 and isinstance(detail, str):
+            return (detail == "Too many requests. Please slow down and try again shortly."
+                    or re.fullmatch(r"Too many requests\. Try again in [1-9][0-9]* (?:seconds?|minutes?)\.", detail) is not None)
+        return ((reply.status == 400 and (detail == "Password must be at least 8 characters" or code == "unknown_profile_type"))
+                or (reply.status == 422 and code in ("signup_fields_required", "plan_required", "plan_retired"))
+                or (reply.status == 403 and code in ("blocked_under_13", "guardian_must_initiate")))
+    if path == "invites/accept":
+        return ((reply.status == 400 and detail == "Password must be at least 8 characters")
+                or (reply.status == 401 and detail == "Invalid email or password")
+                or (reply.status == 403 and code in ("blocked_under_13", "guardian_must_initiate"))
+                or (reply.status == 422 and detail in ("Enter a valid date of birth",
+                    "Enter your date of birth to create an account.", "Enter your date of birth to accept a rider invitation.")))
+    if path == "me/referral":
+        # "Already has a referral" requires both histories to confirm its identity.
+        return ((reply.status == 404 and detail == "That referral code was not found.")
+                or (reply.status == 422 and detail == "code is required.")
+                or (reply.status == 402 and code == "payment_required")
+                or (reply.status == 403 and detail in ("Veterinarians cannot take part in referrals yet.",
+                    "Referral codes are for adults.", "The person who opened a barn, a trainer in their own workspace, "
+                    "or a new provider claims a referral for their account."))
+                or (reply.status == 409 and detail in ("A referral comes from someone outside your own account.",
+                    "That code cannot be used.", "A referral is claimed within 30 days of opening the account.")))
+    return False
+
+
+def check_age(account):
+    status, born = account.get("minor_status"), account.get("birthdate")
+    require(status in (None, "", "adult"), "recorded age does not confirm an adult fixture")
+    if born in (None, ""):
+        return
+    require(isinstance(born, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", born),
+            "recorded birth date could not be confirmed")
+    try:
+        birthday = date.fromisoformat(born)
+    except ValueError:
+        raise Held("recorded birth date could not be confirmed") from None
+    today = datetime.now(timezone.utc).date()
+    age = today.year - birthday.year - ((today.month, today.day) < (birthday.month, birthday.day))
+    require(age >= 18, "recorded birth date does not confirm an adult fixture")
+
+
+def allowed_recipients(env):
+    domains = {d.strip().casefold() for d in env.get("WALK_FIXTURE_ALLOWED_EMAIL_DOMAINS", "").split(",") if d.strip()}
+    if not domains:
+        return False
+    for slot, address in env.items():
+        if slot.startswith("WALK_FIXTURE_") and slot.endswith("_EMAIL"):
+            local, _, domain = address.rpartition("@")
+            if not local or domain.casefold() not in domains:
+                return False
+    return True
+
+
 class HideInviteQuery(logging.Filter):
     def filter(self, record):
         # HTTPX INFO normally prints the entire request URL, including an
@@ -141,6 +214,7 @@ class Progress:
     """The same private output directory is reused after a stopped apply."""
     def __init__(self, directory):
         self.path = directory / ".walk-fixture-progress.json"
+        self.attempted = set()
         if self.path.exists():
             data = json.loads(self.path.read_text(encoding="utf-8"))
             require(isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("steps"), dict),
@@ -148,6 +222,12 @@ class Progress:
             self.steps = data["steps"]
         else:
             self.steps = {}
+
+    def may_start(self, key):
+        previous = self.steps.get(key)
+        refused = (isinstance(previous, dict) and previous.get("state") == "refused"
+                   and type(previous.get("status")) is int and 400 <= previous["status"] < 500)
+        return key not in self.attempted and (key not in self.steps or refused)
 
     def remember(self, key, value):
         if self.steps.get(key) != value:
@@ -174,6 +254,7 @@ class Walk:
         self.progress = progress
         self.rows = rows
         self.people = {}
+        self.logins = {}
         self.prepared = set()
         self.operations = set(self.setting("APPROVED_OPERATIONS").split(",")) if apply else set()
         self.new = set(self.setting("NEW_ACTORS").split(",")) if apply else set()
@@ -201,6 +282,22 @@ class Walk:
             data = None
         return Reply(response.status_code, data)
 
+    def login(self, email, password):
+        identity = email.casefold()
+        if identity not in self.logins:
+            self.logins[identity] = self.request("POST", "auth/login", body={"email": email, "password": password})
+        return self.logins[identity]
+
+    def create(self, step, path, **kwargs):
+        require(self.progress.may_start(step), "the previous action needs confirmation")
+        self.progress.remember(step, "started")
+        self.progress.attempted.add(step)
+        reply = self.request("POST", path, **kwargs)
+        if definite_refusal(path, reply):
+            self.progress.remember(step, {"state": "refused", "status": reply.status})
+            raise Held(f"HTTP {reply.status} refused the action; review the inputs before a later apply")
+        return reply
+
     def get_object(self, path, token, barn=None, *, participant=""):
         reply = self.request("GET", path, token=token, barn=barn)
         # These are our own route names. Keep IDs, query strings, server detail
@@ -221,9 +318,10 @@ class Walk:
         name = self.rows[ACTORS[actor]]["name"]
         email = self.setting(actor + "_EMAIL")
         require(valid_id(account.get("id")) and account.get("full_name") == name
-                and account.get("minor_status") == "adult" and not account.get("platform_role")
-                and (not email or str(account.get("email", "")).lower() == email.lower()),
-                "the designated adult identity could not be confirmed")
+                and not account.get("platform_role")
+                and (not email or str(account.get("email", "")).casefold() == email.casefold()),
+                "the designated identity could not be confirmed")
+        check_age(account)
         require(account.get("role") in ("trainer", "horse_owner", "groom"), "unexpected account role")
         require(not barn or account.get("barn_id") == barn, "the app returned a different barn")
         previous = self.progress.steps.get("person/" + actor)
@@ -237,17 +335,14 @@ class Walk:
         profile_type = "horse_trainer" if actor == "TRAINER" else "horse_owner"
         if actor == "REFERRER":
             profile_type = self.setting("REFERRER_PROFILE")
-            require(profile_type in ("horse_owner", "horse_trainer"),
-                    "select an approved horse_owner or horse_trainer signup profile for the referrer")
+            require(profile_type == "horse_trainer", "select the approved horse_trainer signup profile for the referrer")
         if profile_type == "horse_trainer":
             profile = {"display_name": name, "facility_affiliation": "Walk fixture independent",
                        "service_area": "Walk fixture area", "role_type": "independent"}
         else:
             profile = {"horse_name": "Walk fixture Horse", "horse_relationship": "owner"}
         step = "signup/" + actor
-        require(step not in self.progress.steps, "signup was attempted; verify the account before continuing")
-        self.progress.remember(step, "started")
-        response = self.request("POST", "auth/signup", body={
+        response = self.create(step, "auth/signup", body={
             "email": email, "password": password, "full_name": name, "profile_type": profile_type, "profile": profile,
             "birthdate": "1980-01-01", "phone": "555-0100", "country": "US", "state": "KY",
             "accept_terms": True, "accept_privacy": True})
@@ -263,7 +358,7 @@ class Walk:
             return self.check_person(actor, token)
         email, password = self.setting(actor + "_EMAIL"), self.setting(actor + "_PASSWORD")
         require(self.apply and email and password, "supply this fixture's existing session or apply credentials")
-        response = self.request("POST", "auth/login", body={"email": email, "password": password})
+        response = self.login(email, password)
         if response.ok():
             token = response.object().get("token")
             require(isinstance(token, str) and token, "complete sign-in through the app")
@@ -290,9 +385,16 @@ class Walk:
         recipient, password = self.setting(actor + "_EMAIL"), self.setting(actor + "_PASSWORD")
         require(recipient and password, "supply the recipient's own sign-in")
         manager = self.setting(slot + "_TOKEN")
-        require(manager, "supply the designated facility manager's session")
+        email = self.setting(slot + "_EMAIL")
+        if not manager:
+            manager_password = self.setting(slot + "_PASSWORD")
+            require(email and manager_password, "supply the designated facility manager's session or sign-in")
+            login = self.login(email, manager_password)
+            manager = login.object().get("token")
+            require(login.ok() and isinstance(manager, str) and manager, "the manager's sign-in was not confirmed")
         me = self.get_object("auth/me", manager, barn)
         require(valid_id(me.get("id")) and me.get("barn_id") == barn
+                and (not email or str(me.get("email", "")).casefold() == email.casefold())
                 and me.get("role") in ("admin", "barn_owner", "barn_manager"), "management scope could not be confirmed")
         name = self.rows[ACTORS[actor]]["name"]
         candidates = self.request("GET", "invites", token=manager, barn=barn)
@@ -305,9 +407,7 @@ class Walk:
         step = command_key("invite", barn, actor)
         if not matching:
             require("invite" in self.operations, "invitation delivery requires approval")
-            require(step not in self.progress.steps, "the previous invitation needs confirmation")
-            self.progress.remember(step, "started")
-            reply = self.request("POST", "onboarding/commands/staff-invite", token=manager, barn=barn, body={
+            reply = self.create(step, "onboarding/commands/staff-invite", token=manager, barn=barn, body={
                 "request_id": step, "base_version": "new", "data": {"email": recipient, "role": role, "full_name": name}})
             require(reply.ok() and reply.object().get("state") == "completed", "invitation outcome needs review; check the original invitation")
             raise Held("invitation sent; supply its current recipient token or complete acceptance in the app")
@@ -321,8 +421,8 @@ class Walk:
         proof = verified.object()
         require(verified.ok() and all(proof.get(k) == invite[k] for k in ("id", "barn_id", "role", "email", "full_name", "status")),
                 "token does not confirm the exact pending invitation")
-        reply = self.request("POST", "invites/accept", body={"token": token, "password": password,
-                                                           "birthdate": "1980-01-01", "full_name": name})
+        reply = self.create(command_key("accept", invite["id"], actor, barn), "invites/accept",
+                            body={"token": token, "password": password, "birthdate": "1980-01-01", "full_name": name})
         session = reply.object().get("token")
         require(reply.ok() and isinstance(session, str) and session, "acceptance needs a verified recipient sign-in")
         result = self.check_person(actor, session, barn)
@@ -394,9 +494,9 @@ class Walk:
             require(not valid_id(previous), "previously verified horse is missing from the list")
             horse_id = None
             status = "created"
-            if not previous:
-                self.progress.remember(key, "started")
-                response = self.request("POST", "horses", token=owner.token, barn=barn, key=key, body={"name": name})
+            if self.progress.may_start(key):
+                require("horse" in self.operations, "new horse creation requires approval")
+                response = self.create(key, "horses", token=owner.token, barn=barn, key=key, body={"name": name})
                 if response.ok():
                     horse_id = response.object().get("id")
                 elif response.status and response.status < 500:
@@ -448,16 +548,16 @@ class Walk:
             return None, eligible
 
         match, eligible = discover()
+        require(referrer.me["role"] == "trainer", "the designated referrer must be a trainer")
         if match:
             return match[0], "already there (" + match[1] + ")"
         require("referral" in self.operations and eligible, "no verified trainer referral; check eligibility and approval")
         key = command_key("referral", referrer.id, trainer.id)
-        require(key not in self.progress.steps, "previous referral claim needs confirmation in both accounts")
+        require(self.progress.may_start(key), "previous referral claim needs confirmation in both accounts")
         code = self.get_object("me/referral-code", referrer.token)
         require(code.get("owner_user_id") == referrer.id and isinstance(code.get("code"), str) and code["code"],
                 "the referring person's code could not be confirmed")
-        self.progress.remember(key, "started")
-        self.request("POST", "me/referral", token=trainer.token, body={"code": code["code"]})
+        self.create(key, "me/referral", token=trainer.token, body={"code": code["code"]})
         match, _ = discover()
         require(match, "referral claim was not confirmed by both accounts")
         return match[0], "verified (" + match[1] + ")"
@@ -471,6 +571,8 @@ class Walk:
                     person = self.scoped_actor(actor, person)
                 if actor in {"CHANGE", "CLOSE", "REFERRER", "TRAINER"}:
                     require(person.me.get("workspace") == "private", "expected a dedicated private workspace")
+                if actor in {"CHANGE", "CLOSE"}:
+                    require(person.me["role"] == "horse_owner", "expected a disposable private horse owner")
                 if actor == "CLOSE":
                     check = self.get_object("account/deletion-check", person.token)
                     require(check.get("decision") == "allow" and
@@ -479,7 +581,13 @@ class Walk:
                 if actor == "TRAINER":
                     require(person.me["role"] == "trainer", "the designated trainer role was not confirmed")
                 self.people[actor] = person
+                if actor == "REFERRER":
+                    # Retain the authenticated candidate for the read-only referral
+                    # history diagnostic. Only two trainers can claim or verify a pair.
+                    require(person.me["role"] == "trainer", "the designated referrer must be a trainer")
                 row.update(id=person.id, status="prepared" if actor in self.prepared else "already there")
+                if not person.me.get("birthdate") and not person.me.get("minor_status"):
+                    row["status"] += " (birth date was not recorded)"
             except Held as reason:
                 row["status"] = HELD + str(reason)
         for key, actors, verify in (("owned-horse", ("OWNER",), self.horse),
@@ -496,8 +604,8 @@ def main(argv=None, *, environ=None, transport=None):
     parser = argparse.ArgumentParser(description="Prepare synthetic walk cases. The default dry run makes no requests.",
                                      allow_abbrev=False)
     parser.add_argument("--base-url", default=TEST_ORIGIN, help="The designated test API origin")
-    parser.add_argument("--output-dir", type=Path, default=Path("walk-fixture-roster"),
-                        help="Reuse this private directory after each apply, including after an interruption")
+    parser.add_argument("--output-dir", type=Path,
+                        help="Required for list/apply. Reuse a private directory outside the checkout.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="Inspect with existing fixture sessions")
     mode.add_argument("--apply", action="store_true", help="Create missing approved fixtures")
@@ -511,6 +619,13 @@ def main(argv=None, *, environ=None, transport=None):
         for row in rows.values():
             print(f"{row['name']} — {row['purpose']}")
         return 0
+    env = os.environ if environ is None else environ
+    if args.output_dir is None:
+        print("Supply --output-dir for the private roster and recovery journal.", file=sys.stderr)
+        return 2
+    if not allowed_recipients(env):
+        print("Supply allowed email domains and use only addresses in those domains.", file=sys.stderr)
+        return 2
     try:
         args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (args.output_dir / ".walk-fixtures.lock").open("a") as lock:
@@ -518,7 +633,7 @@ def main(argv=None, *, environ=None, transport=None):
             progress = Progress(args.output_dir)
             with quiet_http(), httpx.Client(base_url=TEST_ORIGIN + "/api/", transport=transport, trust_env=False,
                                             follow_redirects=False, timeout=15) as client:
-                walk = Walk(client, os.environ if environ is None else environ, args.apply, progress, rows)
+                walk = Walk(client, env, args.apply, progress, rows)
                 walk.run()
             roster(args.output_dir, rows)
     except BlockingIOError:
