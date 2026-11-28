@@ -106,6 +106,12 @@ test("a plan that sells one of its priced cycles resumes on that cycle, and the 
   expect(await screen.findByTestId("subscription-resume-individual_owner-monthly")).toBeEnabled();
   expect(screen.getByTestId("subscription-resume-individual_owner-annual")).toBeDisabled();
   expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+  // #1754: the cycle that starts a Checkout is described by the card's renewal words; the one that cannot keeps its
+  // title, which says why it is unavailable, as its description.
+  expect(screen.getByTestId("subscription-resume-individual_owner-monthly"))
+    .toHaveAccessibleDescription(screen.getByTestId("subscription-resume-terms").textContent);
+  expect(screen.getByTestId("subscription-resume-individual_owner-annual"))
+    .toHaveAccessibleDescription("Annual cycle is unavailable for this plan");
 });
 
 test("a plan sold only on the six-month cycle resumes on it", async () => {
