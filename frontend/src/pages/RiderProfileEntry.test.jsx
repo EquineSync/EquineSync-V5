@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import MyLessons from "./MyLessons";
 import Lessons from "./Lessons";
@@ -29,9 +29,11 @@ test.each([true, false])("FF-16-R001 family finds only its linked rider when pra
 
 test.each([true, false])("FF-16-R001 staff Lessons roster follows the server's practice switch (%s)", async offered => {
   useAuth.mockReturnValue({ user: { id: "t", role: "trainer", barn_id: "b" } });
+  let settle;
+  const capability = new Promise(resolve => { settle = resolve; });
   api.get.mockImplementation(async url => {
     if (url === "/practice/available") {
-      if (!offered) throw { response: { status: 404 } };
+      if (!await capability) throw { response: { status: 404 } };
       return { data: { available: true } };
     }
     if (url.startsWith("/editor-sources/")) return { data: { source_version: "v" } };
@@ -39,7 +41,8 @@ test.each([true, false])("FF-16-R001 staff Lessons roster follows the server's p
     return { data: [] };
   });
   render(<MemoryRouter><Lessons /></MemoryRouter>);
-  await screen.findByText(rider.name);
-  if (offered) expect(await screen.findByRole("link", { name: /rider profile/i })).toHaveAttribute("href", "/rider-profiles/r1");
+  await screen.findByText(rider.name, { selector: "div" });
+  await act(async () => settle(offered));
+  if (offered) expect(screen.queryByRole("link", { name: /rider profile/i })).toHaveAttribute("href", "/rider-profiles/r1");
   else expect(screen.queryByRole("link", { name: /rider profile/i })).not.toBeInTheDocument();
 });

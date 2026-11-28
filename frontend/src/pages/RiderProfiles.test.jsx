@@ -154,11 +154,14 @@ test("FF-16-R009 an ended sign-in on comparison clears profile and history and o
 test("FF-16-R009 a late history read cannot display the previous rider after navigation", async () => {
   let finish;
   replies[root + "/history"] = () => new Promise(resolve => { finish = resolve; });
-  replies["/riders/r2/profile"] = () => failure(403);
+  replies["/riders/r2/profile"] = { ...profile, rider: { ...profile.rider, id: "r2", full_name: "Jordan Rider" } };
+  replies["/riders/r2/history"] = { ...history, rider_id: "r2", pieces: [{ ...first, title: "Jordan’s lesson" }] };
   show();
   await screen.findByText(/loading.*history/i);
   fireEvent.click(screen.getByRole("link", { name: "Switch rider" }));
-  await screen.findByText(/profile is unavailable/i);
+  await screen.findByRole("checkbox", { name: /Jordan’s lesson/ });
   await act(async () => finish(history));
-  expect(screen.queryByText(/Casey Rider|Fall Classic|Signed results/)).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Jordan Rider" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: /Jordan’s lesson/ })).toBeInTheDocument();
+  expect(screen.queryByText(/Casey Rider|Fall Classic/)).not.toBeInTheDocument();
 });
