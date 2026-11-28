@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from core import ai_care_checklists as care, input_recovery
-from core.ai_minor_names import withheld_fields
 from services.ai_draft_extractor import OpenAIDraftExtractor, normalize_draft_payload
 from test_ai_draft_pipeline import FakeDb, FakeCollection, FakeCursor, app_for
 
@@ -395,8 +394,9 @@ def test_an_ai_line_that_names_an_amount_is_withheld_and_the_sources_stay_exact(
 
 
 def test_the_first_guard_sends_the_model_no_medication_source_and_forbids_it_a_dose(monkeypatch):
-    """The guard behind the withholding: the lane never sends a medication, supplement or rehabilitation source,
-    whatever the horse's record holds, and its prompt forbids choosing a dose."""
+    """The guard behind the withholding, its structural part (as on main, so it holds with the switch off too): the
+    lane never sends a medication, supplement or rehabilitation source, whatever the horse's record holds, and its
+    prompt forbids choosing a dose. The free-text part is pinned by the tests after this one."""
     monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
     db, actor, extractor, c = setup()
     profile = db.horse_care_profiles.rows[0]
@@ -414,9 +414,9 @@ def test_the_first_guard_sends_the_model_no_medication_source_and_forbids_it_a_d
 
 
 def test_with_the_switch_on_a_medication_named_in_a_note_is_not_sent(monkeypatch):
-    """The first guard holds for free text too (the twenty-fifth review): a sentence that names a medication, in a
-    feeding note, the legacy feed plan or the reviewer's added details, is replaced before sending. The rest of the
-    note is sent as written."""
+    """The first guard holds for free text too (the twenty-fifth and later reviews): a note that names a medication,
+    in a feeding record, the legacy feed plan or the reviewer's added details, is not sent; in a record that names one,
+    no other note that names an amount is sent either. Other notes are sent as written."""
     monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
     db, actor, extractor, c = setup()
     db.horses.rows[0]['feed_plan'] = 'Equioxx 1 tablet daily in the AM feed; bute 2 g if lame. Legacy: 2 scoops each morning'
@@ -448,23 +448,31 @@ def test_a_dose_anywhere_in_a_note_that_names_a_medication_is_not_sent(note):
                                   'metformin', 'Buscopan', 'Baytril', 'enrofloxacin', 'acetazolamide', 'dantrolene', 'Legend',
                                   'famotidine', 'methylprednisolone', 'Excede', 'Quest', 'Drugs: 2 g', 'NSAIDs',
                                   'Vit E 2000 IU', 'B12 1 mL weekly', 'TMS twice daily', 'Gastroguard', 'Ulcerguard',
-                                  'Bannamine', '2gbute', 'Give 10mlbanamine'])
+                                  'Bannamine', '2gbute', 'Give 10mlbanamine',
+                                  # the twenty-seventh review
+                                  'Gastro Gard 1 tube daily', 'Ulcer Gard 1/4 tube', 'Needs Dorm gel before clipping, 1 click',
+                                  'Sedate for farrier: 0.5 mL', 'Doxy 10 tabs BID', 'Metro 15 tabs twice daily',
+                                  'Benadryl 10 tabs if hives', 'Azium 10 mL IV', 'Salix 5 mL before race', 'Torb 1 mL',
+                                  'Rompun 2 mL IV', 'Tranq before clipping', 'Kenalog 40 mg', 'Draxxin 10 mL', 'PPG 20 mL IM',
+                                  'Carafate 10 g', 'Zantac 10 tabs', 'Butazolidin 1 g', 'abx 10 tabs', 'DMSO on the leg',
+                                  'Surpass on knees twice daily', 'Safe-Guard 5 day', 'Two Prascends left', 'maybe Equi-oxx',
+                                  'butetwo'])
 def test_more_medication_names_are_read(name):
     assert care.names_a_medication(name) is True
 
 
 @pytest.mark.parametrize('note', ['Ace is turned out with Bella', 'Ace hates the clippers'])
 def test_the_horses_own_name_is_not_read_as_a_medication(note):
-    send = care.medication_free(lambda value, _limit: value, horse_name='Ace')
-    assert send(note, None) == note
-    assert send('Ace gets bute when lame', None) == care.MEDICATION_NOT_SENT
+    ace = care.horse_words('Ace')
+    assert care.without_medication(note, ace) == note
+    assert care.without_medication('Ace gets bute when lame', ace) == care.MEDICATION_NOT_SENT
 
 
 def test_the_medication_filter_reads_a_long_note_quickly():
     """A note has no length limit of its own (the selection's 16000 characters are counted after it), so one long
     run-together word must not cost more than a line's worth of reading."""
     import time
-    for note in ('ace' + 'two' * 2600, 'ace' + 'two' * 5300, 'hay ' * 3990, 'ace' + 'two' * 40000):
+    for note in ('ace' + 'two' * 2600, 'ace' + 'two' * 5300, 'hay ' * 3990, 'ace' + 'two' * 40000):   # the last unread
         started = time.perf_counter()
         care.without_medication(note)
         assert time.perf_counter() - started < 0.25, len(note)
@@ -481,12 +489,36 @@ def test_a_note_too_long_to_read_is_refused_and_nothing_is_sent(monkeypatch):
     assert response.status_code == 422 and 'too large' in response.text and extractor.calls == []
 
 
+def test_in_a_record_that_names_a_medication_no_note_with_an_amount_is_sent(monkeypatch):
+    monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
+    db, actor, extractor, c = setup()
+    feeding = db.horse_care_profiles.rows[0]['feeding']
+    feeding['staff_only_warnings'] = 'Banamine if colicky'
+    feeding['prep_instructions'] = 'If colicky: 10 mL IV'
+    feeding['sensitivities'] = 'Dusty hay makes her cough.'
+    prepare(c)
+    sent = extractor.calls[0]['text']
+    assert 'Banamine' not in sent and '10 mL' not in sent and 'Dusty hay makes her cough.' in sent
+    assert '"amount_value": 1' in sent   # the record's own feed amount, a number, is still sent
+
+
+def test_a_photo_observation_that_names_a_medication_is_not_sent_at_all():
+    observation = {'text': 'Banamine bottle on the shelf', 'horse_text': 'For Cedar', 'uncertainties': ['label may read 10 mL twice daily']}
+    sent = care.medication_free_photo({'job_id': 'p', 'observations': [observation, {'text': 'Hay net is hung'}]})
+    gone = care.MEDICATION_NOT_SENT
+    assert sent['observations'] == [{'text': gone, 'horse_text': gone, 'uncertainties': [gone]}, {'text': 'Hay net is hung'}]
+    assert sent['job_id'] == 'p'
+
+
+def test_a_non_text_horse_name_is_read_as_no_name():
+    assert care.horse_words(5) == frozenset() and care.horse_words(None) == frozenset()
+
+
 def test_a_medication_in_a_photos_observations_is_not_sent_either():
-    clean = care.medication_free(lambda value, _limit: value)
     photo = {'job_id': 'p', 'observations': [{'text': 'Bute tube on the shelf', 'uncertainties': ['maybe Equi-oxx']},
                                              {'text': 'Two Prascends left', 'uncertainties': ['Pr\u00e9vicox?', 'butetwo']},
                                              {'text': 'Hay net is hung', 'uncertainties': []}]}
-    sent = withheld_fields(photo, clean)
+    sent = care.medication_free_photo(photo)
     gone = care.MEDICATION_NOT_SENT
     counter = [0]   # shown back on the read as the marker, not as an amount, and not counted
     assert care.withhold_photo({'photo': sent}, counter)['photo']['observations'][0]['text'] == gone and counter == [0]
@@ -770,7 +802,12 @@ AMOUNTS = [
     # the same rules away from the end of a clause, where the clause-end rule doesn't decide them
     'Is she on several now?', 'Give a couple now', 'Carrots: several now', 'Carrots: a couple now',
     'The usual is a dozen now', 'Carrots? Several now', 'Equioxx is due. Maybe several now', 'Equioxx tablet/day',
-    'Is it twentysomethingorotherish?']
+    'Is it twentysomethingorotherish?',
+    # the twenty-seventh review: number words in Spanish, French and German; a ratio that reads as a time; more measures
+    'Dar dos tazas de grano.', 'Dale una tableta.', 'Tres litros de agua', 'Is it dos or tres?',
+    'Donner deux mesures de grain.', 'Zwei Schaufeln Hafer?', 'Is the chaff to beet pulp at 10:20?',
+    'Is the hay to haylage at 12:12?', 'Is the 10:20 blend current?', 'Is she on a ton of hay?',
+    'Give her a wheelbarrow of hay', 'Give her a dram of oil', 'Is a lozenge enough?', 'Apply a thin layer of ointment']
 # Ordinary questions withheld on purpose: any digit or number word the model writes counts, a stall number, a date, a
 # year, an ordinal and a time included (only a two-digit clock time is excused), because a missed dose costs more
 # than a hidden question (the reviewer still sees every recorded source exactly).
@@ -831,7 +868,8 @@ ORDINARY = ['Confirm the 07:00 feed', 'No dose is recorded here.', 'Which feed r
     'Is the hay given in a net?', 'Does she have a slow feeder net?', 'Is she given hay in a haynet?',
     'Use a hay net or loose hay?', 'Does she need a rug at night?', 'Does she need a companion at turnout each morning?',
     'Does she have a fly mask on in the morning?', 'Is she on IV fluids?', 'Check her IV line.',
-    'Should she get a rug tonight?',
+    'Should she get a rug tonight?', 'Is the hay first or second cut?', 'Is the hay soaked for half an hour?',
+    'Is the farrier due in Sept?',
     # the twenty-fifth review: the lane's own question, and words that only begin like a number or a unit
     'Is an amount recorded for the evening feed?', 'Does the legacy plan state an amount?',
     'An amount is missing for the evening feed.', 'Is a quantity recorded?', 'Is she tense when clipped?',
@@ -1146,8 +1184,8 @@ def test_reading_a_long_line_is_quick(text):
         for _ in range(5):
             started = time.perf_counter()
             for _ in range(10):
-                care._spelled.cache_clear()   # cold every time: a cached word would hide the cost of reading it
-                care._glued_to_medicine.cache_clear()
+                care._spelled_short.cache_clear()   # cold every time: a cached word would hide the cost of reading it
+                care._glued_short.cache_clear()
                 care.names_an_amount(line)
             times.append((time.perf_counter() - started) / 10)
         return min(times)

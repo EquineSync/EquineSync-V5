@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import care_editor_commands, recovery_care_editors
-from core.ai_minor_names import barn_minor_names, redactor, withheld_fields
+from core.ai_minor_names import _is_reference, barn_minor_names, redactor, withheld_fields
 from core.ai_workflows import current_actor
 from core.tenancy import resolve_barn_id
 
@@ -102,7 +102,8 @@ _UNITS = _words(
     'droppers jugful jugfuls bowl bowls bowlful bowlfuls caplet caplets pouch pouches softgel softgels glug glugs dab '
     'dabs inch inches sprinkle sprinkles smidgen smidgens drizzle drizzles squeeze squeezes blob blobs mouthful '
     'mouthfuls helping helpings heap heaps pile piles lump lumps cube cubes smear smears sliver slivers palmful '
-    'palmfuls bit bits touch fork forks sack sacks tin tins stick sticks amount amounts quantity quantities')
+    'palmfuls bit bits touch fork forks sack sacks tin tins stick sticks amount amounts quantity quantities ton tons '
+    'tonne tonnes wheelbarrow wheelbarrows wheelbarrowful dram drams lozenge lozenges')
 _A_UNITS = _words('scoop flake cup handful teaspoon tablespoon tsp tbsp sachet slice biscuit wedge measure serving cap '
                   'capful scoopful cupful pound quart ounce pint gallon kilo litre liter bale gram tablet pill capsule '
                   'tube syringe pinch splash dash dollop mug mugful jug ladle ladleful shot bucketful forkful armful '
@@ -151,9 +152,11 @@ _MEDICINES = _words('bute banamine equioxx previcox omeprazole gastrogard ulcerg
                      'metronidazole rifampin oxytocin lasix furosemide sedative sedatives tranquilizer tranquiliser '
                      'vaccine vaccines painkiller painkillers danilon equipalazone finadyne domosedan sedalin equest '
                      'metformin buscopan baytril enrofloxacin acetazolamide dantrolene famotidine methylprednisolone '
-                     'excede gastroguard ulcerguard bannamine')
+                     'excede gastroguard ulcerguard bannamine doxy benadryl azium rompun tranq tranqs kenalog draxxin '
+                     'ppg carafate zantac butazolidin abx dmso sedate sedated sedation')
 # A note sent to the model is read for these as well; a model line is not ("is she a legend?", "the quest for hay")
-_NOTE_MEDICINES = _MEDICINES | _words('legend quest drug drugs nsaid nsaids vit tms')
+_NOTE_MEDICINES = _MEDICINES | _words('legend quest drug drugs nsaid nsaids vit tms dorm metro salix torb surpass '
+                                       'safeguard')
 _MEDICINE_CODES = re.compile(r'\bb[ -]?12\b')   # vitamin B12   # "reduce
 # her bute", "lower her Equioxx"
 _FEEDS = _words('chaff pulp beet oats oat pellets pellet alfalfa lucerne haylage mash mashes bran concentrate concentrates '
@@ -178,6 +181,9 @@ _WEAK_NUMBERS = _words('second eleventh twelfth thirteenth fourteenth fifteenth 
 _NUMBER_WORDS = _NUMBER_WORDS | _WEAK_NUMBERS | _words('billion trillion nought naught twelfths thirtieth fortieth '
                                                         'fiftieth sixtieth seventieth eightieth ninetieth hundredths '
                                                         'thousandth millionth billionth')   # rare enough to count alone
+_OTHER_LANGUAGES = _words('uno una dos tres cuatro cinco seis siete ocho nueve diez doce veinte cien mil une deux trois '
+                          'quatre cinq huit neuf dix onze douze vingt mille eine eins zwei drei vier funf sechs sieben '
+                          'acht neun zehn zwolf zwanzig hundert tausend')   # "dar dos tazas"; not "sept", a month
 _ROMAN = re.compile(r'(?=[ivxj]{2})x{0,3}(?:ix|iv|v?i{0,3}j?)')   # "ii", "xvii", "iij"; not "i", "v" or "iv"
 _FRACTIONS = _words('half quarter third fourth fifth sixth seventh eighth ninth tenth halves quarters thirds fourths '
                     'fifths sixths sevenths eighths ninths tenths twelfths')
@@ -190,7 +196,7 @@ _MULTIPLIED = _words('halve halves halved halving doubled doubling tripled tripl
 _DETERMINERS = _words('the her his their this that its it them him')   # "double the Equioxx": "double" as a verb
 _MODALS = _words('should to we please can could would will i')
 _WHOLE = _words('whole full entire remaining last rest other remainder leftover max maximum minimum loading')   # "give her the whole syringe"
-_RATIO_WORDS = re.compile(r'\b(?:dilut\w*|mix\w*|ratios?|solutions?|water|saline)\b')   # "betadine 10:20 in warm water"
+_RATIO_WORDS = re.compile(r'\b(?:dilut\w*|mix\w*|ratios?|solutions?|water|saline|to|blend\w*|split\w*)\b')   # "betadine 10:20 in warm water"
 # Number words run together, alone or before a unit ("twentyfive", "fivehundred", "twoml"), longest first.
 _JOINERS = _words('and a point')   # "onehundredandfive", "twopointfive"
 _LINKS = _words('is was are were be been being on to')   # "bute is a sachet", "keep her on a tablet"
@@ -246,8 +252,16 @@ _FOREIGN_LETTER = re.compile(r'[^\W\d_a-z]')   # after normalising, a letter out
 _HAY_THINGS = _words('net nets waste bucket buckets feeder feeders rack racks bag bags')
 
 
-@functools.lru_cache(maxsize=8192)
 def _spelled(word):
+    return _spelled_short(word) if len(word) <= 64 else _spelled_word(word)   # a cache of short words only
+
+
+@functools.lru_cache(maxsize=8192)
+def _spelled_short(word):
+    return _spelled_word(word)
+
+
+def _spelled_word(word):
     """Number words run together, alone or before a word: "twentyfive", "eighthundred", "twoml", "twentysomething";
     not "tender" or "oneself" (a three-letter number word needs a unit or a dose word after it). Every way of
     splitting the word into number words is tried, in one pass over its positions: "eighth" doesn't hide "eight"."""
@@ -264,8 +278,16 @@ def _spelled(word):
                             or any(rest in _UNITS or rest in _GLUED or rest in _CHANGED_BROAD for rest in rests))
 
 
-@functools.lru_cache(maxsize=8192)
 def _glued_to_medicine(word):
+    return _glued_short(word) if len(word) <= 64 else _glued_word(word)
+
+
+@functools.lru_cache(maxsize=8192)
+def _glued_short(word):
+    return _glued_word(word)
+
+
+def _glued_word(word):
     """A medicine with a number word after it: "butetwo"."""
     return any(word.startswith(name) and len(word) > len(name)
                and (word[len(name):] in _NUMBER_WORDS or _spelled(word[len(name):])) for name in _MEDICINES)
@@ -281,7 +303,7 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
         previous_end = match.end()
         joined = match.end() < len(sentence) and sentence[match.end()] == '-'
         word = match.group(1) or match.group(2)
-        tokens.append((word in _NUMBER_WORDS or (word != 'iv' and _ROMAN.fullmatch(word)) or _spelled(word) or _glued_to_medicine(word), word, joined))
+        tokens.append((word in _NUMBER_WORDS or word in _OTHER_LANGUAGES or (word != 'iv' and _ROMAN.fullmatch(word)) or _spelled(word) or _glued_to_medicine(word), word, joined))
     words = [token[1] for token in tokens]
     if len(tokens) < 2 and not any(token[0] for token in tokens):
         return False                                                              # one word that isn't a number
@@ -356,11 +378,14 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
                 if medicine:
                     return True                                                   # a single bute; Bute: nil
                 continue
+            if at(i + 1) == 'cut' and at(i - 1) in ('or', 'a', 'the', 'is', 'on'):
+                continue                                                          # second cut hay
+            if (word in _FRACTIONS and at(i + 1) in ('a', 'an') and at(i + 2) in _DURATIONS
+                    and at(i + 3) not in ('s', 'worth', 'supply', 'of', 'dose', 'ration')):
+                continue                                                          # half an hour, half a day
             if (word in _FRACTIONS and medicine_or_ration) or medicine:
                 return True                                                       # half the Equioxx; a third of her ration
             if word in _FRACTIONS and at(i + 1) in ('a', 'an'):
-                if at(i + 2) in _DURATIONS and at(i + 3) not in ('s', 'worth', 'supply', 'of', 'dose', 'ration'):
-                    continue                                                      # half an hour, half a day
                 return True                                                       # half a bute
             if word != 'second' and (at(i + 1) == '' or i + 1 in apart or (word in _FRACTIONS and at(i + 1) == 'or')):
                 return True                                                       # is it a quarter?; a couple?; half or whole
@@ -391,7 +416,7 @@ def _sentence_has_amount(sentence, after_break=False, line_medicine=False, line_
             if at(j) in _A_UNITS and not form:
                 return True                                                       # toss her a flake; measure out a scoop
             if not form and at(i - 1) != 'or' and (
-                    any(at(i + d) in _MEDICINES for d in (1, 2, 3)) or (giving and j > i + 1 and at(j) in _WHOLE_DOSES)
+                    any(at(i + d) in _MEDICINES for d in (1, 2, 3, 4)) or (giving and j > i + 1 and at(j) in _WHOLE_DOSES)
                     or (at(i + 1) in ('double', 'triple', 'treble') and at(i + 2) == '')):
                 return True                                                       # another bute; a loading dose; make it a double
             question = at(i - 1) in _QUESTION_LEADS and (i == 1 or i - 1 in apart)
@@ -501,10 +526,12 @@ def _copies_a_notice(text):
     return WITHHELD in text
 
 
-# The first guard, for free text (the twenty-fifth and twenty-sixth reviews): with the switch on, a note, photo
-# observation or detail sent to the model that names a medication is not sent at all, since its dose may sit anywhere
-# in it ("Banamine 10 mL if colicky; repeat 5 mL after 12 h"). The horse's own name is never read as one (a horse may
-# be called Ace). The medication list is a word list, so a name it doesn't know is still sent.
+# The first guard, for free text (the twenty-fifth to twenty-seventh reviews): with the switch on, nothing that names a
+# medication is sent, and its dose may sit anywhere near the name ("Banamine 10 mL if colicky; repeat 5 mL after 12
+# h"). So a detail or photo observation that names one is not sent at all, and in a recorded source that names one,
+# no note that names a medication or an amount is sent ("If colicky: 10 mL IV" beside "Banamine if colicky"). The
+# horse's own name is never read as one (a horse may be called Ace). The medication list is a word list, so a name it
+# doesn't know is still sent.
 MEDICATION_NOT_SENT = '[Not sent to this checklist: a line that names a medication. Record medication from its own source.]'
 _NOTE_LONGEST = 16000   # the selection's own limit: a longer note is refused as too large before anything is sent
 _SHORT_UNITS = _words('g gm gms mg mcg ml mls cc l iu kg tab tabs x')   # "2gbute", "10mlbanamine"
@@ -513,15 +540,59 @@ _SHORT_UNITS = _words('g gm gms mg mcg ml mls cc l iu kg tab tabs x')   # "2gbut
 def names_a_medication(text, ignore=frozenset()):
     if not isinstance(text, str) or not text:
         return False
+    if len(text) > _NOTE_LONGEST:
+        return False   # refused as too large before anything is sent; never read
     if _MEDICINE_CODES.search(text.lower()):
         return True
     text = unicodedata.normalize('NFKD', text).lower()   # "Pr\u00e9vicox"; a mark inside a name is squeezed out below
     squeezed = _SPACED_LETTERS.sub(lambda match: match.group(0).replace(' ', ''),
                                    _MARK_IN_WORD.sub('', _HYPHEN_BREAK.sub('', text)))
-    words = (set(_LETTERS.findall(text)) | set(_LETTERS.findall(squeezed))) - ignore
+    letters = _LETTERS.findall(text)
+    words = (set(letters) | set(_LETTERS.findall(squeezed)) | {a + b for a, b in zip(letters, letters[1:])}) - ignore
     return any(word in _NOTE_MEDICINES or (word.endswith('s') and word[:-1] in _NOTE_MEDICINES) or _glued_to_medicine(word)
                or any(word.startswith(unit) and word[len(unit):] in _MEDICINES for unit in _SHORT_UNITS)
                for word in words)
+
+
+def _texts(value):
+    """Every string in a parsed value, but a reference (an id, a version, a hash)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for row in value:
+            yield from _texts(row)
+    elif isinstance(value, dict):
+        for key, row in value.items():
+            if not _is_reference(key):
+                yield from _texts(row)
+
+
+def _replaced(value, pick):
+    if isinstance(value, str):
+        return MEDICATION_NOT_SENT if pick(value) else value
+    if isinstance(value, list):
+        return [_replaced(row, pick) for row in value]
+    if isinstance(value, dict):
+        return {key: row if _is_reference(key) else _replaced(row, pick) for key, row in value.items()}
+    return value
+
+
+def medication_free_source(row, ignore=frozenset()):
+    """A recorded source that names a medication anywhere: each of its notes that names a medication or an amount is
+    not sent ("Banamine if colicky" in one, "If colicky: 10 mL IV" in the next). Its numbers and other notes are."""
+    if not any(names_a_medication(text, ignore) for text in _texts(row.get('values'))):
+        return row
+    return {**row, 'values': _replaced(row.get('values'), lambda text: (len(text) <= _NOTE_LONGEST and (
+        names_a_medication(text, ignore) or names_an_amount(text))))}
+
+
+def medication_free_photo(photo, ignore=frozenset()):
+    """A photo observation that names a medication anywhere is not sent at all: its uncertainties may hold the dose."""
+    if not isinstance(photo, dict) or not isinstance(photo.get('observations'), list):
+        return photo
+    return {**photo, 'observations': [_replaced(row, lambda text: True)
+                                      if any(names_a_medication(text, ignore) for text in _texts(row)) else row
+                                      for row in photo['observations']]}
 
 
 def without_medication(text, ignore=frozenset()):
@@ -532,15 +603,10 @@ def without_medication(text, ignore=frozenset()):
     return MEDICATION_NOT_SENT if names_a_medication(text, ignore) else text
 
 
-def medication_free(clean, horse_name=None):
-    """A cleaner for what is sent: the given one first (a minor's name withheld), then without medication. The horse's
-    own name is not read as a medication."""
-    ignore = frozenset(_LETTERS.findall(unicodedata.normalize('NFKD', horse_name or '').lower()))
-
-    def cleaned(value, *args):
-        value = clean(value, *args)
-        return without_medication(value, ignore) if isinstance(value, str) else value
-    return cleaned
+def horse_words(horse_name):
+    """The words of the horse's own name, never read as a medication; a name that isn't text has none."""
+    name = horse_name if isinstance(horse_name, str) else ''
+    return frozenset(_LETTERS.findall(unicodedata.normalize('NFKD', name).lower()))
 
 
 def withhold_amounts(draft, counter=None):
@@ -704,10 +770,15 @@ class Checklists:
         if body.photo_job_id:
             photo = await photo_evidence(self.db, actor, body.photo_job_id, body.photo_output_version)
         clean = redactor(await barn_minor_names(self.db, actor))
-        send = medication_free(clean, current['horse_name']) if source_gaps_enabled() else clean   # first guard, free text
+        sources = withheld_fields([available[key] for key in body.source_ids], clean)
+        photo, supplied = withheld_fields(photo, clean), clean(body.supplied_details, None)
+        if source_gaps_enabled():   # the first guard, for free text: a record or note that names a medication
+            ignore = horse_words(current['horse_name'])
+            sources = [medication_free_source(row, ignore) for row in sources]
+            photo, supplied = medication_free_photo(photo, ignore), without_medication(supplied, ignore)
         original = {'schema': SCHEMA, 'horse_context': {'id': horse_id, 'name': clean(current['horse_name'], None), 'is_photo_identification': False},
-            'source_version': current['source_version'], 'sources': withheld_fields([available[key] for key in body.source_ids], send),
-            'photo': withheld_fields(photo, send), 'supplied_details': send(body.supplied_details, None),
+            'source_version': current['source_version'], 'sources': sources,
+            'photo': photo, 'supplied_details': supplied,
             'supplied_details_author': 'Current reviewer; unverified additional source'}
         text = json.dumps(original, sort_keys=True, ensure_ascii=False)
         if len(text) > 16000:
