@@ -157,3 +157,73 @@ test("a custom contract is arranged by contact, so nothing is said about a card 
   fireEvent.click(screen.getByTestId("signup-tier-elite_barn"));
   expect(screen.getByTestId("signup-card-before-access")).toBeInTheDocument();
 });
+
+// Terms 4.8 (#1594, founder's L15, 19 Nov 2026): the sign-up page says the chosen plan renews and how to cancel,
+// before the trial is started.
+const RENEWS_MONTHLY = "This plan renews automatically every month until you cancel. "
+  + "Cancel any time with Manage in Stripe on the Subscription page. How cancelling works";
+
+test("a paid plan chosen at sign-up says that it renews and how to cancel", async () => {
+  await toPlanStepAs("trainer", TRAINER_FIELDS, { paymentRequired: true });
+  expect(screen.getByTestId("signup-purchase-terms").textContent).toBe(RENEWS_MONTHLY);
+  expect(screen.getByRole("link", { name: "How cancelling works" })).toHaveAttribute("href", "/terms#payments");
+});
+
+test("inside the native app the store states its own terms, so sign-up adds none", async () => {
+  mockNativeShell = true;
+  await toPlanStepAs("trainer", TRAINER_FIELDS, { paymentRequired: true });
+  expect(screen.queryByTestId("signup-purchase-terms")).toBeNull();
+});
+
+test("a custom contract is not bought here, so nothing is said about it renewing", async () => {
+  await toPlanStepAs("barn_owner", BARN_FIELDS, { paymentRequired: true });
+  expect(screen.getByTestId("signup-purchase-terms").textContent).toBe(RENEWS_MONTHLY);
+  fireEvent.click(screen.getByTestId("signup-tier-enterprise"));
+  expect(screen.queryByTestId("signup-purchase-terms")).toBeNull();
+});
+
+// The mutant run of 28 Nov 2026: each of the two reasons a plan says nothing about renewing needs a plan the other
+// reason does not also hide. The catalog's contract plan lists no price, so the test above cannot tell them apart.
+test("a custom contract that lists a price is still not bought here, so nothing is said about it renewing", async () => {
+  const enterprise = ALL_PLANS.find((plan) => plan.tier_code === "enterprise");
+  const before = { ...enterprise };
+  Object.assign(enterprise, { monthly_price_cents: 250000 });
+  try {
+    await toPlanStepAs("barn_owner", BARN_FIELDS, { paymentRequired: true });
+    expect(screen.getByTestId("signup-purchase-terms")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("signup-tier-enterprise"));
+    expect(screen.queryByTestId("signup-purchase-terms")).toBeNull();
+  } finally {
+    Object.keys(enterprise).forEach((key) => delete enterprise[key]);
+    Object.assign(enterprise, before);
+  }
+});
+
+test("a plan with no price is not bought, so nothing is said about it renewing", async () => {
+  await toPlanStepAs("trainer", TRAINER_FIELDS, { paymentRequired: false });
+  fireEvent.click(screen.getByTestId("signup-tier-trainer_no_lesson"));
+  expect(screen.getByTestId("signup-purchase-terms").textContent).toBe(RENEWS_MONTHLY);
+  fireEvent.click(screen.getByTestId("signup-tier-free"));
+  expect(screen.queryByTestId("signup-purchase-terms")).toBeNull();
+});
+
+// CodeRabbit on #1671: when the chosen cycle cannot be bought, the checkout bills the first cycle that can (and the
+// page says so beside the button). The renewal words must name that same cycle, not the one that was picked.
+test("the renewal words name the cycle the checkout will bill when the chosen cycle cannot be bought", async () => {
+  const trainer = ALL_PLANS.find((plan) => plan.tier_code === "trainer_no_lesson");
+  const before = { ...trainer };
+  Object.assign(trainer, { has_monthly: false, has_annual: true, annual_price_cents: 59900 });
+  try {
+    await toPlanStepAs("trainer", TRAINER_FIELDS, { paymentRequired: true });
+    expect(screen.getByTestId("signup-cycle-fallback-hint")).toHaveTextContent("annual cycle instead");
+    expect(screen.getByTestId("signup-purchase-terms")).toHaveTextContent(
+      "This plan renews automatically every year until you cancel.");
+    api.post.mockImplementation(async () => ({ data: {} }));
+    fireEvent.click(screen.getByTestId("signup-start-trial"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/subscriptions/checkout",
+      expect.objectContaining({ plan_tier_code: "trainer_no_lesson", billing_cycle: "annual" })));
+  } finally {
+    Object.keys(trainer).forEach((key) => delete trainer[key]);
+    Object.assign(trainer, before);
+  }
+});
