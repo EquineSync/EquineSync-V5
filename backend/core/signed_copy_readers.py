@@ -139,6 +139,33 @@ async def trainer_footing(db, *, request: Dict[str, Any], copy: Dict[str, Any],
     return {"ground": CLIENT_LINK, "record_id": link.get("id")} if link is not None else None
 
 
+async def still_holds(db, *, request: Dict[str, Any], user: Dict[str, Any], footing: Dict[str, Any]) -> bool:
+    """Whether a horse or client-link footing a trainer's open recorded is among this trainer's grounds today
+    (#1747 PR 2), asked of that ground itself, with the checks ``trainer_footing`` makes for it: not of whichever
+    ground the rule would try first. A child's grounds are asked of core/child_rider_trainers.records_now."""
+    from core import leasee_grants, trainer_authority
+    uid, barn_id = user.get("id"), request.get("barn_id")
+    if (user.get("role") or "").strip().lower() != "trainer" or not isinstance(uid, str) or not uid:
+        return False
+    if footing.get("ground") == HORSE:
+        horse_id = footing.get("record_id")
+        if not horse_id or horse_id != request.get("horse_id"):
+            return False
+        if footing.get("by") == "roster":
+            return horse_id in await trainer_authority.roster(db, barn_id, uid)
+        if footing.get("by") == "assignment" and trainer_authority.ASSIGNMENT_COUNTS:
+            horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0})
+            return bool(horse and leasee_grants.is_assigned_trainer(user, horse))
+        return False
+    if footing.get("ground") == CLIENT_LINK:
+        subject = request.get("subject_user_id")
+        if not subject or not await trainer_authority.current_here(db, barn_id, uid):
+            return False
+        link = await trainer_authority.active_link(db, barn_id=barn_id, trainer_user_id=uid, client_user_id=subject)
+        return link is not None and link.get("id") == footing.get("record_id")
+    return False
+
+
 def manages(user: Dict[str, Any], request: Dict[str, Any]) -> bool:
     """The issuing barn's management: a management role whose barn, by the resolver the barn filter uses, is the
     request's. The reader rule and the management panel (core/signed_copy_footing) both ask this."""

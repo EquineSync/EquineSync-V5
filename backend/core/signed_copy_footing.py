@@ -250,11 +250,12 @@ async def _now(db, barn_id: str, footing: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(footing, dict):
         return None
     ground, rid, tie = footing.get("ground"), footing.get("record_id"), footing.get("tie") or {}
+    said: Dict[str, Any] = {}
     if tie.get("kind") == rule.BY_RIDER_RECORD:
         rider = (await db.riders.find_one({"id": tie.get("rider_id"), "barn_id": barn_id}, {"_id": 0, "full_name": 1})
                  if tie.get("rider_id") else None)
         said = {"kind": rule.BY_RIDER_RECORD, "rider_name": (rider or {}).get("full_name") or None}
-    else:
+    elif tie:
         said = {"kind": tie.get("kind")}
     if ground == rule.LESSON:
         lesson = (await db.lessons.find_one({"id": rid, "barn_id": barn_id}, {"_id": 0, "start_time": 1})
@@ -274,6 +275,15 @@ async def _now(db, barn_id: str, footing: Any) -> Optional[Dict[str, Any]]:
                         if isinstance(v, dict) and v.get("version") == footing.get("version")), None)
         return {"ground": ground, "found": row is not None, "in_force_from": (version or {}).get("effective_from"),
                 "tie": said}
+    from core import signed_copy_readers as readers
+    from core import trainer_clients
+    if ground == readers.HORSE:
+        horse = await db.horses.find_one({"id": rid, "barn_id": barn_id}, {"_id": 0, "name": 1}) if rid else None
+        return {"ground": ground, "found": horse is not None, "horse_name": (horse or {}).get("name") or None,
+                "by": footing.get("by")}
+    if ground == readers.CLIENT_LINK:
+        link = await db[trainer_clients.LINKS].find_one({"id": rid, "barn_id": barn_id}, {"_id": 0, "id": 1}) if rid else None
+        return {"ground": ground, "found": link is not None}
     return None
 
 
@@ -282,14 +292,20 @@ async def _opened(db, request: Dict[str, Any], people: Dict[str, Dict[str, Any]]
     """The opens, each with who and when, which part, the footing as its record is now, and whether it still holds:
     its record among that trainer's grounds today (records_now, read once per trainer)."""
     from core import child_rider_trainers as rule
+    from core import signed_copy_readers as readers
     barn_id, child = request.get("barn_id"), request.get("subject_student_profile_id")
     held: Dict[str, set] = {}
+    openers = sorted({row.get("actor_user_id") for row in opens if isinstance(row.get("actor_user_id"), str)})
+    users = {row["id"]: row for row in await db.users.find(
+        {"id": {"$in": openers}}, {"_id": 0, "id": 1, "role": 1}).to_list(len(openers))} if openers else {}
     out = []
     for row in opens:
         trainer_id, metadata = row.get("actor_user_id"), row.get("metadata") or {}
         footing = metadata.get("footing") if isinstance(metadata.get("footing"), dict) else None
         holds = None
-        if footing is not None:
+        if footing is not None and footing.get("ground") in (readers.HORSE, readers.CLIENT_LINK):
+            holds = await readers.still_holds(db, request=request, user=users.get(trainer_id) or {}, footing=footing)
+        elif footing is not None:
             if trainer_id not in held:
                 facts = await rule.records_now(db, barn_id=barn_id, student_profile_id=child, trainer_id=trainer_id,
                                                limit=HOLDS)
@@ -312,10 +328,11 @@ async def panel(db, *, request: Optional[Dict[str, Any]], user: Dict[str, Any]) 
     copy = await signed_copy_readers.kept_copy(db, request)
     if not copy:
         return {"applies": False, "why": NOT_KEPT}
-    if not copy.get(guardian_envelopes.PARENT_FIELD):
-        return {"applies": False, "why": ADULT}
-    if request.get("horse_id"):
-        return {"applies": False, "why": LEASE}
+    if not copy.get(guardian_envelopes.PARENT_FIELD) or request.get("horse_id"):
+        opens = await _opens(db, request)
+        people = await _people(db, request.get("barn_id"), [row.get("actor_user_id") for row in opens])
+        return {"applies": False, "why": LEASE if copy.get(guardian_envelopes.PARENT_FIELD) else ADULT,
+                "opened": await _opened(db, request, people, opens)}
     barn_id = request.get("barn_id")
     found = await rule.footing(db, barn_id=barn_id, student_profile_id=request.get("subject_student_profile_id"),
                                limit=LIMIT)
