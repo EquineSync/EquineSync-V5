@@ -285,13 +285,31 @@ test("FF-16-R001 an unknown staff age band never says age is unrecorded beside a
   expect(screen.queryByText("Age not recorded")).not.toBeInTheDocument();
 });
 
-test("FF-16-R009 checkboxes distinguish two records with the same title by their returned dates", async () => {
-  replies[root + "/history"] = { ...history, pieces: [{ ...first, title: "Lesson" }, { ...second, title: "Lesson" }] };
-  show();
-  await screen.findAllByRole("checkbox");
-  expect(screen.queryByRole("checkbox", { name: "Lesson · 2026-11-01" })).not.toBeNull();
-  expect(screen.queryByRole("checkbox", { name: "Lesson · 2026-11-10" })).not.toBeNull();
-});
+test.each([["2026-11-10", "Lesson · 2026-11-10"], [null, "Lesson · Date unknown"]])(
+  "FF-16-R009 checkboxes and comparison columns distinguish same-title records with returned dates or an unknown date (%s)",
+  async (secondDate, secondName) => {
+    const pieces = [first.date, secondDate].map((date, i) => ({
+      key: "lesson:" + i, kind: "lesson_completed_by_trainer", title: "Lesson", date, discipline: null,
+      source: { kind: "trainer_record" }, values: { trainer_rating: i + 1 },
+    }));
+    replies[root + "/history"] = { ...history, pieces };
+    replies[root + "/history/compare"] = { ...comparison, groups: [
+      { kind: "lesson_completed_by_trainer", discipline: "Not recorded", fields: ["trainer_rating"], pieces },
+    ] };
+    show();
+    await screen.findAllByRole("checkbox");
+    const firstName = "Lesson · 2026-11-01";
+    const firstChoice = screen.queryByRole("checkbox", { name: firstName });
+    const secondChoice = screen.queryByRole("checkbox", { name: secondName });
+    expect(firstChoice).not.toBeNull();
+    expect(secondChoice).not.toBeNull();
+    fireEvent.click(firstChoice);
+    fireEvent.click(secondChoice);
+    fireEvent.click(screen.getByRole("button", { name: "Compare selected records" }));
+    const table = within(await screen.findByRole("table", { name: /Completed lesson/ }));
+    expect(table.queryByRole("columnheader", { name: firstName })).not.toBeNull();
+    expect(table.queryByRole("columnheader", { name: secondName })).not.toBeNull();
+  });
 
 test.each([
   ["profile", root + "/profile", "parent", "/rider-profiles/r1"],
