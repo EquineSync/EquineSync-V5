@@ -82,7 +82,9 @@ function Pieces({ data, riderId, base, staff, config, onExpiry }) {
           <p>Source · {source(piece)}</p>
           {piece.division && <p>Division · {piece.division}</p>}
           {piece.published !== undefined && <p>{piece.published ? (piece.published_is_current ? "Published" : "Changes since publication") : "Unpublished"}</p>}
-          <dl className="flex flex-wrap gap-x-4">{measurements.filter(field => piece.values?.[field] != null).map(field =>
+          <dl className="flex flex-wrap gap-x-4">{measurements.filter(field =>
+            piece.values?.[field] != null || piece.unknown?.includes(field) || piece.not_applicable?.includes(field)
+          ).map(field =>
             <div key={field}><dt className="inline">{label(field)} · </dt><dd className="inline">{valueOf(piece, field)}</dd></div>)}</dl>
         </li>)}</ul>
       </fieldset>
