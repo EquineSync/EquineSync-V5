@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, Link } from "react-router-dom";
 import RiderProfiles from "./RiderProfiles";
 import { api } from "../lib/api";
@@ -16,9 +16,9 @@ const profile = {
   trainer_notes: "PRIVATE TRAINER NOTE", medical: "PRIVATE HEALTH VALUE", price_cents: "PRIVATE PRICE",
 };
 const first = { key: "event_result:one", kind: "event_result", date: "2026-11-01", discipline: "Jumping", title: "Fall Classic",
-  source: { kind: "show_office", reference: "Signed results" }, values: { outcome: "completed", score: 0, faults: 0, placing: 1 }, not_applicable: [] };
+  source: { kind: "show_office_results", reference: "Signed results" }, values: { outcome: "completed", score: 0, faults: 0, placing: 1 }, not_applicable: [] };
 const second = { ...first, key: "event_result:two", date: "2026-11-10", title: "County Show",
-  source: { kind: "trainer_record", reference: "Show sheet" }, values: { outcome: "eliminated", score: null, faults: 4, placing: null }, not_applicable: ["placing"] };
+  source: { kind: "trainer_observed", reference: "Show sheet" }, values: { outcome: "eliminated", score: null, faults: 4, placing: null }, not_applicable: ["placing"] };
 const history = { rider_id: "r1", pieces: [second, first], gaps: [], score: null, note: "Each piece is shown as recorded." };
 const comparison = { rider_id: "r1", groups: [{ kind: "event_result", discipline: "Jumping", fields: ["score", "faults", "placing"],
   pieces: [{ ...first, unknown: [] }, { ...second, unknown: ["score"] }] }], notes: ["Each piece is shown as recorded."], score: null };
@@ -44,7 +44,7 @@ beforeEach(() => {
 test("FF-16-R001 displays the returned identity, trainer, lesson context and recorded horses independently of ownership", async () => {
   show();
   expect(await screen.findByRole("heading", { name: "Casey Rider" })).toBeInTheDocument();
-  for (const text of [/Robin Trainer/, /Guardian/, /Raven/, /2:00 PM/i]) expect(screen.getByText(text)).toBeInTheDocument();
+  for (const text of [/Robin Trainer/, /Guardian/, /Raven/, /2:00 PM/i]) expect(screen.queryByText(text)).not.toBeNull();
   expect(screen.getByText(/last 90 days and ahead/)).toBeInTheDocument();
   expect(screen.queryByText(/PRIVATE/)).not.toBeInTheDocument();
 });
@@ -65,7 +65,7 @@ test("FF-16-R001 a minor keeps their own profile when history is refused, with n
   replies[root + "/history"] = () => failure(403);
   show("rider");
   await screen.findByText(/history is unavailable/i);
-  expect(screen.getByRole("heading", { name: "Casey Rider" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeNull();
   expect(screen.queryByRole("button", { name: /compare/i })).toBeNull();
   expect(screen.queryByText(/practice items|PRIVATE/i)).toBeNull();
 });
@@ -76,7 +76,8 @@ test.each(["working_student", "groom", "barn_owner", "admin", "barn_manager", "t
 });
 test.each(["parent", "veterinarian"])("FF-16-R001 %s is never offered the staff rider directory", async role => {
   show(role, "/rider-profiles");
-  await screen.findByText(/unavailable/i);
+  await act(async () => {});
+  expect(screen.queryByText(/unavailable/i)).not.toBeNull();
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/riders");
 });
 
@@ -94,7 +95,8 @@ test("FF-16-R001 loading, retry after a failed read, and the empty lesson horse 
   show();
   expect(await screen.findByText(/loading.*profile/i)).toBeInTheDocument();
   await act(async () => reject(Error("offline")));
-  const retry = await screen.findByRole("button", { name: "Try again" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeInTheDocument());
+  const retry = screen.getByRole("button", { name: "Try again" });
   expect(screen.queryByText(/no horses/i)).toBeNull();
   replies[root + "/profile"] = { ...profile, horses: [] };
   fireEvent.click(retry);
@@ -108,12 +110,15 @@ test("FF-16-R009 identifies actual pieces by date, discipline and source; compar
   const compare = screen.getByRole("button", { name: /compare/i });
   expect(compare).toBeDisabled();
   fireEvent.click(a); fireEvent.click(b); fireEvent.click(compare);
-  const table = await screen.findByRole("table", { name: /Jumping/i });
+  await screen.findByRole("heading", { name: "Comparison" });
+  const table = screen.queryByRole("table", { name: /Jumping/i });
+  expect(table).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Comparison" })).toHaveFocus();
+  expect(api.get.mock.calls.filter(([url]) => url.endsWith("/compare"))).toHaveLength(1);
   expect(api.get.mock.calls.find(([url]) => url.endsWith("/compare"))[1].params.select).toBe("event_result:one,event_result:two");
-  const scores = within(table).getByRole("row", { name: /Score/ });
-  expect(within(scores).getByText("0")).toBeInTheDocument();
-  expect(within(scores).getByText("Unknown")).toBeInTheDocument();
-  expect(within(table).getByText("Not applicable")).toBeInTheDocument();
+  const cells = row => within(table).getAllByRole("row").find(tr => tr.querySelector("th")?.textContent === row);
+  expect(Array.from(cells("Score").querySelectorAll("td"), cell => cell.textContent)).toEqual(["0", "Unknown"]);
+  expect(cells("Placing")?.lastElementChild?.textContent).toBe("Not applicable");
   expect(screen.getAllByText(/Signed results/).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/2026-11-01/).length).toBeGreaterThan(0);
   expect(screen.queryByText(/overall score\s*[:0-9]|safe to ride|clinical recommendation/i)).toBeNull();
@@ -130,15 +135,18 @@ test("FF-16-R009 uses separate server groups for different kinds or disciplines 
   fireEvent.click(await screen.findByRole("checkbox", { name: /Fall Classic/ }));
   fireEvent.click(screen.getByRole("checkbox", { name: /Pole practice/ }));
   fireEvent.click(screen.getByRole("button", { name: /compare/i }));
-  expect(await screen.findByRole("table", { name: /Jumping/ })).toBeInTheDocument();
-  expect(screen.getByRole("table", { name: /Not recorded.*self.report/i })).toBeInTheDocument();
+  await screen.findByRole("heading", { name: "Comparison" });
+  expect(screen.queryByRole("table", { name: /Jumping/ })).toBeInTheDocument();
+  const report = screen.queryByRole("table", { name: /Not recorded.*self.report/i });
+  expect(report).not.toBeNull();
+  expect(within(report).queryByRole("row", { name: /Source Rider self-report/ })).not.toBeNull();
 });
 
 test("FF-16-R009 an empty history and its server-reported gaps are visible", async () => {
   replies[root + "/history"] = { ...history, pieces: [], gaps: ["Event results are not switched on here."] };
   show();
   expect(await screen.findByText(/no recorded history/i)).toBeInTheDocument();
-  expect(screen.getByText("Event results are not switched on here.")).toBeInTheDocument();
+  expect(screen.queryByText("Event results are not switched on here.")).not.toBeNull();
 });
 
 test("FF-16-R009 an ended sign-in on comparison clears profile and history and offers sign-in", async () => {
@@ -147,8 +155,8 @@ test("FF-16-R009 an ended sign-in on comparison clears profile and history and o
   fireEvent.click(await screen.findByRole("checkbox", { name: /Fall Classic/ }));
   fireEvent.click(screen.getByRole("checkbox", { name: /County Show/ }));
   fireEvent.click(screen.getByRole("button", { name: /compare/i }));
-  expect(await screen.findByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
-  expect(screen.queryByText(/Casey Rider|Fall Classic|Signed results|PRIVATE/)).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login"));
+  expect(screen.queryAllByText(/Casey Rider|Fall Classic|Signed results|PRIVATE/)).toHaveLength(0);
 });
 
 test("FF-16-R009 a late history read cannot display the previous rider after navigation", async () => {
@@ -164,4 +172,77 @@ test("FF-16-R009 a late history read cannot display the previous rider after nav
   expect(screen.getByRole("heading", { name: "Jordan Rider" })).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: /Jordan’s lesson/ })).toBeInTheDocument();
   expect(screen.queryByText(/Casey Rider|Fall Classic/)).not.toBeInTheDocument();
+});
+
+test("FF-16-R001 a missing barn timezone cannot turn into a viewer-local lesson time", async () => {
+  replies[root + "/profile"] = { ...profile, barn_timezone: null };
+  show();
+  await screen.findByRole("heading", { name: "Casey Rider" });
+  expect(screen.queryByText(/Next lesson/)?.textContent).toContain("Barn time unavailable");
+});
+
+test("FF-16-R009 a mismatched history is retryable without losing the permitted profile", async () => {
+  replies[root + "/history"] = { ...history, rider_id: "r2", pieces: [{ ...first, title: "Different rider's record" }] };
+  show();
+  await screen.findByRole("heading", { name: "Casey Rider" });
+  await act(async () => {});
+  expect(screen.queryByText("Different rider's record")).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("alert")?.textContent || "").toContain("Rider history could not be loaded"));
+  replies[root + "/history"] = history;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Fall Classic" })).not.toBeNull());
+  expect(api.get.mock.calls.filter(([url]) => url.endsWith("/profile"))).toHaveLength(1);
+});
+
+async function compareTwo() {
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Fall Classic" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "County Show" }));
+  const button = screen.getByRole("button", { name: /compare selected records/i });
+  fireEvent.click(button);
+  return button;
+}
+
+test("FF-16-R009 comparison accepts only the selected records and can retry a mismatched response", async () => {
+  replies[root + "/history/compare"] = { ...comparison, groups: [{ ...comparison.groups[0],
+    pieces: [first, { ...second, key: "event_result:previous", title: "Previous comparison" }] }] };
+  show();
+  await compareTwo();
+  await act(async () => {});
+  expect(screen.queryByText("Previous comparison")).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("alert")?.textContent || "").toContain("Comparison could not be loaded"));
+  replies[root + "/history/compare"] = comparison;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Comparison" })).not.toBeNull());
+});
+
+test("FF-16-R009 one comparison stays pending and exposes only the public measurement fields", async () => {
+  let finish;
+  replies[root + "/history/compare"] = () => new Promise(resolve => { finish = resolve; });
+  show();
+  const button = await compareTwo();
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  const group = comparison.groups[0];
+  await act(async () => finish({ ...comparison, groups: [{ ...group, fields: [...group.fields, "private_amount"],
+    pieces: group.pieces.map(piece => ({ ...piece, values: { ...piece.values, private_amount: "PRIVATE AMOUNT" } })) }] }));
+  await screen.findByRole("heading", { name: "Comparison" });
+  expect(screen.queryAllByText(/private amount/i)).toHaveLength(0);
+  expect(api.get.mock.calls.filter(([url]) => url.endsWith("/compare"))).toHaveLength(1);
+});
+
+test("FF-16-R001 a malformed guardian list is retryable and does not draw any rider details", async () => {
+  replies[root + "/profile"] = { ...profile, relationship: "staff", guardians: [{ name: "Sam Guardian", scopes: "not a list" }] };
+  show("trainer");
+  await act(async () => {});
+  await waitFor(() => expect(screen.queryByRole("alert")?.textContent || "").toContain("Rider profile could not be loaded"));
+  expect(screen.queryByRole("heading", { name: "Casey Rider" })).toBeNull();
+});
+
+test("FF-16-R009 malformed history values cannot become a successful empty answer", async () => {
+  replies[root + "/history"] = { ...history, pieces: [{ ...first, values: null }] };
+  show();
+  await screen.findByRole("heading", { name: "Casey Rider" });
+  await act(async () => {});
+  await waitFor(() => expect(screen.queryByRole("alert")?.textContent || "").toContain("Rider history could not be loaded"));
+  expect(screen.queryByText(/no recorded history/i)).toBeNull();
 });
