@@ -29,6 +29,11 @@ const failedFrom = (previous, at, code) => (previous.status === "signedOut" || p
   since: previous.status === "answered" ? previous.at : previous.since || null,
 });
 
+// FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a decision's 403 leaves a signed-out card signed-out while its read
+// is out. The read still starts. If it fails plainly the sign-in line stays (failedFrom above); an answer or a refusal
+// replaces it, as before.
+const loadingUnlessSignedOut = (previous) => (previous.status === "signedOut" ? previous : { status: "loading" });
+
 // A list answer a widget can show: an array of rows, each a record with its own id, whose shown fields (`shown`) are in
 // their own shape. Anything else is a failed read, never a render crash.
 export const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -86,7 +91,7 @@ export default function useWidgetRead(path, pick, config) {
       // A decision's answer is newer than every read already out. Its 401 or 403 takes the next number as the newest
       // word on the rows, so an older read's answer, failure or refusal is not applied when it lands.
       if (status === 401) { shown.current = ++seq.current; setRead({ status: "signedOut" }); return true; }
-      if (status === 403) { shown.current = ++seq.current; setRead({ status: "loading" }); run(); return true; }
+      if (status === 403) { shown.current = ++seq.current; setRead(loadingUnlessSignedOut); run(); return true; }
       if (status === 404) { drop(id); run(); return true; }
       return false;
     };

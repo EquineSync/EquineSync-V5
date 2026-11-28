@@ -3,9 +3,10 @@ import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { api } from "../../lib/api";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
-import { failureKind } from "../../lib/readFailure";
+import { readFailure } from "../../lib/readFailure";
 import { barnTime } from "../../lib/barnTime";
 import { Card } from "../Primitives";
+import SignInAgain from "../SignInAgain";
 
 // FF-01-R003 (R003-3), the lead (23 Nov 2026), SQ3: this person's messages in this barn not yet acknowledged (GET
 // /messages/unread-summary, one fence with GET /messages; core/message_summary). Acknowledgment is the only read state
@@ -22,7 +23,7 @@ const TIME = { hour: "numeric", minute: "2-digit" };
 
 // timezone: the barn's, when the screen has read it (the barn's day read), so the as-of is said in barn time.
 export default function MessagesForYouCard({ timezone }) {
-  // loading | answered (data) | failed (at, retrying) | refused
+  // loading | answered (data) | failed (at, retrying) | refused | signedOut
   const [read, setRead] = useState({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const { capture, requestConfig } = useOperationalContext(() => setRead({ status: "loading" }));
@@ -37,7 +38,11 @@ export default function MessagesForYouCard({ timezone }) {
       })
       .catch((error) => {
         if (!current()) return;
-        setRead(failureKind(error) === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
+        // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended. What the card showed is
+        // cleared (no count line, no "Checked" time, no Try again) and it says to sign in again.
+        const kind = readFailure(error);
+        if (kind === "signedOut") { setRead({ status: "signedOut" }); return; }
+        setRead(kind === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
       });
   }, [capture, requestConfig, attempt]);
 
@@ -53,7 +58,8 @@ export default function MessagesForYouCard({ timezone }) {
         </Link>
       </div>
       {read.status === "loading" && <p role="status" className="text-[13px] text-equine-inkMuted">Checking your messages…</p>}
-      {read.status !== "loading" && (
+      {read.status === "signedOut" && <SignInAgain testid="messages-for-you" />}
+      {read.status !== "loading" && read.status !== "signedOut" && (
         <p className="text-[14px] text-equine-ivory" data-testid="messages-for-you-count">
           Messages to you not yet acknowledged: {answered ? answered.count : "Unavailable"}
         </p>

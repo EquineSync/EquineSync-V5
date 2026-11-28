@@ -425,10 +425,13 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
             if await _standing_elsewhere(db, merged, max(today, row.get("valid_to") or today), session=session):
                 raise te._changed("opening_taken", "That time is no longer open.")
         if holding:
+            # The offer window changes when unheld weeks appear. It cannot move a held week.
+            offer_window_only = sets.keys() <= {"notice_hours", "horizon_days"}
             refused = (any(k in sets for k in FIXED) or sets.get("status") == "archived"
                        or any(not _includes(merged["audience"], c["rider_id"]) for c in holding)
                        or any(merged["valid_from"] > c["starts_on"] for c in holding)
-                       or (merged.get("valid_to") and any(not c.get("ends_on") or merged["valid_to"] < c["ends_on"] for c in holding)))
+                       or (not offer_window_only and merged.get("valid_to")
+                           and any(not c.get("ends_on") or merged["valid_to"] < c["ends_on"] for c in holding)))
             if refused:
                 raise te._changed("opening_has_commitments", "A rider holds weeks of this opening. End their standing commitment first.",
                                   _view(current, holding))

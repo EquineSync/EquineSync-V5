@@ -28,13 +28,20 @@ and its companion document to one another.
 
 Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
 
-- H1 (``ENFORCED``): the 25 read and double-gate rows. Each of those routes asks
+- H1 (``H1``): the 25 read and double-gate rows. Each of those routes asks
   ``roles(key, today)`` for the roles its own gate checks. With the switch on,
   that is the entry's ``execute`` set; with it off, it is ``today``, the route's
   own set, unchanged. With the switch on, the legacy routes' barn-role gate
   (``admin:access``) no longer applies (``barn_role_gate_applies``), so the
   platform role alone decides.
-- Every other route keeps the gate it has until H2 and H3.
+- H2 (``H2``): the 15 critical-access, editor-alias and retention-run rows, the
+  same way. The retention run's apply asks ``roles(key, today, step="apply")``
+  for the entry's ``apply`` set. An editor alias's command gate asks with its
+  own row (``core.admin_editor_commands.command_roles``), which records the same
+  roles as its canonical handler's (F-PM-2; a test holds the two rows equal);
+  its source and receipt reads keep the adapter's roles, as their rows record.
+- ``ENFORCED`` is H1 and H2 together. Every other route keeps the gate it has
+  until H3.
 """
 from __future__ import annotations
 
@@ -217,7 +224,7 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
 
 # H1: the rows the design note's first enforcement PR decides (the section reads, the reads the auditor gains, and
 # the barn-role double gate), listed in the companion document's change table under those three groups.
-ENFORCED = frozenset({
+H1 = frozenset({
     # Section reads (rule 1)
     "GET /api/admin/portal/users", "GET /api/admin/portal/users/{user_id}", "GET /api/admin/portal/approvals",
     "GET /api/admin/portal/facilities", "GET /api/admin/portal/facilities/{barn_id}",
@@ -235,6 +242,28 @@ ENFORCED = frozenset({
     "POST /api/seed",
 })
 
+# H2: the critical access actions, their editor aliases (each alias's row records the same roles as its canonical
+# handler's, F-PM-2, and test_platform_authority_h2 holds them equal) and the retention run: the companion document's
+# critical-access, editor-alias and retention-apply groups.
+H2 = frozenset({
+    # Critical access (rule 5)
+    "POST /api/admin/portal/users/{user_id}/approve", "POST /api/admin/portal/users/{user_id}/reject",
+    "POST /api/admin/portal/users/{user_id}/suspend", "POST /api/admin/portal/users/{user_id}/reactivate",
+    "POST /api/admin/portal/facilities/{barn_id}/disable", "POST /api/admin/portal/facilities/{barn_id}/reenable",
+    "POST /api/admin/review-queue/{user_id}/approve", "POST /api/admin/review-queue/{user_id}/reject",
+    # Editor aliases (rule 8)
+    "POST /api/editor-commands/admin_user_action_editor/approve", "POST /api/editor-commands/admin_user_action_editor/reject",
+    "POST /api/editor-commands/admin_user_action_editor/suspend",
+    "POST /api/editor-commands/admin_user_action_editor/reactivate",
+    "POST /api/editor-commands/admin_facility_status_editor/disable",
+    "POST /api/editor-commands/admin_facility_status_editor/reenable",
+    # Retention apply (rule 5): its dry run runs for ``execute``, its apply for ``apply``
+    "POST /api/admin/retention/run",
+})
+
+# Every row the switch decides.
+ENFORCED = H1 | H2
+
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether ``IDENTITY_FEATURES`` names ``platform_role_matrix``."""
@@ -242,24 +271,33 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     return FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 
-def target(key: str) -> Tuple[str, ...]:
-    """The matrix's ``execute`` roles for a route H1 enforces, whatever the
-    switch says: for a caller that has already read it. Any other key raises
-    ``KeyError``."""
+def target(key: str, step: str = "execute") -> Tuple[str, ...]:
+    """The matrix's roles for a route the switch decides, whatever the switch
+    says: for a caller that has already read it. ``step`` is ``execute`` (who
+    runs the route) or ``apply`` (who applies, for a row that records an apply
+    step of its own: the retention run). Any other key, or an ``apply`` the row
+    doesn't record, raises ``KeyError``."""
     if key not in ENFORCED:
         raise KeyError(key)
-    return tuple(sorted(AUTHORITY[key].execute))
+    entry = AUTHORITY[key]
+    if step == "apply":
+        if not entry.apply:
+            raise KeyError(f"{key} records no apply step")
+        return tuple(sorted(entry.apply))
+    if step != "execute":
+        raise ValueError(step)
+    return tuple(sorted(entry.execute))
 
 
-def roles(key: str, today: Sequence[str] = ()) -> Tuple[str, ...]:
+def roles(key: str, today: Sequence[str] = (), step: str = "execute") -> Tuple[str, ...]:
     """The platform roles the route ``key``'s own gate checks.
 
-    With the switch on, the matrix's ``execute`` set; with it off, ``today``, the
-    route's own set, exactly as it passed it (empty means any platform role, as
-    ``require_platform_role`` reads it). Only a route H1 enforces may ask: any
-    other key raises ``KeyError``, so a route can't be wired to the table by
-    mistake."""
-    matrix = target(key)
+    With the switch on, the matrix's roles for ``step``; with it off, ``today``,
+    the route's own set, exactly as it passed it (empty means any platform role,
+    as ``require_platform_role`` reads it). Only a route the switch decides may
+    ask: any other key raises ``KeyError``, so a route can't be wired to the
+    table by mistake."""
+    matrix = target(key, step)
     return matrix if enabled() else tuple(today)
 
 
