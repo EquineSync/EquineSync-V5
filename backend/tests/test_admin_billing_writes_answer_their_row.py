@@ -5,12 +5,14 @@ PyMongo stamps a dict it inserts with an ObjectId `_id`, in place, and FastAPI c
 answered 500 after its write had landed. The fix inserts a copy, as `_log_action` already does, so the dict answered
 is not the one the driver stamped.
 
-These run every handler on a real MongoDB, because the fake databases the other tests of these routes use store a copy
-of what they are given and add no `_id`, so they could not see it:
+These run every handler on a real MongoDB and check each answer. Most other tests of these routes run on fake
+databases that store a copy of what they are given and add no `_id`, so they could not see it:
 - `test_provider_fee_tier_assignment._Collection` (the provider fee tier);
 - `test_barn_invoice_payments._Collection`, through `test_barn_platform_fee._DB` (the barn platform fee);
 - `test_provider_kyc_eligibility._Coll`, also under `test_provider_practices` and `test_provider_practice_payee` (the
   KYC review, override and resync, and the practice fee tier).
+`test_platform_authority_h3` ran four of them on real MongoDB, but read each write's effect from its target and let a
+500 through; it now asks an allowed caller's write for a 200 too.
 
 They also pin what a second identical request does, since a 500 invited one."""
 from __future__ import annotations
@@ -164,9 +166,14 @@ def test_each_write_answers_200_with_the_row_it_wrote_once(_require_mongo, monke
 
 
 # A second identical request: the fee tiers, the platform fee and the hold find their terms already in place and answer
-# a no-op, writing nothing more; the resync reads Stripe again and records a second read. The KYC review is below.
+# a no-op, leaving the ledger, the audit and the target's row as the first left them. The resync reads Stripe again,
+# rewrites the account's eligibility from that answer, and writes a second ledger row and audit row. The KYC review is
+# below.
 REPEATS = {"provider fee tier": True, "practice fee tier": True, "KYC override": True, "barn platform fee": True,
            "KYC resync": False}
+# The row each write changes.
+TARGETS = {"provider fee tier": ("users", TRAINER), "practice fee tier": ("provider_practices", PRACTICE),
+           "KYC override": ("users", TRAINER), "barn platform fee": ("barns", BARN), "KYC resync": ("users", TRAINER)}
 
 
 @pytest.mark.requires_mongo
@@ -174,25 +181,31 @@ REPEATS = {"provider fee tier": True, "practice fee tier": True, "KYC override":
 def test_a_repeat_of_each_write_answers_200_and_writes_what_it_says(_require_mongo, monkeypatch, name):
     method, path, body, ledger, audit_action = WRITES[name]
     noop = REPEATS[name]
+    collection, target_id = TARGETS[name]
     audits, stripe = _setup(monkeypatch)
 
     async def check(db):
         await _seed(db)
         async with _client(db) as c:
             first = await c.request(method, path, json=body)
+            between = await db[collection].find_one({"id": target_id}, {"_id": 0})
             again = await c.request(method, path, json=body)
         assert (first.status_code, again.status_code) == (200, 200), (name, first.text[:300], again.text[:300])
         assert "_id" not in set(_keys(again.json())), again.json()
-        rows = await db.billing_actions.find(ledger, {"_id": 0}).sort("created_at", 1).to_list(10)
+        rows = await db.billing_actions.find(ledger, {"_id": 0}).to_list(10)
+        after = await db[collection].find_one({"id": target_id}, {"_id": 0})
         if noop:
             assert again.json().get("noop") is True and "action" not in again.json(), again.json()
             assert rows == [first.json()["action"]]
             assert [a for a in audits if a.startswith("admin.billing.")] == [audit_action]
+            assert after == between
         else:
             assert again.json()["changed"] is False and stripe.reads == [ACCOUNT, ACCOUNT]
-            assert [row["id"] for row in rows] == [first.json()["action"]["id"], again.json()["action"]["id"]]
-            assert len({row["id"] for row in rows}) == 2
+            assert sorted(row["id"] for row in rows) == sorted([first.json()["action"]["id"],
+                                                                 again.json()["action"]["id"]])
+            assert first.json()["action"]["id"] != again.json()["action"]["id"]
             assert [a for a in audits if a.startswith("admin.billing.")] == [audit_action, audit_action]
+            assert after["stripe_connect_updated_at"] != between["stripe_connect_updated_at"]
 
     run_db(check)
 
@@ -203,7 +216,7 @@ def test_a_repeated_kyc_review_records_a_second_review_and_answers_200_for_each(
     it again recorded a second review of the same look. Now the first answers 200 with its review. A repeat is still a
     second review: nothing dedupes one, because a review is a record that someone looked, and two looks are two rows.
     Each answer carries its own review and ledger row, the account names the second as its last admin action, and the
-    account's detail lists both."""
+    account's detail lists both reviews and both ledger rows."""
     method, path, body, ledger, audit_action = WRITES["KYC review"]
     audits, _stripe = _setup(monkeypatch)
 
@@ -223,6 +236,8 @@ def test_a_repeated_kyc_review_records_a_second_review_and_answers_200_for_each(
         assert trainer["payout_eligibility"]["last_admin_action_id"] == two["action"]["id"]
         listed = [row["id"] for row in detail.json()["reviews"]]
         assert sorted(listed) == sorted([one["review"]["id"], two["review"]["id"]]), listed
+        logged = [row["id"] for row in detail.json()["actions"] if row["action"] == "kyc.review"]
+        assert sorted(logged) == sorted([one["action"]["id"], two["action"]["id"]]), logged
         assert [a for a in audits if a.startswith("admin.billing.")] == [audit_action, audit_action]
 
     run_db(check)
