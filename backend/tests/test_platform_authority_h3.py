@@ -448,11 +448,12 @@ WRITES = ("PUT /api/admin/billing/providers/{user_id}/fee-tier", "PUT /api/admin
 @pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
 @pytest.mark.parametrize("key", WRITES)
 def test_a_policy_or_kyc_write_takes_effect_for_exactly_its_roles(_require_mongo, monkeypatch, key, on):
-    """An allowed caller's write answers 200 and changes its target; a refused caller's is refused by the gate, in the
-    gate's own status and words, never reaches the step-up, and changes nothing. The effect is read from the target, not
-    from the answer. Until #1734 these four handlers answered 500 after their write on real MongoDB, because each
-    returned the rows it had inserted (the ledger row, and the KYC review its review row too), which the driver had
-    stamped with an ObjectId `_id`. `test_admin_billing_writes_answer_their_row.py` checks what each answer carries."""
+    """An allowed caller's write answers 200 and changes its target. A refused caller's is refused by sign-in (no one)
+    or by the gate, in its own status and words, never reaches the step-up, and changes nothing. The effect is read
+    from the target, not from the answer. Until #1734 these four handlers answered 500 after their write on real
+    MongoDB, because each returned the rows it had inserted (the ledger row, and the KYC review its review row too),
+    which the driver had stamped with an ObjectId `_id`. `test_admin_billing_writes_answer_their_row.py` checks each
+    answer's ledger row (and review row) and that it carries no `_id`."""
     _switch(monkeypatch, on)
     seen = {"records": [], "denials": [], "step_ups": [], "passes": []}
     _patch(monkeypatch, seen)

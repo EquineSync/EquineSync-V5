@@ -19,11 +19,11 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Dict
 
 import httpx
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 
 BACKEND = Path(__file__).resolve().parents[1]
 for p in (BACKEND, BACKEND / "tests"):
@@ -38,6 +38,8 @@ TRAINER = "trainer-1734"
 PRACTICE = "practice-1734"
 BARN = "barn-1734"
 ACCOUNT = "acct_1734"
+# A stamp no clock gives today: set between two resyncs, so the second one's write shows without the clock having moved.
+OLD_STAMP = "2000-01-01T00:00:00+00:00"
 
 FOUNDER = {"id": "founder-1734", "email": "founder-1734@fixtures.equinesync.invalid", "full_name": "Founder",
            "role": "admin", "barn_id": "home-barn", "account_status": "active", "role_status": "active",
@@ -169,8 +171,9 @@ def test_each_write_answers_200_with_the_row_it_wrote_once(_require_mongo, monke
 
 # A second identical request: the fee tiers and the platform fee find their terms already in place, and the hold finds
 # the account already on hold, so each answers a no-op, leaving the ledger, the audit and the target's row as the first
-# left them. The resync reads Stripe again, writes the account's eligibility again from that answer (checked here by its
-# new `stripe_connect_updated_at`), and writes a second ledger row and audit row. The KYC review is below.
+# left them. The resync reads Stripe again, writes the account's eligibility again from that answer (checked here by the
+# `stripe_connect_updated_at` it writes over the one set between the two), and writes a second ledger row and audit
+# row. The KYC review is below.
 REPEATS = {"provider fee tier": True, "practice fee tier": True, "KYC override": True, "barn platform fee": True,
            "KYC resync": False}
 # The row each write changes.
@@ -191,6 +194,8 @@ def test_a_repeat_of_each_write_answers_200_and_writes_what_it_says(_require_mon
         async with _client(db) as c:
             first = await c.request(method, path, json=body)
             between = await db[collection].find_one({"id": target_id}, {"_id": 0})
+            if not noop:
+                await db.users.update_one({"id": TRAINER}, {"$set": {"stripe_connect_updated_at": OLD_STAMP}})
             again = await c.request(method, path, json=body)
         assert (first.status_code, again.status_code) == (200, 200), (name, first.text[:300], again.text[:300])
         assert "_id" not in set(_keys(again.json())), again.json()
@@ -203,11 +208,11 @@ def test_a_repeat_of_each_write_answers_200_and_writes_what_it_says(_require_mon
             assert after == between
         else:
             assert again.json()["changed"] is False and stripe.reads == [ACCOUNT, ACCOUNT]
-            assert sorted(row["id"] for row in rows) == sorted([first.json()["action"]["id"],
-                                                                 again.json()["action"]["id"]])
+            ids = sorted([first.json()["action"]["id"], again.json()["action"]["id"]])
+            assert sorted(row["id"] for row in rows) == ids
             assert first.json()["action"]["id"] != again.json()["action"]["id"]
             assert [a for a in audits if a.startswith("admin.billing.")] == [audit_action, audit_action]
-            assert after["stripe_connect_updated_at"] != between["stripe_connect_updated_at"]
+            assert after["stripe_connect_updated_at"] not in (None, OLD_STAMP), after
 
     run_db(check)
 
@@ -217,8 +222,9 @@ def test_a_repeated_kyc_review_records_a_second_review_and_answers_200_for_each(
     """The retry the 500 invited. Before the fix the first review was saved and answered 500, so an operator who sent
     it again recorded a second review of the same look. Now the first answers 200 with its review. Nothing dedupes a
     repeat: the route takes no idempotency key, so a resend records a second review and ledger row. This pins today's
-    behaviour; it is not a decision that it should. Each answer carries its own review and ledger row, the account names the second as its last admin action, and the
-    account's detail lists both reviews and both ledger rows."""
+    behaviour; it is not a decision that a resend should record a second review. Each answer carries its own review and
+    ledger row, the account names the second as its last admin action, and the account's detail lists both reviews and
+    both ledger rows."""
     method, path, body, ledger, audit_action = WRITES["KYC review"]
     audits, _stripe = _setup(monkeypatch)
 
