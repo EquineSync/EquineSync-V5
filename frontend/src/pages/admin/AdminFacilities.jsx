@@ -93,7 +93,7 @@ function AdminFacilitiesBody() {
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Facility roster</h1>
         <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
           Cross-facility visibility for every platform role. Open a row to edit profile
-          fields or soft-disable the facility (super_admin / platform_admin only).
+          fields or soft-disable the facility, where your platform role allows it.
           Subscription data is summary-only — drill-down lives in Admin-5.
         </p>
       </div>
