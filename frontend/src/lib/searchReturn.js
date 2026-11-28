@@ -32,15 +32,9 @@ if (typeof window !== "undefined") window.addEventListener("pagehide", forgetSea
 // #1727: a browser lets the route change before AuthContext hears the Back, so the shell is shown the returned
 // entry under the session from before the Back, and is taken away a moment later for the re-confirmation. The
 // Back is noted here ahead of the route change (capture), and the query then waits for a session confirmed since.
-const noteBack = () => {
-  if (!kept) return;
-  try { kept.back = sessionIdentity.version(); } catch { forgetSearchForReturn(); }
-};
+const noteBack = () => { if (kept) kept.back = sessionIdentity.version(); };
 if (typeof window !== "undefined") window.addEventListener("popstate", noteBack, true);
-const awaitsBack = () => {
-  if (kept.back === undefined) return false;
-  try { return !sessionIdentity.get() || sessionIdentity.version() === kept.back; } catch { return false; }
-};
+const awaitsBack = () => kept.back !== undefined && (!sessionIdentity.get() || sessionIdentity.version() === kept.back);
 
 // A re-confirmation in progress (no confirmed identity yet) is not a change; a cleared session, another active
 // barn or another person is, and drops the query.
