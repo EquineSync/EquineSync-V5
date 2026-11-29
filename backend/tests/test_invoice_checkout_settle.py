@@ -38,6 +38,7 @@ class _Paid(_Stripe):
         self.intents, self.reads, self.asked = {}, [], {}
         self.read_error = None
         self.while_read = None  # run once while the session is read: something that lands meanwhile
+        self.substitute = None  # a session Stripe returns in place of the one asked for
         self.checkout = SimpleNamespace(sessions=SimpleNamespace(create=self._create, list=self._list,
                                                                  retrieve=self._session))
         self.payment_intents = SimpleNamespace(retrieve=self._intent)
@@ -66,7 +67,7 @@ class _Paid(_Stripe):
         meanwhile, self.while_read = self.while_read, None
         if meanwhile:
             meanwhile()
-        return dict(next(s for s in self.sessions if s["id"] == session_id))
+        return dict(self.substitute or next(s for s in self.sessions if s["id"] == session_id))
 
     def _intent(self, intent_id, params=None, options=None):
         self.reads.append(("payment_intent", intent_id))
@@ -327,12 +328,15 @@ HELD = {
         ["session_not_paid", "payment_intent_not_succeeded"]),
     "intent_not_succeeded": (lambda fake, s: fake.pay(s, status="requires_action"), ["payment_intent_not_succeeded"]),
     "other_amount": (lambda fake, s: fake.pay(s, amount=s["amount_total"] + 1), ["amount"]),
+    "session_other_amount": (lambda fake, s: (fake.pay(s), s.update(amount_total=s["amount_total"] + 1)), ["amount"]),
     "other_currency": (lambda fake, s: fake.pay(s, currency="eur"), ["currency"]),
     "other_destination": (lambda fake, s: fake.pay(s, transfer_data={"destination": "acct_someone_else"}),
                           ["destination"]),
     "names_another_invoice": (lambda fake, s: fake.pay(s, metadata={"equinesync_invoice_id": "inv_other"}),
                               ["payment_intent_names_another_invoice"]),
     "another_sessions_intent": (lambda fake, s: fake.pay(s, id="pi_other"), ["payment_intent_not_the_sessions"]),
+    "stripe_returns_another_session": (lambda fake, s: (fake.pay(s), setattr(fake, "substitute", {**s, "id": "cs_other"})),
+                                       ["session"]),
 }
 
 
@@ -360,6 +364,27 @@ def test_nothing_is_settled_unless_stripe_shows_the_bound_session_paid_as_claime
         [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
         assert (outcome["outcome"], outcome["metadata"]["verdict"], outcome["metadata"]["differs"]) == (
             "refused", "held", differs)
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_the_webhooks_own_destination_check_holds_a_payment_to_another_account(monkeypatch):
+    """Q37 on #1670, through the one settle path: should the step's own destination check pass a payment to another
+    account than the one recorded, the webhook's function still holds it, and nothing is written."""
+    from core import checkout_settle as settle_mod
+    real = settle_mod.differences
+    monkeypatch.setattr(settle_mod, "differences", lambda *a, **k: [d for d in real(*a, **k) if d != "destination"])
+
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session, transfer_data={"destination": "acct_someone_else"})
+        held = await _state(db, row)
+        capture_audit(monkeypatch, [])
+        r = await _settle(db, row)
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["differs"] == ["invoice_destination_requires_reconciliation"]
+        assert await _state(db, row) == held and await _settle_rows(db) == []
     asyncio.run(scenario(check, monkeypatch))
 
 

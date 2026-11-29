@@ -36,6 +36,7 @@ class _Paid(lookup_tests._Stripe):
         super().__init__()
         self.reads, self.asked, self.read_error = [], {}, None
         self.while_read = None  # run once while the session is read: something that lands meanwhile
+        self.substitute = None  # a session Stripe returns in place of the one asked for
         self.checkout = SimpleNamespace(sessions=SimpleNamespace(create=self._create, list=self._list,
                                                                  retrieve=self._session))
         self.payment_intents = SimpleNamespace(retrieve=self._intent)
@@ -59,7 +60,7 @@ class _Paid(lookup_tests._Stripe):
         meanwhile, self.while_read = self.while_read, None
         if meanwhile:
             meanwhile()
-        return dict(next(s for s in self.sessions if s["id"] == session_id))
+        return dict(self.substitute or next(s for s in self.sessions if s["id"] == session_id))
 
     def _intent(self, intent_id, params=None, options=None):
         self.reads.append(("payment_intent", intent_id))
@@ -299,6 +300,7 @@ HELD = {
         ["session_not_paid", "payment_intent_not_succeeded"]),
     "intent_not_succeeded": (lambda fake, s: fake.pay(s, status="requires_action"), ["payment_intent_not_succeeded"]),
     "other_amount": (lambda fake, s: fake.pay(s, amount=s["amount_total"] + 1), ["amount"]),
+    "session_other_amount": (lambda fake, s: (fake.pay(s), s.update(amount_total=s["amount_total"] + 1)), ["amount"]),
     "other_currency": (lambda fake, s: fake.pay(s, currency="eur"), ["currency"]),
     # Q34 point 3: a lookup-bound payment whose money went elsewhere is held, never settled.
     "other_destination": (lambda fake, s: fake.pay(s, transfer_data={"destination": "acct_someone_else"}),
@@ -306,6 +308,8 @@ HELD = {
     "names_another_invoice": (lambda fake, s: fake.pay(s, metadata={"provider_invoice_id": "pinv_other"}),
                               ["payment_intent_names_another_invoice"]),
     "another_sessions_intent": (lambda fake, s: fake.pay(s, id="pi_other"), ["payment_intent_not_the_sessions"]),
+    "stripe_returns_another_session": (lambda fake, s: (fake.pay(s), setattr(fake, "substitute", {**s, "id": "cs_other"})),
+                                       ["session"]),
 }
 
 
