@@ -12,7 +12,8 @@ from core.auth import create_token
 from routes import dashboard
 
 BARN = "barn_fd27b"
-USERS = {"mgr_removed": "barn_manager", "mgr_other": "barn_manager", "tr_old": "trainer", "tr_now": "trainer"}
+USERS = {"mgr_removed": "barn_manager", "mgr_other": "barn_manager", "tr_old": "trainer", "tr_now": "trainer",
+         "rider_removed": "rider", "rider_other": "rider"}
 
 
 def h(user):
@@ -262,6 +263,94 @@ def test_the_summary_counts_stay_the_same_for_a_reader_fenced_from_nothing(clien
     for user in ("mgr_removed", "mgr_other"):
         body = summary(client, user)
         assert {key: body[key] for key in expected} == expected, user
+
+
+# FD-27 on GET /service-requests (lead, #1700, 29 Nov 00:37Z). A request names a horse. A reader whom that horse's owner
+# removed sees no request on it, except one they wrote themselves, and that one only as they sent it: no horse name, and
+# no status or time of what others did since (the founder's "Removal is not retroactive: the removed user retains the
+# information they already hold", as core/account_lifecycle.py does for incident reports).
+
+def _requests(db):
+    now = dashboard._now_utc().isoformat()
+    later = dashboard._now_utc().isoformat()
+    db.service_requests.insert_many([
+        {"id": "sr_fenced", "barn_id": BARN, "horse_id": "h_fenced", "horse_name": "Fenced", "type": "farrier",
+         "details": "Shoes off", "requested_by": "tr_now", "requester_name": "Tr_Now", "status": "pending",
+         "created_at": now},
+        {"id": "sr_open", "barn_id": BARN, "horse_id": "h_open", "horse_name": "Open", "type": "farrier",
+         "details": "Trim", "requested_by": "tr_now", "requester_name": "Tr_Now", "status": "pending", "created_at": now},
+        {"id": "sr_mine", "barn_id": BARN, "horse_id": "h_fenced", "horse_name": "Fenced", "type": "vet",
+         "details": "Lame left fore", "requested_by": "mgr_removed", "requester_name": "Mgr_Removed",
+         "status": "approved", "approved_at": later, "approved_by_user_id": "mgr_other", "created_at": now},
+        {"id": "sr_rider_removed", "barn_id": BARN, "horse_id": "h_fenced", "horse_name": "Fenced", "type": "arena_use",
+         "details": "Flat work", "arena_name": "Indoor", "requested_date": "2026-12-01", "requested_time": "10:00",
+         "rental_duration": "60", "requested_by": "rider_removed", "requester_name": "Rider_Removed",
+         "status": "declined", "declined_at": later, "decline_reason": "Arena closed for the farrier",
+         "created_at": now},
+        {"id": "sr_rider_other", "barn_id": BARN, "horse_id": "h_fenced", "horse_name": "Fenced", "type": "vet",
+         "details": "Teeth", "requested_by": "rider_other", "requester_name": "Rider_Other", "status": "approved",
+         "approved_at": later, "approved_by_user_id": "mgr_other", "created_at": now}])
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"removed_custodian_user_ids": ["mgr_removed", "rider_removed"]}})
+    return now
+
+
+def listed(client, user):
+    response = client.get("/api/service-requests", headers=h(user))
+    assert response.status_code == 200, response.text
+    return {row["id"]: row for row in response.json()}
+
+
+AS_SENT = {"id", "barn_id", "horse_id", "type", "details", "requested_date", "requested_time", "rental_duration",
+           "arena_name", "event_id", "student_profile_id", "requested_by", "requester_name", "created_at", "status"}
+
+
+def test_a_removed_manager_sees_no_request_on_the_fenced_horse_but_their_own(client, db):
+    _requests(db)
+    rows = listed(client, "mgr_removed")
+    assert sorted(rows) == ["sr_mine", "sr_open"]   # never sr_fenced, sr_rider_removed or sr_rider_other
+
+
+def test_a_removed_manager_keeps_their_own_request_on_that_horse_only_as_they_sent_it(client, db):
+    now = _requests(db)
+    mine = listed(client, "mgr_removed")["sr_mine"]
+    assert mine["status"] == "sent"   # what the screen reads as "Sent on <date>", and nothing after it
+    assert mine["created_at"] == now and mine["details"] == "Lame left fore" and mine["type"] == "vet"
+    assert set(mine) <= AS_SENT
+    for gone in ("horse_name", "approved_at", "approved_by_user_id"):
+        assert gone not in mine, gone
+
+
+def test_another_barn_lead_sees_every_request_as_before(client, db):
+    _requests(db)
+    rows = listed(client, "mgr_other")
+    assert sorted(rows) == ["sr_fenced", "sr_mine", "sr_open", "sr_rider_other", "sr_rider_removed"]
+    assert rows["sr_mine"]["status"] == "approved" and rows["sr_mine"]["horse_name"] == "Fenced"
+    assert rows["sr_rider_removed"]["decline_reason"] == "Arena closed for the farrier"
+
+
+def test_an_author_the_owner_removed_keeps_their_request_only_as_they_sent_it(client, db):
+    _requests(db)
+    rows = listed(client, "rider_removed")
+    assert sorted(rows) == ["sr_rider_removed"]
+    sent = rows["sr_rider_removed"]
+    assert sent["status"] == "sent" and set(sent) <= AS_SENT
+    assert (sent["arena_name"], sent["requested_date"], sent["requested_time"]) == ("Indoor", "2026-12-01", "10:00")
+    for gone in ("horse_name", "declined_at", "decline_reason"):
+        assert gone not in sent, gone
+
+
+def test_an_author_not_removed_sees_their_own_requests_as_before(client, db):
+    _requests(db)
+    rows = listed(client, "rider_other")
+    assert sorted(rows) == ["sr_rider_other"]
+    assert rows["sr_rider_other"]["status"] == "approved" and rows["sr_rider_other"]["horse_name"] == "Fenced"
+
+
+def test_a_request_on_a_horse_with_no_fence_is_listed_for_everyone_as_before(client, db):
+    _requests(db)
+    for user in ("mgr_removed", "mgr_other", "tr_now"):
+        row = listed(client, user)["sr_open"]
+        assert row["status"] == "pending" and row["horse_name"] == "Open", user
 
 
 def test_community_help_routes_to_the_current_trainer(client, db):
