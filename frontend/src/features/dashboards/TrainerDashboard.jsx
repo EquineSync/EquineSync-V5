@@ -16,10 +16,20 @@ import TurnoutDesigneesCard from "../../components/TurnoutDesigneesCard";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
-// FF-01-R006 (R006-1c-5), the lead's ruling B (28 Nov 2026): a failed refresh keeps the page and its cards, marked "Not
-// refreshed since <time>" with Try again, in the cards' words, under the header. "Trainer center unavailable" only when
-// there is nothing to show: a first load that fails, or a refusal (403/404), which takes away what was shown. A 401
-// clears everything and says to sign in again. A plain failure never replaces an ended sign-in or a refusal.
+// FF-01-R006 (R006-1c-5). The lead's ruling B (28 Nov 2026): "keep the page and its cards, marked "Not refreshed since
+// <time>", as ruling B says for a card's rows. "Trainer center unavailable" only when there is nothing yet to show (a
+// first load that fails). A 401 still clears everything, as always." The mark is the cards' own note, under the header.
+// The lead's ruling 2 on 1c-5 (29 Nov 2026): "A 403 or 404 on a refresh is the server's answer, not a failed read. Clear
+// the page and cards and show "Trainer center unavailable" with the server's detail. The refusal wins in both orders"
+// ... "If a refusal has no detail or only a bare "Not Found", use the page's own line." The cards' rule (the lead, 24
+// Nov 2026): a failed read never replaces an ended sign-in or a refusal.
+const PAGE_LINE = "We couldn't load your dashboard. Refresh the page, or try again in a moment.";
+// The server's words, when it sent words: never none, a bare "Not Found", or something that is not text.
+const saidBy = (err) => {
+  const detail = err?.response?.data?.detail;
+  return typeof detail === "string" && detail.trim() && detail.trim() !== "Not Found" ? detail : PAGE_LINE;
+};
+
 export default function TrainerDashboard() {
   const [data, setData] = useState(null);
   // Why the newest load did not answer: { kind, detail, at }, kind as readFailure names it; null once one answers.
@@ -37,7 +47,7 @@ export default function TrainerDashboard() {
     } catch (err) {
       const kind = readFailure(err);
       if (kind !== "failed") { setData(null); setLastSyncedAt(null); }
-      const detail = err?.response?.data?.detail || "We couldn't load your dashboard. Refresh the page, or try again in a moment.";
+      const detail = saidBy(err);
       setError((previous) => (kind === "failed" && previous && previous.kind !== "failed" ? previous
         : { kind, detail, at: new Date().toISOString() }));
     } finally {
