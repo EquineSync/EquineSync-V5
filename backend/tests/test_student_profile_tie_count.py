@@ -1,5 +1,5 @@
 """backend/scripts/student_profile_tie_count.py: the lead's read-only count, for staging first, of stored ties to a
-student profile that the #1736 check would now refuse (issue #1736, step 3)."""
+student profile: by the profile half of the #1736 check, and by who made each tied row (issue #1736, step 3)."""
 import json
 import os
 import re
@@ -10,6 +10,9 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "student_profile_tie_count.py"
+# A prefix match: ".insert" must also catch insert_one and insert_many (review 2 of #1736: a trailing \b missed them).
+WRITES = re.compile(r"\.(insert|update|delete|replace|bulk_write|drop|find_one_and|rename|create_index|command|aggregate)"
+                    r"|\$out\b|\$merge\b")
 sys.path.insert(0, str(SCRIPT.parent))
 
 
@@ -74,7 +77,7 @@ def test_each_tie_counts_once_and_the_totals_add_up():
     riders = result["barns"]["barn-a"]["riders"]
     assert riders == {"tied": 8, "stands": 2, "profile_missing": 1, "profile_other_barn": 1, "profile_ended": 3,
                       "malformed": 1, "maker_management_now": 2, "maker_other_now": 2, "maker_not_home_here": 2,
-                      "maker_not_recorded": 2}
+                      "maker_not_recorded": 2, "stands_maker_not_management": 1}
     assert sum(riders[key] for key in counter.OUTCOMES) == riders["tied"]
     assert sum(riders[key] for key in counter.MAKER_OUTCOMES) == riders["tied"]
     assert result["barns"]["unknown"]["riders"]["maker_not_home_here"] == 1   # no barn on the row: nobody's home here
@@ -83,8 +86,11 @@ def test_each_tie_counts_once_and_the_totals_add_up():
     lessons = result["barns"]["barn-b"]["lessons"]
     assert lessons == {"tied": 3, "stands": 1, "profile_missing": 1, "profile_other_barn": 1, "profile_ended": 0,
                        "malformed": 0, "maker_management_now": 1, "maker_other_now": 0, "maker_not_home_here": 1,
-                       "maker_not_recorded": 1}
+                       "maker_not_recorded": 1, "stands_maker_not_management": 0}
     assert result["totals"]["riders"]["tied"] == 10 and result["totals"]["lessons"]["tied"] == 3
+    # On top of the two partitions: rows whose profile stands but whose maker is not management now (the rows the role
+    # ruling is about). In barn-a, s-status-ok, made by a trainer.
+    assert result["totals"]["riders"]["stands_maker_not_management"] == 1
     assert result["barns"]["barn-a"]["lessons"]["tied"] == 0
 
 
@@ -116,10 +122,20 @@ def test_the_script_writes_nothing_and_imports_no_app_code():
     assert SCRIPT.exists(), "no count script"
     source = SCRIPT.read_text()
     code = source.split('"""', 2)[2]
-    assert not re.search(r"\.(insert|update|delete|replace|bulk_write|drop|find_one_and|rename|create_index|command|aggregate)\b"
-                         r"|\$out\b|\$merge\b", code)
+    assert not WRITES.search(code)
     assert not re.search(r"^\s*(from|import)\s+(core|routes|server|services)\b", code, re.M)
     assert "--apply" not in source
+
+
+@pytest.mark.parametrize("call", ["db.riders.insert_one(", ".insert_many(", ".update_one(", ".update_many(", ".delete_one(",
+                                  ".replace_one(", ".find_one_and_update(", ".drop_collection(", ".drop_database(",
+                                  ".create_indexes(", ".bulk_write(", ".command(", ".aggregate(", '"$merge"', '"$out"'])
+def test_the_write_guard_sees_every_write(call):
+    assert WRITES.search(call), call
+
+
+def test_the_write_guard_lets_a_read_through():
+    assert not WRITES.search('db.riders.find({}, {"_id": 0})')
 
 
 def test_it_runs_isolated_and_refuses_without_its_settings():

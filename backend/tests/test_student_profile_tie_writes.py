@@ -203,6 +203,8 @@ def test_management_cannot_tie_a_lesson_to_a_profile_that_is_not_current_in_its_
     refused = book(client, "manager_br", student_profile_id=profile)
     assert (refused.status_code, detail(refused)) == (422, NO_SUCH_PROFILE), refused.text
     assert tie_db.lessons.count_documents({}) == 0
+    # Refused before the guardian gate, which on main read an unknown id as a student of unknown age and wrote this row.
+    assert tie_db.audit_log.count_documents({"action": "guardian_minor.workflow_blocked"}) == 0
 
 
 def test_a_trainer_who_approves_a_request_with_a_tie_books_nothing_and_the_request_stays_pending(client, tie_db, opening):
