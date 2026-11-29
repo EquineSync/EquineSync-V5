@@ -11,8 +11,9 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "student_profile_tie_count.py"
 # A prefix match: ".insert" must also catch insert_one and insert_many (review 2 of #1736: a trailing \b missed them).
-WRITES = re.compile(r"\.(insert|update|delete|replace|bulk_write|drop|find_one_and|rename|create_index|command|aggregate)"
-                    r"|\$out\b|\$merge\b")
+# It reads the source, so a call made through getattr is not seen: the lead's read-only connection is what stops a write.
+WRITES = re.compile(r"\.(insert|update|delete|replace|bulk_write|drop|find_one_and|rename|create_index|create_collection"
+                    r"|create_search_index|command|cursor_command|aggregate)|\$out\b|\$merge\b|\bgridfs\b|\bencryption\b")
 sys.path.insert(0, str(SCRIPT.parent))
 
 
@@ -60,6 +61,10 @@ class Db:
         {"barn_id": "barn-a", "student_profile_id": "", "created_by": "u-tr"},
         {"barn_id": "barn-a", "student_profile_id": None, "created_by": "u-tr"},
         {"barn_id": "barn-a", "created_by": "u-tr"},
+        {"barn_id": "barn-a", "student_profile_id": "s-a", "created_by": "u-far"},            # stands; made by one at home elsewhere
+        {"barn_id": "barn-a", "student_profile_id": "s-status-ok"},                           # stands; no maker recorded
+        {"barn_id": "barn-a", "student_profile_id": "   ", "created_by": "u-tr"},             # only spaces: no tie, as the check reads it
+        {"barn_id": "barn-a", "student_profile_id": " s-a ", "created_by": "u-mgr"},  # padded: readers match ids exactly
         {"student_profile_id": "s-a", "created_by": "u-nobarn"},
         {"barn_id": "primary", "student_profile_id": "s-gone", "created_by": "u-nobarn"},
     ])
@@ -75,9 +80,10 @@ def test_each_tie_counts_once_and_the_totals_add_up():
     counter = load()
     result = counter.count(Db)
     riders = result["barns"]["barn-a"]["riders"]
-    assert riders == {"tied": 8, "stands": 2, "profile_missing": 1, "profile_other_barn": 1, "profile_ended": 3,
-                      "malformed": 1, "maker_management_now": 2, "maker_other_now": 2, "maker_not_home_here": 2,
-                      "maker_not_recorded": 2, "stands_maker_not_management": 1}
+    assert riders == {"tied": 11, "stands": 4, "profile_missing": 1, "profile_other_barn": 1, "profile_ended": 3,
+                      "malformed": 2, "maker_management_now": 3, "maker_other_now": 2, "maker_not_home_here": 3,
+                      "maker_not_recorded": 3, "stands_maker_other_now": 1, "stands_maker_not_home_here": 1,
+                      "stands_maker_not_recorded": 1}
     assert sum(riders[key] for key in counter.OUTCOMES) == riders["tied"]
     assert sum(riders[key] for key in counter.MAKER_OUTCOMES) == riders["tied"]
     assert result["barns"]["unknown"]["riders"]["maker_not_home_here"] == 1   # no barn on the row: nobody's home here
@@ -86,11 +92,13 @@ def test_each_tie_counts_once_and_the_totals_add_up():
     lessons = result["barns"]["barn-b"]["lessons"]
     assert lessons == {"tied": 3, "stands": 1, "profile_missing": 1, "profile_other_barn": 1, "profile_ended": 0,
                        "malformed": 0, "maker_management_now": 1, "maker_other_now": 0, "maker_not_home_here": 1,
-                       "maker_not_recorded": 1, "stands_maker_not_management": 0}
-    assert result["totals"]["riders"]["tied"] == 10 and result["totals"]["lessons"]["tied"] == 3
-    # On top of the two partitions: rows whose profile stands but whose maker is not management now (the rows the role
-    # ruling is about). In barn-a, s-status-ok, made by a trainer.
-    assert result["totals"]["riders"]["stands_maker_not_management"] == 1
+                       "maker_not_recorded": 1, "stands_maker_other_now": 0, "stands_maker_not_home_here": 0,
+                       "stands_maker_not_recorded": 0}
+    assert result["totals"]["riders"]["tied"] == 13 and result["totals"]["lessons"]["tied"] == 3
+    # On top of the two partitions: the rows whose profile stands, by their maker when that maker is not management now.
+    # Each of the three is pinned by its own row in barn-a (a trainer at home here; one at home elsewhere; none recorded).
+    stands = {k: riders[k] for k in counter.STANDS_BY_MAKER}
+    assert stands == {"stands_maker_other_now": 1, "stands_maker_not_home_here": 1, "stands_maker_not_recorded": 1}
     assert result["barns"]["barn-a"]["lessons"]["tied"] == 0
 
 
@@ -129,8 +137,10 @@ def test_the_script_writes_nothing_and_imports_no_app_code():
 
 @pytest.mark.parametrize("call", ["db.riders.insert_one(", ".insert_many(", ".update_one(", ".update_many(", ".delete_one(",
                                   ".replace_one(", ".find_one_and_update(", ".drop_collection(", ".drop_database(",
-                                  ".create_indexes(", ".bulk_write(", ".command(", ".aggregate(", '"$merge"', '"$out"'])
-def test_the_write_guard_sees_every_write(call):
+                                  ".create_indexes(", ".bulk_write(", ".command(", ".aggregate(", '"$merge"', '"$out"',
+                                  ".rename(", ".create_collection(", ".cursor_command(", ".create_search_index(",
+                                  "import gridfs", "from pymongo.encryption import ClientEncryption"])
+def test_the_write_guard_sees_the_write_calls(call):
     assert WRITES.search(call), call
 
 

@@ -203,7 +203,8 @@ def test_management_cannot_tie_a_lesson_to_a_profile_that_is_not_current_in_its_
     refused = book(client, "manager_br", student_profile_id=profile)
     assert (refused.status_code, detail(refused)) == (422, NO_SUCH_PROFILE), refused.text
     assert tie_db.lessons.count_documents({}) == 0
-    # Refused before the guardian gate, which on main read an unknown id as a student of unknown age and wrote this row.
+    # Refused before the guardian gate. For a missing or another barn's id, main's gate read it as a student of unknown
+    # age and wrote this row (the 422 above already fails there; this pins that the plain refusal writes none).
     assert tie_db.audit_log.count_documents({"action": "guardian_minor.workflow_blocked"}) == 0
 
 
