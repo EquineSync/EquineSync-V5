@@ -272,13 +272,15 @@ def test_the_summary_counts_stay_the_same_for_a_reader_fenced_from_nothing(clien
 
 def _requests(db):
     now = dashboard._now_utc().isoformat()
-    later = dashboard._now_utc().isoformat()
+    later = (dashboard._now_utc() + timedelta(hours=2)).isoformat()   # the barn decides after the request is sent
     db.service_requests.insert_many([
         {"id": "sr_fenced", "barn_id": BARN, "horse_id": "h_fenced", "horse_name": "Fenced", "type": "farrier",
          "details": "Shoes off", "requested_by": "tr_now", "requester_name": "Tr_Now", "status": "pending",
          "created_at": now},
         {"id": "sr_open", "barn_id": BARN, "horse_id": "h_open", "horse_name": "Open", "type": "farrier",
          "details": "Trim", "requested_by": "tr_now", "requester_name": "Tr_Now", "status": "pending", "created_at": now},
+        {"id": "sr_no_horse", "barn_id": BARN, "type": "arena_use", "details": "Clinic setup", "requested_by": "tr_now",
+         "requester_name": "Tr_Now", "status": "pending", "created_at": now},   # names no horse, so no fence reaches it
         {"id": "sr_mine", "barn_id": BARN, "horse_id": "h_fenced", "horse_name": "Fenced", "type": "vet",
          "details": "Lame left fore", "requested_by": "mgr_removed", "requester_name": "Mgr_Removed",
          "status": "approved", "approved_at": later, "approved_by_user_id": "mgr_other", "created_at": now},
@@ -290,7 +292,8 @@ def _requests(db):
         {"id": "sr_rider_other", "barn_id": BARN, "horse_id": "h_fenced", "horse_name": "Fenced", "type": "vet",
          "details": "Teeth", "requested_by": "rider_other", "requester_name": "Rider_Other", "status": "approved",
          "approved_at": later, "approved_by_user_id": "mgr_other", "created_at": now}])
-    db.horses.update_one({"id": "h_fenced"}, {"$set": {"removed_custodian_user_ids": ["mgr_removed", "rider_removed"]}})
+    db.horses.update_one({"id": "h_fenced"},
+                         {"$set": {"removed_custodian_user_ids": ["mgr_removed", "rider_removed", "tr_old"]}})
     return now
 
 
@@ -307,7 +310,14 @@ AS_SENT = {"id", "barn_id", "horse_id", "type", "details", "requested_date", "re
 def test_a_removed_manager_sees_no_request_on_the_fenced_horse_but_their_own(client, db):
     _requests(db)
     rows = listed(client, "mgr_removed")
-    assert sorted(rows) == ["sr_mine", "sr_open"]   # never sr_fenced, sr_rider_removed or sr_rider_other
+    assert sorted(rows) == ["sr_mine", "sr_no_horse", "sr_open"]   # never sr_fenced, sr_rider_removed or sr_rider_other
+
+
+def test_a_removed_trainer_sees_no_request_on_the_fenced_horse(client, db):
+    _requests(db)
+    rows = listed(client, "tr_old")
+    assert sorted(rows) == ["sr_no_horse", "sr_open"]
+    assert rows["sr_open"]["status"] == "pending" and rows["sr_open"]["horse_name"] == "Open"
 
 
 def test_a_removed_manager_keeps_their_own_request_on_that_horse_only_as_they_sent_it(client, db):
@@ -323,7 +333,7 @@ def test_a_removed_manager_keeps_their_own_request_on_that_horse_only_as_they_se
 def test_another_barn_lead_sees_every_request_as_before(client, db):
     _requests(db)
     rows = listed(client, "mgr_other")
-    assert sorted(rows) == ["sr_fenced", "sr_mine", "sr_open", "sr_rider_other", "sr_rider_removed"]
+    assert sorted(rows) == ["sr_fenced", "sr_mine", "sr_no_horse", "sr_open", "sr_rider_other", "sr_rider_removed"]
     assert rows["sr_mine"]["status"] == "approved" and rows["sr_mine"]["horse_name"] == "Fenced"
     assert rows["sr_rider_removed"]["decline_reason"] == "Arena closed for the farrier"
 
@@ -349,8 +359,9 @@ def test_an_author_not_removed_sees_their_own_requests_as_before(client, db):
 def test_a_request_on_a_horse_with_no_fence_is_listed_for_everyone_as_before(client, db):
     _requests(db)
     for user in ("mgr_removed", "mgr_other", "tr_now"):
-        row = listed(client, user)["sr_open"]
-        assert row["status"] == "pending" and row["horse_name"] == "Open", user
+        rows = listed(client, user)
+        assert rows["sr_open"]["status"] == "pending" and rows["sr_open"]["horse_name"] == "Open", user
+        assert rows["sr_no_horse"]["status"] == "pending" and rows["sr_no_horse"]["details"] == "Clinic setup", user
 
 
 def test_community_help_routes_to_the_current_trainer(client, db):
