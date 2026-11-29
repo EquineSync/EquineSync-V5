@@ -550,8 +550,8 @@ def test_the_purchases_own_expired_session_closes_its_attempt(world):
 class _ResyncStripe:
     """What the resync reads: the Checkout Session by id, then its PaymentIntent."""
 
-    def __init__(self, session, intent_status="succeeded"):
-        self.session, self.intent_status = session, intent_status
+    def __init__(self, session, intent_status="succeeded", intent_error=None):
+        self.session, self.intent_status, self.intent_error = session, intent_status, intent_error
         self.v1 = self
         self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {"retrieve": self._session})()})()
         self.payment_intents = type("PaymentIntents", (), {"retrieve": self._intent})()
@@ -561,7 +561,8 @@ class _ResyncStripe:
         return _FakeStripeObj(self.session)
 
     def _intent(self, intent_id, params=None, options=None):
-        return _FakeStripeObj({"id": intent_id, "status": self.intent_status})
+        return _FakeStripeObj({"id": intent_id, "status": self.intent_status,
+                               **({"last_payment_error": self.intent_error} if self.intent_error else {})})
 
 
 def _resync(db, monkeypatch, row, **session_over):
@@ -599,33 +600,50 @@ def test_a_resync_that_loses_to_the_webhook_says_the_purchase_is_activated(world
     assert len(_notices(db, "trainer_package.purchased")) == 1
 
 
-# #1655: a bank-transfer purchase the buyer has not finished paying looks, to its PaymentIntent alone, like a returned
-# transfer: an unfinished Checkout's intent reads requires_payment_method, an abandoned one's reads canceled once the
-# Session expires. Only the Session's own status tells them apart. A Session that is still "open", or "expired"
-# without being completed, was never paid: the resync changes nothing, records no returned-payment fee and tells
-# nobody a transfer was returned. Only a "complete" Session whose payment then failed is a returned transfer.
-def _bank_resync(db, monkeypatch, row, session_status, intent_status):
+# #1655 (the lead's condition, 29 Nov 2026): the resync records a returned-payment fee only when Stripe shows a bank
+# transfer that was actually returned: the buyer completed the Checkout (Session "complete", so the transfer was
+# authorised), and the PaymentIntent's own payment then failed (requires_payment_method with its last_payment_error),
+# which is what Stripe's checkout.session.async_payment_failed reports. Everything else that is not a payment is
+# answered "unchanged": nothing is written to the purchase, no fee is recorded and nobody is told a transfer was
+# returned. A Checkout never authorised, abandoned, expired, or authorised and then cancelled was never returned.
+RETURNED = {"code": "insufficient_funds", "type": "invalid_request_error",
+                 "message": "The customer's account has insufficient funds to cover this payment."}
+
+
+def _bank_resync(db, monkeypatch, row, session_status, intent_status, intent_error=None):
     session = {"id": row["stripe_checkout_session_id"], "object": "checkout.session", "status": session_status,
-               "payment_status": "unpaid", "payment_intent": "pi_resync", "amount_total": row["amount_cents"],
-               "currency": "usd", "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False}
+               "payment_status": "unpaid", "payment_intent": "pi_resync" if intent_status else None,
+               "amount_total": row["amount_cents"], "currency": "usd",
+               "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False}
+    if session_status is None:
+        del session["status"]
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client",
-                        lambda api_key=None: _ResyncStripe(session, intent_status=intent_status))
+                        lambda api_key=None: _ResyncStripe(session, intent_status=intent_status, intent_error=intent_error))
     client, _ = _client(_admin(), db)
     return client.post(f"/api/admin/billing/trainer-package-purchases/{row['id']}/resync")
 
 
-@pytest.mark.parametrize("session_status, intent_status", [
-    ("open", "requires_payment_method"),
-    ("expired", "canceled"),
-    ("expired", "requires_payment_method"),
-], ids=["unfinished-checkout", "abandoned-checkout-expired", "expired-before-a-payment-method"])
-def test_a_resync_of_a_checkout_the_buyer_did_not_complete_changes_nothing(world, monkeypatch, session_status, intent_status):
+@pytest.mark.parametrize("session_status, intent_status, intent_error", [
+    ("open", None, None),
+    ("open", "requires_payment_method", None),
+    ("expired", "canceled", None),
+    ("expired", "requires_payment_method", None),
+    ("complete", "canceled", None),
+    ("complete", "requires_payment_method", None),
+    (None, "requires_payment_method", RETURNED),
+], ids=["never-authorised-no-intent-yet", "never-authorised", "abandoned-then-expired",
+        "expired-before-a-payment-method", "authorised-then-cancelled-not-returned",
+        "authorised-intent-reports-no-failure", "session-status-unreadable"])
+def test_a_resync_records_no_fee_unless_stripe_shows_a_returned_transfer(world, monkeypatch, session_status,
+                                                                        intent_status, intent_error):
     db, _ = world
     row = _bought(db, monkeypatch, rail="bank_transfer")
     assert row["settlement_status"] == "awaiting_authorization"
-    r = _bank_resync(db, monkeypatch, row, session_status, intent_status)
+    r = _bank_resync(db, monkeypatch, row, session_status, intent_status, intent_error)
     assert r.status_code == 200, r.text
-    assert r.json()["applied"] == "unchanged" and r.json()["intent_status"] == intent_status
+    answer = r.json()
+    assert answer["applied"] == "unchanged" and "reason" not in answer
+    assert (answer["session_status"], answer["intent_status"]) == (session_status, intent_status)
     assert _untouched(row) and "returned_payment_fee_due_cents" not in row
     assert row["settlement_status"] == "awaiting_authorization"
     assert db.notifications.rows == []
@@ -633,17 +651,31 @@ def test_a_resync_of_a_checkout_the_buyer_did_not_complete_changes_nothing(world
     assert ledger_row["type"] == "operator.resync" and ledger_row["processing_status"] == "ignored"
 
 
-@pytest.mark.parametrize("intent_status", ["canceled", "requires_payment_method"], ids=["cancelled", "returned"])
-def test_a_resync_of_a_completed_checkout_whose_transfer_failed_fails_it_with_the_fee(world, monkeypatch, intent_status):
-    """The buyer completed the Checkout, so the transfer was authorised; its payment then failed. That is a returned
-    transfer, and the resync applies what the webhook would have: the purchase fails and the fee is due."""
+@pytest.mark.parametrize("settlement", ["awaiting_authorization", "processing"],
+                         ids=["completion-event-lost", "transfer-was-processing"])
+def test_a_resync_of_a_returned_transfer_fails_it_with_the_fee_once(world, monkeypatch, settlement):
+    """The buyer completed the Checkout and the transfer was then returned: the resync applies what
+    async_payment_failed would have. The purchase fails, the fee is due and the buyer is told, once."""
     db, _ = world
     row = _bought(db, monkeypatch, rail="bank_transfer")
-    r = _bank_resync(db, monkeypatch, row, "complete", intent_status)
+    if settlement == "processing":
+        # The completion event arrived: the transfer was authorised and is processing.
+        assert _post(db, _event(row, payment_status="unpaid"))["processing_status"] == "ok"
+    assert row["settlement_status"] == settlement
+    r = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", RETURNED)
     assert r.status_code == 200, r.text
-    assert r.json()["applied"] == "failed"
-    assert row["status"] == "failed" and row["returned_payment_fee_due_cents"] == 2500
+    assert r.json()["applied"] == "failed" and r.json()["session_status"] == "complete"
+    assert row["status"] == "failed" and row["settlement_status"] == "returned"
+    assert row["returned_payment_fee_due_cents"] == 2500
     assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "ok"
+    told = len(db.notifications.rows)
+    assert told >= 1
+    # A second resync of the same returned transfer records no second fee and tells nobody again.
+    again = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", RETURNED)
+    assert again.status_code == 200, again.text
+    assert again.json()["applied"] == "unchanged"
+    assert row["returned_payment_fee_due_cents"] == 2500 and len(db.notifications.rows) == told
+
 
 
 @pytest.mark.parametrize("over, reason", [
@@ -657,7 +689,8 @@ def test_a_resync_of_a_returned_transfer_whose_session_does_not_match_cancels_no
                "payment_status": "unpaid", "payment_intent": "pi_resync", "amount_total": row["amount_cents"],
                "currency": "usd", "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False, **over}
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client",
-                        lambda api_key=None: _ResyncStripe(session, intent_status="canceled"))
+                        lambda api_key=None: _ResyncStripe(session, intent_status="requires_payment_method",
+                                                           intent_error=RETURNED))
     client, _ = _client(_admin(), db)
     r = client.post(f"/api/admin/billing/trainer-package-purchases/{row['id']}/resync")
     assert r.status_code == 200, r.text

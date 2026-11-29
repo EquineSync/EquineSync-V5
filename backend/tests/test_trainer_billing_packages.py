@@ -187,8 +187,10 @@ class _FakeStripeObj(dict):
 
 
 class _FakeStripeClient:
-    def __init__(self, calls, session_payment_status="paid", intent_status="succeeded", session_status="complete"):
+    def __init__(self, calls, session_payment_status="paid", intent_status="succeeded", session_status="complete",
+                 intent_error=None):
         self.calls = calls
+        self.intent_error = intent_error  # the PaymentIntent's own last_payment_error (#1655)
         self.v1 = self
         self.session_payment_status = session_payment_status
         self.intent_status = intent_status
@@ -238,7 +240,8 @@ class _FakeStripeClient:
 
     def _intent_retrieve(self, intent_id, params=None):
         self.calls.append({"kind": "payment_intent_retrieve", "id": intent_id, "params": params})
-        return _FakeStripeObj({"id": intent_id, "status": self.intent_status, "latest_charge": {"id": "ch_1", "transfer": "tr_1"}})
+        return _FakeStripeObj({"id": intent_id, "status": self.intent_status, "latest_charge": {"id": "ch_1", "transfer": "tr_1"},
+                               **({"last_payment_error": self.intent_error} if self.intent_error else {})})
 
     def _reversal_create(self, transfer_id, params=None, options=None):
         self.calls.append({"kind": "transfer_reversal", "transfer": transfer_id, "params": params})
@@ -1734,7 +1737,9 @@ def test_resync_activates_a_purchase_whose_settlement_event_was_never_delivered(
 def test_resync_fails_a_purchase_whose_transfer_was_returned(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
     calls: List[Dict[str, Any]] = []
-    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls, "unpaid", "canceled"))
+    # #1655: a returned transfer is the PaymentIntent's own failure: requires_payment_method with a last_payment_error.
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(
+        calls, "unpaid", "requires_payment_method", intent_error={"code": "insufficient_funds"}))
     db = _FakeDB()
     db.trainer_package_purchases.rows.append(_stuck_bank_purchase())
     client, _ = _client(_admin(), db)
