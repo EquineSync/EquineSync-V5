@@ -88,15 +88,25 @@ async def _payment_destination(intent_id: str) -> Optional[str]:
     return (intent.get("transfer_data") or {}).get("destination")
 
 
+async def _bound_by_lookup(db, invoice: Dict[str, Any], obj: Dict[str, Any]) -> bool:
+    """Whether the checkout lookup bound the session `obj` to the invoice's held claim (FF-33-R001): its receipt names
+    the session and the lookup that bound it. An invoice with no claim held has none."""
+    command = invoice.get("financial_command") or {}
+    if not command.get("id"):
+        return False
+    receipt = await db[financial_commands.COLLECTION].find_one({"_id": command["id"]},
+                                                               {"bound_by_lookup": 1, "session_id": 1})
+    return bool(receipt and receipt.get("bound_by_lookup") and receipt.get("session_id") == obj.get("id"))
+
+
 async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False, event_evidence=None,
                             outcome: Optional[Dict[str, Any]] = None):
     """Settle a barn invoice from its paid Checkout Session `obj`, as the payment webhook does. The one settle path:
     the webhook calls it for each paid event, and the checkout settle step (FF-33-R001, Q33 on #1670) calls it with a
     session read fresh from Stripe. Returns (ledger status, summary, invoice id); a second call changes nothing.
     `outcome`, when given, gets `wrote` True once this call's own write lands, and `released` True once this call's own
-    release of the checkout's claim lands; a release on an invoice already paid adds `paid_by`, the PaymentIntent that
-    invoice records as its payment. The settle step records what this call did, never what it infers from the invoice
-    (the webhook passes none)."""
+    release of the checkout's claim lands: the settle step records what this call did, never what it infers from the
+    invoice (the webhook passes none)."""
     existing = await db.invoices.find_one(
         {"id": invoice_id}, {"_id": 0},
     )
@@ -121,17 +131,23 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
                      "absent" if existing.get("amount_charged_cents") is None else "present")
         return ledger.STATUS_FAILED, f"invoice_payment_evidence_mismatch {invoice_id}", invoice_id
     if existing.get("status") in {"paid", "refunded", "partially_refunded"}:
+        if (existing.get("financial_command") and existing.get("stripe_payment_intent_id") != obj.get("payment_intent")
+                and await _bound_by_lookup(db, existing, obj)):
+            # FF-33-R001 (the eighth review of the settle PR): a claim the checkout lookup bound is released only for
+            # the payment the invoice records, as the re-read below requires; another PaymentIntent's payment is never
+            # taken for it, and the recorded payment's own event or the settle step releases the claim.
+            logger.error("%s: a lookup-bound payment named another PaymentIntent than the one that paid the invoice; "
+                         "nothing was applied. invoice=%s checkout_session=%s payment_intent=%s recorded=%s",
+                         PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"),
+                         existing.get("stripe_payment_intent_id"))
+            return ledger.STATUS_FAILED, f"invoice_paid_by_another_payment_intent {invoice_id}", invoice_id
         released = await financial_commands.finish_webhook(db, existing, obj, state="settled")
         if outcome is not None and released:
-            outcome.update(released=True, paid_by=existing.get("stripe_payment_intent_id"))
+            outcome["released"] = True
         return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
     if existing.get("status") not in {"open", "overdue"}:
         return ledger.STATUS_FAILED, f"invoice_not_collectable {invoice_id}", invoice_id
-    command = existing.get("financial_command") or {}
-    receipt = (await db[financial_commands.COLLECTION].find_one({"_id": command["id"]}, {"bound_by_lookup": 1,
-                                                                                         "session_id": 1})
-               if command.get("id") else None)
-    bound_session = bool(receipt and receipt.get("bound_by_lookup") and receipt.get("session_id") == obj.get("id"))
+    bound_session = await _bound_by_lookup(db, existing, obj)
     if bound_session:
         # FF-33-R001 (Q37 on #1670; Q34 point 3 and Q35: whichever path settles it): a session the checkout lookup
         # bound settles only once Stripe's PaymentIntent shows the money went to the account recorded for the attempt.
@@ -199,7 +215,7 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
                 # it is now, so a release already made is left as it is (the fourth review).
                 released = await financial_commands.finish_webhook(db, again, obj, state="settled")
                 if outcome is not None and released:
-                    outcome.update(released=True, paid_by=again.get("stripe_payment_intent_id"))
+                    outcome["released"] = True
                 return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
         return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
     if outcome is not None:

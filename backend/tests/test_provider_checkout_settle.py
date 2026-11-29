@@ -299,18 +299,16 @@ def test_a_settle_and_its_payment_event_at_once_settle_once(monkeypatch):
     run(check, monkeypatch)
 
 
-def test_an_invoice_its_event_paid_with_another_payment_intent_during_the_read_is_held_and_named(monkeypatch):
-    """The seventh review of the settle PR: an event for the bound session naming another PaymentIntent settles the
-    invoice while the step reads Stripe. The invoice is paid, but not by this session's PaymentIntent, so the answer is
-    held with that named, never "already settled", and the webhook's function is not called."""
+@pytest.mark.parametrize("when", ["during_the_session_read", "just_before_the_call"])
+def test_an_invoice_its_event_paid_with_another_payment_intent_is_held_and_named(monkeypatch, when):
+    """The seventh and eighth reviews of the settle PR: an event for the bound session naming another PaymentIntent
+    settles the invoice while the step runs: while it reads Stripe (the webhook's function is then not called), or just
+    before it calls that function (which refuses). The invoice is paid, but not by this session's PaymentIntent, so the
+    answer is held with that named, never "already settled", and its audit note shows the invoice as last read. Run
+    again, it is refused before Stripe is read, naming the payment the invoice records."""
     import asyncio
     from routes import service_provider_payments as spp
     calls, real = [], spp.mark_provider_invoice_paid
-
-    async def spy(db_, invoice_id, obj, **kwargs):
-        calls.append(obj.get("payment_intent"))
-        return await real(db_, invoice_id, obj, **kwargs)
-    monkeypatch.setattr(spp, "mark_provider_invoice_paid", spy)
 
     async def check(c, world):
         row, session = await _bound(c, world, monkeypatch)
@@ -322,7 +320,15 @@ def test_an_invoice_its_event_paid_with_another_payment_intent_during_the_read_i
             late = _late(session, row, "card")
             late["data"]["object"]["payment_intent"] = "pi_other"
             assert (await c.post(WEBHOOK, json=late)).status_code == 200
-        world.fake.while_read = lambda: asyncio.run_coroutine_threadsafe(deliver(), loop).result(timeout=60)
+
+        async def spy(db_, invoice_id, obj, **kwargs):
+            calls.append(obj.get("payment_intent"))
+            if when == "just_before_the_call" and kwargs.get("outcome") is not None:
+                await deliver()
+            return await real(db_, invoice_id, obj, **kwargs)
+        monkeypatch.setattr(spp, "mark_provider_invoice_paid", spy)
+        if when == "during_the_session_read":
+            world.fake.while_read = lambda: asyncio.run_coroutine_threadsafe(deliver(), loop).result(timeout=60)
         sink = []
         capture_audit(monkeypatch, sink)
         r = await _settle(world.db, row)
@@ -331,10 +337,42 @@ def test_an_invoice_its_event_paid_with_another_payment_intent_during_the_read_i
         assert (detail["verdict"], detail["differs"]) == ("held", ["invoice_paid_by_another_payment_intent"]), detail
         stored = await _state(world.db, row)
         assert (stored["status"], stored["stripe_payment_intent_id"]) == ("paid", "pi_other")
-        assert calls == ["pi_other"] and await _settle_rows(world.db) == []  # the event's call only
+        # The event's call only, or the step's and, inside it, the event's.
+        assert calls == (["pi_other"] if when == "during_the_session_read" else [INTENT, "pi_other"]), calls
+        assert await _settle_rows(world.db) == []
         [outcome] = [a for a in sink if a["action"] == AUDIT]
         assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "held"
         assert outcome["metadata"]["after"]["status"] == "paid"  # as the step last read it
+        again = await _settle(world.db, row)
+        assert again.status_code == 409, again.text
+        assert "already settled" in again.text and "PaymentIntent pi_other" in again.text, again.text
+    run(check, monkeypatch)
+
+
+def test_an_invoice_paid_by_this_payment_and_refunded_meanwhile_is_already_settled(monkeypatch):
+    """The eighth review of the settle PR: the payment event settles the invoice with this session's PaymentIntent and
+    it is refunded, both just before the step calls the webhook's function, which refuses an invoice that is no longer
+    `paid`. It was paid by this payment, so the answer is "already settled", as on a barn invoice, never held."""
+    from routes import service_provider_payments as spp
+    real = spp.mark_provider_invoice_paid
+
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+
+        async def event_then_refund(db_, invoice_id, obj, **kwargs):
+            monkeypatch.setattr(spp, "mark_provider_invoice_paid", real)
+            assert (await c.post(WEBHOOK, json=_late(session, row, "card"))).status_code == 200
+            await world.db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"status": "refunded"}})
+            return await real(db_, invoice_id, obj, **kwargs)
+        monkeypatch.setattr(spp, "mark_provider_invoice_paid", event_then_refund)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(world.db, row)
+        assert r.status_code == 409 and isinstance(r.json()["detail"], str) and "already settled" in r.text, r.text
+        assert await _settle_rows(world.db) == []
+        [outcome] = [a for a in sink if a["action"] == AUDIT]
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "already_settled"
     run(check, monkeypatch)
 
 
