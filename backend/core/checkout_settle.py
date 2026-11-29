@@ -24,11 +24,13 @@ money moves.
 A second settle, or the payment event arriving after one, changes nothing: the route refuses an invoice already settled,
 with its claim released, before it reads Stripe, and the webhook's function answers an invoice already paid without
 writing it again. The function says what this call did (`outcome`: its own write, and on a barn invoice its own release
-of the checkout's claim), and the step records exactly that, never what it infers from the invoice; if the event or
-another settle paid the invoice while this one ran, the step says it was already settled and records nothing. A barn
-invoice left paid with its bound claim still held (a release that failed) is finished by running the step again, or by
-its payment event: the function's already-paid branch releases the claim, recorded `claim_released` (the reviews of
-the settle PR).
+of the checkout's claim), and the step records exactly that, never what it infers from the invoice. If the event or
+another settle paid the invoice with this session's PaymentIntent while this one ran, the step says it was already
+settled and records nothing; an invoice the step finds paid by any other payment is answered `held`, and the step does
+not act on it. A barn invoice left paid with its bound claim still held (a release that failed) is finished by running
+the step again, or by its payment event: the function's already-paid branch releases the claim, recorded
+`claim_released` with the PaymentIntent the invoice records as its payment. Where the step cannot tell what its call
+did, it says so, and a run again is safe (the reviews of the settle PR).
 
 Behind FINANCE_FEATURES=checkout_lookup for barn invoices and provider_checkout_lookup for provider invoices: each
 surface goes live on its own evidence (Q36 on #1714).
@@ -67,13 +69,6 @@ ALREADY_DURING_READ_BARN = (ALREADY_DURING_READ + " If the invoice still shows t
 # A run again that found nothing to release: its claim was released meanwhile (the fifth review of the settle PR).
 ALREADY_RELEASED_BARN = ("This invoice was already settled, and its checkout claim was released while the settle step "
                          "ran, by its payment event or another run of the step; this one recorded nothing.")
-
-
-def row_unrecorded(action_id: str) -> str:
-    """Said of a settle or release that happened and whose billing-actions row could not be written (the fifth review):
-    its audit intent row, written before anything else, names it (the sixth review)."""
-    return (f" Its billing-actions row could not be written; the audit log records this action under id "
-            f"{action_id}.")
 RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it "
             "(an expiry, or a returned bank transfer). The settle step does not apply to it, and a later checkout on it "
             "is settled by its own payment events. Nothing was read or changed.")
@@ -101,8 +96,30 @@ WORDS = {
     "amount": "the amount is not the one claimed",
     "currency": "the currency is not the one claimed",
     "destination": "the money did not go to the account recorded for this attempt",
-    "invoice_paid_by_another_payment_intent": "the invoice was paid meanwhile by another PaymentIntent",
+    "invoice_paid_by_another_payment_intent": ("the invoice is recorded paid by another payment, not this session's "
+                                               "PaymentIntent"),
 }
+
+
+def row_unrecorded(action_id: str) -> str:
+    """Said of a settle or release that happened and whose billing-actions row could not be written (the fifth review):
+    its audit rows, the intent written before anything else, carry the action's id in `metadata.action_id` (the sixth
+    and seventh reviews)."""
+    return (f" Its billing-actions row could not be written; the audit log records this action with "
+            f"metadata.action_id {action_id}.")
+
+
+def paid_elsewhere(paid_by: Optional[str], session_intent: Optional[str]) -> str:
+    """Said of a claim released on a barn invoice that records another payment than the session's (the seventh
+    review): the release is the one the payment event would make, and the payment is the operator's to check."""
+    named = f"PaymentIntent {paid_by}" if paid_by else "no PaymentIntent"
+    return (f" The invoice records {named} as its payment, not this session's {session_intent}: check this payment "
+            "in Stripe.")
+
+
+def barn_state(invoice: Dict[str, Any]) -> Dict[str, Any]:
+    """A barn invoice's status and claim state, as the audit notes record them."""
+    return {"status": invoice.get("status"), "command_state": (invoice.get("financial_command") or {}).get("state")}
 
 
 def intent_id(session: Dict[str, Any]) -> Optional[str]:
@@ -168,11 +185,15 @@ def evidence(session: Dict[str, Any], intent: Dict[str, Any], *, now: str) -> Di
 
 def ledger_entry(*, action: str, settle_id: str, invoice: Dict[str, Any], session_id: str, payment_intent_id: str,
                  reason: str, user: Dict[str, Any], now: str, verdict: str = SETTLED,
-                 claim_released: Optional[bool] = None) -> Dict[str, Any]:
+                 claim_released: Optional[bool] = None,
+                 session_payment_intent_id: Optional[str] = None) -> Dict[str, Any]:
     """The settle's billing-actions row, keyed by its audit intent's id. Written only for what this call did: its own
     settle (`SETTLED`), or, on a barn invoice, its release of a checkout claim left held by a settle or a payment
-    event (`CLAIM_RELEASED`). `claim_released` says, on a barn row, whether this call's release landed."""
+    event (`CLAIM_RELEASED`). `claim_released` says, on a barn row, whether this call's release landed.
+    `payment_intent_id` is the invoice's payment; `session_payment_intent_id` is given only when the session's differs
+    (a release on an invoice another payment paid, the seventh review)."""
     return {**({"claim_released": claim_released} if claim_released is not None else {}),
+            **({"session_payment_intent_id": session_payment_intent_id} if session_payment_intent_id else {}),
         "id": f"billing_action_{uuid4().hex[:12]}", "action": action, "tier": "platform", "settle_id": settle_id,
         "invoice_id": invoice["id"], "barn_id": invoice.get("barn_id"), "verdict": verdict, "session_id": session_id,
         "payment_intent_id": payment_intent_id, "reason": reason,

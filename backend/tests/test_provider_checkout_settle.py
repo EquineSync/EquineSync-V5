@@ -299,6 +299,45 @@ def test_a_settle_and_its_payment_event_at_once_settle_once(monkeypatch):
     run(check, monkeypatch)
 
 
+def test_an_invoice_its_event_paid_with_another_payment_intent_during_the_read_is_held_and_named(monkeypatch):
+    """The seventh review of the settle PR: an event for the bound session naming another PaymentIntent settles the
+    invoice while the step reads Stripe. The invoice is paid, but not by this session's PaymentIntent, so the answer is
+    held with that named, never "already settled", and the webhook's function is not called."""
+    import asyncio
+    from routes import service_provider_payments as spp
+    calls, real = [], spp.mark_provider_invoice_paid
+
+    async def spy(db_, invoice_id, obj, **kwargs):
+        calls.append(obj.get("payment_intent"))
+        return await real(db_, invoice_id, obj, **kwargs)
+    monkeypatch.setattr(spp, "mark_provider_invoice_paid", spy)
+
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+        world.fake.intents["pi_other"] = {**world.fake.intents[INTENT], "id": "pi_other"}
+        loop = asyncio.get_running_loop()
+
+        async def deliver():
+            late = _late(session, row, "card")
+            late["data"]["object"]["payment_intent"] = "pi_other"
+            assert (await c.post(WEBHOOK, json=late)).status_code == 200
+        world.fake.while_read = lambda: asyncio.run_coroutine_threadsafe(deliver(), loop).result(timeout=60)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(world.db, row)
+        assert r.status_code == 409, r.text
+        detail = r.json()["detail"]
+        assert (detail["verdict"], detail["differs"]) == ("held", ["invoice_paid_by_another_payment_intent"]), detail
+        stored = await _state(world.db, row)
+        assert (stored["status"], stored["stripe_payment_intent_id"]) == ("paid", "pi_other")
+        assert calls == ["pi_other"] and await _settle_rows(world.db) == []  # the event's call only
+        [outcome] = [a for a in sink if a["action"] == AUDIT]
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "held"
+        assert outcome["metadata"]["after"]["status"] == "paid"  # as the step last read it
+    run(check, monkeypatch)
+
+
 def test_a_payment_event_just_before_the_settle_call_settles_once(monkeypatch):
     """The event lands after the settle step read the invoice again and before it calls the webhook's function: the
     function finds the invoice already paid by this PaymentIntent and writes nothing, so the settle records nothing and
