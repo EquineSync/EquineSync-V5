@@ -204,3 +204,72 @@ def test_an_editor_offer_by_a_delegator_who_is_not_current_here_is_refused_befor
             assert await db.delegations.count_documents({}) == 0
 
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_an_editor_grant_whose_capabilities_are_not_a_list_is_refused_as_before(_require_mongo, monkeypatch, switch):
+    """PR 2's validator check reads the capabilities only with the switch on and only when they are a list, so a
+    malformed request is refused by the editor's field check before any receipt, whatever the switch says."""
+    _switch(monkeypatch, switch == "on")
+
+    async def check(db):
+        await access_seed(db)
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            version = await _version(client, "", "access_delegation", "barn")
+            for n, caps in enumerate((5, True, 1.5)):
+                data = {"to_user_id": "trainer", "capabilities": caps, "reason": "Synthetic coverage",
+                        "ends_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()}
+                r = await _command(client, "", "access_delegation", "grant", "barn", version, data, f"r004-bad-{n}")
+                assert r.status_code == 422, (caps, r.text)
+                assert "Review the required fields for this access action." in r.text, r.text
+            assert await db.registered_editor_command_receipts.count_documents(
+                {"request_id": {"$regex": "^r004-bad-"}}) == 0
+            assert await db.delegations.count_documents({}) == 0
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_with_the_switch_off_an_editor_grant_by_a_manager_whose_role_is_suspended_is_unchanged(_require_mongo,
+                                                                                              monkeypatch):
+    """The validator's check is for offers only: with the switch off the editor grant is as on main."""
+    _switch(monkeypatch, False)
+
+    async def check(db):
+        await access_seed(db)
+        await db.users.update_one({"id": "manager"}, {"$set": {"role_status": "suspended"}})
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await _grant(client, "r004-off-suspended")
+            assert r.status_code in (200, 201), r.text
+            row = await db.delegations.find_one({"to_user_id": "trainer"}, {"_id": 0})
+            assert row["status"] == "active", row
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_offer_of_a_capability_the_session_does_not_hold_keeps_grants_own_words(_require_mongo,
+                                                                                         monkeypatch):
+    """The validator refuses only where grant's own role and capability checks on the session would pass, so a
+    trainer offering a capability their role does not hold hears grant's own refusal, even while not current here."""
+    _switch(monkeypatch, True)
+    trainer = {"id": "trainer", "barn_id": "barn", "role": "trainer"}
+
+    async def check(db):
+        await access_seed(db)
+        await db.users.update_one({"id": "trainer"}, {"$set": {"role_status": "suspended"}})
+        transport = httpx.ASGITransport(app=access_app(db, trainer))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            version = await _version(client, "", "access_delegation", "barn")
+            data = {"to_user_id": "manager", "capabilities": ["safety_stop:lift"], "reason": "Synthetic coverage",
+                    "ends_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()}
+            r = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-own-words")
+            assert r.status_code == 403, r.text
+            assert "You do not hold safety_stop:lift yourself" in r.text, r.text
+            assert "Only a current member here" not in r.text, r.text
+            assert await db.delegations.count_documents({}) == 0
+
+    run_db(check)
