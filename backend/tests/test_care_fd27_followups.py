@@ -13,7 +13,7 @@ from routes import dashboard
 
 BARN = "barn_fd27b"
 USERS = {"mgr_removed": "barn_manager", "mgr_other": "barn_manager", "tr_old": "trainer", "tr_now": "trainer",
-         "rider_removed": "rider", "rider_other": "rider"}
+         "rider_removed": "rider", "rider_other": "rider", "owner_former": "horse_owner"}
 
 
 def h(user):
@@ -364,8 +364,10 @@ def test_a_request_on_a_horse_with_no_fence_is_listed_for_everyone_as_before(cli
         assert rows["sr_no_horse"]["status"] == "pending" and rows["sr_no_horse"]["details"] == "Clinic setup", user
 
 
-# The editor sources read the same list for the same screens (core/service_editor_commands.request_source), so they
-# follow the same rule, through the same helper: a removed reader's rows, and their version, are the list's.
+# The editor sources read the requests for the same screens (core/service_editor_commands.request_source), so they
+# follow the list's rule, through the same helper: a removed reader gets a request on that horse only if they sent it,
+# and that one as they sent it, in the review and in the version alike. (A reader who isn't a barn lead also gets their
+# own owner care requests there, which the list doesn't return; the same rule holds for those.)
 
 EDITOR_SOURCES = ("service_request_editor", "service_decision_portal", "service_decision_notice")
 
@@ -405,6 +407,42 @@ def test_an_editor_sources_version_doesnt_tell_a_removed_reader_the_barn_decided
     assert source(client, "mgr_removed")[0] == removed
     assert source(client, "rider_removed")[0] == author
     assert source(client, "mgr_other")[0] != other   # a reader the fence doesn't reach sees the list change, as before
+
+
+def _decide(client, user, adapter, base, target, request_id):
+    return client.post(f"/api/editor-commands/{adapter}/decline", headers=h(user), json={
+        "request_id": request_id, "base_version": base, "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"},
+        "data": {"target_id": target, "reason": ""}})
+
+
+def test_a_removed_manager_can_still_decide_a_request_the_fence_doesnt_reach_after_the_barn_decided_one_it_does(client, db):
+    _requests(db)
+    removed, _ = source(client, "mgr_removed", "service_decision_portal")
+    other, _ = source(client, "mgr_other", "service_decision_portal")
+    db.service_requests.update_one({"id": "sr_fenced"}, {"$set": {"status": "declined", "decline_reason": "Not this week"}})
+    decided = _decide(client, "mgr_removed", "service_decision_portal", removed, "sr_open", "fd27-decision-0001")
+    assert decided.status_code == 200, decided.text   # their version never held sr_fenced, so it still stands
+    assert db.service_requests.find_one({"id": "sr_open"})["status"] == "declined"
+    stale = _decide(client, "mgr_other", "service_decision_portal", other, "sr_no_horse", "fd27-decision-0002")
+    assert stale.status_code == 409, stale.text   # a reader the fence doesn't reach is sent to review the change, as before
+    assert db.service_requests.find_one({"id": "sr_no_horse"})["status"] == "pending"
+
+
+def test_an_editor_source_keeps_a_former_owners_care_request_only_as_they_sent_it(client, db):
+    now = _requests(db)
+    db.service_requests.insert_one({
+        "id": "osr_former", "source": "owner_care_ledger", "horse_id": "h_fenced", "barn_id": BARN,
+        "owner_user_id": "owner_former", "request_type": "care_follow_up", "message": "Check the left fore",
+        "preferred_contact": "app", "status": "new", "created_at": now, "updated_at": now, "resolved_at": None,
+        "resolved_by_user_id": None, "staff_note": None})
+    db.horses.update_one({"id": "h_fenced"}, {"$addToSet": {"removed_custodian_user_ids": "owner_former"}})
+    version, rows = source(client, "owner_former")
+    assert rows == {"osr_former": {"id": "osr_former", "horse_id": "h_fenced", "created_at": now, "status": "sent"}}
+    later = (dashboard._now_utc() + timedelta(hours=3)).isoformat()
+    db.service_requests.update_one({"id": "osr_former"}, {"$set": {
+        "status": "resolved", "staff_note": "Seen by the vet", "resolved_at": later, "resolved_by_user_id": "mgr_other",
+        "updated_at": later, "arena_projection": {"state": "complete"}, "recovery_decision": {"request_id": "r1"}}})
+    assert source(client, "owner_former") == (version, rows)   # nothing the barn wrote since reaches them
 
 
 def test_an_editor_source_is_unchanged_for_a_reader_the_fence_doesnt_reach(client, db):

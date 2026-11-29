@@ -23,8 +23,9 @@ class Decision(BaseModel):
     reason:str=''
 async def request_source(db,user):
     extra={} if barn_scope.is_barn_lead(user) else {'$or':[{'requested_by':user['id']},{'owner_user_id':user['id']}]}
-    # FD-27 (lead, #1700): the rows GET /service-requests gives this reader, by the same rule (core/service_request_fence),
-    # so a removed reader's review and source_version never carry what the barn did since on that horse.
+    # FD-27 (lead, #1700): GET /service-requests's rule, through the same helper (core/service_request_fence): a request
+    # on a horse whose owner removed this reader only if they sent it, and as they sent it, so their review and
+    # source_version never carry what the barn did since on that horse.
     extra,fenced=await service_request_fence.reader_scope(db,user,extra)
     rows=await db.service_requests.find(barn_filter(user,extra),{'_id':0}).sort('id',1).to_list(10001)
     if len(rows)>10000:raise HTTPException(409,'Service-request inventory requires a bounded review before editing')
