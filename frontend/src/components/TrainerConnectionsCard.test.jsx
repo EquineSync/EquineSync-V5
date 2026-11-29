@@ -37,6 +37,19 @@ test("renders nothing when switched off, and on a dashboard nothing for an owner
   expect(api.get).not.toHaveBeenCalledWith("/trainer-authority/clients/candidates");
 });
 
+// The mutant kit for 1c-5: the test above looks before the switch's answer is applied, so it cannot tell whether a
+// switched-off card would go on to show its connections. Here the answer has been applied: nothing shows, on the
+// connections page as on a dashboard, and the connections are never read.
+test.each([["the connections page", false], ["a dashboard (quiet)", true]])(
+  "a switched-off card shows nothing once the switch has answered, and never reads the connections: %s", async (_where, quiet) => {
+    api.get.mockImplementation(serve({ on: false, links: [link()] }));
+    const { container } = render(<TrainerConnectionsCard quiet={quiet} />);
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer-authority/capabilities"));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(container).toBeEmptyDOMElement();
+    expect(api.get).not.toHaveBeenCalledWith("/trainer-authority/clients");
+  });
+
 test("a failed list of people to invite leaves the trainer's connections shown", async () => {
   useAuth.mockReturnValue({ user: { id: "t1", role: "trainer" } });
   api.get.mockImplementation((url) => url.endsWith("/candidates") ? Promise.reject(new Error("offline"))
