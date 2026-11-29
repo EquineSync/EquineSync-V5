@@ -684,3 +684,22 @@ def test_an_earlier_copys_date_is_read_only_from_a_guardian_copy_of_this_request
         assert [entry["at"] for entry in listed] == [*times.values(), "2026-11-28T08:00:00+00:00"]
         assert [entry.get("earlier_copy", "absent") for entry in listed] == [{"kept_at": None}, {"kept_at": None}, None]
     on_mongo(scenario)
+
+
+
+def test_a_childs_footing_no_longer_holds_once_the_childs_profile_has_ended(on_mongo, ds, voids, monkeypatch):
+    # The kit at 349fdf83: K08 (whether a footing holds skips the rule's checks) survived, because its named test is
+    # decided earlier by the role. The check it removes that nothing else makes on that path: the child's profile
+    # still stands. Once the profile has ended, no id ties, and a footing on the child's grounds no longer holds.
+    switched_on(monkeypatch)
+
+    async def scenario(db, api):
+        await the_childs_agreement(db, api, monkeypatch, rider=TIED)
+        await a_lesson(db)
+        await opened(db)
+        await db.student_profiles.update_one({"id": CHILD}, {"$set": {"archived_at": "2026-11-01T00:00:00Z"}})
+        answer = await shown(db)
+        assert answer["trainers"] == []
+        entry = only(answer.get("opened") or [])
+        assert entry["by"] == person("Trina") and entry["footing"]["ground"] == "lesson" and entry["holds"] is False
+    on_mongo(scenario)
