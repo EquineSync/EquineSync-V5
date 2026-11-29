@@ -1,46 +1,48 @@
 #!/usr/bin/env python3
-"""Read-only count: stored ties to a student profile, by the profile half of #1736's check and by who made each tied row
-(issue #1736, step 3).
+"""Read-only count: stored ties to a student profile, by whether each names a current profile in its row's barn, and by
+who made each tied row (issue #1736, step 3).
 
-From #1736 on, a rider record's ``student_profile_id`` and a lesson's own are checked when they are written: the
-profile must exist, must not have ended, and must be in the record's barn (core/student_profile_ties.py). Rows written
-before then were stored as given, and a trainer could write them. This script tells the lead, per barn, how many
-stored ties name a profile the check would refuse, and who made the rows that carry them, before anything is decided
-about them. It writes nothing and has no apply step.
+From #1736 on, a rider record's ``student_profile_id`` and a lesson's own are checked when they are written: the writer
+must be barn management, and the profile must exist, must not have ended, and must be in the record's barn
+(core/student_profile_ties.py). Rows written before then were stored as given, and a trainer could write them. This
+script tells the lead, per barn, how many stored ties name no current profile in their row's barn as they are stored,
+and who made the rows that carry them, before anything is decided about them. It writes nothing and has no apply step.
 
 LEAD-RUN, on staging first, with the read-only connection from 1Password: never put it on a command line. It imports
 no app code and runs under ``python -I``. It reads four collections, ``student_profiles``, ``users`` (id, barn id and
 role only), ``riders`` and ``lessons``, and never prints names, person ids or profile ids: only barn ids and counts.
 
-Per barn, for ``riders`` and for ``lessons``, each row whose ``student_profile_id`` is set counts in ``tied`` and in
-exactly one of the next five:
+Per barn, for ``riders`` and for ``lessons``, each row whose ``student_profile_id`` is set (anything but None and "")
+counts in ``tied`` and in exactly one of the next five, as the value is stored:
 - ``stands``: a profile with that id is in the row's barn and has not ended;
 - ``profile_missing``: no profile has that id;
 - ``profile_other_barn``: the profile is in another barn (a row naming no barn counts here: it is in no profile's barn);
 - ``profile_ended``: the profile is in the row's barn but has ended (deleted, archived, or a status of deleted,
   archived or inactive: core/rider_access.is_live_record, copied here);
-- ``malformed``: the stored value is not a string, or has spaces around it (readers match ids exactly, so as stored
-  it ties nothing; #1736's check trims a new one).
-None, "" and only spaces tie nothing, as the check reads them, and are not counted.
+- ``malformed``: a string with spaces around it, or of only spaces: readers match ids exactly and drop only None and ""
+  (core/child_rider_trainers._lesson_tie), so such a value ties nothing, and beside another record's real id it breaks
+  that tie; or not a string at all, which a reader may match (an equality query matches an array's element) or fail
+  on. #1736's check trims a new id, and reads one of only spaces as no tie.
 
 The same rows count again, each in exactly one of four, by who made the row (``created_by`` on a rider record,
-``created_by_user_id`` on a lesson since #1745). In the code on main ``bde4e079`` only a row's creation writes its tie, and an
-approved request's lesson is made by its approver, so the maker is who wrote the tie through the app. The role they held then is not kept: it is
-read from the role on their user record now, whether or not that account can still sign in. So these say which rows to
-look at, not what a maker could do when they wrote the tie:
+``created_by_user_id`` on a lesson since #1745). In the code on main ``bde4e079`` only a row's creation writes its tie,
+and an approved request's lesson is made by its approver; so, for rows written under that code, the maker is who wrote
+the tie through the app. The role they held then is not kept: it is read from the role on their user record now,
+whether or not that account can still sign in. So these say which rows to look at, not what a maker could do when they
+wrote the tie:
 - ``maker_management_now``: the maker's home barn is the row's barn and their role there is admin, barn owner or barn
   manager;
 - ``maker_other_now``: the maker's home barn is the row's barn, in any other role (a trainer among them);
-- ``maker_not_home_here``: no such person, or their home barn is another (a guest member counts here: memberships are
-  not read);
+- ``maker_not_home_here``: no such person (a deleted account among them), or their home barn is another (a guest member
+  counts here: memberships are not read);
 - ``maker_not_recorded``: the row names no maker (rider records before their maker was kept, lessons before #1745).
 
 ``stands_maker_other_now``, ``stands_maker_not_home_here`` and ``stands_maker_not_recorded`` are on top of those: the
 rows whose profile ``stands``, by their maker, where that maker is not management now. Only ``stands_maker_other_now``
-holds ties the role half of the check would refuse today (a maker at home in this barn, in another role); a guest
-member's role in a barn comes from their membership there, which is not read, and a maker not recorded cannot be
-judged. The role half refuses a tie from any maker outside management, whatever its profile: those rows are in
-``maker_other_now`` beside the profile counts, not crossed with them.
+is known to hold ties the role half of the check would refuse today (a maker at home in this barn, in another role).
+``stands_maker_not_home_here`` may hold some too, unjudged: a guest member's role in a barn comes from their membership
+there, which is not read, and a deleted maker's role is gone. A maker not recorded cannot be judged. Beside the profile
+counts, the ties the role half is known to refuse, whatever their profile, are in ``maker_other_now``.
 """
 from __future__ import annotations
 
@@ -102,7 +104,7 @@ def count(db):
     for name in COLLECTIONS:
         for row in getattr(db, name).find({}, {"_id": 0, "barn_id": 1, "student_profile_id": 1, MAKER_FIELDS[name]: 1}):
             value = row.get("student_profile_id")
-            if value is None or (isinstance(value, str) and not value.strip()):
+            if value is None or value == "":
                 continue
             counts = out[_key(row.get("barn_id")) or "unknown"][name]
             counts["tied"] += 1
