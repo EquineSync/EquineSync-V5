@@ -676,6 +676,7 @@ test('a 404 that lands after a newer read answered leaves the answer, never the 
  expect(screen.getByTestId('complete-btn-gate')).toBeInTheDocument();
  expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
  expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+ expect(screen.getByTestId('card-zone')).toBeInTheDocument();
 });
 
 test('after a 401 and then an answer, a 404 is said as a refusal again, never as the sign-in line',async()=>{
