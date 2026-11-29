@@ -178,3 +178,28 @@ def test_an_editor_grant_whose_notice_cannot_be_written_saves_no_offer(_require_
             assert await db.notifications.count_documents({}) == 0
 
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_offer_by_a_delegator_who_is_not_current_here_is_refused_before_its_receipt(_require_mongo,
+                                                                                             monkeypatch):
+    """PR 2: with the switch on, grant's refusal of a delegator its acceptance would refuse is made before the editor
+    claims the command's receipt, so the delegator sees it refused, not held."""
+    _switch(monkeypatch, True)
+
+    async def check(db):
+        await access_seed(db)
+        await db.users.update_one({"id": "manager"}, {"$set": {"role_status": "suspended"}})
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            end = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+            version = await _version(client, "", "access_delegation", "barn")
+            data = {"to_user_id": "trainer", "capabilities": ["training:write"], "ends_at": end,
+                    "reason": "Synthetic coverage"}
+            r = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-not-current")
+            assert r.status_code == 403, r.text
+            assert r.json()["detail"] == "Only a current member here who holds each capability can offer it", r.text
+            assert await db.registered_editor_command_receipts.count_documents({"request_id": "r004-not-current"}) == 0
+            assert await db.delegations.count_documents({}) == 0
+
+    run_db(check)

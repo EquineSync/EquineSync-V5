@@ -4,10 +4,12 @@
 import React from "react";
 const mockAccessExecute = jest.fn();
 const mockRefreshSource = jest.fn();
+const mockReviewSource = jest.fn();
+const mockScope = { _expectedUser: "me", _expectedBarn: "barn" };
 const mockAccessForms = {};
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => {
   mockAccessForms[options.name] = options;
-  return { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, read: require("../lib/api").api.get, refreshSource: mockRefreshSource,
+  return { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, read: require("../lib/api").api.get, refreshSource: mockRefreshSource, reviewSource: mockReviewSource, requestConfig: mockScope,
     guardLeave: action => action(), execute: async (action, data) => { const result = await mockAccessExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
   };
 } }));
@@ -27,7 +29,7 @@ const listing = (data) => api.get.mockImplementation((url) => url === "/delegati
   : url === "/staff-portal/staff-directory" ? Promise.resolve({ data: [{ id: "g1", full_name: "Gus Groom", role: "groom" }] })
   : Promise.resolve({ data: [] }));
 const listed = () => api.get.mock.calls.filter(([url]) => url === "/delegations").length;
-beforeEach(() => { api.get.mockReset(); api.post.mockReset(); toast.success.mockReset(); toast.error.mockReset(); mockRefreshSource.mockReset(); });
+beforeEach(() => { api.get.mockReset(); api.post.mockReset(); toast.success.mockReset(); toast.error.mockReset(); mockRefreshSource.mockReset(); mockReviewSource.mockReset(); });
 
 test("delegates incident resolution to a groom until a date, with a reason", async () => {
   api.get.mockImplementation((url) => {
@@ -72,7 +74,7 @@ test("with offers off, the card is as it was: its copy, its toast, and Revoke on
 test("with offers on, the copy and the toast say a delegation applies once it is accepted", async () => {
   listing({ acceptance_required: true, can_delegate: true, delegable_capabilities: ["incident:resolve"] });
   render(<DelegationCard />);
-  expect(await screen.findByText("Offer one of your capabilities to a named person for a window, with a reason. It applies once they accept it, and ends on the date or when you revoke it. An offer nobody answers lapses at that date. Nothing here changes anyone's role.")).toBeInTheDocument();
+  expect(await screen.findByText("Offer one or more of your capabilities to a named person for a window, with a reason. It applies once they accept it, while you are a current member here, and ends on the date or when you revoke it. An offer nobody answers lapses at that date. Nothing here changes anyone's role.")).toBeInTheDocument();
   expect(screen.getByTestId("delegation-submit")).toHaveTextContent("Offer");
   fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
   fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
@@ -90,12 +92,14 @@ test("the person an offer names accepts it, and the list reloads", async () => {
   expect(screen.queryByTestId("delegation-withdraw-d2")).not.toBeInTheDocument();
   const before = listed();
   fireEvent.click(screen.getByTestId("delegation-accept-d2"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "accept" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "accept" }, mockScope));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
   await waitFor(() => expect(listed()).toBeGreaterThan(before));
   expect(mockAccessExecute).not.toHaveBeenCalled();
-  // The answer changed a row the editor reviews, so its baseline is read again before the person's next editor action.
-  expect(mockRefreshSource).toHaveBeenCalledTimes(1);
+  // The answer changed a row the editor reviews: the editor shows the current record for review, and keeps its
+  // baseline (which may belong to a restored draft) until the person accepts the reviewed values.
+  expect(mockReviewSource).toHaveBeenCalledTimes(1);
+  expect(mockRefreshSource).not.toHaveBeenCalled();
 });
 
 test("the person an offer names declines it, with a reason or without one", async () => {
@@ -105,12 +109,13 @@ test("the person an offer names declines it, with a reason or without one", asyn
   fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
   fireEvent.change(screen.getByLabelText("Reason for declining (optional)"), { target: { value: "Away that week" } });
   fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "decline", reason: "Away that week" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "decline", reason: "Away that week" }, mockScope));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Declined"));
-  expect(mockRefreshSource).toHaveBeenCalledTimes(1);
+  expect(mockReviewSource).toHaveBeenCalledTimes(1);
+  expect(mockRefreshSource).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
   fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
-  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/delegations/d2/respond", { decision: "decline" }));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/delegations/d2/respond", { decision: "decline" }, mockScope));
 });
 
 test("an answer the server refuses shows why", async () => {
@@ -121,6 +126,7 @@ test("an answer the server refuses shows why", async () => {
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This offer can no longer be accepted"));
   expect(toast.success).not.toHaveBeenCalled();
   expect(mockRefreshSource).not.toHaveBeenCalled();
+  expect(mockReviewSource).not.toHaveBeenCalled();
 });
 
 test("the delegator withdraws an offer not yet answered, with a reason", async () => {
@@ -180,7 +186,7 @@ test("with offers off, an offer left from when they were on reads as an offer an
 test("with offers on, someone who cannot delegate is told what an offer to them means", async () => {
   listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
   render(<DelegationCard />);
-  expect(await screen.findByText("A delegation offered to you hands you one of the delegator's capabilities for a window. It grants nothing until you accept it, and ends on its date or when it is revoked. An offer you don't answer lapses at that date. Nothing here changes your role.")).toBeInTheDocument();
+  expect(await screen.findByText("A delegation offered to you hands you one or more of the delegator's capabilities for a window. It grants nothing until you accept it, works only while they are a current member here, and ends on its date or when it is revoked. An offer you don't answer lapses at that date. Nothing here changes your role.")).toBeInTheDocument();
 });
 
 test("in its offers-only form the card offers no Revoke, which those roles can never use", async () => {

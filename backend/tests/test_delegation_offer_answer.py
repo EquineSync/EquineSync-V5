@@ -5,7 +5,7 @@ With ``IDENTITY_FEATURES=delegation_acceptance`` on:
   ``grant`` made, for the delegator at the moment of acceptance: a current member at this barn, in a role that
   delegates, holding each capability now (by role, or by a delegation of their own), each still delegable. If any of
   that no longer holds, accepting answers 409 "This offer can no longer be accepted" and changes nothing. Declining is
-  not re-checked.
+  not re-checked. ``grant`` makes the same check when it offers, so no offer starts out unacceptable.
 - **The delegate is told.** A new offer writes one in-app notice to the person it names, through the one notice
   writer, so C47 routes a minor's notice with their guardian. The offer and its notice are written in one transaction:
   if either cannot be written, neither is. The notice names the delegate, so a guardian's copy is true for its reader,
@@ -168,20 +168,23 @@ def test_a_delegator_who_holds_the_capability_by_a_delegation_qualifies_while_it
         assert _row(db, offered["id"]) == before
 
 
-@pytest.mark.parametrize("membership", ["stands", "has ended"])
+@pytest.mark.parametrize("membership", ["stands", "has ended", "is a groom's here, though a trainer at home"])
 def test_a_delegator_who_works_here_by_membership_qualifies_while_it_stands(client, isolated_app_database, monkeypatch,
                                                                            membership):
-    """Someone whose home barn is elsewhere and who is a trainer here by a facility membership: the re-check reads the
-    membership, as their session here would."""
+    """Someone whose home barn is elsewhere and who works here by a facility membership: the re-check reads the
+    membership's standing and role here, as their session here would, not their role at home."""
     db = isolated_app_database
     _seed(db)
     _switch(monkeypatch, True)
-    db.users.insert_one({"id": "o_guest", "email": "guest@example.test", "full_name": "Gil Guest", "role": "groom",
+    groom_here = membership.startswith("is a groom")
+    db.users.insert_one({"id": "o_guest", "email": "guest@example.test", "full_name": "Gil Guest",
+                         "role": "trainer" if groom_here else "groom",
                          "barn_id": OTHER_BARN, "email_verified": True, "account_status": "active",
                          "role_status": "active", "minor_status": "adult"})
     db.account_memberships.insert_one({"id": "m-guest", "user_id": "o_guest", "barn_id": BARN, "account_id": BARN,
-                                       "source": "invite", "role": "trainer", "account_type": "facility",
-                                       "membership_status": "active" if membership == "stands" else "ended"})
+                                       "source": "invite", "role": "groom" if groom_here else "trainer",
+                                       "account_type": "facility",
+                                       "membership_status": "ended" if membership == "has ended" else "active"})
     now = datetime.now(timezone.utc)
     db.delegations.insert_one({"id": "dlg_guest", "barn_id": BARN, "status": "pending", "from_user_id": "o_guest",
                                "from_name": "Gil Guest", "from_role": "trainer", "to_user_id": GROOM[0],
@@ -195,6 +198,51 @@ def test_a_delegator_who_works_here_by_membership_qualifies_while_it_stands(clie
     else:
         assert r.status_code == 409 and r.json()["detail"] == NOT_ANSWERABLE, r.text
         assert _row(db, "dlg_guest") == before
+
+
+def test_someone_here_by_membership_offers_through_grant_and_the_offer_can_be_accepted(client, isolated_app_database,
+                                                                                    monkeypatch):
+    """grant and the re-check agree for someone acting here by a membership (the active barn header)."""
+    from core.active_barn import HEADER
+
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, True)
+    db.users.insert_one({"id": "o_guest", "email": "guest@example.test", "full_name": "Gil Guest", "role": "groom",
+                         "barn_id": OTHER_BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    db.account_memberships.insert_one({"id": "m-guest", "user_id": "o_guest", "barn_id": BARN, "account_id": BARN,
+                                       "source": "invite", "role": "trainer", "account_type": "facility",
+                                       "membership_status": "active"})
+    r = client.post("/api/delegations",
+                    headers={"Authorization": f"Bearer {create_token('o_guest', 'groom', OTHER_BARN)}", HEADER: BARN},
+                    json={"to_user_id": GROOM[0], "capabilities": [CAP], "reason": REASON,
+                          "ends_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()})
+    assert r.status_code == 201, r.text
+    assert r.json()["barn_id"] == BARN and r.json()["status"] == "pending"
+    accepted = _respond(client, r.json()["id"], "accept")
+    assert accepted.status_code == 200 and accepted.json()["status"] == "active", accepted.text
+
+
+NOT_CURRENT = "Only a current member here who holds each capability can offer it"
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_a_delegator_whose_role_here_is_suspended_cannot_offer_with_the_switch_on(client, isolated_app_database,
+                                                                                  monkeypatch, switch):
+    """With the switch on, grant refuses an offer its acceptance would refuse; with it off, grant is unchanged."""
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, switch == "on")
+    db.users.update_one({"id": TRAINER[0]}, {"$set": {"role_status": "suspended"}})
+    r = client.post("/api/delegations", headers=_headers(TRAINER),
+                    json={"to_user_id": GROOM[0], "capabilities": [CAP], "reason": REASON,
+                          "ends_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()})
+    if switch == "on":
+        assert r.status_code == 403 and r.json()["detail"] == NOT_CURRENT, r.text
+        assert db.delegations.count_documents({}) == 0 and db.notifications.count_documents({}) == 0
+    else:
+        assert r.status_code == 201 and r.json()["status"] == "active", r.text
 
 
 def test_declining_is_not_re_checked(client, isolated_app_database, monkeypatch):
@@ -292,23 +340,44 @@ def test_a_transient_transaction_error_is_retried_and_saves_one_offer_and_one_no
     assert [n["event_id"] for n in _notices(db)] == [offered["id"]]
 
 
+def _minor(db, birthdate, status, guardian):
+    db.users.insert_one({"id": TEEN[0], "email": "teen@example.test", "full_name": "Tia Teen", "role": TEEN[1],
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": status, **({"birthdate": birthdate} if birthdate else {})})
+    if guardian:
+        db.users.insert_one({"id": PARENT[0], "email": "parent@example.test", "full_name": "Pat Parent",
+                             "role": PARENT[1], "barn_id": BARN, "email_verified": True, "account_status": "active",
+                             "birthdate": "1980-01-01", "minor_status": "adult"})
+        db.student_profiles.insert_one({"id": "sp_teen", "barn_id": BARN, "user_id": TEEN[0], "birthdate": birthdate,
+                                        "minor_status": status})
+        db.guardian_links.insert_one({"id": "gl_teen", "barn_id": BARN, "student_profile_id": "sp_teen",
+                                      "guardian_user_id": PARENT[0], "status": "active",
+                                      "authority_scopes": ["COMMUNICATION"], "version": 1})
+
+
+@pytest.mark.parametrize("birthdate,status,guardian,readers", [
+    ("2018-05-01", "under_13", True, [PARENT[0]]),   # the guardian only
+    (None, "unknown", False, []),                    # held: no guardian who may receive it
+])
+def test_c47_decides_who_is_told_of_an_offer_to_a_minor_and_the_offer_is_saved_all_the_same(
+        client, isolated_app_database, monkeypatch, birthdate, status, guardian, readers):
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, True)
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    _minor(db, birthdate, status, guardian)
+    offered = _offer(client, by=TRAINER, to=TEEN[0])
+    assert _row(db, offered["id"])["status"] == "pending"
+    assert sorted(r["user_id"] for r in _notices(db)) == readers
+
+
 def test_a_minor_delegates_notice_goes_with_their_guardian(client, isolated_app_database, monkeypatch):
     """C47: a 13-to-17-year-old keeps the notice and their guardian gets a copy."""
     db = isolated_app_database
     _seed(db)
     _switch(monkeypatch, True)
     monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
-    db.users.insert_many([
-        {"id": TEEN[0], "email": "teen@example.test", "full_name": "Tia Teen", "role": TEEN[1], "barn_id": BARN,
-         "email_verified": True, "account_status": "active", "role_status": "active", "birthdate": "2011-05-01",
-         "minor_status": "minor_13_to_17"},
-        {"id": PARENT[0], "email": "parent@example.test", "full_name": "Pat Parent", "role": PARENT[1], "barn_id": BARN,
-         "email_verified": True, "account_status": "active", "birthdate": "1980-01-01", "minor_status": "adult"}])
-    db.student_profiles.insert_one({"id": "sp_teen", "barn_id": BARN, "user_id": TEEN[0], "birthdate": "2011-05-01",
-                                    "minor_status": "minor_13_to_17"})
-    db.guardian_links.insert_one({"id": "gl_teen", "barn_id": BARN, "student_profile_id": "sp_teen",
-                                  "guardian_user_id": PARENT[0], "status": "active",
-                                  "authority_scopes": ["COMMUNICATION"], "version": 1})
+    _minor(db, "2011-05-01", "minor_13_to_17", True)
     _offer(client, by=TRAINER, to=TEEN[0])
     rows = _notices(db)
     assert sorted(r["user_id"] for r in rows) == sorted([TEEN[0], PARENT[0]]), rows
