@@ -63,7 +63,10 @@ class _Paid(lookup_tests._Stripe):
         meanwhile, self.while_read = self.while_read, None
         if meanwhile:
             meanwhile()
-        return dict(self.substitute or next(s for s in self.sessions if s["id"] == session_id))
+        found = self.substitute or next((s for s in self.sessions if s["id"] == session_id), None)
+        if found is None:  # as Stripe answers an unknown id (a StopIteration would hang the thread's future)
+            raise stripe.InvalidRequestError(f"No such checkout.session: '{session_id}'", "id")
+        return dict(found)
 
     def _intent(self, intent_id, params=None, options=None):
         self.reads.append(("payment_intent", intent_id))
@@ -72,6 +75,8 @@ class _Paid(lookup_tests._Stripe):
         meanwhile = self.while_intent_read.pop(sum(1 for kind, _ in self.reads if kind == "payment_intent"), None)
         if meanwhile:
             meanwhile()
+        if intent_id not in self.intents:  # as Stripe answers an unknown id
+            raise stripe.InvalidRequestError(f"No such payment_intent: '{intent_id}'", "id")
         return dict(self.intents[intent_id])
 
 
