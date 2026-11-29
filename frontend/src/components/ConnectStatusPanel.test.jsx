@@ -26,7 +26,8 @@ const shown = () => document.querySelector("[data-connect-status]")?.getAttribut
 beforeEach(() => { jest.resetAllMocks(); });
 
 test("a failed read is said in place with Try again, never a toast, and Try again shows the panel", async () => {
-  api.get.mockRejectedValueOnce(fail(503)).mockResolvedValue({ data: STATUS });
+  let answer;
+  api.get.mockRejectedValueOnce(fail(503)).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
   render(<ConnectStatusPanel surface="provider" testid="provider-connect-status" />);
   const said = await screen.findByTestId("provider-connect-status-read-failed");
   expect(said).toHaveTextContent("Could not load payout status.");
@@ -34,10 +35,22 @@ test("a failed read is said in place with Try again, never a toast, and Try agai
   expect(toast.error).not.toHaveBeenCalled();
   expect(shown()).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  await act(async () => { answer({ data: STATUS }); });
   await waitFor(() => expect(shown()).toBe("onboarding"));
   expect(screen.queryByTestId("provider-connect-status-read-failed")).toBeNull();
   expect(api.get).toHaveBeenCalledTimes(2);
   expect(api.get).toHaveBeenLastCalledWith("/service-provider/connect/status");
+});
+
+test("once Try again has answered, the onboarding link's 403 shows nothing while the panel reads again", async () => {
+  api.get.mockRejectedValueOnce(fail(503)).mockResolvedValueOnce({ data: STATUS }).mockImplementation(() => new Promise(() => {}));
+  api.post.mockRejectedValue(fail(403));
+  const { container } = render(<ConnectStatusPanel surface="provider" testid="provider-connect-status" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  fireEvent.click(await screen.findByTestId("provider-connect-status-onboard"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  expect(container).toBeEmptyDOMElement();
 });
 
 test.each([[403], [404]])("a refused read (%s) hides the panel and says nothing", async (status) => {

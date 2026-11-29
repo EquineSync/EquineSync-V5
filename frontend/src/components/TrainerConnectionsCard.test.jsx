@@ -225,6 +225,18 @@ describe("the card's reads", () => {
     expect(reads("/trainer-authority/clients")).toBe(1);
   });
 
+  test("for a trainer, a decision's own 401 clears the invitation form with the connections", async () => {
+    useAuth.mockReturnValue({ user: { id: "t1", role: "trainer" } });
+    api.get.mockImplementation(plan({ "/trainer-authority/clients": [{ links: [link({ side: "trainer", can_accept: false,
+      can_decline: false, can_withdraw: true })] }] }));
+    api.post.mockRejectedValue(fail(401));
+    render(<TrainerConnectionsCard quiet />);
+    expect(await screen.findByTestId("trainer-connections-invite")).toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId("trainer-connection-withdraw-tcl_1"));
+    expect(await screen.findByTestId("trainer-connections-read-signed-out")).toBeInTheDocument();
+    expect(screen.queryByTestId("trainer-connections-invite")).toBeNull();
+  });
+
   test("a decision's own 403 removes the connections at once and reads them again", async () => {
     let answer;
     api.get.mockImplementation(plan({ "/trainer-authority/clients": [{ links: [link(), CLIENT_LINK] },

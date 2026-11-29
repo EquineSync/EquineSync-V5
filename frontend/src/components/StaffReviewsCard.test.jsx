@@ -283,6 +283,22 @@ describe("the card's reads", () => {
     expect(screen.getByTestId("staff-reviews-truncated")).toHaveTextContent("Showing the most recent reviews only");
   });
 
+  test("a capabilities answer the card cannot read is a failed read, never a crash", async () => {
+    api.get.mockImplementation(plan({}, { "/staff-reviews/capabilities": [{ enabled: true, can_write: true }] }));
+    render(<StaffReviewsCard />);
+    expect(await screen.findByTestId("staff-reviews-read-failed")).toHaveTextContent("Performance reviews could not be loaded.");
+  });
+
+  test("a supervisor change reads everyone's reviews again for someone who also writes them", async () => {
+    useAuth.mockReturnValue({ user: { id: "o1", role: "barn_owner" } });
+    api.get.mockImplementation(plan({ can_write: true, can_set_supervisors: true }, { "/staff-reviews": [listOf(review())] }));
+    api.put.mockResolvedValue({ data: {} });
+    render(<StaffReviewsCard />);
+    fireEvent.change(await screen.findByTestId("staff-review-supervisor-g1"), { target: { value: "t1" } });
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/staff-reviews")).toHaveLength(2));
+    expect(api.get).toHaveBeenLastCalledWith("/staff-reviews", { params: {} });
+  });
+
   test("a refused list of the staff you review hides the picker, and the reviews stay shown", async () => {
     api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews/staff": [fail(403)], "/staff-reviews": [listOf(review())] }));
     render(<StaffReviewsCard />);
