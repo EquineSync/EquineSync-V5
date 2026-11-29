@@ -2943,7 +2943,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     )
     async def approve_sr(sr_id: str, request: Request, user=Depends(get_current_user)):
         require(user, "service_request:approve")
-        scope = barn_filter(user, {"id": sr_id})
+        # FD-27 (lead, #1700, 29 Nov 01:38Z): a request on a horse whose owner removed the decider is answered as an id
+        # that does not exist, before the status check, so the 409 never names its status.
+        scope = barn_filter(user, {"id": sr_id, **(await service_request_fence.decision_clause(db, user))})
         existing = await db.service_requests.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Service request not found")
@@ -3022,7 +3024,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def decline_sr(sr_id: str, request: Request, body: Optional[DeclineSRBody] = None,
                           user=Depends(get_current_user)):
         require(user, "service_request:decline")
-        scope = barn_filter(user, {"id": sr_id})
+        # FD-27 (lead, #1700, 29 Nov 01:38Z): as for approval, a request on a fenced horse is an id that does not exist.
+        scope = barn_filter(user, {"id": sr_id, **(await service_request_fence.decision_clause(db, user))})
         existing = await db.service_requests.find_one(scope, {"_id": 0, "status": 1})
         if not existing:
             raise HTTPException(404, "Service request not found")

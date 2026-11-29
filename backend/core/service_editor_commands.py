@@ -74,7 +74,8 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
             def handlers(action):
                 async def preflight(body,user,context,base):
                     await verify_source(db,user,base)
-                    row=await db.service_requests.find_one(barn_filter(user,{'id':body.target_id,'status':'pending'}))
+                    # FD-27 (lead, #1700, 29 Nov 01:38Z): a request on a fenced horse is answered as an id that does not exist.
+                    row=await db.service_requests.find_one(barn_filter(user,{'id':body.target_id,'status':'pending',**(await service_request_fence.decision_clause(db,user))}))
                     if not row:raise HTTPException(409,'This request is no longer pending')
                     if action=='approve' and row.get('type')=='arena_use':await check_arena_availability(db,row['barn_id'],arena_reservation_data(row))
                 async def execute(body,request,user,context,base,request_id):
