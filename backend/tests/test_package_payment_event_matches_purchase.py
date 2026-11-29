@@ -23,6 +23,7 @@ are those of test_package_purchase_retry_once.py.
 """
 from __future__ import annotations
 
+import copy
 import itertools
 import sys
 from pathlib import Path
@@ -639,8 +640,8 @@ def _bank_resync(db, monkeypatch, row, session_status, intent_status, intent_err
     ("open", "requires_payment_method", RETURNED),
     ("expired", "requires_payment_method", RETURNED),
     ("complete", "canceled", RETURNED),
-    ("complete", "requires_action", None),
-    ("complete", "processing", None),
+    ("complete", "requires_action", RETURNED),
+    ("complete", "processing", RETURNED),
     ("complete", "requires_payment_method", MICRODEPOSIT["payment_method_microdeposit_failed"]),
     ("complete", "requires_payment_method", MICRODEPOSIT["payment_method_microdeposit_verification_attempts_exceeded"]),
     ("complete", "requires_payment_method", MICRODEPOSIT["payment_method_microdeposit_verification_timeout"]),
@@ -648,7 +649,7 @@ def _bank_resync(db, monkeypatch, row, session_status, intent_status, intent_err
         "expired-before-a-payment-method", "authorised-then-cancelled-not-returned",
         "authorised-intent-reports-no-failure", "session-status-unreadable",
         "a-failed-attempt-then-abandoned", "a-failed-attempt-then-expired", "cancelled-after-a-failed-attempt",
-        "microdeposits-awaiting-verification", "transfer-still-processing",
+        "microdeposits-awaiting-verification-after-a-failed-attempt", "transfer-still-processing-after-a-failed-attempt",
         "microdeposits-could-not-be-sent", "microdeposit-attempts-exceeded", "microdeposits-never-verified"])
 def test_a_resync_records_no_fee_unless_stripe_shows_a_returned_transfer(world, monkeypatch, session_status,
                                                                         intent_status, intent_error):
@@ -667,9 +668,12 @@ def test_a_resync_records_no_fee_unless_stripe_shows_a_returned_transfer(world, 
     assert ledger_row["type"] == "operator.resync" and ledger_row["processing_status"] == "ignored"
 
 
-@pytest.mark.parametrize("settlement", ["awaiting_authorization", "processing"],
-                         ids=["completion-event-lost", "transfer-was-processing"])
-def test_a_resync_of_a_returned_transfer_fails_it_with_the_fee_once(world, monkeypatch, settlement):
+@pytest.mark.parametrize("settlement, failure", [
+    ("awaiting_authorization", RETURNED),
+    ("processing", RETURNED),
+    ("processing", {"type": "invalid_request_error"}),
+], ids=["completion-event-lost", "transfer-was-processing", "a-failure-with-no-code-is-still-a-return"])
+def test_a_resync_of_a_returned_transfer_fails_it_with_the_fee_once(world, monkeypatch, settlement, failure):
     """The buyer completed the Checkout and the transfer was then returned: the resync applies what
     async_payment_failed would have. The purchase fails, the fee is due and the buyer is told, once."""
     db, _ = world
@@ -678,7 +682,7 @@ def test_a_resync_of_a_returned_transfer_fails_it_with_the_fee_once(world, monke
         # The completion event arrived: the transfer was authorised and is processing.
         assert _post(db, _event(row, payment_status="unpaid"))["processing_status"] == "ok"
     assert row["settlement_status"] == settlement
-    r = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", RETURNED)
+    r = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", failure)
     assert r.status_code == 200, r.text
     assert r.json()["applied"] == "failed" and r.json()["session_status"] == "complete"
     assert row["status"] == "failed" and row["settlement_status"] == "returned"
@@ -686,8 +690,8 @@ def test_a_resync_of_a_returned_transfer_fails_it_with_the_fee_once(world, monke
     assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "ok"
     assert len(_notices(db, "trainer_package.payment_returned")) == 1
     # A second resync of the same returned transfer changes nothing: no second fee, nobody told again.
-    failed = dict(row)
-    again = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", RETURNED)
+    failed = copy.deepcopy(row)
+    again = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", failure)
     assert again.status_code == 200, again.text
     assert again.json()["applied"] == "unchanged"
     assert row == failed and len(_notices(db, "trainer_package.payment_returned")) == 1
