@@ -71,7 +71,7 @@ from fastapi.responses import JSONResponse
 import logging
 
 import stripe
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
 from core import audit
@@ -155,6 +155,17 @@ def _require_billing_action(user: Dict[str, Any], key: str) -> None:
     a later D-04 delegation (BA on the money actions, PA BA on eight repairs)
     runs nothing."""
     _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
+
+
+async def _held_state(collection, invoice_id: str, projection: Dict[str, int], state, action_id: str) -> Dict[str, Any]:
+    """A checkout settle held on Stripe's record: the invoice as it is now, for its audit note and words, or `not_read`
+    when it cannot be read. The refusal stands either way, and this call wrote nothing (CodeRabbit on #1783)."""
+    try:
+        return state(await collection.find_one({"id": invoice_id}, projection) or {})
+    except Exception:
+        logger.exception("checkout settle %s: the invoice could not be read for its held answer", action_id)
+        return {"status": "not_read", "settlement_status": "not_read"} if "settlement_status" in projection else {
+            "status": "not_read", "command_state": "not_read"}
 
 
 def _require_comp_authority(user: Dict[str, Any]) -> None:
@@ -268,6 +279,16 @@ class KycResyncBody(BaseModel):
 
 class CheckoutLookupBody(BaseModel):
     reason: str = Field(..., min_length=3, max_length=2000)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_said(cls, value: str) -> str:
+        """A reason of spaces is no reason: the lookups and settles record it trimmed, three characters at least
+        (CodeRabbit on #1783)."""
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("a reason of at least 3 characters is required")
+        return value
 
 
 class KycOverrideBody(BaseModel):
@@ -2121,6 +2142,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "payment_intent_id": intent_ref, "differs": differs, "reason": body.reason, "before": before},
         ) as act:
             current = (await db.invoices.find_one({"id": invoice_id}, read_back) or {}) if not differs else {}
+            if differs:  # held on Stripe's record: the note and words say the invoice as now (CodeRabbit)
+                held_after = await _held_state(db.invoices, invoice_id, read_back, settle.barn_state, act.action_id)
             paid_then = current.get("status") in paid_statuses
             if paid_then and current.get("stripe_payment_intent_id") != intent_ref:
                 # Paid, but not by this session's PaymentIntent: the step does not act on it, whatever its claim (the
@@ -2479,6 +2502,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             current = ((await db.provider_invoices.find_one(
                 {"id": invoice_id}, {"_id": 0, "status": 1, "settlement_status": 1, "stripe_payment_intent_id": 1})
                         or {}) if not differs else {})
+            if differs:  # held on Stripe's record: the note and words say the invoice as now (CodeRabbit)
+                held_after = await _held_state(
+                    db.provider_invoices, invoice_id, {"_id": 0, "status": 1, "settlement_status": 1},
+                    lambda row: {k: row.get(k) for k in ("status", "settlement_status")}, act.action_id)
             paid_then = current.get("status") in {"paid", "refunded", "partially_refunded"}
             if paid_then and current.get("stripe_payment_intent_id") != intent_ref:
                 # Paid, but not by this session's PaymentIntent: the step does not act on it (the seventh review of

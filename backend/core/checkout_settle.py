@@ -117,11 +117,12 @@ WORDS = {
 
 
 def row_unrecorded(action_id: str) -> str:
-    """Said of a settle or release that happened and whose billing-actions row could not be written (the fifth review):
-    its audit rows, the intent written before anything else, carry the action's id in `metadata.action_id` (the sixth
-    and seventh reviews)."""
-    return (f" Its billing-actions row could not be written; the audit log records this action with "
-            f"metadata.action_id {action_id}.")
+    """Said of a settle or release that happened and whose billing-actions row could not be confirmed written (the
+    fifth review): its insert may have landed with its reply lost (CodeRabbit on #1783), so the row is looked for by
+    `settle_id`, and its audit rows, the intent written before anything else, carry the action's id in
+    `metadata.action_id` (the sixth and seventh reviews)."""
+    return (f" Its billing-actions row could not be confirmed written (its insert may have landed): look for it by "
+            f"settle_id {action_id}; the audit log records this action with metadata.action_id {action_id}.")
 
 
 def already(paid_by: Optional[str]) -> str:

@@ -210,6 +210,59 @@ def test_a_bound_session_stripe_shows_paid_is_settled_from_its_record(monkeypatc
     asyncio.run(scenario(check, monkeypatch))
 
 
+def test_a_reason_is_trimmed_and_never_blank(monkeypatch):
+    """CodeRabbit on #1783: a reason of spaces is no reason. The settle step, and the lookup whose body it shares,
+    refuse one that is blank once trimmed (422), and a reason is recorded trimmed."""
+    padded = "  " + REASON["reason"] + "  "
+
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        for blank in ("   ", " \t\n ", "  ab  "):
+            assert (await _settle(db, row, body={"reason": blank})).status_code == 422, blank
+            assert (await _lookup(db, row, body={"reason": blank})).status_code == 422, blank
+        assert fake.reads == [] and await _settle_rows(db) == []
+        r = await _settle(db, row, body={"reason": padded})
+        assert r.status_code == 200, r.text
+        [entry] = await _settle_rows(db)
+        assert entry["reason"] == REASON["reason"]
+        [intent] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle.intent"]
+        assert intent["metadata"]["reason"] == REASON["reason"]
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_held_answer_reads_the_invoice_its_event_settled_meanwhile(monkeypatch):
+    """CodeRabbit on #1783: Stripe's record differs from the claim (here it shows the session unpaid) while the
+    payment event settles the invoice. The answer stays held with what differs, never weakened, and its note and words
+    are the invoice as read after, paid, never the state the step began with."""
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        fake.substitute = {**session, "payment_status": "unpaid"}  # what Stripe answers the step
+        loop = asyncio.get_running_loop()
+
+        async def deliver():
+            async with _hooks(db) as hook:
+                assert (await hook.post(WEBHOOK, json=_late(session, row, "card"))).status_code == 200
+        fake.while_read = lambda: asyncio.run_coroutine_threadsafe(deliver(), loop).result(timeout=60)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(db, row)
+        detail = r.json()["detail"]
+        assert r.status_code == 409 and detail["differs"] == ["session_not_paid"], r.text
+        assert detail["next_step"].startswith("Nothing was changed") and "already recorded paid" in detail["next_step"]
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
+        assert outcome["metadata"]["after"] == {"status": "paid", "command_state": None}, outcome
+        assert await _settle_rows(db) == []
+    asyncio.run(scenario(check, monkeypatch))
+
+
 def test_the_settle_has_no_age_test(monkeypatch):
     """Q33 on #1670 (no age test), shown, not only said (the whole-PR review of the settle PR): a checkout whose claim
     was made 60 days ago, and whose session Stripe created then, is settled as a fresh one is. The 30 days of Stripe's
@@ -573,7 +626,7 @@ def test_a_settle_whose_claim_release_fails_is_finished_by_running_it_again(monk
         capture_audit(monkeypatch, sink)
         first = await _settle(db, row)
         assert first.status_code == 500 and CLAIM_UNRELEASED in first.text, first.text
-        assert "row could not be written" not in first.text  # its row was written
+        assert "row could not be confirmed written" not in first.text  # its row was written
         [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
         assert outcome["outcome"] == "uncertain" and outcome["metadata"]["verdict"] == "settled_claim_unreleased"
         assert outcome["metadata"]["after"] == {"status": "paid", "command_state": "provider_pending"}
@@ -902,7 +955,8 @@ def test_a_settle_whose_row_cannot_be_written_says_so(monkeypatch):
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["verdict"] == "settled" and body["action"] is None and body["row_recorded"] is False
-        assert "row could not be written" in body["next_step"] and body["audit"]["audit_action_id"] in body["next_step"]
+        assert "row could not be confirmed written" in body["next_step"], body  # it may exist (CodeRabbit on #1783)
+        assert body["audit"]["audit_action_id"] in body["next_step"] and "settle_id" in body["next_step"], body
         assert "metadata.action_id" in body["next_step"]  # the field the audit rows carry it in (the seventh review)
         [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
         assert outcome["outcome"] == "success" and outcome["metadata"]["row_recorded"] is False
@@ -932,7 +986,8 @@ def test_a_settle_whose_row_and_release_both_fail_says_both(monkeypatch):
         capture_audit(monkeypatch, sink)
         r = await _settle(db, row)
         [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
-        assert r.status_code == 500 and CLAIM_UNRELEASED in r.text and "row could not be written" in r.text, r.text
+        assert r.status_code == 500 and CLAIM_UNRELEASED in r.text and "row could not be confirmed written" in r.text, \
+            r.text
         assert outcome["metadata"]["action_id"] in r.text
     asyncio.run(scenario(check, monkeypatch))
 
@@ -1122,13 +1177,16 @@ def test_an_ordinary_checkouts_late_event_still_releases_its_claim_whatever_its_
     asyncio.run(scenario(check, monkeypatch))
 
 
-def _read_back_fails(monkeypatch):
-    """From the call on, the settle step's read of the invoice after the webhook's function fails."""
+def _read_back_fails(monkeypatch, invoice_id, hits):
+    """From here on, every read of this invoice fails, counted in `hits`: armed once the webhook's function has
+    returned, so only the settle step's read after it is hit (CodeRabbit on #1783)."""
     from motor.motor_asyncio import AsyncIOMotorCollection
     real_find_one = AsyncIOMotorCollection.find_one
 
     def read_back_fails(self, *args, **kwargs):
-        if self.name == "invoices" and len(args) > 1 and (args[1] or {}).get("stripe_payment_intent_id") == 1:
+        if self.name == "invoices" and args and args[0] == {"id": invoice_id}:
+            hits.append(1)
+
             async def fail():
                 raise RuntimeError("the invoice store is unavailable")
             return fail()
@@ -1144,7 +1202,7 @@ def test_an_invoice_that_cannot_be_read_again_is_answered_for_what_is_known(monk
     step assumes nothing and says this run wrote nothing (500, recorded uncertain). When the function refused, its
     refusal is the answer: held, with nothing written."""
     from routes import barn_invoice_payments as hooks
-    real, restore = hooks.mark_invoice_paid, []
+    real, restore, hits = hooks.mark_invoice_paid, [], []
 
     async def check(c, db, actors, actor):
         fake = _Paid()
@@ -1165,19 +1223,22 @@ def test_an_invoice_that_cannot_be_read_again_is_answered_for_what_is_known(monk
                 async with _hooks(db) as hook:
                     code = 500 if case == "refused_paid_by_another" else 200
                     assert (await hook.post(WEBHOOK, json=event)).status_code == code
-            restore.append(_read_back_fails(monkeypatch))
-            return await real(db_, invoice_id, obj, **kwargs)
+            answer = await real(db_, invoice_id, obj, **kwargs)
+            restore.append(_read_back_fails(monkeypatch, invoice_id, hits))
+            return answer
         monkeypatch.setattr(hooks, "mark_invoice_paid", call_then_fail)
         sink = []
         capture_audit(monkeypatch, sink)
         r = await _settle(db, row)
         restore[0]()
+        assert hits, "the read after the function never failed"  # the fault fired (CodeRabbit on #1783)
         assert await _settle_rows(db) == []
         [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
         if case == "refused":
             assert r.status_code == 409, r.text
             assert r.json()["detail"]["differs"] == ["invoice_payment_evidence_mismatch"], r.text
             assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "held"
+            assert outcome["metadata"]["after"] == {"status": "not_read", "command_state": "not_read"}, outcome
         elif case == "refused_paid_by_another":
             # The function's refusal says the invoice is paid, by another payment: the held answer says so, and the
             # note says the invoice was not read, never that it is as it began (the eleventh review).

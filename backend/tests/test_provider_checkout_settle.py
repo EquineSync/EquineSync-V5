@@ -386,6 +386,43 @@ def test_an_invoice_paid_by_this_payment_and_refunded_meanwhile_is_already_settl
     run(check, monkeypatch)
 
 
+def test_a_blank_reason_is_refused(monkeypatch):
+    """CodeRabbit on #1783: a reason that is blank once trimmed is no reason (422); nothing is read."""
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+        capture_audit(monkeypatch, [])
+        for blank in ("   ", "  ab  "):
+            assert (await _settle(world.db, row, body={"reason": blank})).status_code == 422, blank
+        assert world.fake.reads == [] and await _settle_rows(world.db) == []
+    run(check, monkeypatch)
+
+
+def test_a_held_answer_reads_the_invoice_its_event_settled_meanwhile(monkeypatch):
+    """CodeRabbit on #1783: Stripe shows the session unpaid while the payment event settles the invoice. The answer
+    stays held with what differs, and its note and words are the invoice as read after, paid."""
+    import asyncio
+
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+        world.fake.substitute = {**session, "payment_status": "unpaid"}
+        loop = asyncio.get_running_loop()
+
+        async def deliver():
+            assert (await c.post(WEBHOOK, json=_late(session, row, "card"))).status_code == 200
+        world.fake.while_read = lambda: asyncio.run_coroutine_threadsafe(deliver(), loop).result(timeout=60)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(world.db, row)
+        detail = r.json()["detail"]
+        assert r.status_code == 409 and detail["differs"] == ["session_not_paid"], r.text
+        assert detail["next_step"].startswith("Nothing was changed") and "already recorded paid" in detail["next_step"]
+        [outcome] = [a for a in sink if a["action"] == AUDIT]
+        assert outcome["metadata"]["after"]["status"] == "paid", outcome
+    run(check, monkeypatch)
+
+
 def test_a_payment_event_just_before_the_settle_call_settles_once(monkeypatch):
     """The event lands after the settle step read the invoice again and before it calls the webhook's function: the
     function finds the invoice already paid by this PaymentIntent and writes nothing, so the settle records nothing and
@@ -551,7 +588,7 @@ def test_a_settle_whose_row_cannot_be_written_says_so(monkeypatch):
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["verdict"] == "settled" and body["action"] is None and body["row_recorded"] is False
-        assert "row could not be written" in body["next_step"] and body["audit"]["audit_action_id"] in body["next_step"]
+        assert "row could not be confirmed written" in body["next_step"] and body["audit"]["audit_action_id"] in body["next_step"]
         [outcome] = [a for a in sink if a["action"] == AUDIT]
         assert outcome["outcome"] == "success" and outcome["metadata"]["row_recorded"] is False
     run(check, monkeypatch)

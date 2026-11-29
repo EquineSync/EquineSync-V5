@@ -261,10 +261,12 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                            "session_expires_at": expires, **({"session_payment_status": kept} if kept else {})}
                     answers.append((f"again-{kept or 'not kept'}", kept, lookup_mod.already_bound(row, resend)["next_step"]))
                 # A row from #1676, before rows kept the session's status or payment status (the eleventh review):
-                # it may already be paid, and is answered so.
+                # it may already be paid, and is answered so; it may as well have expired or been returned, so the
+                # settle step is said as a possibility, beside what those leave (CodeRabbit on #1783).
                 first = lookup_mod.already_bound({"lookup_id": "lk_1", "session_id": "cs_1", "session_expires_at": expires},
                                                  resend)["next_step"]
-                if "may already be paid" not in first or lookup_mod.SETTLE_STEP not in first:
+                if ("may already be paid" not in first or lookup_mod.SETTLE_STEP_IF_PAID not in first
+                        or lookup_mod.UNPAID_PAST_LIMIT not in first):
                     wrong.append((("again-neither kept", resend), "a row that kept neither status is not called possibly paid"))
                 answers.append(("again-neither kept", None, first))
                 for fn, kept, text in answers:
@@ -293,7 +295,10 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     if lookup_mod.SETTLE_STEP_IF_PAID in text and not (lookup_mod.UNPAID_PAST_LIMIT in text
                                                                      or lookup_mod.RETURNED_PAST_LIMIT in text):
                         wrong.append((case, "a session that may have expired or been returned omits that it stays held"))
-                    complete_then = status == "complete" and payment != "paid" and fn != "again-neither kept"
+                    # Complete and not known to be paid: a bank transfer, or, where the row kept no payment status,
+                    # possibly one. Neither can expire (CodeRabbit on #1783).
+                    complete_then = (status == "complete" and fn != "again-neither kept"
+                                     and (payment != "paid" or fn == "again-not kept"))
                     if complete_then and lookup_mod.UNPAID_PAST_LIMIT in text:
                         wrong.append((case, "a bank transfer still to settle is told it may have expired"))
                     if (lookup_mod.SETTLE_STEP_IF_PAID in text and not complete_then
@@ -1624,8 +1629,9 @@ def test_a_lookup_whose_answer_was_lost_answers_again_without_binding(monkeypatc
 
 def test_a_lookup_again_on_a_row_that_kept_no_payment_status_does_not_call_it_unpaid(monkeypatch):
     """A bind row written before rows kept the session's payment status (CodeRabbit on #1714): a lookup again says
-    the status was not recorded and the session may already be paid, gives the settle-step sentence (Q33 on #1670),
-    and does not speak of the session as one still to be paid."""
+    the status was not recorded and the session may already be paid, and does not speak of the session as one still to
+    be paid. Its settle-step sentence is said as a possibility, with what a complete session can have become instead:
+    a returned bank transfer, which leaves the invoice held (Q33 on #1670; CodeRabbit on #1783)."""
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
@@ -1642,7 +1648,8 @@ def test_a_lookup_again_on_a_row_that_kept_no_payment_status_does_not_call_it_un
         step = detail["next_step"]
         assert "payment status was not recorded" in step and "may already be paid" in step
         assert "once the session is paid or expired" not in step
-        assert PAID_Q33 in step
+        assert PAID_Q33 not in step and IF_PAID_Q33 in step, step
+        assert " If it was returned instead, and that event can no longer be resent, the invoice stays held." in step
     asyncio.run(scenario(check, monkeypatch))
 
 

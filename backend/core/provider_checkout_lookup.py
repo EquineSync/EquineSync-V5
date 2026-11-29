@@ -395,9 +395,13 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
                         "looked up again."),
             "action": row, "events_to_resend": resend,
             "next_step": (record + " " + then + advice + notes
-                          + ((shared.RESEND_LIMIT + (shared.SETTLE_STEP if paid else shared.SETTLE_STEP_IF_PAID)) if asks
+                          + ((shared.RESEND_LIMIT + (shared.SETTLE_STEP if paid else IF_PAID_OR_RETURNED)) if asks
                              else (shared.SETTLE_STEP if paid else "")))}
 
+
+# A session not paid at the bind may since have been paid, or completed as a bank transfer since returned, whose event
+# past the limits leaves the invoice held (CodeRabbit on #1783). An expiry has its own note (NO_EXPIRY_RELEASE).
+IF_PAID_OR_RETURNED = shared.SETTLE_STEP_IF_PAID + shared.RETURNED_PAST_LIMIT
 
 INFERRED_STEP = (" Its destination is the account the checkout would have paid, inferred from stored data: Stripe "
                  "does not show where an unpaid session pays, so the payment webhook confirms it against the "
@@ -462,6 +466,6 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
         text += NO_EXPIRY_RELEASE
     # Not paid at the bind, it may be paid yet (Q33 on #1670, CodeRabbit on #1714). The settle step follows the
     # resend limits, never before them (the review of the settle PR).
-    settle = shared.SETTLE_STEP if paid else shared.SETTLE_STEP_IF_PAID if asks else ""
+    settle = shared.SETTLE_STEP if paid else IF_PAID_OR_RETURNED if asks else ""
     text += (shared.RESEND_LIMIT + settle) if asks else settle
     return text

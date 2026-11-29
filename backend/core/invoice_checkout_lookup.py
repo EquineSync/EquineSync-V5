@@ -535,7 +535,9 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
                         "looked up again."),
             "action": row, "events_to_resend": resend,
             "next_step": (record + " " + then + (advice if resend == [] else "") + RESEND_LIMIT
-                          + (SETTLE_STEP if paid or unknown else SETTLE_STEP_IF_PAID
+                          # A status not kept is no proof of payment: a complete session may be a bank transfer
+                          # since returned (CodeRabbit on #1783).
+                          + (SETTLE_STEP if paid else SETTLE_STEP_IF_PAID
                              + (RETURNED_PAST_LIMIT if status == "complete" else UNPAID_PAST_LIMIT)
                              if status != "expired" else STAYS_HELD)
                           + resend_deadline(status, row.get("session_expires_at")))}
