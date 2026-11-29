@@ -133,15 +133,17 @@ def register(router, db, get_current_user, group, namespace):
                 await _validate_lease_terms(db,body,user,context,action)
             if name=='access_delegation' and action=='grant':
                 # FF-04-R004 PR 2: with offers on, a delegator its acceptance would refuse is refused before the
-                # receipt is claimed, so they see it refused, not held. Only where grant's own role and capability
-                # checks on the session pass, so those keep their own words.
+                # receipt is claimed, so they see it refused, not held. Only for a list of capabilities (anything else
+                # is left to the field check below) and only where grant's own role and capability checks on the
+                # session pass, so those keep their own words. With offers off nothing here runs.
                 from core import delegation as dlg
-                from core.permissions import has_capability
-                caps = sorted({c.strip() for c in body.get('capabilities') or [] if isinstance(c, str) and c.strip()})
-                if (dlg.acceptance_enabled() and caps and (user.get('role') or '').strip().lower() in dlg.DELEGATOR_ROLES
-                        and all(c in dlg.DELEGABLE_CAPABILITIES and has_capability(user, c) for c in caps)
-                        and not await dlg.may_offer(db, user.get('id'), user.get('barn_id'), caps)):
-                    raise HTTPException(403, dlg.NOT_CURRENT)
+                if dlg.acceptance_enabled() and isinstance(body.get('capabilities'), list):
+                    from core.permissions import has_capability
+                    caps = sorted({c.strip() for c in body['capabilities'] if isinstance(c, str) and c.strip()})
+                    if (caps and (user.get('role') or '').strip().lower() in dlg.DELEGATOR_ROLES
+                            and all(c in dlg.DELEGABLE_CAPABILITIES and has_capability(user, c) for c in caps)
+                            and not await dlg.may_offer(db, user.get('id'), user.get('barn_id'), caps)):
+                        raise HTTPException(403, dlg.NOT_CURRENT)
             if name=='access_sharing':
                 from core.horse_sharing import clean_settings
                 try: clean_settings(body)

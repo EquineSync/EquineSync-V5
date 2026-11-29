@@ -11,10 +11,11 @@ import CareEditorStatus from "./CareEditorStatus";
 // listing's can_withdraw offers Withdraw to the delegator or a manager (with
 // the switch off, one can be left from a time it was on); an offer ended
 // before it was answered (withdrawn, or by an account or staff end) reads
-// "offer ended". An answer changes a row the editor reviews, so the editor then
-// shows the current record for review; its baseline (which may be a restored
-// draft's) stays until the person accepts the reviewed values. In its
-// offers-only form (Settings, for the
+// "offer ended". An answer changes a row the editor reviews: with nothing
+// typed and nothing in flight the editor's baseline is read again quietly;
+// otherwise the editor shows the current record for review, and its baseline
+// (which may be a restored draft's) stays until the person accepts the
+// reviewed values. In its offers-only form (Settings, for the
 // roles that never had the card) it shows only while offers are on and the
 // person has a delegation, and offers no Revoke, which those roles cannot use.
 import React, { useCallback, useEffect, useState } from "react";
@@ -61,7 +62,9 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     if (answering) return; setAnswering(d.id);
     try {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
-      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load(); editor.reviewSource();
+      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load();
+      const clean = !form.to_user_id && !form.capabilities.length && !form.ends_at && !form.reason && !revokeId && !revokeReason;
+      if (clean && !editor.pending) editor.refreshSource(); else editor.reviewSource();
     } catch (err) { toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline")); }
     finally { setAnswering(""); }
   };
