@@ -35,7 +35,7 @@ afterEach(()=>{jest.useRealTimers();});
 const show=async()=>{await act(async()=>{render(<MemoryRouter><Today/></MemoryRouter>);});};
 const wait=async(ms)=>{await act(async()=>{jest.advanceTimersByTime(ms);});};
 
-test('the 60-second poll starts no read while a read is out, and the next tick after it is back starts one',async()=>{
+test('the 60-second poll skips while a read is out, and the next tick after it is back starts one',async()=>{
  await show();
  // The first read is out.
  expect(taskReads()).toBe(1);
@@ -49,6 +49,37 @@ test('the 60-second poll starts no read while a read is out, and the next tick a
  // The next tick.
  await wait(60_000);
  expect(taskReads()).toBe(2);
+});
+
+// The lead's choice A on C1 (29 Nov 2026): "The skip exists to stop overlapping reads, not to stop refresh, so a hung
+// read must not freeze Today: skip at most two ticks while the newest read is out, read again on the third, and test
+// the hung-socket case (no answer ever) recovering within three ticks."
+test('a read that never answers holds the poll for two ticks only: the third tick reads again, and its answer ends the spinner',async()=>{
+ await show();
+ // The first read never answers.
+ await wait(60_000);
+ expect(taskReads()).toBe(1);
+ await wait(60_000);
+ expect(taskReads()).toBe(1);
+ await wait(60_000);
+ expect(taskReads()).toBe(2);
+ await act(async()=>{land[1](dayOf('Second answer'));});
+ expect(shows('Second answer')).toBe(true);
+ expect(screen.getByTestId('today-last-synced')).toBeEnabled();
+ expect(screen.getByTestId('today-last-synced').querySelector('svg')).not.toHaveClass('animate-spin');
+});
+
+test('the read the third tick starts gets two skips of its own',async()=>{
+ await show();
+ // Neither read ever answers.
+ await wait(180_000);
+ expect(taskReads()).toBe(2);
+ await wait(60_000);
+ expect(taskReads()).toBe(2);
+ await wait(60_000);
+ expect(taskReads()).toBe(2);
+ await wait(60_000);
+ expect(taskReads()).toBe(3);
 });
 
 test('an answer to a read that outlasted the poll ends the spinner',async()=>{

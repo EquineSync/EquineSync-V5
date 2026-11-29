@@ -604,17 +604,17 @@ test('a lock while the first read is out leaves no "Composing today…" and no s
  expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
 });
 
-// FF-01-R006 (R006-1c-4), the lead's R006-1c rulings (28 Nov 2026): "C4: the sign-in line wins in both orders, as the
-// 24 Nov rule has it." After a 401, a reload whose two reads are refused, one with a 404 and the other with a 403,
-// leaves the sign-in line and the cards off the page, whichever read gives which and whichever lands first. A failure
-// is still said as it arrives, never held for the other read: where the 403 lands first, its words show until the 404
-// lands.
+// FF-01-R006 (R006-1c-4), the lead's choice B on C4 (29 Nov 2026): "A 403 shows the server accepted the session, so
+// "Sign in again" beside it is false; the refusal wins in both orders, as the 24 Nov rule reads, and a lone 404 still
+// says nothing about the session." After a 401, a reload whose two reads are refused, one with a 404 and the other with
+// a 403, ends on the refusal with the cards back, whichever read gives which and whichever lands first. A failure is
+// still said as it arrives: where the 404 lands first, the sign-in line stays until the 403 lands.
 test.each([
  ['the task read 403 lands first, then the horses read 404','/tasks/today',403,'/horses',404,'today-tasks-read-refused'],
  ['the horses read 404 lands first, then the task read 403','/horses',404,'/tasks/today',403,'today-tasks-read-signed-out'],
  ['the task read 404 lands first, then the horses read 403','/tasks/today',404,'/horses',403,'today-tasks-read-signed-out'],
  ['the horses read 403 lands first, then the task read 404','/horses',403,'/tasks/today',404,'today-tasks-read-refused'],
-])('after a 401, a 404 and a 403 from the same reload keep the sign-in line: %s',async(_order,firstPath,firstStatus,laterPath,laterStatus,between)=>{
+])('after a 401, a 404 and a 403 from the same reload are a refusal, whichever lands first: %s',async(_order,firstPath,firstStatus,laterPath,laterStatus,between)=>{
  await show();
  await screen.findByTestId('complete-btn-gate');
  today=()=>Promise.reject({response:{status:401}});
@@ -629,12 +629,62 @@ test.each([
  // Said as it arrives.
  expect(screen.getByTestId(between)).toBeInTheDocument();
  await act(async()=>{refuse[laterPath]({response:{status:laterStatus}});});
- expect(screen.getByTestId('today-tasks-read-signed-out')).toHaveTextContent('Sign in again to see this.');
- expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
- expect(screen.queryByTestId('card-zone')).not.toBeInTheDocument();
+ expect(screen.getByTestId('today-tasks-read-refused')).toHaveTextContent("Today's tasks aren't available to you.");
+ expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
+ expect(screen.getByTestId('card-zone')).toBeInTheDocument();
 });
 
-// Only a 404 brings the line back: a 403 with a failed other read is a refusal in either order, as on main.
+// The same across two reloads that overlap (the lead asked for it with choice B): each reload's task read is refused
+// with a 403 and its horses read with a 404, and the four land interleaved. An older reload's late 403 is not shown
+// over a newer reload's word on the tasks; the newer reload's 403 is, so the refusal is what ends on the page.
+test.each([
+ ['first task read 403, second task read 403, first horses read 404, second horses read 404',
+  [['/tasks/today',0,403],['/tasks/today',1,403],['/horses',0,404],['/horses',1,404]]],
+ ['first horses read 404, second horses read 404, first task read 403, second task read 403',
+  [['/horses',0,404],['/horses',1,404],['/tasks/today',0,403],['/tasks/today',1,403]]],
+])('after a 401, two overlapping reloads of a 403 and a 404 end on the refusal: %s',async(_order,landings)=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:401}});
+ await nextRead(1);
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ // Every read of each path stays out until the test refuses it, in the order it was asked.
+ const out={'/tasks/today':[],'/horses':[]};
+ api.get.mockImplementation(path=>out[path]?new Promise((_resolve,reject)=>{out[path].push(reject);})
+   :Promise.reject({response:{status:404}}));
+ await nextRead(2);   // the first reload
+ await nextRead(3);   // the second, while the first is still out
+ for (const [path,index,status] of landings) {
+  await act(async()=>{out[path][index]({response:{status}});});
+ }
+ expect(screen.getByTestId('today-tasks-read-refused')).toHaveTextContent("Today's tasks aren't available to you.");
+ expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
+ expect(screen.getByTestId('card-zone')).toBeInTheDocument();
+});
+
+// The independent review of 1c-4: a lock between the two reads' answers seals the page, and the read that lands after
+// it says nothing there, whichever it is.
+test.each([
+ ['the task read 404 lands, then the lock, then the horses read 403','/tasks/today',404,'/horses',403],
+ ['the task read 403 lands, then the lock, then the horses read 404','/tasks/today',403,'/horses',404],
+])('after a 401, a lock between a reload\'s 404 and 403 leaves nothing the later read says: %s',async(_order,firstPath,firstStatus,laterPath,laterStatus)=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:401}});
+ await nextRead(1);
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ const refuse={};
+ api.get.mockImplementation(path=>(path==='/tasks/today'||path==='/horses')?new Promise((_resolve,reject)=>{refuse[path]=reject;})
+   :Promise.reject({response:{status:404}}));
+ await nextRead(2);
+ await act(async()=>{refuse[firstPath]({response:{status:firstStatus}});});
+ await act(async()=>{await sealRecovery();});
+ await act(async()=>{refuse[laterPath]({response:{status:laterStatus}});});
+ expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
+});
+
+// A 403 with a failed other read is a refusal in either order too, as on main.
 test.each([
  ['the task read 403 lands first, then the horses read 500','/tasks/today',403,'/horses',500],
  ['the horses read 500 lands first, then the task read 403','/horses',500,'/tasks/today',403],
