@@ -64,6 +64,12 @@ ALREADY_DURING_READ = ("This invoice was already settled while the settle step r
                        "settle; this one recorded nothing.")
 ALREADY_DURING_READ_BARN = (ALREADY_DURING_READ + " If the invoice still shows this checkout's claim held, run the settle "
                             "step again: it releases the claim.")
+# A run again that found nothing to release: its claim was released meanwhile (the fifth review of the settle PR).
+ALREADY_RELEASED_BARN = ("This invoice was already settled, and its checkout claim was released while the settle step "
+                         "ran, by its payment event or another run of the step; this one recorded nothing.")
+# A settle or release that happened, whose billing-actions row could not be written (the fifth review).
+ROW_UNRECORDED = (" Its billing-actions row could not be written; the audit log keeps the record, under this answer's "
+                  "audit action id.")
 RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it "
             "(an expiry, or a returned bank transfer). The settle step does not apply to it, and a later checkout on it "
             "is settled by its own payment events. Nothing was read or changed.")

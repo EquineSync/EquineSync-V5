@@ -386,6 +386,33 @@ def test_a_bind_marker_that_names_no_session_is_not_settled(monkeypatch):
     run(check, monkeypatch)
 
 
+def test_a_settle_whose_row_cannot_be_written_says_so(monkeypatch):
+    """The fifth review of the settle PR: the settle happens and its billing-actions row cannot be written. The answer
+    says the invoice is settled and that its row is missing, the audit log keeping the record."""
+    from core import invoice_checkout_lookup as lookup_mod
+    real = lookup_mod.insert_row
+
+    async def no_settle_rows(db_, entry):
+        if entry.get("action") == "provider_invoice.checkout_settle":
+            raise RuntimeError("the billing actions store is unavailable")
+        return await real(db_, entry)
+    monkeypatch.setattr(lookup_mod, "insert_row", no_settle_rows)
+
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(world.db, row)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["verdict"] == "settled" and body["action"] is None and body["row_recorded"] is False
+        assert "row could not be written" in body["next_step"] and "audit log" in body["next_step"]
+        [outcome] = [a for a in sink if a["action"] == AUDIT]
+        assert outcome["outcome"] == "success" and outcome["metadata"]["row_recorded"] is False
+    run(check, monkeypatch)
+
+
 HELD = {
     "never_paid": (lambda fake, s: None, ["session_not_paid", "payment_intent_missing"]),
     "bank_transfer_still_settling": (
