@@ -304,8 +304,19 @@ describe("the card's reads", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  // The lead's rule in hooks/useWidgetRead.js: "a row whose decision the server has just confirmed is known to be
-  // decided. It is dropped at once, whatever the refresh then does."
+  // The delta review of 1c-5: a review made visible stays on the list, so the drop is the discard's alone. A failed
+  // reload after a confirmed visibility change keeps the review, marked.
+  test("a visibility change the server confirmed keeps the review listed when the reload after it fails", async () => {
+    api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews": [
+      listOf(review({ state: "shared", version: 2, can_set_visibility: true })), fail(503)] }));
+    api.post.mockResolvedValue({ data: {} });
+    render(<StaffReviewsCard />);
+    fireEvent.click(await screen.findByTestId("staff-review-visibility-r1"));
+    expect(await screen.findByTestId("staff-reviews-list-stale")).toHaveTextContent("Not refreshed since");
+    expect(screen.getByTestId("staff-review-r1")).toHaveTextContent("Gail");
+  });
+
+  // The lead (24 Nov 2026): "On a successful decision, drop that one row at once, whatever the refresh then does."
   test("a discard the server confirmed drops the draft at once: a failed reload does not list it again", async () => {
     api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews": [listOf(review(), review({ id: "r5" })), fail(503)] }));
     api.post.mockResolvedValue({ data: {} });

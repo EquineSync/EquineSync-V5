@@ -19,7 +19,7 @@ import { Card, StatusPill } from "./Primitives";
 // dashboards (a failed first read stays hidden, since nothing says the person has a connection to show; a failed
 // refresh after rows were shown keeps them, marked "Not refreshed since <time>")." The lead's ruling 3 (29 Nov 2026):
 // "With nothing shown yet, the quiet connections card stays hidden on a 401, as on any failed first read." ... "Once
-// the card has shown rows, a 401 clears them and says the sign-in line". Otherwise the cards' rules (the lead, 23 and 24
+// the card has shown rows, a 401 clears them and says the sign-in line ...". Otherwise the cards' rules (the lead, 23 and 24
 // Nov 2026): a failed first read says so, with Try again, never "No trainer connections yet."; a failed reload keeps
 // the connections shown, marked, with Try again; a refused read (403/404) hides the card; a 401 clears it and says to
 // sign in again; a decision's own 401/403/404 feeds the read. The exception is for someone who is not a trainer: on

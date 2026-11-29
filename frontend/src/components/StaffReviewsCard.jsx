@@ -25,8 +25,9 @@ import { Card, StatusPill } from "./Primitives";
 // sign in again. The reviews shared with you, the supervisors, the staff you review and the list each govern their own
 // part, on the cards' rules (the lead, 23 and 24 Nov 2026): a failed first read says so, with Try again, never "No
 // reviews yet."; a failed refresh keeps what was shown, marked; a refused read (403/404) hides the part; a 401 says to
-// sign in again; a decision's own 401/403/404 feeds the read of the part it was made on. While the staff read loads or
-// fails, the staff picker offers "Everyone I review" only.
+// sign in again; a decision's own 401/403/404 feeds the read of the part it was made on. Until the staff read first
+// answers (while it loads, or when that first read fails), the staff picker offers "Everyone I review" only; after a
+// failed re-read it keeps the staff from the last answer, marked.
 const refusal = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || fallback;
@@ -221,8 +222,8 @@ function Manage({ caps, round, busy, act }) {
       : api.post("/staff-reviews", { ...body, subject_user_id: form.subject_user_id })), "Draft saved.", form.id);
   };
   const share = (r) => decide(() => api.post(`/staff-reviews/${r.id}/share`, { version: r.version }), "Review shared. Only supervisors see it until you make it visible.", r.id);
-  // The lead (hooks/useWidgetRead.js): "a row whose decision the server has just confirmed is known to be decided. It is
-  // dropped at once, whatever the refresh then does."
+  // The lead (24 Nov 2026): "On a successful decision, drop that one row at once, whatever the refresh then does." The
+  // row a decision takes off the list is a discarded draft; a shared review, or one made visible, stays listed.
   const discard = (r) => decide(() => api.post(`/staff-reviews/${r.id}/discard`, { version: r.version }), "Draft discarded.", r.id, true);
   const visible = (r, on) => decide(() => api.post(`/staff-reviews/${r.id}/visibility`, { version: r.version, visible: on }),
     on ? `${r.subject_name} can now see this review.` : `This review is hidden from ${r.subject_name}.`, r.id);

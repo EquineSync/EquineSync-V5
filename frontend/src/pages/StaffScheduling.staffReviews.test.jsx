@@ -26,8 +26,8 @@ const REVIEW = { id: "r1", version: 1, subject_user_id: "g1", subject_name: "Gai
 
 beforeEach(() => { jest.clearAllMocks(); });
 
-// The lead's rule in hooks/useWidgetRead.js: "a row whose decision the server has just confirmed is known to be
-// decided. It is dropped at once, whatever the refresh then does." The discarded draft goes; the shared review stays.
+// The lead (24 Nov 2026): "On a successful decision, drop that one row at once, whatever the refresh then does." The
+// discarded draft goes; the shared review stays.
 test("the reviews card's failed refresh on Staff Scheduling keeps its rows, marked 'Not refreshed since', with Try again", async () => {
   let lists = 0;
   const shared = { ...REVIEW, id: "r2", state: "shared" };

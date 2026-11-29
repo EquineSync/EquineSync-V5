@@ -194,6 +194,17 @@ describe("the card's reads", () => {
     expect(screen.queryByTestId("trainer-connection-tcl_1")).toBeNull();
   });
 
+  // The delta review of 1c-5: the switch is read again after a decision too, so its 401 after connections were shown is
+  // said in the card, as the connections read's is, never a card that quietly vanishes (the lead's ruling 3).
+  test("on a dashboard (quiet), a 401 on the switch's re-read after connections were shown says to sign in again", async () => {
+    api.get.mockImplementation(plan({ "/trainer-authority/capabilities": [{ enabled: true }, fail(401)],
+      "/trainer-authority/clients": [{ links: [link()] }] }));
+    api.post.mockResolvedValue({ data: {} });
+    render(<TrainerConnectionsCard quiet />);
+    fireEvent.click(await screen.findByTestId("trainer-connection-accept-tcl_1"));
+    expect(await screen.findByTestId("trainer-connections-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  });
+
   test("each reload after a trainer's decision reads the people to invite again", async () => {
     useAuth.mockReturnValue({ user: { id: "t1", role: "trainer" } });
     api.get.mockImplementation(plan({ "/trainer-authority/clients": [{ links: [link({ side: "trainer", can_accept: false,
