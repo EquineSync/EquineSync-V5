@@ -103,10 +103,17 @@ def test_a_trainers_new_rider_record_without_a_tie_saves_as_before(client, tie_d
     assert made["id"] == rows[0]["id"]
 
 
-def test_an_empty_tie_is_no_tie_and_a_trainers_record_saves(client, tie_db):
-    ok(add_rider(client, "trainer_br", student_profile_id=""))
-    ok(add_rider(client, "trainer_br", student_profile_id=None, full_name="Second Rider"))
-    assert len(riders_named(tie_db)) == 1 and len(riders_named(tie_db, "Second Rider")) == 1
+@pytest.mark.parametrize("blank", ["", "   ", None])
+def test_an_empty_tie_is_no_tie_and_a_trainers_record_saves_with_none(client, tie_db, blank):
+    made = ok(add_rider(client, "trainer_br", student_profile_id=blank))
+    rows = riders_named(tie_db)
+    assert len(rows) == 1 and rows[0]["student_profile_id"] is None and made["student_profile_id"] is None
+
+
+def test_a_tie_is_stored_without_surrounding_spaces(client, tie_db):
+    made = ok(add_rider(client, "manager_br", student_profile_id="  s_live  "))
+    assert made["student_profile_id"] == "s_live"
+    assert [r["student_profile_id"] for r in riders_named(tie_db)] == ["s_live"]
 
 
 @pytest.mark.parametrize("profile", ["s_far", "s_nobody", "s_deleted", "s_archived", "s_inactive"])
@@ -127,6 +134,28 @@ def test_a_quick_add_rider_with_a_trainers_tie_is_refused_cleanly_and_its_refere
     assert riders_named(tie_db) == []
     saved = ok(client.post("/api/riders", headers=headers, json=body))
     assert [r["id"] for r in riders_named(tie_db)] == [saved["id"]]
+
+
+def test_a_quick_add_lesson_with_a_trainers_tie_is_refused_cleanly_and_its_reference_is_free_again(client, tie_db):
+    headers = {**h("trainer_br"), "X-Editor-Request-ID": "tie-quick-lesson-1"}
+    body = {"rider_id": "r_a", "start_time": START, "duration_min": 45, "trainer_id": "trainer_br"}
+    refused = client.post("/api/lessons", headers=headers, json={**body, "student_profile_id": "s_a"})
+    assert refused.status_code == 403, refused.text
+    assert refused.json() == {"detail": NOT_MANAGEMENT_WORDS.format(record="lesson"), "code": "quick_add_rejected"}
+    assert tie_db.lessons.count_documents({}) == 0
+    booked = ok(client.post("/api/lessons", headers=headers, json=body))
+    assert [r["id"] for r in tie_db.lessons.find({}, {"_id": 0, "id": 1})] == [booked["id"]]
+
+
+@pytest.mark.parametrize("profile", ["s_far", "s_deleted"])
+def test_an_age_recorded_on_a_rider_record_whose_stored_tie_no_longer_stands_still_saves(client, tie_db, profile):
+    # The issue: "an unchanged id on an unrelated edit still saves". A tie stored before #1736 (or by a trainer then) is
+    # not checked again by an edit that does not set it; the age route is open to trainers and pins the id it read.
+    tie_db.riders.insert_one({"id": "r_old", "barn_id": BARN, "full_name": "Old Tie", "student_profile_id": profile,
+                              "created_by": "trainer_br", "created_at": "2026-10-01T00:00:00+00:00"})
+    ok(client.put("/api/riders/r_old/age", headers=h("trainer_br"), json={"age": 30}))
+    row = tie_db.riders.find_one({"id": "r_old"}, {"_id": 0})
+    assert (row["student_profile_id"], row["age"]) == (profile, 30)
 
 
 # ---------------------------------------------------------------- the lesson
@@ -150,9 +179,23 @@ def test_a_trainers_lesson_without_a_tie_books_as_before(client, tie_db):
     assert row.get("student_profile_id") is None and row["created_by_user_id"] == "trainer_br"
 
 
-def test_an_empty_tie_on_a_trainers_lesson_books(client, tie_db):
-    ok(book(client, "trainer_br", student_profile_id=""))
-    assert tie_db.lessons.count_documents({}) == 1
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_an_empty_tie_on_a_trainers_lesson_books_with_none(client, tie_db, blank):
+    lesson = ok(book(client, "trainer_br", student_profile_id=blank))
+    assert tie_db.lessons.find_one({"id": lesson["id"]}, {"_id": 0})["student_profile_id"] is None
+
+
+def test_a_lessons_tie_is_stored_without_surrounding_spaces(client, tie_db):
+    lesson = ok(book(client, "manager_br", student_profile_id=" s_a "))
+    assert tie_db.lessons.find_one({"id": lesson["id"]}, {"_id": 0})["student_profile_id"] == "s_a"
+
+
+def test_a_lesson_whose_stored_tie_no_longer_stands_can_still_be_cancelled(client, tie_db):
+    tie_db.lessons.insert_one({"id": "l_old", "barn_id": BARN, "rider_id": "r_a", "trainer_id": "trainer_br",
+                               "start_time": START, "duration_min": 45, "student_profile_id": "s_far"})
+    ok(client.post("/api/lessons/l_old/cancel", headers=h("trainer_br"), json={"reason": "Weather"}))
+    row = tie_db.lessons.find_one({"id": "l_old"}, {"_id": 0})
+    assert row["student_profile_id"] == "s_far" and row.get("status") == "cancelled"
 
 
 @pytest.mark.parametrize("profile", ["s_far", "s_nobody", "s_deleted", "s_archived", "s_inactive"])
@@ -164,10 +207,13 @@ def test_management_cannot_tie_a_lesson_to_a_profile_that_is_not_current_in_its_
 
 def test_a_trainer_who_approves_a_request_with_a_tie_books_nothing_and_the_request_stays_pending(client, tie_db, opening):
     asked = ok(ask(client, opening))
+    before = tie_db.lesson_booking_requests.find_one({"id": asked["id"]}, {"_id": 0})
     refused = decide(client, asked, user="trainer_br", decision="approve", lesson={"student_profile_id": "s_a"})
     assert (refused.status_code, detail(refused)) == (403, NOT_MANAGEMENT_WORDS.format(record="lesson")), refused.text
     assert tie_db.lessons.count_documents({}) == 0
-    assert tie_db.lesson_booking_requests.find_one({"id": asked["id"]}, {"_id": 0})["status"] == "pending"
+    assert tie_db.lesson_booking_requests.find_one({"id": asked["id"]}, {"_id": 0}) == before   # still pending, unchanged
+    assert before["status"] == "pending"
+    assert tie_db.audit_log.count_documents({"action": "lesson_request.decided"}) == 0
 
 
 def test_a_trainer_approves_the_same_request_without_a_tie(client, tie_db, opening):
@@ -185,10 +231,12 @@ def test_management_approves_a_request_with_a_tie_to_a_current_profile(client, t
 
 def test_management_cannot_approve_with_a_tie_to_another_barns_profile(client, tie_db, opening):
     asked = ok(ask(client, opening))
+    before = tie_db.lesson_booking_requests.find_one({"id": asked["id"]}, {"_id": 0})
     refused = decide(client, asked, user="manager_br", decision="approve", lesson={"student_profile_id": "s_far"})
     assert (refused.status_code, detail(refused)) == (422, NO_SUCH_PROFILE), refused.text
     assert tie_db.lessons.count_documents({}) == 0
-    assert tie_db.lesson_booking_requests.find_one({"id": asked["id"]}, {"_id": 0})["status"] == "pending"
+    assert tie_db.lesson_booking_requests.find_one({"id": asked["id"]}, {"_id": 0}) == before
+    assert tie_db.audit_log.count_documents({"action": "lesson_request.decided"}) == 0
 
 
 # ---------------------------------------------------------------- the rule itself, for every role
@@ -204,6 +252,19 @@ def test_only_management_roles_may_write_a_tie(role, allowed):
     assert importlib.util.find_spec("core.student_profile_ties") is not None, "the rule has no module of its own"
     rule = importlib.import_module("core.student_profile_ties")
     assert rule.may_write({"id": "u_x", "role": role, "barn_id": BARN}) is allowed
+
+
+@pytest.mark.parametrize("role", ["groom", "trainer", "working_student"])
+def test_a_delegated_capability_does_not_make_a_writer_management(role):
+    # A delegation adds capabilities (core/permissions.has_capability), never a role: a groom covering training may
+    # book lessons, but not tie one to a student profile.
+    import importlib
+    import importlib.util
+    assert importlib.util.find_spec("core.student_profile_ties") is not None, "the rule has no module of its own"
+    rule = importlib.import_module("core.student_profile_ties")
+    delegate = {"id": "u_d", "role": role, "barn_id": BARN,
+                "delegated_capabilities": ["training:write", "operations:write", "health:write"]}
+    assert rule.may_write(delegate) is False
 
 
 # ---------------------------------------------------------------- what a family is shown

@@ -29,6 +29,13 @@ class Rows:
 
 
 class Db:
+    users = Rows([
+        {"id": "u-mgr", "barn_id": "barn-a", "role": "barn_manager"},
+        {"id": "u-tr", "barn_id": "barn-a", "role": " Trainer "},
+        {"id": "u-far", "barn_id": "barn-b", "role": "barn_owner"},
+        {"id": "u-nobarn", "role": "admin"},
+        {"barn_id": "barn-a", "role": "admin"},
+    ])
     student_profiles = Rows([
         {"id": "s-a", "barn_id": "barn-a"},
         {"id": "s-b", "barn_id": "barn-b"},
@@ -39,24 +46,25 @@ class Db:
         {"barn_id": "barn-a"},
     ])
     riders = Rows([
-        {"barn_id": "barn-a", "student_profile_id": "s-a"},
-        {"barn_id": "barn-a", "student_profile_id": "s-status-ok"},
-        {"barn_id": "barn-a", "student_profile_id": "s-b"},
+        {"barn_id": "barn-a", "student_profile_id": "s-a", "created_by": "u-mgr"},
+        {"barn_id": "barn-a", "student_profile_id": "s-status-ok", "created_by": "u-tr"},
+        {"barn_id": "barn-a", "student_profile_id": "s-b", "created_by": "u-far"},
         {"barn_id": "barn-a", "student_profile_id": "s-gone"},
-        {"barn_id": "barn-a", "student_profile_id": "s-deleted"},
-        {"barn_id": "barn-a", "student_profile_id": "s-archived"},
-        {"barn_id": "barn-a", "student_profile_id": "s-inactive"},
-        {"barn_id": "barn-a", "student_profile_id": ["s-a"]},
-        {"barn_id": "barn-a", "student_profile_id": ""},
-        {"barn_id": "barn-a", "student_profile_id": None},
-        {"barn_id": "barn-a"},
-        {"student_profile_id": "s-a"},
+        {"barn_id": "barn-a", "student_profile_id": "s-deleted", "created_by": "u-gone"},
+        {"barn_id": "barn-a", "student_profile_id": "s-archived", "created_by": "u-mgr"},
+        {"barn_id": "barn-a", "student_profile_id": "s-inactive", "created_by": ""},
+        {"barn_id": "barn-a", "student_profile_id": ["s-a"], "created_by": "u-tr"},
+        {"barn_id": "barn-a", "student_profile_id": "", "created_by": "u-tr"},
+        {"barn_id": "barn-a", "student_profile_id": None, "created_by": "u-tr"},
+        {"barn_id": "barn-a", "created_by": "u-tr"},
+        {"student_profile_id": "s-a", "created_by": "u-nobarn"},
+        {"barn_id": "primary", "student_profile_id": "s-gone", "created_by": "u-nobarn"},
     ])
     lessons = Rows([
-        {"barn_id": "barn-b", "student_profile_id": "s-b"},
-        {"barn_id": "barn-b", "student_profile_id": "s-a"},
-        {"barn_id": "barn-b", "student_profile_id": "s-gone"},
-        {"barn_id": "barn-b"},
+        {"barn_id": "barn-b", "student_profile_id": "s-b", "created_by_user_id": "u-far"},
+        {"barn_id": "barn-b", "student_profile_id": "s-a", "created_by_user_id": "u-tr"},
+        {"barn_id": "barn-b", "student_profile_id": "s-gone", "created_by": "u-far"},   # a lesson's maker field is created_by_user_id
+        {"barn_id": "barn-b", "created_by_user_id": "u-far"},
     ])
 
 
@@ -65,13 +73,18 @@ def test_each_tie_counts_once_and_the_totals_add_up():
     result = counter.count(Db)
     riders = result["barns"]["barn-a"]["riders"]
     assert riders == {"tied": 8, "stands": 2, "profile_missing": 1, "profile_other_barn": 1, "profile_ended": 3,
-                      "malformed": 1}
+                      "malformed": 1, "maker_management_now": 2, "maker_other_now": 2, "maker_not_home_here": 2,
+                      "maker_not_recorded": 2}
     assert sum(riders[key] for key in counter.OUTCOMES) == riders["tied"]
+    assert sum(riders[key] for key in counter.MAKER_OUTCOMES) == riders["tied"]
+    assert result["barns"]["unknown"]["riders"]["maker_not_home_here"] == 1   # no barn on the row: nobody's home here
+    assert result["barns"]["primary"]["riders"]["maker_management_now"] == 1  # a person with no barn is at home in primary
     assert result["barns"]["unknown"]["riders"]["profile_other_barn"] == 1   # a row naming no barn is in no profile's barn
     lessons = result["barns"]["barn-b"]["lessons"]
     assert lessons == {"tied": 3, "stands": 1, "profile_missing": 1, "profile_other_barn": 1, "profile_ended": 0,
-                       "malformed": 0}
-    assert result["totals"]["riders"]["tied"] == 9 and result["totals"]["lessons"]["tied"] == 3
+                       "malformed": 0, "maker_management_now": 1, "maker_other_now": 0, "maker_not_home_here": 1,
+                       "maker_not_recorded": 1}
+    assert result["totals"]["riders"]["tied"] == 10 and result["totals"]["lessons"]["tied"] == 3
     assert result["barns"]["barn-a"]["lessons"]["tied"] == 0
 
 
@@ -84,10 +97,18 @@ def test_it_reads_an_ended_profile_as_the_app_does():
         assert counter.ended(row) is (not rider_access.is_live_record(row)), row
 
 
+def test_it_reads_management_and_a_home_barn_as_the_app_does():
+    counter = load()
+    from core import barn_scope, tenancy
+    assert hasattr(counter, "MANAGEMENT_ROLES") and hasattr(counter, "HOME_BARN_WHEN_UNSET"), "the count reads no maker"
+    assert set(counter.MANAGEMENT_ROLES) == set(barn_scope.BARN_MANAGEMENT_ROLES)
+    assert counter.HOME_BARN_WHEN_UNSET == tenancy.resolve_barn_id({})
+
+
 def test_the_output_is_barn_ids_and_counts_only():
     counter = load()
     text = json.dumps(counter.count(Db))
-    for value in ("s-a", "s-b", "s-gone", "s-deleted"):
+    for value in ("s-a", "s-b", "s-gone", "s-deleted", "u-mgr", "u-tr", "u-far", "u-nobarn"):
         assert value not in text
 
 
@@ -95,7 +116,8 @@ def test_the_script_writes_nothing_and_imports_no_app_code():
     assert SCRIPT.exists(), "no count script"
     source = SCRIPT.read_text()
     code = source.split('"""', 2)[2]
-    assert not re.search(r"\.(insert|update|delete|replace|bulk_write|drop|find_one_and|rename|create_index)", code)
+    assert not re.search(r"\.(insert|update|delete|replace|bulk_write|drop|find_one_and|rename|create_index|command|aggregate)\b"
+                         r"|\$out\b|\$merge\b", code)
     assert not re.search(r"^\s*(from|import)\s+(core|routes|server|services)\b", code, re.M)
     assert "--apply" not in source
 
