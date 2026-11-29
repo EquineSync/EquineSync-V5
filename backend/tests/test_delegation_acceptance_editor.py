@@ -143,7 +143,9 @@ def test_a_retried_editor_grant_is_answered_from_its_receipt_with_one_offer_and_
 @pytest.mark.requires_mongo
 def test_an_editor_grant_whose_notice_cannot_be_written_saves_no_offer(_require_mongo, monkeypatch):
     """PR 2: through the editor too, the offer and its notice are written in one transaction, so a notice that cannot
-    be written leaves no offer behind (nor the offer's proof for the receipt to find)."""
+    be written leaves no offer behind (nor the offer's proof for the receipt to find). The caller is told to check the
+    list; the receipt stays unconfirmed, as for any editor command whose outcome the server could not confirm, so a
+    retry of the same input reads pending and runs nothing."""
     from pymongo.errors import OperationFailure
 
     from core import in_app_notices
@@ -160,8 +162,18 @@ def test_an_editor_grant_whose_notice_cannot_be_written_saves_no_offer(_require_
         monkeypatch.setattr(in_app_notices, "insert_one", broken)
         transport = httpx.ASGITransport(app=access_app(db, MANAGER))
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            r = await _grant(client, "r004-grant-unsaved")
-            assert r.status_code >= 400, r.text
+            end = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+            version = await _version(client, "", "access_delegation", "barn")
+            data = {"to_user_id": "trainer", "capabilities": ["training:write"], "ends_at": end,
+                    "reason": "Synthetic coverage"}
+            r = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-grant-unsaved")
+            assert r.status_code == 503, r.text
+            assert r.json()["detail"] == "The offer could not be confirmed as saved. Check the list before offering again."
+            assert await db.delegations.count_documents({"to_user_id": "trainer"}) == 0
+            assert await db.notifications.count_documents({}) == 0
+            monkeypatch.setattr(in_app_notices, "insert_one", write)
+            again = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-grant-unsaved")
+            assert again.status_code == 200 and again.json()["state"] == "pending", again.text
             assert await db.delegations.count_documents({"to_user_id": "trainer"}) == 0
             assert await db.notifications.count_documents({}) == 0
 

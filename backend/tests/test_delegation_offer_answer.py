@@ -268,6 +268,30 @@ def test_an_offer_and_its_notice_are_saved_together_or_not_at_all(client, isolat
     assert db.audit_log.count_documents({"resource_type": "delegation"}) == 0
 
 
+def test_a_transient_transaction_error_is_retried_and_saves_one_offer_and_one_notice(client, isolated_app_database,
+                                                                                    monkeypatch):
+    """MongoDB asks for a retry with the TransientTransactionError label; with_transaction runs the save again from
+    the start, and the first attempt's writes are gone, so the offer and its notice are each saved once."""
+    from core import in_app_notices
+
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, True)
+    write, attempts = in_app_notices.insert_one, []
+
+    async def flaky(*args, **kwargs):
+        attempts.append(1)
+        await write(*args, **kwargs)
+        if len(attempts) == 1:
+            raise OperationFailure("write conflict", code=112, details={"errorLabels": ["TransientTransactionError"]})
+
+    monkeypatch.setattr(in_app_notices, "insert_one", flaky)
+    offered = _offer(client, by=TRAINER)
+    assert len(attempts) == 2
+    assert db.delegations.count_documents({}) == 1 and _row(db, offered["id"])["status"] == "pending"
+    assert [n["event_id"] for n in _notices(db)] == [offered["id"]]
+
+
 def test_a_minor_delegates_notice_goes_with_their_guardian(client, isolated_app_database, monkeypatch):
     """C47: a 13-to-17-year-old keeps the notice and their guardian gets a copy."""
     db = isolated_app_database

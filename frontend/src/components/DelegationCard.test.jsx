@@ -3,10 +3,11 @@
 // accepts or declines here, and the delegator or a manager can withdraw it; with them off the card is as it was.
 import React from "react";
 const mockAccessExecute = jest.fn();
+const mockRefreshSource = jest.fn();
 const mockAccessForms = {};
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => {
   mockAccessForms[options.name] = options;
-  return { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, read: require("../lib/api").api.get,
+  return { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, read: require("../lib/api").api.get, refreshSource: mockRefreshSource,
     guardLeave: action => action(), execute: async (action, data) => { const result = await mockAccessExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
   };
 } }));
@@ -26,7 +27,7 @@ const listing = (data) => api.get.mockImplementation((url) => url === "/delegati
   : url === "/staff-portal/staff-directory" ? Promise.resolve({ data: [{ id: "g1", full_name: "Gus Groom", role: "groom" }] })
   : Promise.resolve({ data: [] }));
 const listed = () => api.get.mock.calls.filter(([url]) => url === "/delegations").length;
-beforeEach(() => { api.get.mockReset(); api.post.mockReset(); toast.success.mockReset(); toast.error.mockReset(); });
+beforeEach(() => { api.get.mockReset(); api.post.mockReset(); toast.success.mockReset(); toast.error.mockReset(); mockRefreshSource.mockReset(); });
 
 test("delegates incident resolution to a groom until a date, with a reason", async () => {
   api.get.mockImplementation((url) => {
@@ -93,6 +94,8 @@ test("the person an offer names accepts it, and the list reloads", async () => {
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
   await waitFor(() => expect(listed()).toBeGreaterThan(before));
   expect(mockAccessExecute).not.toHaveBeenCalled();
+  // The answer changed a row the editor reviews, so its baseline is read again before the person's next editor action.
+  expect(mockRefreshSource).toHaveBeenCalledTimes(1);
 });
 
 test("the person an offer names declines it, with a reason or without one", async () => {
@@ -104,6 +107,7 @@ test("the person an offer names declines it, with a reason or without one", asyn
   fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "decline", reason: "Away that week" }));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Declined"));
+  expect(mockRefreshSource).toHaveBeenCalledTimes(1);
   fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
   fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
   await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/delegations/d2/respond", { decision: "decline" }));
@@ -116,6 +120,7 @@ test("an answer the server refuses shows why", async () => {
   fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This offer can no longer be accepted"));
   expect(toast.success).not.toHaveBeenCalled();
+  expect(mockRefreshSource).not.toHaveBeenCalled();
 });
 
 test("the delegator withdraws an offer not yet answered, with a reason", async () => {
@@ -180,16 +185,17 @@ test("in its offers-only form the card offers no Revoke, which those roles can n
   expect(screen.queryByTestId("delegation-revoke-d2")).not.toBeInTheDocument();
 });
 
-test("a withdrawn offer says withdrawn; a delegation revoked after it was accepted still says revoked", async () => {
+test("an offer ended before it was answered says ended, however it ended; one revoked after it was accepted still says revoked", async () => {
   listing({ acceptance_required: true, delegations: [
     offer({ status: "revoked", offered_at: "2026-12-01T10:00:00+00:00", revoke_reason: "Found cover", can_respond: undefined, can_withdraw: undefined }),
     offer({ id: "d4", status: "revoked", offered_at: "2026-12-01T10:00:00+00:00", accepted_at: "2026-12-01T11:00:00+00:00", revoke_reason: "Back early", can_respond: undefined, can_withdraw: undefined }),
     offer({ id: "d5", status: "revoked", revoke_reason: "Not needed", can_respond: undefined, can_withdraw: undefined })] });
   render(<DelegationCard />);
-  expect(await screen.findByTestId("delegation-d2")).toHaveTextContent("withdrawn: Found cover");
-  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("offer withdrawn");
+  expect(await screen.findByTestId("delegation-d2")).toHaveTextContent("ended: Found cover");
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("offer ended");
+  expect(screen.getByTestId("delegation-d2")).not.toHaveTextContent("revoked");
   expect(screen.getByTestId("delegation-d4")).toHaveTextContent("revoked: Back early");
-  expect(screen.getByTestId("delegation-d4")).not.toHaveTextContent("withdrawn");
+  expect(screen.getByTestId("delegation-d4")).not.toHaveTextContent("ended");
   expect(screen.getByTestId("delegation-d5")).toHaveTextContent("revoked: Not needed");
-  expect(screen.getByTestId("delegation-d5")).not.toHaveTextContent("withdrawn");
+  expect(screen.getByTestId("delegation-d5")).not.toHaveTextContent("ended");
 });
