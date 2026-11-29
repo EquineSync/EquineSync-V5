@@ -108,6 +108,18 @@ def _day_window(local_day: date) -> Dict[str, Any]:
     return {"$or": [{"start_time": window}, {"start_time": basic}]}
 
 
+# FD-27 (FF-01-R003, lead 23 Nov 2026): a lesson names its horse, a substitute and the horse actually ridden.
+LESSON_HORSE_FIELDS = ("horse_id", "substitute_horse_id", "actual_horse_id")
+
+
+def lesson_horse_fence(fenced) -> Dict[str, Any]:
+    """The clause that leaves out a lesson naming, in any of its horse fields, a horse in ``fenced`` (the reader's
+    core.horse_scope.fenced_horse_ids): top-level keys, one per field, and none for everyone the fence doesn't reach,
+    so their query is unchanged. One clause for the staff list of lessons and the dashboard's lessons tile (lead,
+    #1700, 28 Nov 23:37Z), so the two can't drift."""
+    return {field: {"$nin": list(fenced)} for field in LESSON_HORSE_FIELDS} if fenced else {}
+
+
 # A day is written YYYY-MM-DD and nothing else (date.fromisoformat would also take 20261123 and a week date).
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
@@ -728,14 +740,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if _is_trainer(user):
             ids = await _trainer_ids_for(user)  # own, plus the trainers they cover
             q = barn_filter(user, {"$or": [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]})
-        # FD-27 (FF-01-R003, lead 23 Nov 2026): a lesson names its horse, a substitute and the horse actually ridden;
-        # none may be a horse whose owner removed this reader (as the barn board, routes/dashboard.py). Top-level keys,
-        # one per field, so the query is unchanged for everyone the fence does not reach.
-        from core.horse_scope import fence_clause
-        fence = await fence_clause(db, user, "horse_id")
-        if fence:
-            fenced = fence["horse_id"]["$nin"]
-            q = {**q, **{field: {"$nin": fenced} for field in ("horse_id", "substitute_horse_id", "actual_horse_id")}}
+        # FD-27 (FF-01-R003, lead 23 Nov 2026): none of a lesson's horses may be one whose owner removed this reader
+        # (as the barn board, routes/dashboard.py): lesson_horse_fence, the clause the dashboard's lessons tile uses.
+        q = {**q, **lesson_horse_fence(await fenced_horse_ids(db, user))}
         # FF-01-R003 (lead, 23 Nov 2026): an optional barn-local day. A coarse start_time window by the written date,
         # then the exact local day: without it the list is the newest 500, which can miss today. Offsets run from -12:00
         # to +14:00, so an aware start's written date can be two days from the barn's: the window is [day-2, day+3), as a
