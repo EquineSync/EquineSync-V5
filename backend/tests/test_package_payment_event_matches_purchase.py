@@ -758,11 +758,20 @@ def test_a_returned_transfer_is_still_failed_with_the_fee(world, monkeypatch):
     assert _notices(db, "trainer_package.bank_verification_failed") == []
 
 
-def test_an_unreadable_payment_intent_fails_the_delivery_and_records_nothing_until_the_retry(world, monkeypatch):
+@pytest.mark.parametrize("cause", ["network", "authentication", "no-api-key"])
+def test_an_unreadable_payment_intent_fails_the_delivery_and_records_nothing_until_the_retry(world, monkeypatch, cause):
     db, fake = world
     row = _authorised(db, monkeypatch)
     before = copy.deepcopy(row)
-    fake.intent_read_error = stripe.APIConnectionError("network dropped")
+    if cause == "network":
+        fake.intent_read_error = stripe.APIConnectionError("network dropped")
+    elif cause == "authentication":
+        fake.intent_read_error = stripe.AuthenticationError("Invalid API Key provided")
+    else:
+        # The real client refuses to start without a key (core.stripe_client raises ValueError).
+        from core.stripe_client import stripe_client as real_stripe_client
+        monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+        monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", real_stripe_client)
     event = _failed_event(row)
     r = _webhook_client(db).post(WEBHOOK, json=event)
     assert r.status_code == 500, r.text
@@ -772,6 +781,8 @@ def test_an_unreadable_payment_intent_fails_the_delivery_and_records_nothing_unt
     ledger_row = next(e for e in db.trainer_package_billing_events.rows if e["id"] == event["id"])
     assert ledger_row["processing_status"] == "failed"
     # Stripe retries the same event; the PaymentIntent is read this time and decides it.
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: fake)
     fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
                               "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_verification_timeout"]}
     assert _post(db, event)["processing_status"] == "ok"
@@ -824,6 +835,74 @@ def test_a_resync_of_a_failed_microdeposit_verification_fails_it_with_no_fee(wor
     assert r.json()["applied"] == "failed" and r.json()["session_status"] == "complete"
     _no_fee_and_told_not_verified(db, row)
     assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "ok"
+
+
+def test_a_signed_failure_event_for_a_failed_verification_fails_the_purchase_with_no_fee(world, monkeypatch):
+    """The same decision through the webhook's signature check, as Stripe sends it (the rest of this file posts
+    unsigned events, with the secrets unset)."""
+    import json
+    from test_trainer_billing_packages import _stripe_signature
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    monkeypatch.setenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", "whsec_platform_endpoint")
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
+                              "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_verification_timeout"]}
+    payload = json.dumps({**_failed_event(row), "object": "event"}).encode()
+    unsigned = _webhook_client(db).post(WEBHOOK, content=payload, headers={"Content-Type": "application/json"})
+    assert unsigned.status_code == 400 and row["status"] == "pending"
+    r = _webhook_client(db).post(WEBHOOK, content=payload, headers={
+        "Stripe-Signature": _stripe_signature(payload, "whsec_platform_endpoint"), "Content-Type": "application/json"})
+    assert r.status_code == 200, r.text
+    _no_fee_and_told_not_verified(db, row)
+
+
+@pytest.mark.parametrize("intent, expected", [
+    (None, "returned"),
+    ({}, "returned"),
+    ({"last_payment_error": None}, "returned"),
+    ({"last_payment_error": "a string, not an object"}, "returned"),
+    ({"last_payment_error": {}}, "returned"),
+    ({"last_payment_error": {"code": None}}, "returned"),
+    ({"last_payment_error": {"code": "insufficient_funds"}}, "returned"),
+    ({"last_payment_error": {"code": "payment_method_microdeposit"}}, "returned"),
+    ({"last_payment_error": {"code": "payment_method_microdeposit_failed"}}, "verification_failed"),
+    ({"last_payment_error": {"code": "payment_method_microdeposit_verification_attempts_exceeded"}}, "verification_failed"),
+    ({"last_payment_error": {"code": "payment_method_microdeposit_verification_timeout"}}, "verification_failed"),
+], ids=["no-intent", "empty-intent", "no-failure", "failure-not-an-object", "failure-with-nothing", "code-null",
+        "a-return", "lookalike-without-the-trailing-underscore", "deposits-not-sent", "attempts-exceeded", "timeout"])
+def test_the_one_classifier_names_only_a_microdeposit_code_a_failed_verification(intent, expected):
+    from core.trainer_billing_packages import failed_bank_payment_settlement
+    assert failed_bank_payment_settlement(intent) == expected
+
+
+def test_a_verification_failed_purchase_whose_notice_was_lost_gets_it_on_the_next_failure_event(world, monkeypatch):
+    """The already-failed answer writes the buyer's notice if an earlier delivery failed before it: the
+    not-verified one, by the stored settlement, never the return notice."""
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
+                              "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_failed"]}
+    _post(db, _failed_event(row))
+    db.notifications.rows[:] = [n for n in db.notifications.rows if n["event_type"] != "trainer_package.bank_verification_failed"]
+    reads = len(fake.intents_read)
+    again = _post(db, _failed_event(row))
+    assert again["summary"] == f"purchase_already_failed {row['id']}"
+    assert len(_notices(db, "trainer_package.bank_verification_failed")) == 1
+    assert _notices(db, "trainer_package.payment_returned") == []
+    assert "returned_payment_fee_due_cents" not in row
+    assert len(fake.intents_read) == reads  # an already-failed purchase is not read from Stripe again
+
+
+def test_a_verification_failure_that_loses_to_another_delivery_of_it_tells_the_buyer_once(world, monkeypatch):
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
+                              "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_verification_attempts_exceeded"]}
+    race = _deliver_first(db, monkeypatch, _failed_event(row), when=lambda sets: sets.get("status") == "failed")
+    loser = _post(db, _failed_event(row))
+    assert race["delivered"] and race["ledger_row"]["summary"] == f"purchase_verification_failed {row['id']}"
+    assert loser["processing_status"] == "ok" and loser["summary"] == f"purchase_already_failed {row['id']}"
+    _no_fee_and_told_not_verified(db, row)
 
 
 def test_a_resync_of_a_verification_failed_purchase_records_nothing_and_charges_no_fee(world, monkeypatch):
