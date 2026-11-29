@@ -215,7 +215,7 @@ export default function Today() {
   // Periodic light refresh — no jank.
   // FF-01-R006 (R006-1c-4): the timer starts no read while the newest read is out, so a server slower than the poll is
   // not asked again before it answers, and the spinner ends with that answer. The next tick after it is back reads.
-  // Only the timer waits: a synced write, Try again and the badge still read at once.
+  // Only the timer waits: anything else that calls `reload`, a synced write among them, reads as before.
   useEffect(() => {
     const id = setInterval(() => { if (!newestOut.current) reload(); }, 60_000);
     return () => clearInterval(id);
