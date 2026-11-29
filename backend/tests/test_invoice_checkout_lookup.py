@@ -231,8 +231,11 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
         assert " The invoice then stays held." in step and "checkout settle step" not in step, step
     else:
         assert " The invoice then stays held." not in step and "checkout settle step" in step, step
-        assert (" If it expired or was returned instead, and that event can no longer be resent, the invoice stays "
-                "held.") in step, step
+        # A complete session is a bank transfer: it is settled or returned, and cannot expire (the third review).
+        held = (" If it was returned instead, and that event can no longer be resent, the invoice stays held."
+                if status == "complete" else
+                " If it expired or was returned instead, and that event can no longer be resent, the invoice stays held.")
+        assert held in step, step
 
 
 def test_every_answer_is_true_for_what_the_session_can_still_do():
@@ -287,8 +290,12 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     # settle PR). It is never told to settle the invoice and, unconditionally, that it stays held.
                     if "checkout settle step" in text and lookup_mod.STAYS_HELD in text:
                         wrong.append((case, "tells the operator to settle the invoice and that it stays held"))
-                    if lookup_mod.SETTLE_STEP_IF_PAID in text and lookup_mod.UNPAID_PAST_LIMIT not in text:
+                    if lookup_mod.SETTLE_STEP_IF_PAID in text and not (lookup_mod.UNPAID_PAST_LIMIT in text
+                                                                     or lookup_mod.RETURNED_PAST_LIMIT in text):
                         wrong.append((case, "a session that may have expired or been returned omits that it stays held"))
+                    complete_then = status == "complete" and payment != "paid" and fn != "again-neither kept"
+                    if complete_then and lookup_mod.UNPAID_PAST_LIMIT in text:
+                        wrong.append((case, "a bank transfer still to settle is told it may have expired"))
                     asked = bool(resend_word.search(without_limit.lower()))
                     if lookup_mod.RESEND_LIMIT in text and not asked:
                         wrong.append((case, "names the resend limits with no resend to make"))

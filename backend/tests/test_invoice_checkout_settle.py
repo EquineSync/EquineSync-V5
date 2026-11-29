@@ -443,38 +443,66 @@ def test_a_bind_its_own_events_released_is_answered_as_such(monkeypatch, release
     asyncio.run(scenario(check, monkeypatch))
 
 
-def test_a_settle_whose_claim_release_fails_is_finished_by_running_it_again(monkeypatch):
-    """The second review of the settle PR: the webhook's function writes the invoice paid, and then releasing the
-    checkout's claim fails. The settle step says the invoice was settled and that running it again releases the claim;
-    run again, it does, through the same function's already-paid branch, and changes nothing else."""
-    from core import invoice_financial_commands as commands
-    real, failures = commands.finish_webhook, []
+CLAIM_UNRELEASED = "but its checkout claim could not be confirmed released"  # the answer's words, written out
 
-    async def fails_once(*args, **kwargs):
-        if not failures:
+
+def _spy_on_settle(monkeypatch):
+    """Every call of the webhook's settle function (the one path, Q33)."""
+    from routes import barn_invoice_payments as hooks
+    calls, real = [], hooks.mark_invoice_paid
+
+    async def spy(db_, invoice_id, obj, **kwargs):
+        calls.append(invoice_id)
+        return await real(db_, invoice_id, obj, **kwargs)
+    monkeypatch.setattr(hooks, "mark_invoice_paid", spy)
+    return calls
+
+
+@pytest.mark.parametrize("fails", ["whole_release", "after_the_receipt", "twice"])
+def test_a_settle_whose_claim_release_fails_is_finished_by_running_it_again(monkeypatch, fails):
+    """The reviews of the settle PR: the webhook's function writes the invoice paid and then releasing the checkout's
+    claim fails, as a whole, after its receipt was written settled, or twice. The settle step says the invoice was
+    settled and that running it again releases the claim; run again, it reads Stripe and calls the same function, whose
+    already-paid branch releases it, and changes nothing else."""
+    from core import invoice_financial_commands as commands
+    real_finish, failures = commands.finish_webhook, []
+
+    async def failing(db_, invoice, obj, *, state):
+        if len(failures) < (2 if fails == "twice" else 1):
             failures.append(1)
-            raise RuntimeError("connection reset after the write")
-        return await real(*args, **kwargs)
+            if fails == "after_the_receipt":  # its first write, the receipt, lands; the invoice's release does not
+                await db_[commands.COLLECTION].update_one({"_id": invoice["financial_command"]["id"]},
+                                                          {"$set": {"state": state}})
+            raise RuntimeError("connection reset during the release")
+        return await real_finish(db_, invoice, obj, state=state)
 
     async def check(c, db, actors, actor):
         fake = _Paid()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         session = await _bound(c, db, row, fake, monkeypatch)
         fake.pay(session)
-        monkeypatch.setattr(commands, "finish_webhook", fails_once)
+        calls = _spy_on_settle(monkeypatch)
+        monkeypatch.setattr(commands, "finish_webhook", failing)
         sink = []
         capture_audit(monkeypatch, sink)
         first = await _settle(db, row)
-        assert first.status_code == 500 and "was settled" in first.text and "again" in first.text, first.text
+        assert first.status_code == 500 and CLAIM_UNRELEASED in first.text, first.text
         [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
         assert outcome["outcome"] == "uncertain" and outcome["metadata"]["verdict"] == "settled_claim_unreleased"
         stuck = await db.invoices.find_one({"id": row["id"]})
         assert stuck["status"] == "paid" and stuck["financial_command"]["state"] == "provider_pending"
         command_id = stuck["financial_command"]["id"]
+        if fails == "twice":  # the run again's own release fails too: it says so again
+            again = await _settle(db, row)
+            assert again.status_code == 500 and CLAIM_UNRELEASED in again.text, again.text
+        reads = len(fake.reads)
         second = await _settle(db, row)
         assert second.status_code == 200 and second.json()["verdict"] == "claim_released", second.text
+        assert len(fake.reads) > reads and len(calls) == (3 if fails == "twice" else 2)  # Stripe read, the same path
         done = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
         assert done["financial_command"] is None and done["paid_at"] == stuck["paid_at"]
+        assert {k: v for k, v in done.items() if k != "financial_command"} == {
+            k: v for k, v in (await _strip(stuck)).items() if k != "financial_command"}
         assert (await db.invoice_financial_commands.find_one({"_id": command_id}))["state"] == "settled"
         [entry] = await _settle_rows(db)
         assert (entry["verdict"], entry["payment_intent_id"]) == ("claim_released", INTENT)
@@ -483,26 +511,64 @@ def test_a_settle_whose_claim_release_fails_is_finished_by_running_it_again(monk
     asyncio.run(scenario(check, monkeypatch))
 
 
-def test_a_settle_during_its_events_own_read_leaves_that_delivery_recorded_ok(monkeypatch):
-    """The second review of the settle PR: a settle lands while the payment event's own Q37 check reads the
-    PaymentIntent. The event's write then misses, and its function, reading the invoice again, finds it paid by this
-    PaymentIntent: the delivery is recorded applied, not failed."""
+async def _strip(row):
+    return {k: v for k, v in row.items() if k != "_id"}
+
+
+def test_a_settle_whose_write_lands_before_it_errors_tells_the_operator_to_run_it_again(monkeypatch):
+    """The third review of the settle PR: the invoice is written paid but the call errors before saying so, with its
+    claim still held. The step cannot confirm what happened, says to run it again, and run again it releases the
+    claim."""
+    from routes import barn_invoice_payments as hooks
+
     async def check(c, db, actors, actor):
         fake = _Paid()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         session = await _bound(c, db, row, fake, monkeypatch)
         fake.pay(session)
+        real = hooks.mark_invoice_paid
+
+        async def lands_then_errors(db_, invoice_id, obj, **kwargs):
+            monkeypatch.setattr(hooks, "mark_invoice_paid", real)
+            await db_.invoices.update_one({"id": invoice_id}, {"$set": {"status": "paid", "paid_at": "2026-11-29T00:00:00+00:00",
+                                                                        "stripe_payment_intent_id": INTENT}})
+            raise RuntimeError("the reply to the write was lost")
+        monkeypatch.setattr(hooks, "mark_invoice_paid", lands_then_errors)
+        capture_audit(monkeypatch, [])
+        first = await _settle(db, row)
+        assert first.status_code == 500 and "Run it again" in first.text and CLAIM_UNRELEASED not in first.text, first.text
+        second = await _settle(db, row)
+        assert second.status_code == 200 and second.json()["verdict"] == "claim_released", second.text
+        assert (await db.invoices.find_one({"id": row["id"]}))["financial_command"] is None
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("event_intent", [INTENT, "pi_other"])
+def test_a_settle_during_its_events_own_read_leaves_that_delivery_recorded_ok(monkeypatch, event_intent):
+    """The second review of the settle PR: a settle lands while the payment event's own Q37 check reads the
+    PaymentIntent. The event's write then misses, and its function, reading the invoice again, finds it paid by this
+    PaymentIntent: the delivery is recorded applied, not failed. An event naming another PaymentIntent is never taken
+    for it (the third review)."""
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        if event_intent != INTENT:
+            fake.intents[event_intent] = {**fake.intents[INTENT], "id": event_intent}
         loop, settled = asyncio.get_running_loop(), []
 
         async def settle_meanwhile():
             settled.append(await _settle(db, row))
         fake.while_intent_read[1] = lambda: asyncio.run_coroutine_threadsafe(settle_meanwhile(), loop).result(timeout=60)
         capture_audit(monkeypatch, [])
+        late = _late(session, row, "card")
+        late["data"]["object"]["payment_intent"] = event_intent
         async with _hooks(db) as hook:
-            assert (await hook.post(WEBHOOK, json=_late(session, row, "card"))).status_code == 200
+            assert (await hook.post(WEBHOOK, json=late)).status_code == 200
         assert settled[0].status_code == 200 and settled[0].json()["verdict"] == "settled", settled[0].text
         delivery = await db.barn_invoice_billing_events.find_one({"id": "evt_late"})
-        assert delivery["processing_status"] == "ok", delivery
+        assert delivery["processing_status"] == ("ok" if event_intent == INTENT else "failed"), delivery
         assert (await db.invoices.find_one({"id": row["id"]}))["status"] == "paid" and len(await _settle_rows(db)) == 1
     asyncio.run(scenario(check, monkeypatch))
 

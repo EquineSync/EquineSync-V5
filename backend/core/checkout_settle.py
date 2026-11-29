@@ -21,10 +21,13 @@ against the recorded account before any settle):
 Anything else is answered `held`, with what differs, and nothing is written. Stripe is read, never written, and no
 money moves.
 
-A second settle, or the payment event arriving after one, changes nothing: the route refuses an invoice already settled
-before it reads Stripe, and the webhook's function answers an invoice already paid without writing. A settle is
-recorded only when the function says its own write landed (`outcome`); if the event or another settle paid the invoice
-while this one ran, the step says it was already settled and records nothing.
+A second settle, or the payment event arriving after one, changes nothing: the route refuses an invoice already settled,
+with its claim released, before it reads Stripe, and the webhook's function answers an invoice already paid without
+writing it again. After the call the route reads the invoice back: a settle is recorded only when the function says its
+own write landed (`outcome`) and the claim is released; if the event or another settle paid the invoice while this one
+ran, the step says it was already settled and records nothing. A barn invoice left paid with its bound claim still held
+(a release that failed) is finished by running the step again: the function's already-paid branch releases the claim,
+recorded `claim_released` (the reviews of the settle PR).
 
 Behind FINANCE_FEATURES=checkout_lookup for barn invoices and provider_checkout_lookup for provider invoices: each
 surface goes live on its own evidence (Q36 on #1714).
@@ -62,12 +65,15 @@ RELEASED = ("The checkout the lookup bound for this invoice is no longer its ope
             "is settled by its own payment events. Nothing was read or changed.")
 CLAIM_UNRELEASED = ("The invoice was settled from Stripe's record of its payment, but its checkout claim could not be "
                     "confirmed released. Run the settle step again: it releases the claim and changes nothing else.")
-CLAIM_RELEASED_STEP = ("The invoice was already paid from Stripe's record of its payment; its checkout claim, left held "
-                       "when releasing it failed, is now released. Nothing else changed.")
+CLAIM_RELEASED_STEP = ("The invoice was already paid from Stripe's record of its payment, and its checkout claim was "
+                       "still held; the claim is now released. Nothing else changed.")
 STRIPE_NOT_CONFIGURED = ("Stripe is not configured on this server, so nothing was read; the invoice was not changed.")
 STRIPE_UNREADABLE = "Stripe could not be read; nothing was changed. Try again."
-UNCONFIRMED = ("The settle step could not confirm whether it settled the invoice. Open the invoice: if it shows paid, it "
-               "was settled; if not, run the settle step again, which settles it only once.")
+UNCONFIRMED = ("The settle step could not confirm whether it settled the invoice. Run it again: it settles the invoice "
+               "only once, and if this run's write landed, it finishes releasing the checkout's claim.")
+ALREADY_CLAIM_HELD = ("This invoice was already settled while the settle step ran, by its payment event or another "
+                      "settle, and its checkout claim is still held; this one recorded nothing. Run the settle step "
+                      "again to release the claim.")
 
 # Each difference, said for the operator (`held_step`). A refusal from the webhook's own function is named by its code.
 WORDS = {

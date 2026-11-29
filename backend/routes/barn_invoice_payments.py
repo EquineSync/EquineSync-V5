@@ -190,6 +190,9 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
             again = await db.invoices.find_one({"id": invoice_id}, {"_id": 0, "status": 1, "stripe_payment_intent_id": 1})
             if ((again or {}).get("status") == "paid"
                     and (again or {}).get("stripe_payment_intent_id") == obj.get("payment_intent")):
+                # As the already-paid branch above: the claim is released here too, so a release the other writer
+                # could not finish is finished by this event (the third review of the settle PR).
+                await financial_commands.finish_webhook(db, existing, obj, state="settled")
                 return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
         return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
     if outcome is not None:
