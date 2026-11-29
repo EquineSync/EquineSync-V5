@@ -162,6 +162,8 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
         raise HTTPException(422, f"A delegation runs at most {MAX_DAYS} days; renew it if it must go on")
     now = _now().isoformat()
     offered = acceptance_enabled()  # FF-04-R004: an offer, until the person it names accepts it
+    if offered and not await may_offer(db, user.get("id"), user.get("barn_id"), caps):
+        raise HTTPException(403, NOT_CURRENT)  # PR 2: no offer that its acceptance would refuse
     # #1761: stored in UTC, so every reader's text comparison agrees with the moments the window names.
     try:
         start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
@@ -187,6 +189,7 @@ def _named(capabilities: List[str]) -> str:
 
 
 UNSAVED = "The offer could not be confirmed as saved. Check the list before offering again."
+NOT_CURRENT = "Only a current member here who holds each capability can offer it"
 
 
 async def _save_offer(db, row: Dict[str, Any]) -> None:
@@ -195,7 +198,8 @@ async def _save_offer(db, row: Dict[str, Any]) -> None:
     never reads complete while the notice write failed). The notice goes through the one notice writer, so C47 decides
     who gets it: for a minor it may go to their guardian too, to the guardian only, or be held when no guardian may
     receive it, and the offer is saved all the same. It names the delegate, so a guardian's copy is true for its reader.
-    C47's ids-free routing audit row is written outside the transaction, as for the other notices written in one."""
+    C47's ids-free routing audit row is written outside the transaction, as for the other notices written in one, so
+    a retried attempt records it again and an aborted one leaves it behind."""
     from pymongo.errors import OperationFailure, PyMongoError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
@@ -245,12 +249,16 @@ async def awaiting_answer(db, delegation_ids, user_id: Optional[str]) -> set:
 
 
 async def _delegator_still_qualifies(db, row: Dict[str, Any]) -> bool:
-    """The lead's ruling 6 (#1672): ``grant``'s check, made again for the delegator when the offer is accepted. They
-    must be a current member at the offer's barn, in a role there that delegates, holding each capability now (by that
-    role, or by a delegation of their own that is live now, as their session would), and each must still be
-    delegable."""
+    """The lead's ruling 6 (#1672): ``grant``'s check, made again for the delegator when the offer is accepted."""
+    return await may_offer(db, row.get("from_user_id"), row.get("barn_id"), row.get("capabilities") or [])
+
+
+async def may_offer(db, giver: Any, barn_id: Any, caps: List[str]) -> bool:
+    """Whether ``giver`` may offer ``caps`` at ``barn_id`` now, read from the stored state: a current member there, in
+    a role there that delegates, holding each capability now (by that role, or by a delegation of their own that is
+    live now, as their session would), each still delegable. ``grant`` asks it when it offers (with the switch on), so
+    no offer starts out unacceptable, and ``respond`` asks it again at acceptance."""
     from core.barn_members import ANY_ROLE, members
-    giver, barn_id = row.get("from_user_id"), row.get("barn_id")
     if not isinstance(giver, str) or not giver:
         return False
     role = (await members(db, barn_id, ANY_ROLE, only=[giver])).get(giver)
@@ -258,7 +266,6 @@ async def _delegator_still_qualifies(db, row: Dict[str, Any]) -> bool:
         return False
     delegator: Dict[str, Any] = {"id": giver, "role": role, "barn_id": barn_id}
     delegator["delegated_capabilities"] = await active_delegated_capabilities(db, delegator)
-    caps = row.get("capabilities") or []
     return bool(caps) and all(c in DELEGABLE_CAPABILITIES and has_capability(delegator, c) for c in caps)
 
 

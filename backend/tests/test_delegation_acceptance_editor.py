@@ -198,7 +198,8 @@ def test_an_editor_offer_by_a_delegator_who_is_not_current_here_is_refused_befor
                     "reason": "Synthetic coverage"}
             r = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-not-current")
             assert r.status_code == 403, r.text
-            assert r.json()["detail"] == "Only a current member here who holds each capability can offer it", r.text
+            assert r.json()["detail"] == {"code": "editor_command_rejected",
+                                          "message": "Only a current member here who holds each capability can offer it"}, r.text
             assert await db.registered_editor_command_receipts.count_documents({"request_id": "r004-not-current"}) == 0
             assert await db.delegations.count_documents({}) == 0
 

@@ -11,8 +11,10 @@ import CareEditorStatus from "./CareEditorStatus";
 // listing's can_withdraw offers Withdraw to the delegator or a manager (with
 // the switch off, one can be left from a time it was on); an offer ended
 // before it was answered (withdrawn, or by an account or staff end) reads
-// "offer ended". An answer changes a row the editor reviews, so the editor's
-// baseline is read again after one. In its offers-only form (Settings, for the
+// "offer ended". An answer changes a row the editor reviews, so the editor then
+// shows the current record for review; its baseline (which may be a restored
+// draft's) stays until the person accepts the reviewed values. In its
+// offers-only form (Settings, for the
 // roles that never had the card) it shows only while offers are on and the
 // person has a delegation, and offers no Revoke, which those roles cannot use.
 import React, { useCallback, useEffect, useState } from "react";
@@ -58,8 +60,8 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   const respond = async (d, decision, reason = "") => {
     if (answering) return; setAnswering(d.id);
     try {
-      await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) });
-      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load(); editor.refreshSource();
+      await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
+      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load(); editor.reviewSource();
     } catch (err) { toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline")); }
     finally { setAnswering(""); }
   };
@@ -72,9 +74,9 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
       <CareEditorStatus editor={editor} /><div className="label-eyebrow">Cover</div>
       <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><UserCheck className="w-5 h-5 text-equine-lilac" /> Delegation</h3>
       <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">{offers && !data.can_delegate
-        ? "A delegation offered to you hands you one of the delegator's capabilities for a window. It grants nothing until you accept it, and ends on its date or when it is revoked. An offer you don't answer lapses at that date. Nothing here changes your role."
+        ? "A delegation offered to you hands you one or more of the delegator's capabilities for a window. It grants nothing until you accept it, works only while they are a current member here, and ends on its date or when it is revoked. An offer you don't answer lapses at that date. Nothing here changes your role."
         : offers
-        ? "Offer one of your capabilities to a named person for a window, with a reason. It applies once they accept it, and ends on the date or when you revoke it. An offer nobody answers lapses at that date. Nothing here changes anyone's role."
+        ? "Offer one or more of your capabilities to a named person for a window, with a reason. It applies once they accept it, while you are a current member here, and ends on the date or when you revoke it. An offer nobody answers lapses at that date. Nothing here changes anyone's role."
         : "Hand one of your capabilities to a named person for a window, with a reason. It applies on their next request and ends on the date or when you revoke it. Nothing here changes anyone's role."}</p>
       {data.active_for_me.length > 0 && <div className="mt-3 text-[13px] text-equine-ivory" data-testid="delegation-active-for-me">Delegated to you now: {data.active_for_me.map(humanize).join(", ")}</div>}
       {data.can_delegate && (
