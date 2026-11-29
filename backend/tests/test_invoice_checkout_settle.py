@@ -573,6 +573,41 @@ def test_a_settle_during_its_events_own_read_leaves_that_delivery_recorded_ok(mo
     asyncio.run(scenario(check, monkeypatch))
 
 
+def test_an_event_finishes_a_release_its_settle_left_undone(monkeypatch):
+    """The third review of the settle PR: a settle lands while the payment event reads its PaymentIntent, and the
+    settle's claim release fails. The event's write then misses; reading the invoice again, it finds it paid by this
+    PaymentIntent and releases the claim, as its already-paid branch would, so the delivery is recorded applied and
+    nothing is left held."""
+    from core import invoice_financial_commands as commands
+    real_finish, failures = commands.finish_webhook, []
+
+    async def fails_once(*args, **kwargs):
+        if not failures:
+            failures.append(1)
+            raise RuntimeError("connection reset during the release")
+        return await real_finish(*args, **kwargs)
+
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        monkeypatch.setattr(commands, "finish_webhook", fails_once)
+        loop, settled = asyncio.get_running_loop(), []
+
+        async def settle_meanwhile():
+            settled.append(await _settle(db, row))
+        fake.while_intent_read[1] = lambda: asyncio.run_coroutine_threadsafe(settle_meanwhile(), loop).result(timeout=60)
+        capture_audit(monkeypatch, [])
+        async with _hooks(db) as hook:
+            assert (await hook.post(WEBHOOK, json=_late(session, row, "card"))).status_code == 200
+        assert settled[0].status_code == 500 and CLAIM_UNRELEASED in settled[0].text, settled[0].text
+        assert (await db.barn_invoice_billing_events.find_one({"id": "evt_late"}))["processing_status"] == "ok"
+        stored = await db.invoices.find_one({"id": row["id"]})
+        assert stored["status"] == "paid" and stored["financial_command"] is None
+    asyncio.run(scenario(check, monkeypatch))
+
+
 # What keeps the settle from running (Q33: the PaymentIntent succeeded; its amount, currency and destination are the
 # claim's; it belongs to the bound session), and the differences each case is answered with.
 HELD = {
