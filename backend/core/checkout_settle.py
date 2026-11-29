@@ -114,11 +114,13 @@ def row_unrecorded(action_id: str) -> str:
 
 
 def already(paid_by: Optional[str]) -> str:
-    """An invoice already settled, refused before Stripe is read: it names the payment the invoice records, which may
-    not be this checkout's (the eighth review of the settle PR)."""
+    """An invoice already settled, refused before Stripe is read. It says the invoice's state, never that this
+    checkout's payment settled it: it names the payment the invoice records and says that this checkout's was not
+    compared (the eighth and ninth reviews of the settle PR)."""
     named = f"PaymentIntent {paid_by}" if paid_by else "no PaymentIntent"
-    return (f"This invoice is already settled (it records {named} as its payment), so the settle step changed nothing "
-            "and did not read Stripe.")
+    return (f"This invoice is already settled: it records {named} as its payment. The settle step changed nothing and "
+            "did not read Stripe, so it has not compared this checkout's payment; if that is another PaymentIntent, "
+            "check it in Stripe.")
 
 
 def barn_state(invoice: Dict[str, Any]) -> Dict[str, Any]:

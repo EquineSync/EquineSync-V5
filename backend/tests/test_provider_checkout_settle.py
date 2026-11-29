@@ -346,6 +346,7 @@ def test_an_invoice_its_event_paid_with_another_payment_intent_is_held_and_named
         again = await _settle(world.db, row)
         assert again.status_code == 409, again.text
         assert "already settled" in again.text and "PaymentIntent pi_other" in again.text, again.text
+        assert "has not compared this checkout's payment" in again.text, again.text  # the ninth review
     run(check, monkeypatch)
 
 
@@ -373,6 +374,8 @@ def test_an_invoice_paid_by_this_payment_and_refunded_meanwhile_is_already_settl
         assert await _settle_rows(world.db) == []
         [outcome] = [a for a in sink if a["action"] == AUDIT]
         assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "already_settled"
+        # The function's refusal is kept in the note, as on a barn invoice (the ninth review).
+        assert outcome["metadata"]["refusal"] == "invoice_state_requires_reconciliation"
     run(check, monkeypatch)
 
 
@@ -399,6 +402,7 @@ def test_a_payment_event_just_before_the_settle_call_settles_once(monkeypatch):
         assert (await _state(world.db, row))["status"] == "paid" and await _settle_rows(world.db) == []
         [outcome] = [a for a in sink if a["action"] == AUDIT]
         assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "already_settled"
+        assert outcome["metadata"]["refusal"] is None  # the function answered it paid by this payment
     run(check, monkeypatch)
 
 

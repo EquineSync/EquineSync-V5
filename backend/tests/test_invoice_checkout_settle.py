@@ -954,6 +954,7 @@ def test_an_event_with_another_payment_intent_that_left_its_claim_held_is_held_a
         last = await _settle(db, row)
         assert last.status_code == 409 and "already settled" in last.text and "PaymentIntent pi_other" in last.text, \
             last.text
+        assert "has not compared this checkout's payment" in last.text, last.text  # the ninth review
     asyncio.run(scenario(check, monkeypatch))
 
 

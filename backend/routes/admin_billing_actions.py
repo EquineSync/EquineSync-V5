@@ -2105,7 +2105,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         now = lookup.now_iso()
         entry, refused_detail, verdict = None, None, settle.SETTLED
         held_after = before
-        read_back ={"_id": 0, "status": 1, "financial_command": 1, "stripe_payment_intent_id": 1}
+        read_back = {"_id": 0, "status": 1, "financial_command": 1, "stripe_payment_intent_id": 1}
         # Stripe has been read; from here the settle is audited fail-closed: a durable intent row before the webhook's
         # function can write, and an outcome row after ("uncertain" if its write cannot be confirmed).
         async with audit.required_action(
@@ -2491,7 +2491,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     # invoice refunded since, which this payment paid all the same (the eighth review).
                     refused_detail = settle.ALREADY_DURING_READ
                     act.outcome_override, act.status_override = "refused", 409
-                    act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
+                    refusal = None if status == provider_hooks.ledger.STATUS_OK else settle.refusal_code(summary)
+                    act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref, refusal=refusal)
                 elif not written.get("wrote"):
                     # Paid by another payment, named as such, or the function's refusal; noted as last read (the
                     # eighth review).
