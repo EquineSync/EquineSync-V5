@@ -1201,6 +1201,11 @@ def test_async_payment_failed_cancels_and_records_the_returned_fee(monkeypatch):
     """Terms clauses 3.4 and 3.6: no credits, purchase failed, $25 recorded as
     due, buyer told. The trainer is not notified of a sale that did not happen."""
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    # #1775: the webhook reads the PaymentIntent to tell a return from a failed verification; a return's intent.
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(
+        calls, "unpaid", "requires_payment_method", intent_error={"code": "insufficient_funds"}))
     db = _FakeDB()
     db.trainer_package_purchases.rows.append(_bank_purchase(settlement_status="processing"))
     client = _webhook_client(db)
