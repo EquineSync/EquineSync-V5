@@ -1,5 +1,6 @@
-"""backend/scripts/student_profile_tie_count.py: the lead's read-only count, for staging first, of stored ties to a
-student profile: by the profile half of the #1736 check, and by who made each tied row (issue #1736, step 3)."""
+"""backend/scripts/student_profile_tie_count.py: the lead's read-only count, for staging first, of stored student
+profile ids on rider records and lessons: by whether each names a current profile in its row's barn, and by who made
+each row (issue #1736, step 3)."""
 import json
 import os
 import re
@@ -38,6 +39,8 @@ class Db:
         {"id": "u-tr", "barn_id": "barn-a", "role": " Trainer "},
         {"id": "u-far", "barn_id": "barn-b", "role": "barn_owner"},
         {"id": "u-nobarn", "role": "admin"},
+        # Deleted in the app: core/account_lifecycle keeps the record, its role and its barn (a tombstone).
+        {"id": "u-deleted", "barn_id": "barn-a", "role": "trainer", "account_status": "deleted", "deleted_at": "2026-11-01"},
         {"barn_id": "barn-a", "role": "admin"},
     ])
     student_profiles = Rows([
@@ -65,6 +68,8 @@ class Db:
         {"barn_id": "barn-a", "student_profile_id": "s-status-ok"},                           # stands; no maker recorded
         {"barn_id": "barn-a", "student_profile_id": "   ", "created_by": "u-tr"},             # only spaces: readers keep it as an id
         {"barn_id": "barn-a", "student_profile_id": " s-a ", "created_by": "u-mgr"},  # padded: readers match ids exactly
+        {"barn_id": "barn-a", "student_profile_id": "s-gone", "created_by": "u-deleted"},     # a maker deleted in the app
+        {"barn_id": "barn-a", "student_profile_id": [], "created_by": "u-mgr"},               # falsy, but not None or ""
         {"student_profile_id": "s-a", "created_by": "u-nobarn"},
         {"barn_id": "primary", "student_profile_id": "s-gone", "created_by": "u-nobarn"},
     ])
@@ -80,8 +85,8 @@ def test_each_tie_counts_once_and_the_totals_add_up():
     counter = load()
     result = counter.count(Db)
     riders = result["barns"]["barn-a"]["riders"]
-    assert riders == {"tied": 12, "stands": 4, "profile_missing": 1, "profile_other_barn": 1, "profile_ended": 3,
-                      "malformed": 3, "maker_management_now": 3, "maker_other_now": 3, "maker_not_home_here": 3,
+    assert riders == {"tied": 14, "stands": 4, "profile_missing": 2, "profile_other_barn": 1, "profile_ended": 3,
+                      "malformed": 4, "maker_management_now": 4, "maker_other_now": 4, "maker_not_home_here": 3,
                       "maker_not_recorded": 3, "stands_maker_other_now": 1, "stands_maker_not_home_here": 1,
                       "stands_maker_not_recorded": 1}
     assert sum(riders[key] for key in counter.OUTCOMES) == riders["tied"]
@@ -94,7 +99,7 @@ def test_each_tie_counts_once_and_the_totals_add_up():
                        "malformed": 0, "maker_management_now": 1, "maker_other_now": 0, "maker_not_home_here": 1,
                        "maker_not_recorded": 1, "stands_maker_other_now": 0, "stands_maker_not_home_here": 0,
                        "stands_maker_not_recorded": 0}
-    assert result["totals"]["riders"]["tied"] == 14 and result["totals"]["lessons"]["tied"] == 3
+    assert result["totals"]["riders"]["tied"] == 16 and result["totals"]["lessons"]["tied"] == 3
     # On top of the two partitions: the rows whose profile stands, by their maker when that maker is not management now.
     # Each of the three is pinned by its own row in barn-a (a trainer at home here; one at home elsewhere; none recorded).
     stands = {k: riders[k] for k in counter.STANDS_BY_MAKER}
