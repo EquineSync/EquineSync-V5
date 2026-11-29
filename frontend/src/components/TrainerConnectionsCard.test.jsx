@@ -1,7 +1,7 @@
 // C72 slice c: a trainer invites an owner as a client; the owner accepts; either side ends it. The card shows only
 // what the server allows each person to do.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
@@ -205,6 +205,56 @@ describe("the card's reads", () => {
     fireEvent.click(await screen.findByTestId("trainer-connection-withdraw-tcl_1"));
     await waitFor(() => expect(reads("/trainer-authority/clients/candidates")).toBe(2));
     expect(await screen.findByRole("option", { name: "Olive" })).toBeInTheDocument();
+  });
+
+  // The lead's ruling 3 on 1c-5 (29 Nov 2026): "With nothing shown yet, the quiet connections card stays hidden on a
+  // 401, as on any failed first read."
+  test("on a dashboard (quiet), a 401 on the connections read before any were shown shows nothing", async () => {
+    api.get.mockImplementation(plan({ "/trainer-authority/clients": [fail(401)] }));
+    const { container } = render(<TrainerConnectionsCard quiet />);
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer-authority/clients"));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  // As main read the switch, the connections and the people to invite again after any decision: a decision's own 403
+  // or 404 reads all three (the connections through the read's own rule); its 401 only shows the sign-in line.
+  test.each([[403, 2], [404, 2], [401, 1]])(
+    "a trainer's decision answered %s reads the switch and the people to invite %s time(s) in all", async (status, times) => {
+      useAuth.mockReturnValue({ user: { id: "t1", role: "trainer" } });
+      api.get.mockImplementation(plan({ "/trainer-authority/clients": [{ links: [link({ side: "trainer", can_accept: false,
+        can_decline: false, can_withdraw: true })] }] }));
+      api.post.mockRejectedValue(fail(status));
+      render(<TrainerConnectionsCard quiet />);
+      await waitFor(() => expect(reads("/trainer-authority/clients/candidates")).toBe(1));
+      fireEvent.click(await screen.findByTestId("trainer-connection-withdraw-tcl_1"));
+      await waitFor(() => expect(reads("/trainer-authority/capabilities")).toBe(times));
+      await waitFor(() => expect(reads("/trainer-authority/clients/candidates")).toBe(times));
+      await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+      expect(reads("/trainer-authority/capabilities")).toBe(times);
+      expect(reads("/trainer-authority/clients/candidates")).toBe(times);
+    });
+
+  test("a refused list of the people to invite hides the invitation, and the connections stay shown", async () => {
+    useAuth.mockReturnValue({ user: { id: "t1", role: "trainer" } });
+    api.get.mockImplementation(plan({ "/trainer-authority/clients": [{ links: [link({ side: "trainer" })] }],
+      "/trainer-authority/clients/candidates": [fail(403)] }));
+    render(<TrainerConnectionsCard quiet />);
+    expect(await screen.findByTestId("trainer-connection-tcl_1")).toHaveTextContent("Olive");
+    await waitFor(() => expect(reads("/trainer-authority/clients/candidates")).toBe(1));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(screen.queryByTestId("trainer-connections-invite")).toBeNull();
+    expect(screen.queryByTestId("trainer-connections-candidates-read-failed")).toBeNull();
+  });
+
+  test("a 401 on the list of people to invite says to sign in again in its place, and the connections stay shown", async () => {
+    useAuth.mockReturnValue({ user: { id: "t1", role: "trainer" } });
+    api.get.mockImplementation(plan({ "/trainer-authority/clients": [{ links: [link({ side: "trainer" })] }],
+      "/trainer-authority/clients/candidates": [fail(401)] }));
+    render(<TrainerConnectionsCard quiet />);
+    expect(await screen.findByTestId("trainer-connections-candidates-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+    expect(screen.queryByTestId("trainer-connections-invite")).toBeNull();
+    expect(screen.getByTestId("trainer-connection-tcl_1")).toHaveTextContent("Olive");
   });
 
   test("for a trainer on a dashboard (quiet), a failed first read is said", async () => {

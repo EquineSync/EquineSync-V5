@@ -8,7 +8,7 @@
 // The real page and its three cards (payouts, reviews, connections); the other panels are stood in for. Each read
 // answers from its own list, in order; the last answer repeats.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import TrainerDashboard from "./TrainerDashboard";
 import { api } from "../../lib/api";
@@ -113,17 +113,53 @@ test("a plain failure after a 401 leaves the sign-in line, never Trainer center 
   expect(screen.queryByText("Trainer center unavailable")).toBeNull();
 });
 
-test("a refused refresh (403) takes the center away: Trainer center unavailable, with no stale note", async () => {
+// The lead's ruling 2 on 1c-5 (29 Nov 2026): "A 403 or 404 on a refresh is the server's answer, not a failed read. Clear
+// the page and cards and show "Trainer center unavailable" with the server's detail. The refusal wins in both orders"
+// ... "If a refusal has no detail or only a bare "Not Found", use the page's own line. Test: a good read, then a
+// refresh refused with 403, clears the rows and shows the detail; a later failed read does not bring the old rows back."
+const refused = (status, detail) => Object.assign(fail(status), { response: { status, data: { detail } } });
+const PAGE_LINE = "We couldn't load your dashboard. Refresh the page, or try again in a moment.";
+
+test("a refused refresh (403) clears the center and shows the server's words; a later failed read keeps them and brings nothing back", async () => {
   api.get.mockImplementation(plan({ "/trainer/operating-center": [CENTER,
-    Object.assign(fail(403), { response: { status: 403, data: { detail: "Not a trainer here" } } })] }));
+    refused(403, "Trainer operating center is for trainer accounts"), fail(503)] }));
   show();
   expect(await screen.findByTestId("staff-review-r1")).toBeInTheDocument();
   await waitFor(() => expect(screen.getByTestId("trainer-dashboard-refresh")).not.toBeDisabled());
   fireEvent.click(screen.getByTestId("trainer-dashboard-refresh"));
   expect(await screen.findByText("Trainer center unavailable")).toBeInTheDocument();
-  expect(screen.getByText("Not a trainer here")).toBeInTheDocument();
+  expect(screen.getByText("Trainer operating center is for trainer accounts")).toBeInTheDocument();
   expect(screen.queryByTestId("trainer-center-stale")).toBeNull();
   expect(screen.queryByTestId("staff-review-r1")).toBeNull();
+  await waitFor(() => expect(screen.getByTestId("trainer-dashboard-refresh")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("trainer-dashboard-refresh"));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/trainer/operating-center")).toHaveLength(3));
+  await waitFor(() => expect(screen.getByTestId("trainer-dashboard-refresh")).not.toBeDisabled());
+  expect(screen.getByText("Trainer operating center is for trainer accounts")).toBeInTheDocument();
+  expect(screen.queryByText(PAGE_LINE)).toBeNull();
+  expect(screen.queryByTestId("trainer-center-stale")).toBeNull();
+  expect(screen.queryByTestId("trainer-stat-horses")).toBeNull();
+  expect(screen.queryByTestId("staff-review-r1")).toBeNull();
+});
+
+test.each([["a bare Not Found", "Not Found"], ["no words", ""], ["words that are not text", { message: "x" }]])(
+  "a refusal with %s shows the page's own sentence", async (_name, detail) => {
+    api.get.mockImplementation(plan({ "/trainer/operating-center": [refused(404, detail)] }));
+    show();
+    expect(await screen.findByText("Trainer center unavailable")).toBeInTheDocument();
+    expect(screen.getByText(PAGE_LINE)).toBeInTheDocument();
+    expect(screen.queryByText("Not Found")).toBeNull();
+  });
+
+// The lead's ruling 1 on 1c-5 (29 Nov 2026): "Tests: on MyWork, StaffScheduling and the trainer dashboard, a failed
+// first capabilities read renders no card."
+test.each([[503], [401]])("on the trainer center, a failed first capabilities read (%s) renders no reviews card", async (status) => {
+  api.get.mockImplementation(plan({ "/staff-reviews/capabilities": [fail(status)] }));
+  show();
+  expect(await screen.findByTestId("trainer-connection-tcl_1")).toBeInTheDocument();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/staff-reviews/capabilities"));
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  expect(screen.queryByTestId("staff-reviews")).toBeNull();
 });
 
 test("each card's own failure shows on the trainer center: payouts said in place, and the reviews' and connections' failed refreshes kept, marked", async () => {

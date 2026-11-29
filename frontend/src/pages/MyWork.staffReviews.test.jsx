@@ -5,7 +5,7 @@
 // refreshed since <time>", with Try again).
 // The real page and the real card.
 import React from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import MyWork from "./MyWork";
 import { api } from "../lib/api";
@@ -41,4 +41,19 @@ test("the reviews card's failed refresh on My Work keeps its rows, marked 'Not r
   expect(within(screen.getByTestId("my-work-page")).getByTestId("staff-review-r1")).toHaveTextContent("Gail");
   expect(screen.queryByText("No reviews yet.")).toBeNull();
   expect(within(stale).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+});
+
+// The lead's ruling 1 on 1c-5 (29 Nov 2026): "Tests: on MyWork, StaffScheduling and the trainer dashboard, a failed
+// first capabilities read renders no card."
+test.each([[503], [401]])("on My Work, a failed first capabilities read (%s) renders no reviews card", async (status) => {
+  api.get.mockImplementation((url) => {
+    if (url === "/staff-portal/my-work") return Promise.resolve({ data: { shifts: [], tasks: [], handoffs: [], time_entries: [] } });
+    if (url === "/staff-reviews/capabilities") return Promise.reject(fail(status));
+    return Promise.reject(fail(404));
+  });
+  render(<MemoryRouter><MyWork /></MemoryRouter>);
+  expect(await screen.findByTestId("my-work-page")).toBeInTheDocument();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/staff-reviews/capabilities"));
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  expect(screen.queryByTestId("staff-reviews")).toBeNull();
 });

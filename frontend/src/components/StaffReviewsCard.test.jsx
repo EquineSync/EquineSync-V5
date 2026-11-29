@@ -152,16 +152,21 @@ const plan = (caps, steps = {}) => {
 };
 const listOf = (...rows) => ({ reviews: rows, truncated: false });
 
+// The lead's ruling 1 on 1c-5 (29 Nov 2026): "The capabilities read answers whether the reviews card belongs to this
+// person at all. Until it answers yes, the screen has promised nothing, so a failure card would tell a groom, in a barn
+// that never uses reviews, about a feature that isn't theirs." "Once capabilities have answered and the card shows, say
+// each part's failure." "A failed refresh keeps what was shown, marked." "Add no retry in this PR: a remount reads
+// again, as on main."
 describe("the card's reads", () => {
-  test("a failed first read says performance reviews could not be loaded, with Try again, and Try again shows the card", async () => {
-    api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews/capabilities": [fail(503), { ...CAPS, can_write: true }] }));
-    render(<StaffReviewsCard />);
-    expect(await screen.findByTestId("staff-reviews-read-failed")).toHaveTextContent("Performance reviews could not be loaded.");
-    expect(screen.queryByTestId("staff-reviews-manage")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByTestId("staff-reviews-manage")).toBeInTheDocument();
-    expect(screen.queryByTestId("staff-reviews-read-failed")).toBeNull();
-  });
+  test.each([[503], [401]])(
+    "until the capabilities have answered with a card to show, a failed first read (%s) renders nothing and reads nothing more", async (status) => {
+      api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews/capabilities": [fail(status), { ...CAPS, can_write: true }] }));
+      const { container } = render(<StaffReviewsCard />);
+      await waitFor(() => expect(api.get).toHaveBeenCalledWith("/staff-reviews/capabilities"));
+      await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+      expect(container).toBeEmptyDOMElement();
+      expect(api.get).toHaveBeenCalledTimes(1);
+    });
 
   test("a refused read hides what it governs: the card for the capabilities, the list for the reviews, never 'No reviews yet.'", async () => {
     api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews/capabilities": [fail(403)] }));
@@ -179,12 +184,18 @@ describe("the card's reads", () => {
     expect(screen.queryByTestId("staff-reviews-list-read-failed")).toBeNull();
   });
 
-  test("a 401 says to sign in again: for the whole card at its first read, and for the list when its refresh is refused so", async () => {
-    api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews/capabilities": [fail(401)] }));
+  test("a 401 says to sign in again: for the whole card once it has shown, and for the list when its refresh is refused so", async () => {
+    useAuth.mockReturnValue({ user: { id: "m1", role: "barn_manager" } });
+    api.get.mockImplementation(plan({ can_set_supervisors: true }, {
+      "/staff-reviews/capabilities": [{ ...CAPS, can_set_supervisors: true }, fail(401)] }));
+    api.put.mockResolvedValue({ data: {} });
     const first = render(<StaffReviewsCard />);
+    fireEvent.change(await screen.findByTestId("staff-review-supervisor-g1"), { target: { value: "t1" } });
     expect(await screen.findByTestId("staff-reviews-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+    expect(screen.queryByTestId("staff-reviews-supervisors")).toBeNull();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     first.unmount();
+    useAuth.mockReturnValue({ user: { id: "t1", role: "trainer" } });
     api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews": [listOf(review()), fail(401)] }));
     api.post.mockResolvedValue({ data: {} });
     render(<StaffReviewsCard />);
@@ -285,10 +296,47 @@ describe("the card's reads", () => {
     expect(screen.getByTestId("staff-reviews-truncated")).toHaveTextContent("Showing the most recent reviews only");
   });
 
-  test("a capabilities answer the card cannot read is a failed read, never a crash", async () => {
+  test("a capabilities answer the card cannot read is a failed first read: nothing is shown, never a crash", async () => {
     api.get.mockImplementation(plan({}, { "/staff-reviews/capabilities": [{ enabled: true, can_write: true }] }));
+    const { container } = render(<StaffReviewsCard />);
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/staff-reviews/capabilities"));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  // The lead's rule in hooks/useWidgetRead.js: "a row whose decision the server has just confirmed is known to be
+  // decided. It is dropped at once, whatever the refresh then does."
+  test("a discard the server confirmed drops the draft at once: a failed reload does not list it again", async () => {
+    api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews": [listOf(review(), review({ id: "r5" })), fail(503)] }));
+    api.post.mockResolvedValue({ data: {} });
     render(<StaffReviewsCard />);
-    expect(await screen.findByTestId("staff-reviews-read-failed")).toHaveTextContent("Performance reviews could not be loaded.");
+    fireEvent.click(await screen.findByTestId("staff-review-discard-r1"));
+    expect(await screen.findByTestId("staff-reviews-list-stale")).toHaveTextContent("Not refreshed since");
+    expect(screen.queryByTestId("staff-review-r1")).toBeNull();
+    expect(screen.getByTestId("staff-review-r5")).toBeInTheDocument();
+    expect(toast.success).toHaveBeenCalledWith("Draft discarded.");
+  });
+
+  test("a supervisor change's own 401 is the sign-in line for the supervisors at once, with no toast", async () => {
+    useAuth.mockReturnValue({ user: { id: "m1", role: "barn_manager" } });
+    api.get.mockImplementation(plan({ can_set_supervisors: true }));
+    api.put.mockRejectedValue(fail(401));
+    render(<StaffReviewsCard />);
+    fireEvent.change(await screen.findByTestId("staff-review-supervisor-g1"), { target: { value: "t1" } });
+    expect(await screen.findByTestId("staff-reviews-supervisors-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+    expect(screen.queryByTestId("staff-review-supervisor-g1")).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  test("a supervisor change's own 403 is said, hides the supervisors at once and reads them again", async () => {
+    useAuth.mockReturnValue({ user: { id: "m1", role: "barn_manager" } });
+    api.get.mockImplementation(plan({ can_set_supervisors: true }, { "/staff-reviews/supervisors": [LINES, () => new Promise(() => {})] }));
+    api.put.mockRejectedValue(fail(403));
+    render(<StaffReviewsCard />);
+    fireEvent.change(await screen.findByTestId("staff-review-supervisor-g1"), { target: { value: "t1" } });
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/staff-reviews/supervisors")).toHaveLength(2));
+    expect(screen.queryByTestId("staff-reviews-supervisors")).toBeNull();
+    expect(toast.error).toHaveBeenCalledWith("The change could not be saved.");
   });
 
   test("a supervisor change reads everyone's reviews again for someone who also writes them", async () => {

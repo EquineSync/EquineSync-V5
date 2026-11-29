@@ -53,6 +53,18 @@ test("once Try again has answered, the onboarding link's 403 shows nothing while
   expect(container).toBeEmptyDOMElement();
 });
 
+test("the onboarding link's plain failure is the toast alone: the status stays shown and is not read again", async () => {
+  api.get.mockResolvedValue({ data: STATUS });
+  api.post.mockRejectedValue(fail(503));
+  render(<ConnectStatusPanel surface="provider" testid="provider-connect-status" />);
+  fireEvent.click(await screen.findByTestId("provider-connect-status-onboard"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not start onboarding."));
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  expect(shown()).toBe("onboarding");
+  expect(api.get).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("provider-connect-status-read-signed-out")).toBeNull();
+});
+
 test.each([[403], [404]])("a refused read (%s) hides the panel and says nothing", async (status) => {
   api.get.mockRejectedValue(fail(status));
   const { container } = render(<ConnectStatusPanel surface="barn" testid="barn-connect-status" />);
