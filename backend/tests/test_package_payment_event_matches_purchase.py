@@ -23,6 +23,7 @@ are those of test_package_purchase_retry_once.py.
 """
 from __future__ import annotations
 
+import copy
 import itertools
 import sys
 from pathlib import Path
@@ -550,8 +551,8 @@ def test_the_purchases_own_expired_session_closes_its_attempt(world):
 class _ResyncStripe:
     """What the resync reads: the Checkout Session by id, then its PaymentIntent."""
 
-    def __init__(self, session, intent_status="succeeded"):
-        self.session, self.intent_status = session, intent_status
+    def __init__(self, session, intent_status="succeeded", intent_error=None):
+        self.session, self.intent_status, self.intent_error = session, intent_status, intent_error
         self.v1 = self
         self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {"retrieve": self._session})()})()
         self.payment_intents = type("PaymentIntents", (), {"retrieve": self._intent})()
@@ -561,7 +562,8 @@ class _ResyncStripe:
         return _FakeStripeObj(self.session)
 
     def _intent(self, intent_id, params=None, options=None):
-        return _FakeStripeObj({"id": intent_id, "status": self.intent_status})
+        return _FakeStripeObj({"id": intent_id, "status": self.intent_status,
+                               **({"last_payment_error": self.intent_error} if self.intent_error else {})})
 
 
 def _resync(db, monkeypatch, row, **session_over):
@@ -599,6 +601,326 @@ def test_a_resync_that_loses_to_the_webhook_says_the_purchase_is_activated(world
     assert len(_notices(db, "trainer_package.purchased")) == 1
 
 
+# #1655 (the lead's condition, 29 Nov 2026): the resync records a returned-payment fee only when Stripe shows a bank
+# transfer that was actually returned: the buyer completed the Checkout (Session "complete", so the transfer was
+# authorised), and the PaymentIntent's own payment then failed (requires_payment_method with its last_payment_error),
+# which is what Stripe's checkout.session.async_payment_failed reports. Everything else that is not a payment is
+# answered "unchanged": nothing is written to the purchase, no fee is recorded and nobody is told a transfer was
+# returned. A Checkout never authorised, abandoned, expired, or authorised and then cancelled was never returned.
+RETURNED = {"code": "insufficient_funds", "type": "invalid_request_error",
+                 "message": "The customer's account has insufficient funds to cover this payment."}
+# A bank account added by hand is verified with microdeposits before any debit is made. If that fails, Stripe reports
+# the same Session event and intent state as a return, with one of these codes: no transfer was made, so none returned.
+MICRODEPOSIT = {code: {"code": code, "type": "invalid_request_error"} for code in (
+    "payment_method_microdeposit_failed", "payment_method_microdeposit_verification_attempts_exceeded",
+    "payment_method_microdeposit_verification_timeout")}
+
+
+def _bank_resync(db, monkeypatch, row, session_status, intent_status, intent_error=None):
+    session = {"id": row["stripe_checkout_session_id"], "object": "checkout.session", "status": session_status,
+               "payment_status": "unpaid", "payment_intent": "pi_resync" if intent_status else None,
+               "amount_total": row["amount_cents"], "currency": "usd",
+               "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False}
+    if session_status is None:
+        del session["status"]
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client",
+                        lambda api_key=None: _ResyncStripe(session, intent_status=intent_status, intent_error=intent_error))
+    client, _ = _client(_admin(), db)
+    return client.post(f"/api/admin/billing/trainer-package-purchases/{row['id']}/resync")
+
+
+@pytest.mark.parametrize("session_status, intent_status, intent_error", [
+    ("open", None, None),
+    ("open", "requires_payment_method", None),
+    ("expired", "canceled", None),
+    ("expired", "requires_payment_method", None),
+    ("complete", "canceled", None),
+    ("complete", "requires_payment_method", None),
+    (None, "requires_payment_method", RETURNED),
+    ("open", "requires_payment_method", RETURNED),
+    ("expired", "requires_payment_method", RETURNED),
+    ("complete", "canceled", RETURNED),
+    ("complete", "requires_action", RETURNED),
+    ("complete", "processing", RETURNED),
+], ids=["never-authorised-no-intent-yet", "never-authorised", "abandoned-then-expired",
+        "expired-before-a-payment-method", "authorised-then-cancelled-not-returned",
+        "authorised-intent-reports-no-failure", "session-status-unreadable",
+        "a-failed-attempt-then-abandoned", "a-failed-attempt-then-expired", "cancelled-after-a-failed-attempt",
+        "microdeposits-awaiting-verification-after-a-failed-attempt", "transfer-still-processing-after-a-failed-attempt"])
+def test_a_resync_records_no_fee_unless_stripe_shows_a_returned_transfer(world, monkeypatch, session_status,
+                                                                        intent_status, intent_error):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    assert row["settlement_status"] == "awaiting_authorization"
+    r = _bank_resync(db, monkeypatch, row, session_status, intent_status, intent_error)
+    assert r.status_code == 200, r.text
+    answer = r.json()
+    assert answer["applied"] == "unchanged" and "reason" not in answer
+    assert (answer["session_status"], answer["intent_status"]) == (session_status, intent_status)
+    assert _untouched(row) and "returned_payment_fee_due_cents" not in row
+    assert row["settlement_status"] == "awaiting_authorization"
+    assert db.notifications.rows == []
+    ledger_row = db.trainer_package_billing_events.rows[-1]
+    assert ledger_row["type"] == "operator.resync" and ledger_row["processing_status"] == "ignored"
+
+
+@pytest.mark.parametrize("settlement, failure", [
+    ("awaiting_authorization", RETURNED),
+    ("processing", RETURNED),
+    ("processing", {"type": "invalid_request_error"}),
+], ids=["completion-event-lost", "transfer-was-processing", "a-failure-with-no-code-is-still-a-return"])
+def test_a_resync_of_a_returned_transfer_fails_it_with_the_fee_once(world, monkeypatch, settlement, failure):
+    """The buyer completed the Checkout and the transfer was then returned: the resync applies what
+    async_payment_failed would have. The purchase fails, the fee is due and the buyer is told, once."""
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    if settlement == "processing":
+        # The completion event arrived: the transfer was authorised and is processing.
+        assert _post(db, _event(row, payment_status="unpaid"))["processing_status"] == "ok"
+    assert row["settlement_status"] == settlement
+    r = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", failure)
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == "failed" and r.json()["session_status"] == "complete"
+    assert row["status"] == "failed" and row["settlement_status"] == "returned"
+    assert row["returned_payment_fee_due_cents"] == 2500
+    assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "ok"
+    assert len(_notices(db, "trainer_package.payment_returned")) == 1
+    # A second resync of the same returned transfer changes nothing: no second fee, nobody told again.
+    failed = copy.deepcopy(row)
+    again = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", failure)
+    assert again.status_code == 200, again.text
+    assert again.json()["applied"] == "unchanged"
+    assert row == failed and len(_notices(db, "trainer_package.payment_returned")) == 1
+
+
+
+# #1775 (the lead's ruling, 29 Nov 2026): a bank account that fails microdeposit verification was never debited. The
+# purchase is failed, with settlement_status "verification_failed", no returned-payment fee, and the buyer is told the
+# account could not be verified. The webhook and the resync decide "return or failed verification" by one classifier.
+# If the PaymentIntent cannot be read when the event arrives, the delivery fails and is retried; nothing is recorded,
+# and the fee is never the fallback. A return (any other failure) is unchanged.
+NOT_VERIFIED_TEXT = ("Your bank account could not be verified, so no payment was taken and no lesson credits were "
+                     "issued. No fee applies. You can buy the package again with a card or another bank account.")
+
+
+def _authorised(db, monkeypatch):
+    """A bank-transfer purchase made by the purchase route, whose Checkout was completed (authorised)."""
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    assert _post(db, _event(row, payment_status="unpaid"))["processing_status"] == "ok"
+    assert row["settlement_status"] == "processing"
+    return row
+
+
+def _failed_event(row, **over):
+    return _event(row, "checkout.session.async_payment_failed", payment_status="unpaid", **over)
+
+
+def _no_fee_and_told_not_verified(db, row):
+    assert row["status"] == "failed" and row["settlement_status"] == "verification_failed"
+    assert row["lesson_credits_remaining"] == 0 and "activated_at" not in row
+    assert "returned_payment_fee_due_cents" not in row and "returned_payment_fee_status" not in row
+    assert _notices(db, "trainer_package.payment_returned") == []
+    [notice] = _notices(db, "trainer_package.bank_verification_failed")
+    assert notice["title"] == f"Bank account not verified for {row['package_name']}"
+    assert notice["summary"] == NOT_VERIFIED_TEXT
+    assert notice["user_id"] == row["purchased_by_user_id"]
+
+
+@pytest.mark.parametrize("code", sorted(MICRODEPOSIT))
+def test_a_failed_microdeposit_verification_fails_the_purchase_with_no_fee(world, monkeypatch, code):
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method", "last_payment_error": MICRODEPOSIT[code]}
+    event = _failed_event(row)
+    assert _post(db, event)["processing_status"] == "ok"
+    assert fake.intents_read == ["pi_own"]
+    _no_fee_and_told_not_verified(db, row)
+    # Stripe sends the event again: nothing changes and nobody is told twice.
+    before = copy.deepcopy(row)
+    _post(db, event)
+    assert row == before and len(_notices(db, "trainer_package.bank_verification_failed")) == 1
+    # Another failure event for the same purchase reaches the already-failed answer: it says so, with the
+    # not-verified notice (written once), never the return notice and never a fee.
+    again = _post(db, _failed_event(row))
+    assert again["processing_status"] == "ok" and again["summary"] == f"purchase_already_failed {row['id']}"
+    assert row == before and _notices(db, "trainer_package.payment_returned") == []
+    assert len(_notices(db, "trainer_package.bank_verification_failed")) == 1
+
+
+def test_a_returned_transfer_is_still_failed_with_the_fee(world, monkeypatch):
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method", "last_payment_error": RETURNED}
+    assert _post(db, _failed_event(row))["processing_status"] == "ok"
+    assert row["status"] == "failed" and row["settlement_status"] == "returned"
+    assert row["returned_payment_fee_due_cents"] == 2500
+    assert len(_notices(db, "trainer_package.payment_returned")) == 1
+    assert _notices(db, "trainer_package.bank_verification_failed") == []
+
+
+@pytest.mark.parametrize("cause", ["network", "authentication", "no-api-key"])
+def test_an_unreadable_payment_intent_fails_the_delivery_and_records_nothing_until_the_retry(world, monkeypatch, cause):
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    before = copy.deepcopy(row)
+    if cause == "network":
+        fake.intent_read_error = stripe.APIConnectionError("network dropped")
+    elif cause == "authentication":
+        fake.intent_read_error = stripe.AuthenticationError("Invalid API Key provided")
+    else:
+        # The real client refuses to start without a key (core.stripe_client raises ValueError).
+        from core.stripe_client import stripe_client as real_stripe_client
+        monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+        monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", real_stripe_client)
+    event = _failed_event(row)
+    r = _webhook_client(db).post(WEBHOOK, json=event)
+    assert r.status_code == 500, r.text
+    assert row == before
+    assert _notices(db, "trainer_package.payment_returned") == []
+    assert _notices(db, "trainer_package.bank_verification_failed") == []
+    ledger_row = next(e for e in db.trainer_package_billing_events.rows if e["id"] == event["id"])
+    assert ledger_row["processing_status"] == "failed"
+    # Stripe retries the same event; the PaymentIntent is read this time and decides it.
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: fake)
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
+                              "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_verification_timeout"]}
+    assert _post(db, event)["processing_status"] == "ok"
+    _no_fee_and_told_not_verified(db, row)
+
+
+def test_a_failure_event_that_names_no_payment_intent_records_nothing(world, monkeypatch):
+    """Nothing to read means nothing to decide by: the delivery fails, as an unreadable intent does, and the
+    purchase is left as it was. Never the fee by default."""
+    db, fake = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    before = copy.deepcopy(row)
+    event = _failed_event(row, payment_intent=_ABSENT)
+    r = _webhook_client(db).post(WEBHOOK, json=event)
+    assert r.status_code == 500, r.text
+    assert row == before and fake.intents_read == []
+    assert _notices(db, "trainer_package.payment_returned") == []
+
+
+def test_a_failure_event_without_its_intent_id_reads_the_one_the_purchase_recorded(world, monkeypatch):
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    assert row["stripe_payment_intent_id"] == "pi_own"
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
+                              "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_failed"]}
+    assert _post(db, _failed_event(row, payment_intent=_ABSENT))["processing_status"] == "ok"
+    assert fake.intents_read == ["pi_own"]
+    _no_fee_and_told_not_verified(db, row)
+
+
+def test_a_late_success_never_activates_a_purchase_whose_verification_failed(world, monkeypatch):
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
+                              "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_verification_attempts_exceeded"]}
+    _post(db, _failed_event(row))
+    ledger_row = _post(db, _event(row, "checkout.session.async_payment_succeeded"))
+    assert ledger_row["processing_status"] == "failed" and ledger_row["summary"] == f"activation_after_failed {row['id']}"
+    assert row["status"] == "failed" and row["lesson_credits_remaining"] == 0
+    assert _notices(db, "trainer_package.purchased") == []
+
+
+@pytest.mark.parametrize("code", sorted(MICRODEPOSIT))
+def test_a_resync_of_a_failed_microdeposit_verification_fails_it_with_no_fee(world, monkeypatch, code):
+    """The resync decides by the same classifier as the webhook (#1775)."""
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    r = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", MICRODEPOSIT[code])
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == "failed" and r.json()["session_status"] == "complete"
+    _no_fee_and_told_not_verified(db, row)
+    assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "ok"
+
+
+def test_a_signed_failure_event_for_a_failed_verification_fails_the_purchase_with_no_fee(world, monkeypatch):
+    """The same decision through the webhook's signature check, as Stripe sends it (the rest of this file posts
+    unsigned events, with the secrets unset)."""
+    import json
+    from test_trainer_billing_packages import _stripe_signature
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    monkeypatch.setenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", "whsec_platform_endpoint")
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
+                              "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_verification_timeout"]}
+    payload = json.dumps({**_failed_event(row), "object": "event"}).encode()
+    unsigned = _webhook_client(db).post(WEBHOOK, content=payload, headers={"Content-Type": "application/json"})
+    assert unsigned.status_code == 400 and row["status"] == "pending"
+    r = _webhook_client(db).post(WEBHOOK, content=payload, headers={
+        "Stripe-Signature": _stripe_signature(payload, "whsec_platform_endpoint"), "Content-Type": "application/json"})
+    assert r.status_code == 200, r.text
+    _no_fee_and_told_not_verified(db, row)
+
+
+@pytest.mark.parametrize("intent, expected", [
+    (None, "returned"),
+    ({}, "returned"),
+    ({"last_payment_error": None}, "returned"),
+    ({"last_payment_error": "a string, not an object"}, "returned"),
+    ({"last_payment_error": {}}, "returned"),
+    ({"last_payment_error": {"code": None}}, "returned"),
+    ({"last_payment_error": {"code": "insufficient_funds"}}, "returned"),
+    ({"last_payment_error": {"code": "payment_method_microdeposit"}}, "returned"),
+    ({"last_payment_error": {"code": "payment_method_microdeposit_failed"}}, "verification_failed"),
+    ({"last_payment_error": {"code": "payment_method_microdeposit_verification_attempts_exceeded"}}, "verification_failed"),
+    ({"last_payment_error": {"code": "payment_method_microdeposit_verification_timeout"}}, "verification_failed"),
+], ids=["no-intent", "empty-intent", "no-failure", "failure-not-an-object", "failure-with-nothing", "code-null",
+        "a-return", "lookalike-without-the-trailing-underscore", "deposits-not-sent", "attempts-exceeded", "timeout"])
+def test_the_one_classifier_names_only_a_microdeposit_code_a_failed_verification(intent, expected):
+    from core.trainer_billing_packages import failed_bank_payment_settlement
+    assert failed_bank_payment_settlement(intent) == expected
+
+
+def test_a_verification_failed_purchase_whose_notice_was_lost_gets_it_on_the_next_failure_event(world, monkeypatch):
+    """The already-failed answer writes the buyer's notice if an earlier delivery failed before it: the
+    not-verified one, by the stored settlement, never the return notice."""
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
+                              "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_failed"]}
+    _post(db, _failed_event(row))
+    db.notifications.rows[:] = [n for n in db.notifications.rows if n["event_type"] != "trainer_package.bank_verification_failed"]
+    reads = len(fake.intents_read)
+    again = _post(db, _failed_event(row))
+    assert again["summary"] == f"purchase_already_failed {row['id']}"
+    assert len(_notices(db, "trainer_package.bank_verification_failed")) == 1
+    assert _notices(db, "trainer_package.payment_returned") == []
+    assert "returned_payment_fee_due_cents" not in row
+    assert len(fake.intents_read) == reads  # an already-failed purchase is not read from Stripe again
+
+
+def test_a_verification_failure_that_loses_to_another_delivery_of_it_tells_the_buyer_once(world, monkeypatch):
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
+                              "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_verification_attempts_exceeded"]}
+    race = _deliver_first(db, monkeypatch, _failed_event(row), when=lambda sets: sets.get("status") == "failed")
+    loser = _post(db, _failed_event(row))
+    assert race["delivered"] and race["ledger_row"]["summary"] == f"purchase_verification_failed {row['id']}"
+    assert loser["processing_status"] == "ok" and loser["summary"] == f"purchase_already_failed {row['id']}"
+    _no_fee_and_told_not_verified(db, row)
+
+
+def test_a_resync_of_a_verification_failed_purchase_records_nothing_and_charges_no_fee(world, monkeypatch):
+    """Not a test of C8 (the settlement guard refuses "verification_failed" too): a resync after the failure is
+    answered unchanged, with no fee and nobody told again."""
+    db, fake = world
+    row = _authorised(db, monkeypatch)
+    fake.intents["pi_own"] = {"id": "pi_own", "status": "requires_payment_method",
+                              "last_payment_error": MICRODEPOSIT["payment_method_microdeposit_failed"]}
+    _post(db, _failed_event(row))
+    before = copy.deepcopy(row)
+    r = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", MICRODEPOSIT["payment_method_microdeposit_failed"])
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == "unchanged"
+    assert row == before and len(_notices(db, "trainer_package.bank_verification_failed")) == 1
+    assert _notices(db, "trainer_package.payment_returned") == []
+
+
 @pytest.mark.parametrize("over, reason", [
     ({"amount_total": 1}, "amount_mismatch"),
     ({"currency": "eur"}, "currency_mismatch"),
@@ -606,11 +928,12 @@ def test_a_resync_that_loses_to_the_webhook_says_the_purchase_is_activated(world
 def test_a_resync_of_a_returned_transfer_whose_session_does_not_match_cancels_nothing_and_says_so(world, monkeypatch, over, reason):
     db, _ = world
     row = _bought(db, monkeypatch, rail="bank_transfer")
-    session = {"id": row["stripe_checkout_session_id"], "object": "checkout.session", "payment_status": "unpaid",
-               "payment_intent": "pi_resync", "amount_total": row["amount_cents"], "currency": "usd",
-               "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False, **over}
+    session = {"id": row["stripe_checkout_session_id"], "object": "checkout.session", "status": "complete",
+               "payment_status": "unpaid", "payment_intent": "pi_resync", "amount_total": row["amount_cents"],
+               "currency": "usd", "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False, **over}
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client",
-                        lambda api_key=None: _ResyncStripe(session, intent_status="canceled"))
+                        lambda api_key=None: _ResyncStripe(session, intent_status="requires_payment_method",
+                                                           intent_error=RETURNED))
     client, _ = _client(_admin(), db)
     r = client.post(f"/api/admin/billing/trainer-package-purchases/{row['id']}/resync")
     assert r.status_code == 200, r.text

@@ -138,9 +138,9 @@ def differs(session: Dict[str, Any], *, charge: Optional[Dict[str, Any]], intent
     return out
 
 
-# The destination a checkout names on its session (Q34, point 4). The one definition: the checkout writes no such key
-# yet; the metadata PR that follows this one makes it write it under this name, imported from here (Q35 on #1670), so
-# the reader and the writer cannot drift apart.
+# The destination a checkout names on its session (Q34, point 4). The one definition: the provider checkout writes it
+# under this name, imported from here (routes/service_provider_payments.py, the metadata PR; Q35 on #1670), so the
+# reader and the writer cannot drift apart. Sessions made before that change carry no such key.
 METADATA_KEY = "provider_connect_account_id"
 _ACCOUNT_ID = re.compile(r"acct_[A-Za-z0-9_]+")  # the shape of a Connected Account id
 STRIPE, SESSION_METADATA, INFERRED = "stripe", "session_metadata", "inferred"  # how a bound destination is known
