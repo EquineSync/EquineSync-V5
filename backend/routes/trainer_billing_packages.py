@@ -1555,6 +1555,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             intent_obj = intent if isinstance(intent, dict) else intent.to_dict()
             intent_status = intent_obj.get("status")
             intent_failure = intent_obj.get("last_payment_error")
+        # A hand-entered bank account is verified with microdeposits before any debit is made. A failed verification
+        # reports the same intent state as a return, with one of these codes: no transfer was made, so none returned.
+        failure_code = str(intent_failure.get("code") or "") if isinstance(intent_failure, dict) else ""
+        returned = bool(intent_failure) and not failure_code.startswith("payment_method_microdeposit_")
         session_status = session_obj.get("status")
 
         synthetic = {"id": session_obj.get("id"), "object": "checkout.session", "payment_intent": intent_id,
@@ -1569,9 +1573,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # #1655 (the lead, 29 Nov): a returned-payment fee only for a transfer Stripe shows was returned. The buyer
         # completed the Checkout (so the transfer was authorised) and the PaymentIntent's own payment then failed:
         # requires_payment_method with its last_payment_error, what checkout.session.async_payment_failed reports.
-        # A Checkout never authorised, abandoned or expired, or authorised and then cancelled, was never returned:
-        # it is answered unchanged, with no fee and no notice.
-        elif (session_status == "complete" and intent_status == "requires_payment_method" and intent_failure
+        # A Checkout never authorised, abandoned or expired, authorised and then cancelled, or whose bank account
+        # failed microdeposit verification, was never returned: it is answered unchanged, with no fee and no notice.
+        elif (session_status == "complete" and intent_status == "requires_payment_method" and returned
               and purchase.get("status") == "pending" and purchase.get("settlement_status") in ("processing", "awaiting_authorization")):
             outcome, summary, resource_id = await _fail_purchase(purchase_id, synthetic)
             applied = "failed" if outcome == ledger.STATUS_OK else "refused"
