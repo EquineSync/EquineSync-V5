@@ -19,7 +19,8 @@ left from a time the switch was on can still be withdrawn. Rows that are
 ``active`` when the switch comes on stay ``active``.
 
 FF-04-R004 PR 2, with the switch on: a new offer and its in-app notice to the
-person it names are saved in one transaction (``_save_offer``), and the notice
+person it names are saved in one transaction (``_save_offer``; C47 decides who
+gets a minor's notice), and the notice
 needs action in the bell while the offer waits for their answer
 (``awaiting_answer``). Accepting re-checks the delegator
 (``_delegator_still_qualifies``, the lead's ruling 6 on #1672): an offer may
@@ -189,10 +190,12 @@ UNSAVED = "The offer could not be confirmed as saved. Check the list before offe
 
 
 async def _save_offer(db, row: Dict[str, Any]) -> None:
-    """FF-04-R004 PR 2: an offer and its in-app notice to the person it names, in one transaction, so neither is saved
-    without the other (under the card's editor the offer carries the command's proof, so its receipt never reads
-    complete without the notice). The notice goes through the one notice writer, so C47 routes a minor's notice with
-    their guardian, and it names the delegate, so a guardian's copy is true for its reader too."""
+    """FF-04-R004 PR 2: an offer and its in-app notice to the person it names, in one transaction, so a notice that
+    cannot be written saves no offer (under the card's editor the offer carries the command's proof, so its receipt
+    never reads complete while the notice write failed). The notice goes through the one notice writer, so C47 decides
+    who gets it: for a minor it may go to their guardian too, to the guardian only, or be held when no guardian may
+    receive it, and the offer is saved all the same. It names the delegate, so a guardian's copy is true for its reader.
+    C47's ids-free routing audit row is written outside the transaction, as for the other notices written in one."""
     from pymongo.errors import OperationFailure, PyMongoError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern

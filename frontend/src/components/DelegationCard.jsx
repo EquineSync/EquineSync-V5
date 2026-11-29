@@ -9,10 +9,12 @@ import CareEditorStatus from "./CareEditorStatus";
 // serves only those who can delegate), and the card's copy says so. Whatever
 // the switch, an offer not yet answered reads "offered, not answered", and the
 // listing's can_withdraw offers Withdraw to the delegator or a manager (with
-// the switch off, one can be left from a time it was on); a withdrawn offer
-// reads "offer withdrawn". In its offers-only form (Settings, for the roles
-// that never had the card) it shows only while offers are on and the person
-// has a delegation, and offers no Revoke, which those roles cannot use.
+// the switch off, one can be left from a time it was on); an offer ended
+// before it was answered (withdrawn, or by an account or staff end) reads
+// "offer ended". An answer changes a row the editor reviews, so the editor's
+// baseline is read again after one. In its offers-only form (Settings, for the
+// roles that never had the card) it shows only while offers are on and the
+// person has a delegation, and offers no Revoke, which those roles cannot use.
 import React, { useCallback, useEffect, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -57,12 +59,12 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     if (answering) return; setAnswering(d.id);
     try {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) });
-      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load();
+      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load(); editor.refreshSource();
     } catch (err) { toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline")); }
     finally { setAnswering(""); }
   };
-  const withdrawn = (d) => d.status === "revoked" && Boolean(d.offered_at) && !d.accepted_at;
-  const pill = (d) => d.live ? "live" : d.status === "active" ? "scheduled or ended" : d.status === "pending" ? (d.lapsed ? "offer lapsed" : "offered, not answered") : withdrawn(d) ? "offer withdrawn" : d.status;
+  const unanswered = (d) => d.status === "revoked" && Boolean(d.offered_at) && !d.accepted_at;  // ended before an answer
+  const pill = (d) => d.live ? "live" : d.status === "active" ? "scheduled or ended" : d.status === "pending" ? (d.lapsed ? "offer lapsed" : "offered, not answered") : unanswered(d) ? "offer ended" : d.status;
   const toggle = (c) => setForm((f) => ({ ...f, capabilities: f.capabilities.includes(c) ? f.capabilities.filter((x) => x !== c) : [...f.capabilities, c] }));
 
   return (
@@ -93,7 +95,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
             <div key={d.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`delegation-${d.id}`}>
               <div className="min-w-0 text-[13px]">
                 <div className="text-equine-ivory">{d.from_name} → {d.to_name}: {d.capabilities.map(humanize).join(", ")}</div>
-                <div className="text-equine-inkMuted text-[12px]">{fmtDate(d.starts_at)} to {fmtDate(d.ends_at)} · {d.reason}{d.status === "revoked" ? ` · ${withdrawn(d) ? "withdrawn" : "revoked"}: ${d.revoke_reason}` : ""}{d.status === "declined" && d.decline_reason ? ` · declined: ${d.decline_reason}` : ""}</div>
+                <div className="text-equine-inkMuted text-[12px]">{fmtDate(d.starts_at)} to {fmtDate(d.ends_at)} · {d.reason}{d.status === "revoked" ? ` · ${unanswered(d) ? "ended" : "revoked"}: ${d.revoke_reason}` : ""}{d.status === "declined" && d.decline_reason ? ` · declined: ${d.decline_reason}` : ""}</div>
               </div>
               {revokeId === d.id && <div><input disabled={editor.busy || editor.pending || editor.locked} aria-label={d.status === "pending" ? "Reason for withdrawing the offer" : "Reason for revoking delegation"} value={revokeReason} onChange={e => setRevokeReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={!revokeReason.trim() || editor.disabled} onClick={() => revoke(d)}>{d.status === "pending" ? "Confirm withdraw" : "Confirm revoke"}</button><button type="button" onClick={() => editor.guardLeave(() => setRevokeId(""))}>Cancel</button></div>}
               {declineId === d.id && d.can_respond && <div><input disabled={Boolean(answering)} aria-label="Reason for declining (optional)" value={declineReason} onChange={e => setDeclineReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={Boolean(answering)} onClick={() => respond(d, "decline", declineReason)} data-testid={`delegation-decline-confirm-${d.id}`}>Confirm decline</button><button type="button" onClick={() => { setDeclineId(""); setDeclineReason(""); }}>Cancel</button></div>}
