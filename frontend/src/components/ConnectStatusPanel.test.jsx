@@ -10,7 +10,7 @@
 // The panel reads once, when it is shown, and has no later read of its own (the onboarding link leaves the page; a
 // return from it loads the page again). Its failed read is said in place, with Try again, in place of the toast.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 import { api } from "../lib/api";
@@ -78,8 +78,7 @@ test("the onboarding link's own 403 removes the status at once and reads again; 
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   expect(shown()).toBeNull();
   expect(toast.error).toHaveBeenCalledWith("Not allowed");
-  refuse(fail(403));
-  await new Promise((r) => setTimeout(r, 0));
+  await act(async () => { refuse(fail(403)); });
   expect(container).toBeEmptyDOMElement();
 });
 

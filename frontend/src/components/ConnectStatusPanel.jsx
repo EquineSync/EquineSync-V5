@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
+import { readFailure } from "../lib/readFailure";
 import { Card, StatusPill } from "./Primitives";
+import SignInAgain from "./SignInAgain";
 
 // Stripe Connect status for the three payout surfaces, one panel:
 //   provider  GET /service-provider/connect/status, POST .../onboarding-link
@@ -11,6 +13,11 @@ import { Card, StatusPill } from "./Primitives";
 // (status, reasons, deadline, next action); the barn status is the legacy
 // four-value status only. The onboarding link is minted by the backend and
 // opened in place; nothing here talks to Stripe directly.
+// FF-01-R006 (R006-1c-5), the lead (29 Nov 2026), on the cards' rules: a 403 or 404 hides the panel, as before; a 401
+// clears it and says to sign in again; any other failed read is said in place, with Try again, never only a toast, and
+// never replaces an ended sign-in. The panel reads once, when it is shown: the onboarding link leaves the page, and the
+// return from it loads the page again. The link's own 401 is the sign-in line at once; its 403 or 404 removes the
+// status at once and reads again, and what shows is what that read says.
 
 const SURFACES = {
   provider: {
@@ -56,19 +63,40 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
   const [data, setData] = useState(null);
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Why the newest read did not answer: "signedOut" (401) or "failed" (anything but a refusal); null once it answers.
+  const [problem, setProblem] = useState(null);
+  const [retrying, setRetrying] = useState(false);
 
   const load = useCallback(() => {
     return api.get(config.status)
-      .then((r) => { setData(r.data); setHidden(false); })
+      .then((r) => { setData(r.data); setHidden(false); setProblem(null); })
       .catch((e) => {
         if (e?.response?.status === 403 || e?.response?.status === 404) setHidden(true);
-        else toast.error(e?.response?.data?.detail || "Could not load payout status.");
+        else if (readFailure(e) === "signedOut") { setData(null); setProblem("signedOut"); }
+        else setProblem((previous) => (previous === "signedOut" ? previous : "failed"));
       });
   }, [config.status]);
+  const retry = () => { setRetrying(true); load().finally(() => setRetrying(false)); };
 
   useEffect(() => { load(); }, [load]);
 
-  if (hidden || !data) return null;
+  if (hidden) return null;
+  if (!data && problem) {
+    return (
+      <Card hover={false} className={`mb-10 ${className}`} data-testid={testid}>
+        <div className="label-eyebrow mb-1">{config.title}</div>
+        {problem === "signedOut" ? <SignInAgain testid={testid} /> : (
+          <div role="alert" className="text-equine-clay text-[13px] py-2 flex items-center gap-3 flex-wrap" data-testid={`${testid}-read-failed`}>
+            <span>Could not load payout status.</span>
+            <button type="button" className="btn-secondary min-h-[44px]" onClick={retry} disabled={retrying} aria-busy={retrying || undefined}>
+              {retrying ? "Trying again…" : "Try again"}
+            </button>
+          </div>
+        )}
+      </Card>
+    );
+  }
+  if (!data) return null;
 
   const eligibility = data.payout_eligibility || null;
   const status = eligibility?.status || data.status || "not_started";
@@ -86,7 +114,12 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
       if (!url) { toast.error("No onboarding link was returned."); return; }
       window.location.assign(url);
     } catch (err) {
+      const kind = readFailure(err);
+      // The link's own answer feeds the read: a 401 is the sign-in line at once, never also a toast; a 403 or 404
+      // removes the status at once and reads again. Anything else is the toast alone, as before.
+      if (kind === "signedOut") { setData(null); setProblem("signedOut"); return; }
       toast.error(err?.response?.data?.detail || "Could not start onboarding.");
+      if (kind === "refused") { setData(null); load(); }
     } finally {
       setBusy(false);
     }

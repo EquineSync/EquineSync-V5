@@ -117,5 +117,5 @@ test("for the trainer, the connections card's failed first read is said, not hid
   api.get.mockImplementation(plan({ "/trainer-authority/capabilities": [fail(503)] }));
   show();
   expect(await screen.findByTestId("trainer-connections-read-failed")).toHaveTextContent("Trainer connections could not be loaded.");
-  expect(screen.getByTestId("staff-review-r1")).toBeInTheDocument();
+  expect(await screen.findByTestId("staff-review-r1")).toBeInTheDocument();
 });
