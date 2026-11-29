@@ -15,12 +15,18 @@ import { Card, StatusPill } from "./Primitives";
 // shared review only when their supervisor makes it visible, and has no comment section. A
 // shared review is never edited: a correction replaces it. Renders nothing when the switch is
 // off or the person neither writes, receives nor assigns reviews.
-// FF-01-R006 (R006-1c-5), the lead (29 Nov 2026): each of its reads is on the cards' rules, on every page that shows
-// it. The capabilities govern the card; the reviews shared with you, the supervisors, the staff you review and the list
-// each govern their own part. A failed first read says so, with Try again, never "No reviews yet." or an empty picker;
-// a failed refresh keeps what was shown, "Not refreshed since <time>", with Try again; a refused read (403/404) hides
-// what it governs; a 401 clears it and says to sign in again. A decision's own 401/403/404 feeds the read of the part
-// it was made on.
+// FF-01-R006 (R006-1c-5). The lead's ruling on 1c-5's reach (29 Nov 2026): "choice A. Change the three components, so
+// every surface that renders them gets the same states". The lead's ruling 1 (29 Nov 2026): "The capabilities read
+// answers whether the reviews card belongs to this person at all. Until it answers yes, the screen has promised
+// nothing" ... "Once capabilities have answered and the card shows, say each part's failure." ... "A failed refresh
+// keeps what was shown, marked." ... "Add no retry in this PR: a remount reads again, as on main."
+// So until the capabilities have answered with a part to show, a failed read or a 401 shows nothing. Once the card has
+// shown, a failed capabilities refresh keeps it, marked "Not refreshed since <time>" with Try again, and a 401 says to
+// sign in again. The reviews shared with you, the supervisors, the staff you review and the list each govern their own
+// part, on the cards' rules (the lead, 23 and 24 Nov 2026): a failed first read says so, with Try again, never "No
+// reviews yet."; a failed refresh keeps what was shown, marked; a refused read (403/404) hides the part; a 401 says to
+// sign in again; a decision's own 401/403/404 feeds the read of the part it was made on. While the staff read loads or
+// fails, the staff picker offers "Everyone I review" only.
 const refusal = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || fallback;
@@ -40,6 +46,8 @@ const isPerson = (p) => isRecord(p) && typeof p.user_id === "string";
 const pickStaff = (data) => (Array.isArray(data?.staff) && data.staff.every(isPerson) ? data.staff : null);
 const pickLines = (data) => (isRecord(data) && Array.isArray(data.staff) && data.staff.every(isPerson)
   && Array.isArray(data.supervisors) && data.supervisors.every(isPerson) ? data : null);
+// Whether these capabilities give this person a part of the card to show.
+const hasPart = (caps) => Boolean(caps?.enabled && (caps.can_write || caps.can_read_own || caps.can_set_supervisors));
 
 // A part read again after a supervisor change (each new `round`), never at its first render, where it reads anyway.
 function useRound(round, again) {
@@ -79,6 +87,9 @@ function ReviewBody({ review, areas }) {
 
 export default function StaffReviewsCard() {
   const [read, load] = useWidgetRead("/staff-reviews/capabilities", pickCaps);
+  // Whether the card has shown: the last answer gave this person a part of it. Until it has, nothing is said.
+  const [shown, setShown] = useState(false);
+  useEffect(() => { if (read.status === "answered") setShown(hasPart(read.rows)); }, [read]);
   // Each re-read of the whole card after a supervisor change: the parts read again with the capabilities.
   const [round, setRound] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -100,14 +111,16 @@ export default function StaffReviewsCard() {
   const again = () => { setRound((n) => n + 1); return load(); };
 
   const caps = read.rows;
-  if (read.status === "signedOut" || (read.status === "failed" && !caps)) {
+  if (read.status === "signedOut") {
+    if (!shown) return null;
     return (
       <Card hover={false} className="mb-6" data-testid="staff-reviews">
-        <Unread read={read} what="Performance reviews" testid="staff-reviews" onRetry={load} />
+        <SignInAgain testid="staff-reviews" />
       </Card>
     );
   }
-  if (!caps?.enabled || (!caps.can_write && !caps.can_read_own && !caps.can_set_supervisors)) return null;
+  // Loading, refused, a first read that failed (nothing to show from), or no part for this person: nothing shows.
+  if (!hasPart(caps)) return null;
 
   return (
     <Card hover={false} className="mb-6" data-testid="staff-reviews">
@@ -174,7 +187,7 @@ function Manage({ caps, round, busy, act }) {
   // Whose reviews are listed: the staff member last chosen, or everyone (""). A decision then lists the one chosen.
   const [listed, setListed] = useState("");
   const config = useMemo(() => ({ params: listed ? { subject_user_id: listed } : {} }), [listed]);
-  const [list, loadList, , hear] = useWidgetRead("/staff-reviews", pickList, config);
+  const [list, loadList, drop, hear] = useWidgetRead("/staff-reviews", pickList, config);
   const [form, setForm] = useState(null);
   // Whether the list shown was cut at its limit, as its answer said; a review dropped from it leaves it as cut.
   const [cut, setCut] = useState(false);
@@ -197,7 +210,9 @@ function Manage({ caps, round, busy, act }) {
   const fromReview = (r) => ({ id: r.id, version: r.version, subject_user_id: r.subject_user_id, period_start: r.period_start,
     period_end: r.period_end, overall: r.overall, areas: { ...r.areas }, comment: r.comment || "", supersedes: r.supersedes });
   const pick = (who) => { setSubject(who); setForm(null); show(who); };
-  const decide = (fn, done, id) => act(fn, done, { after: () => { setForm(null); return show(subject); }, hear: (err) => hear(err, id) });
+  // `gone`: the decision, once the server confirms it, takes the review off the list.
+  const decide = (fn, done, id, gone = false) => act(fn, done, {
+    after: () => { if (gone) drop(id); setForm(null); return show(subject); }, hear: (err) => hear(err, id) });
   const save = (e) => {
     e.preventDefault();
     const body = { period_start: form.period_start, period_end: form.period_end, overall: form.overall, areas: form.areas,
@@ -206,7 +221,9 @@ function Manage({ caps, round, busy, act }) {
       : api.post("/staff-reviews", { ...body, subject_user_id: form.subject_user_id })), "Draft saved.", form.id);
   };
   const share = (r) => decide(() => api.post(`/staff-reviews/${r.id}/share`, { version: r.version }), "Review shared. Only supervisors see it until you make it visible.", r.id);
-  const discard = (r) => decide(() => api.post(`/staff-reviews/${r.id}/discard`, { version: r.version }), "Draft discarded.", r.id);
+  // The lead (hooks/useWidgetRead.js): "a row whose decision the server has just confirmed is known to be decided. It is
+  // dropped at once, whatever the refresh then does."
+  const discard = (r) => decide(() => api.post(`/staff-reviews/${r.id}/discard`, { version: r.version }), "Draft discarded.", r.id, true);
   const visible = (r, on) => decide(() => api.post(`/staff-reviews/${r.id}/visibility`, { version: r.version, visible: on }),
     on ? `${r.subject_name} can now see this review.` : `This review is hidden from ${r.subject_name}.`, r.id);
   const staff = staffRead.rows || [];
