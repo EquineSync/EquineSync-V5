@@ -372,7 +372,7 @@ export default function Today() {
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
             <SyncHeaderBadge />
-            <LastSyncedBadge at={lastSyncedAt} onRefresh={reload} refreshing={loading} />
+            <LastSyncedBadge at={lastSyncedAt} onRefresh={reload} refreshing={loading} timezone={data?.timezone} />
           </div>
         }
       />

@@ -66,7 +66,8 @@ export default function TrainerDashboard() {
         subtitle="Your assigned horses, upcoming lessons, training logs, active plans, and rider context in one working view."
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
-            <LastSyncedBadge at={lastSyncedAt} onRefresh={load} refreshing={refreshing} verb="Updated" tone="secondary" />
+            {/* FF-01-R006 (R006-1c-3): the zone of the barn the center reads, from its answer; none, the viewer's clock. */}
+            <LastSyncedBadge at={lastSyncedAt} onRefresh={load} refreshing={refreshing} verb="Updated" tone="secondary" timezone={data?.timezone} />
             <RefreshButton onClick={load} refreshing={refreshing} />
           </div>
         }

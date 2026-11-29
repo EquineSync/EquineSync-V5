@@ -8,6 +8,7 @@ and staff roles) read it as before. Real app, normal JWTs, real MongoDB.
 import pytest
 
 from core.auth import create_token
+from core.barn_clock import DEFAULT_TIMEZONE
 from routes import dashboard
 
 BARN = "summary-policy-barn"
@@ -180,3 +181,29 @@ def test_a_shared_horse_count_leaves_out_a_horse_whose_owner_removed_the_reader(
     assert _read(client, "rider").json()["total_horses"] == 1
     assert _read(client, "horse_owner").json()["total_horses"] == 2
     assert _read(client, "parent").json()["total_horses"] == 2
+
+
+# FF-01-R006 (R006-1c-3): the summary names the zone its figures are counted on. The lead's ruling on the overview's
+# zone (#1770, choice A): "A badge must name the clock of the data it dates, and the overview's data is the summary's, so
+# it should not borrow from another read that can fail on its own"; and "the field is the same for every reader the
+# summary serves, owner-safe roles included (a zone name says nothing about a horse)."
+@pytest.mark.parametrize("role", STAFF + OWNER_SAFE + OTHERS)
+def test_every_reader_is_told_the_zone_the_summary_is_counted_on(client, isolated_app_database, role):
+    _seed(isolated_app_database)
+    isolated_app_database.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Denver"}})
+    assert _read(client, role).json()["timezone"] == "America/Denver"
+
+
+@pytest.mark.parametrize("role", ["barn_manager", "horse_owner", "farrier"])
+def test_a_barn_with_no_zone_set_is_counted_on_the_default_zone_and_says_so(client, isolated_app_database, role):
+    _seed(isolated_app_database)
+    assert _read(client, role).json()["timezone"] == DEFAULT_TIMEZONE
+
+
+def test_a_person_whose_place_in_the_barn_ended_is_told_the_same_zone(client, isolated_app_database):
+    _seed(isolated_app_database)
+    isolated_app_database.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Denver"}})
+    isolated_app_database.account_memberships.update_one({"id": "m-trainer"}, {"$set": {"membership_status": "ended"}})
+    body = _read(client, "trainer").json()
+    assert body["visibility"] == {"scope": "left"}
+    assert body["timezone"] == "America/Denver"
