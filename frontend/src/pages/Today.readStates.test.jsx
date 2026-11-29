@@ -633,3 +633,62 @@ test.each([
  expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
  expect(screen.queryByTestId('card-zone')).not.toBeInTheDocument();
 });
+
+// Only a 404 brings the line back: a 403 with a failed other read is a refusal in either order, as on main.
+test.each([
+ ['the task read 403 lands first, then the horses read 500','/tasks/today',403,'/horses',500],
+ ['the horses read 500 lands first, then the task read 403','/horses',500,'/tasks/today',403],
+])('after a 401, a 403 with a failed other read is a refusal: %s',async(_order,firstPath,firstStatus,laterPath,laterStatus)=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:401}});
+ await nextRead(1);
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ const fail={};
+ api.get.mockImplementation(path=>(path==='/tasks/today'||path==='/horses')?new Promise((_resolve,reject)=>{fail[path]=reject;})
+   :Promise.reject({response:{status:404}}));
+ await nextRead(2);
+ await act(async()=>{fail[firstPath]({response:{status:firstStatus}});});
+ await act(async()=>{fail[laterPath]({response:{status:laterStatus}});});
+ expect(screen.getByTestId('today-tasks-read-refused')).toHaveTextContent("Today's tasks aren't available to you.");
+ expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
+ expect(screen.getByTestId('card-zone')).toBeInTheDocument();
+});
+
+test('a 404 that lands after a newer read answered leaves the answer, never the sign-in line',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:401}});
+ await nextRead(1);
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ const refuse={};
+ api.get.mockImplementation(path=>(path==='/tasks/today'||path==='/horses')?new Promise((_resolve,reject)=>{refuse[path]=reject;})
+   :Promise.reject({response:{status:404}}));
+ await nextRead(2);
+ await act(async()=>{refuse['/tasks/today']({response:{status:403}});});
+ expect(screen.getByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ // A newer read answers before the older read's 404 lands.
+ api.get.mockImplementation(path=>path==='/tasks/today'?Promise.resolve(answer):path==='/horses'?Promise.resolve({data:[]})
+   :Promise.reject({response:{status:404}}));
+ await nextRead(3);
+ expect(await screen.findByTestId('complete-btn-gate')).toBeInTheDocument();
+ await act(async()=>{refuse['/horses']({response:{status:404}});});
+ expect(screen.getByTestId('complete-btn-gate')).toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+});
+
+test('after a 401 and then an answer, a 404 is said as a refusal again, never as the sign-in line',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:401}});
+ await nextRead(1);
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ today=()=>Promise.resolve(answer);
+ await nextRead(2);
+ expect(await screen.findByTestId('complete-btn-gate')).toBeInTheDocument();
+ today=()=>Promise.reject({response:{status:404}});
+ await nextRead(3);
+ expect(screen.getByTestId('today-tasks-read-refused')).toHaveTextContent("Today's tasks aren't available to you.");
+ expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
+});

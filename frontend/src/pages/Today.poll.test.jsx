@@ -69,6 +69,17 @@ test('a synced write while a read is out still starts a read',async()=>{
  expect(taskReads()).toBe(2);
 });
 
+test('an older read that comes back while the newest is out does not let the poll read',async()=>{
+ // Read 1 is out, then a synced write starts read 2.
+ await show();
+ await act(async()=>{mockSyncListener(synced(1));});
+ // The older read is back; the newest is still out.
+ await act(async()=>{land[0](dayOf('First answer'));});
+ expect(shows('First answer')).toBe(true);
+ await wait(60_000);
+ expect(taskReads()).toBe(2);
+});
+
 test('the poll waits on the newest read: once it is back, the next tick reads, though an older read is still out',async()=>{
  // Read 1 is out, then a synced write starts read 2.
  await show();
