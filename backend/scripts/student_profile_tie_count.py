@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Read-only count: stored ties to a student profile, by whether #1736's check would accept them now (issue #1736, step 3).
+"""Read-only count: stored ties to a student profile, by the profile half of #1736's check and by who made each tied row
+(issue #1736, step 3).
 
 From #1736 on, a rider record's ``student_profile_id`` and a lesson's own are checked when they are written: the
 profile must exist, must not have ended, and must be in the record's barn (core/student_profile_ties.py). Rows written
@@ -8,7 +9,8 @@ stored ties name a profile the check would refuse, and who made the rows that ca
 about them. It writes nothing and has no apply step.
 
 LEAD-RUN, on staging first, with the read-only connection from 1Password: never put it on a command line. It imports
-no app code and runs under ``python -I``. It never prints names, person ids or profile ids: only barn ids and counts.
+no app code and runs under ``python -I``. It reads four collections, ``student_profiles``, ``users`` (id, barn id and
+role only), ``riders`` and ``lessons``, and never prints names, person ids or profile ids: only barn ids and counts.
 
 Per barn, for ``riders`` and for ``lessons``, each row whose ``student_profile_id`` is set counts in ``tied`` and in
 exactly one of the next five:
@@ -21,15 +23,20 @@ exactly one of the next five:
 None and "" tie nothing and are not counted.
 
 The same rows count again, each in exactly one of four, by who made the row (``created_by`` on a rider record,
-``created_by_user_id`` on a lesson since #1745), read as that person stands NOW: the role a maker held when the row was
-written is not kept, and the tie may have been set by the maker or come from an approval's body. So these are a guide
-to which rows to look at, not a finding about who wrote what:
+``created_by_user_id`` on a lesson since #1745). Only a row's creation writes its tie, and an approved request's lesson
+is made by its approver, so the maker is who wrote the tie through the app. The role they held then is not kept: it is
+read from the role on their user record now, whether or not that account can still sign in. So these say which rows to
+look at, not what a maker could do when they wrote the tie:
 - ``maker_management_now``: the maker's home barn is the row's barn and their role there is admin, barn owner or barn
   manager;
 - ``maker_other_now``: the maker's home barn is the row's barn, in any other role (a trainer among them);
 - ``maker_not_home_here``: no such person, or their home barn is another (a guest member counts here: memberships are
   not read);
 - ``maker_not_recorded``: the row names no maker (rider records before their maker was kept, lessons before #1745).
+
+``stands_maker_not_management`` is on top of those: rows whose profile ``stands`` but whose maker is not
+``maker_management_now``. They are the ties the role half of the check would refuse today, if their makers are as
+they are now.
 """
 from __future__ import annotations
 
@@ -41,7 +48,7 @@ from collections import defaultdict
 
 OUTCOMES = ("stands", "profile_missing", "profile_other_barn", "profile_ended", "malformed")
 MAKER_OUTCOMES = ("maker_management_now", "maker_other_now", "maker_not_home_here", "maker_not_recorded")
-COUNTS = ("tied", *OUTCOMES, *MAKER_OUTCOMES)
+COUNTS = ("tied", *OUTCOMES, *MAKER_OUTCOMES, "stands_maker_not_management")
 COLLECTIONS = ("riders", "lessons")
 ENDED_STATUSES = ("deleted", "archived", "inactive")   # core/rider_access._ENDED_PROFILE; a test keeps the two equal
 MANAGEMENT_ROLES = ("admin", "barn_owner", "barn_manager")   # core/barn_scope.BARN_MANAGEMENT_ROLES; a test keeps them equal
@@ -93,8 +100,10 @@ def count(db):
                 continue
             counts = out[_key(row.get("barn_id")) or "unknown"][name]
             counts["tied"] += 1
-            counts[outcome(row, profiles)] += 1
-            counts[maker(row, MAKER_FIELDS[name], people)] += 1
+            profile, made_by = outcome(row, profiles), maker(row, MAKER_FIELDS[name], people)
+            counts[profile] += 1
+            counts[made_by] += 1
+            counts["stands_maker_not_management"] += profile == "stands" and made_by != "maker_management_now"
     return {"barns": {barn: counts for barn, counts in sorted(out.items())},
             "totals": {name: {k: sum(c[name][k] for c in out.values()) for k in COUNTS} for name in COLLECTIONS}}
 
