@@ -28,7 +28,7 @@
 // Soft-enforcement only. Usage meters change accent color past 80% / 100% but
 // never disable any CTA. All copy stays within the approved EquineSync brand
 // palette — no matte black, no champagne aesthetics, no new tokens.
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import {
@@ -86,6 +86,8 @@ export default function SubscriptionBilling() {
 
 function SubscriptionBillingWorkspace() {
   const { user } = useAuth();
+  // #1754: the Resume card's renewal words, named by each cycle button that can start a Checkout.
+  const resumeTermsId = useId();
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [me, setMe] = useState(null);          // { barn_id, subscription, account }
@@ -639,7 +641,7 @@ function SubscriptionBillingWorkspace() {
               {/* Terms 4.8 (#1594): the cycle buttons beside this start a Checkout for a plan that renews, and a
                   person who sees only their own plan has no plan list (and none of its words) on the page. Said
                   here, before the buttons, exactly where the buttons are. Each button names its own cycle. */}
-              {cycleButtons && <PurchaseTerms here testid="subscription-resume-terms"
+              {cycleButtons && <PurchaseTerms here id={resumeTermsId} testid="subscription-resume-terms"
                 className="text-[12.5px] text-equine-inkMuted leading-relaxed mt-2" linkClassName="underline text-equine-ink" />}
             </div>
             <div className="flex flex-wrap gap-2">
@@ -673,6 +675,9 @@ function SubscriptionBillingWorkspace() {
                         onClick={() => launchCheckout(planTier, c)}
                         disabled={busyAction.startsWith("checkout:") || !ok || settleFirst}
                         data-testid={`subscription-resume-${planTier}-${c}`}
+                        // #1754: a cycle that can start a Checkout is described by the renewal words. One that
+                        // cannot keeps its title, which says why, as its description.
+                        aria-describedby={ok ? resumeTermsId : undefined}
                         className={
                           i === 0
                             ? "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
@@ -988,6 +993,8 @@ function SubscriptionBillingWorkspace() {
 // on, each saying what that Checkout does today. Inside the app it is the store's own sheet, which states its price
 // and any trial itself, so the card claims neither.
 function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, restoring, onRestore, busyAction, onPay }) {
+  // #1754: each cycle's button is described by its words: today's charge, then the renewal and the way to cancel.
+  const describedBy = useId();
   const awaiting = account?.plan_awaiting_payment;
   const planName = plan?.name;
   const trialDays = account?.awaiting_trial_days;
@@ -1038,15 +1045,16 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
                       onClick={() => onPay(awaiting, cycle, trialDays)}
                       disabled={Boolean(busyAction)}
                       data-testid={`subscription-own-pay-btn-${cycle}`}
+                      aria-describedby={`${describedBy}-words-${cycle} ${describedBy}-terms-${cycle}`}
                       className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
                     >
                       {busy ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`} <ArrowRight className="w-3.5 h-3.5" />
                     </button>
-                    <span className="text-[13px] text-equine-inkMuted" data-testid={`subscription-own-pay-words-${cycle}`}>
+                    <span id={`${describedBy}-words-${cycle}`} className="text-[13px] text-equine-inkMuted" data-testid={`subscription-own-pay-words-${cycle}`}>
                       {payWords(cycle)}
                     </span>
                     {/* Terms 4.8 (#1594): beside each button, before it is pressed. */}
-                    <PurchaseTerms cycle={cycle} here testid={`subscription-own-pay-terms-${cycle}`}
+                    <PurchaseTerms cycle={cycle} here id={`${describedBy}-terms-${cycle}`} testid={`subscription-own-pay-terms-${cycle}`}
                       className="basis-full text-[12.5px] text-equine-inkMuted leading-relaxed" linkClassName="underline text-equine-ink" />
                   </div>
                 );
