@@ -30,7 +30,7 @@ class Rows:
 
 class Db:
     users = Rows([
-        {"id": "u-mgr", "barn_id": "barn-a", "role": "barn_manager"},
+        {"id": "u-mgr", "barn_id": "barn-a", "role": " Barn_Manager "},   # read as the app reads a role: trimmed, any case
         {"id": "u-tr", "barn_id": "barn-a", "role": " Trainer "},
         {"id": "u-far", "barn_id": "barn-b", "role": "barn_owner"},
         {"id": "u-nobarn", "role": "admin"},
