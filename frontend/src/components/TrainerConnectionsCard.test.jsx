@@ -233,6 +233,8 @@ describe("the card's reads", () => {
       await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
       expect(reads("/trainer-authority/capabilities")).toBe(times);
       expect(reads("/trainer-authority/clients/candidates")).toBe(times);
+      // The connections are read once more by the read's own rule, never twice.
+      expect(reads("/trainer-authority/clients")).toBe(times);
     });
 
   test("a refused list of the people to invite hides the invitation, and the connections stay shown", async () => {
