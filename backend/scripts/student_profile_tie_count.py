@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Read-only count: stored ties to a student profile, by whether each names a current profile in its row's barn, and by
-who made each tied row (issue #1736, step 3).
+"""Read-only count: stored student profile ids on rider records and lessons, by whether each names a current profile in
+its row's barn, and by who made each row (issue #1736, step 3).
 
 From #1736 on, a rider record's ``student_profile_id`` and a lesson's own are checked when they are written: the writer
 must be barn management, and the profile must exist, must not have ended, and must be in the record's barn
 (core/student_profile_ties.py). Rows written before then were stored as given, and a trainer could write them. This
-script tells the lead, per barn, how many stored ties name no current profile in their row's barn as they are stored,
+script tells the lead, per barn, how many stored ids name no current profile in their row's barn as they are stored,
 and who made the rows that carry them, before anything is decided about them. It writes nothing and has no apply step.
 
 LEAD-RUN, on staging first, with the read-only connection from 1Password: never put it on a command line. It imports
@@ -19,10 +19,12 @@ counts in ``tied`` and in exactly one of the next five, as the value is stored:
 - ``profile_other_barn``: the profile is in another barn (a row naming no barn counts here: it is in no profile's barn);
 - ``profile_ended``: the profile is in the row's barn but has ended (deleted, archived, or a status of deleted,
   archived or inactive: core/rider_access.is_live_record, copied here);
-- ``malformed``: a string with spaces around it, or of only spaces: readers match ids exactly and drop only None and ""
-  (core/child_rider_trainers._lesson_tie), so such a value ties nothing, and beside another record's real id it breaks
-  that tie; or not a string at all, which a reader may match (an equality query matches an array's element) or fail
-  on. #1736's check trims a new id, and reads one of only spaces as no tie.
+- ``malformed``: a string with spaces around it, or of only spaces: the readers that decide a tie
+  (core/child_rider_trainers, core/rider_access) match ids exactly and drop only None and "", so there such a value ties
+  nothing, and beside another record's real id it breaks that tie (the staff rider profile's guardian list is one
+  reader that trims: it shows a padded id's profile's guardians); or not a string at all, which a reader may match (an
+  equality query matches an array's element) or fail on. #1736's check trims a new id, and reads one of only spaces as
+  no tie.
 
 The same rows count again, each in exactly one of four, by who made the row (``created_by`` on a rider record,
 ``created_by_user_id`` on a lesson since #1745). In the code on main ``bde4e079`` only a row's creation writes its tie,
@@ -33,15 +35,16 @@ wrote the tie:
 - ``maker_management_now``: the maker's home barn is the row's barn and their role there is admin, barn owner or barn
   manager;
 - ``maker_other_now``: the maker's home barn is the row's barn, in any other role (a trainer among them);
-- ``maker_not_home_here``: no such person (a deleted account among them), or their home barn is another (a guest member
-  counts here: memberships are not read);
+- ``maker_not_home_here``: no user record has that id (one from elsewhere, or a record removed outside the app), or
+  the maker's home barn is another (a guest member counts here: memberships are not read). An account deleted in the
+  app keeps its record, its role and its barn (core/account_lifecycle), and counts by them like any other;
 - ``maker_not_recorded``: the row names no maker (rider records before their maker was kept, lessons before #1745).
 
 ``stands_maker_other_now``, ``stands_maker_not_home_here`` and ``stands_maker_not_recorded`` are on top of those: the
 rows whose profile ``stands``, by their maker, where that maker is not management now. Only ``stands_maker_other_now``
 is known to hold ties the role half of the check would refuse today (a maker at home in this barn, in another role).
 ``stands_maker_not_home_here`` may hold some too, unjudged: a guest member's role in a barn comes from their membership
-there, which is not read, and a deleted maker's role is gone. A maker not recorded cannot be judged. Beside the profile
+there, which is not read. A maker not recorded cannot be judged. Beside the profile
 counts, the ties the role half is known to refuse, whatever their profile, are in ``maker_other_now``.
 """
 from __future__ import annotations
