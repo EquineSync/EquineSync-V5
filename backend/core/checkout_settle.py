@@ -67,9 +67,13 @@ ALREADY_DURING_READ_BARN = (ALREADY_DURING_READ + " If the invoice still shows t
 # A run again that found nothing to release: its claim was released meanwhile (the fifth review of the settle PR).
 ALREADY_RELEASED_BARN = ("This invoice was already settled, and its checkout claim was released while the settle step "
                          "ran, by its payment event or another run of the step; this one recorded nothing.")
-# A settle or release that happened, whose billing-actions row could not be written (the fifth review).
-ROW_UNRECORDED = (" Its billing-actions row could not be written; the audit log keeps the record, under this answer's "
-                  "audit action id.")
+
+
+def row_unrecorded(action_id: str) -> str:
+    """Said of a settle or release that happened and whose billing-actions row could not be written (the fifth review):
+    its audit intent row, written before anything else, names it (the sixth review)."""
+    return (f" Its billing-actions row could not be written; the audit log records this action under id "
+            f"{action_id}.")
 RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it "
             "(an expiry, or a returned bank transfer). The settle step does not apply to it, and a later checkout on it "
             "is settled by its own payment events. Nothing was read or changed.")
@@ -97,6 +101,7 @@ WORDS = {
     "amount": "the amount is not the one claimed",
     "currency": "the currency is not the one claimed",
     "destination": "the money did not go to the account recorded for this attempt",
+    "invoice_paid_by_another_payment_intent": "the invoice was paid meanwhile by another PaymentIntent",
 }
 
 

@@ -407,7 +407,7 @@ def test_a_settle_whose_row_cannot_be_written_says_so(monkeypatch):
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["verdict"] == "settled" and body["action"] is None and body["row_recorded"] is False
-        assert "row could not be written" in body["next_step"] and "audit log" in body["next_step"]
+        assert "row could not be written" in body["next_step"] and body["audit"]["audit_action_id"] in body["next_step"]
         [outcome] = [a for a in sink if a["action"] == AUDIT]
         assert outcome["outcome"] == "success" and outcome["metadata"]["row_recorded"] is False
     run(check, monkeypatch)
