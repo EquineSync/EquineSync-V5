@@ -117,9 +117,9 @@ def test_with_the_switch_off_the_editor_grant_is_active_at_once(_require_mongo, 
 
 
 @pytest.mark.requires_mongo
-def test_a_retried_editor_grant_stores_one_offer_and_writes_one_notice(_require_mongo, monkeypatch):
-    """PR 2: the editor layer answers a retried command from its receipt, so neither the offer nor its notice is
-    written twice."""
+def test_a_retried_editor_grant_is_answered_from_its_receipt_with_one_offer_and_one_notice(_require_mongo, monkeypatch):
+    """PR 2: the editor layer answers a retried command from its receipt rather than running the grant again, so a
+    retry adds neither an offer nor a notice."""
     _switch(monkeypatch, True)
 
     async def check(db):
@@ -136,5 +136,33 @@ def test_a_retried_editor_grant_stores_one_offer_and_writes_one_notice(_require_
             assert again.json() == first.json()
             assert await db.delegations.count_documents({"to_user_id": "trainer"}) == 1
             assert await db.notifications.count_documents({"event_type": "delegation.offered"}) == 1
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_grant_whose_notice_cannot_be_written_saves_no_offer(_require_mongo, monkeypatch):
+    """PR 2: through the editor too, the offer and its notice are written in one transaction, so a notice that cannot
+    be written leaves no offer behind (nor the offer's proof for the receipt to find)."""
+    from pymongo.errors import OperationFailure
+
+    from core import in_app_notices
+
+    _switch(monkeypatch, True)
+    write = in_app_notices.insert_one
+
+    async def broken(*args, **kwargs):
+        await write(*args, **kwargs)
+        raise OperationFailure("notice store unavailable")
+
+    async def check(db):
+        await access_seed(db)
+        monkeypatch.setattr(in_app_notices, "insert_one", broken)
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await _grant(client, "r004-grant-unsaved")
+            assert r.status_code >= 400, r.text
+            assert await db.delegations.count_documents({"to_user_id": "trainer"}) == 0
+            assert await db.notifications.count_documents({}) == 0
 
     run_db(check)

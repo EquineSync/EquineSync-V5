@@ -7,10 +7,12 @@ With ``IDENTITY_FEATURES=delegation_acceptance`` on:
   that no longer holds, accepting answers 409 "This offer can no longer be accepted" and changes nothing. Declining is
   not re-checked.
 - **The delegate is told.** A new offer writes one in-app notice to the person it names, through the one notice
-  writer, so C47 routes a minor's notice with their guardian. A notice that cannot be written leaves the offer
-  standing.
+  writer, so C47 routes a minor's notice with their guardian. The offer and its notice are written in one transaction:
+  if either cannot be written, neither is. The notice names the delegate, so a guardian's copy is true for its reader,
+  and it needs action in the bell only while the offer waits for the delegate's answer.
 - **The listing says who may answer.** The response carries ``acceptance_required``; an offer not yet answered carries
-  ``can_respond`` (for the person it names, until it lapses) and ``can_withdraw`` (for the delegator or a manager).
+  ``can_respond`` (for the person it names, until it lapses) and ``can_withdraw`` (for the delegator or a manager, while
+  in a role that delegates, which the card's editor requires).
 
 With the switch off, no notice is written and the listing is unchanged; an offer left from a time the switch was on
 carries ``can_withdraw`` (it can still be withdrawn) and never ``can_respond``.
@@ -22,6 +24,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from pymongo.errors import OperationFailure
 
 from core import delegation as dlg
 from core.auth import create_token
@@ -165,6 +168,35 @@ def test_a_delegator_who_holds_the_capability_by_a_delegation_qualifies_while_it
         assert _row(db, offered["id"]) == before
 
 
+@pytest.mark.parametrize("membership", ["stands", "has ended"])
+def test_a_delegator_who_works_here_by_membership_qualifies_while_it_stands(client, isolated_app_database, monkeypatch,
+                                                                           membership):
+    """Someone whose home barn is elsewhere and who is a trainer here by a facility membership: the re-check reads the
+    membership, as their session here would."""
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, True)
+    db.users.insert_one({"id": "o_guest", "email": "guest@example.test", "full_name": "Gil Guest", "role": "groom",
+                         "barn_id": OTHER_BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    db.account_memberships.insert_one({"id": "m-guest", "user_id": "o_guest", "barn_id": BARN, "account_id": BARN,
+                                       "source": "invite", "role": "trainer", "account_type": "facility",
+                                       "membership_status": "active" if membership == "stands" else "ended"})
+    now = datetime.now(timezone.utc)
+    db.delegations.insert_one({"id": "dlg_guest", "barn_id": BARN, "status": "pending", "from_user_id": "o_guest",
+                               "from_name": "Gil Guest", "from_role": "trainer", "to_user_id": GROOM[0],
+                               "to_name": "Gus Groom", "to_role": "groom", "capabilities": [CAP], "reason": REASON,
+                               "starts_at": now.isoformat(), "ends_at": (now + timedelta(days=2)).isoformat(),
+                               "created_at": now.isoformat(), "offered_at": now.isoformat()})
+    before = _row(db, "dlg_guest")
+    r = _respond(client, "dlg_guest", "accept")
+    if membership == "stands":
+        assert r.status_code == 200 and r.json()["status"] == "active", r.text
+    else:
+        assert r.status_code == 409 and r.json()["detail"] == NOT_ANSWERABLE, r.text
+        assert _row(db, "dlg_guest") == before
+
+
 def test_declining_is_not_re_checked(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)
@@ -191,8 +223,8 @@ def test_an_offer_tells_the_person_it_names_in_app(client, isolated_app_database
     assert notice["user_id"] == GROOM[0] and notice["event_type"] == "delegation.offered"
     assert notice["event_id"] == offered["id"] and notice["barn_id"] == BARN and notice["read_at"] is None
     assert notice["title"] == "Delegation offered: incident resolve"
-    assert notice["summary"] == ("Tess Trainer offers you incident resolve. It grants nothing until you accept it. "
-                                 "Accept or decline it in Settings, under Delegation, before it ends.")
+    assert notice["summary"] == ("Tess Trainer offers Gus Groom incident resolve. It grants nothing until Gus Groom "
+                                 "accepts it, in Settings under Delegation, before it ends.")
     assert notice["link"] == "/settings"
     # Answering writes no further notice.
     assert _respond(client, offered["id"], "accept").status_code == 200
@@ -208,24 +240,32 @@ def test_with_the_switch_off_a_delegation_writes_no_notice(client, isolated_app_
     assert db.notifications.count_documents({}) == 0
 
 
-def test_a_notice_that_cannot_be_written_leaves_the_offer_standing(client, isolated_app_database, monkeypatch):
+UNSAVED = "The offer could not be confirmed as saved. Check the list before offering again."
+
+
+@pytest.mark.parametrize("fails", ["before the notice is written", "after the notice is written"])
+def test_an_offer_and_its_notice_are_saved_together_or_not_at_all(client, isolated_app_database, monkeypatch, fails):
     from core import in_app_notices
 
     db = isolated_app_database
     _seed(db)
     _switch(monkeypatch, True)
+    write = in_app_notices.insert_one
 
     async def broken(*args, **kwargs):
-        raise RuntimeError("notice store unavailable")
+        if fails == "after the notice is written":
+            await write(*args, **kwargs)
+        raise OperationFailure("notice store unavailable")
 
     monkeypatch.setattr(in_app_notices, "insert_one", broken)
     r = client.post("/api/delegations", headers=_headers(TRAINER),
                     json={"to_user_id": GROOM[0], "capabilities": [CAP], "reason": REASON,
                           "ends_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()})
-    assert r.status_code == 201, r.text
-    assert _row(db, r.json()["id"])["status"] == "pending"
-    assert _audited(db, r.json()["id"]) == ["delegation.offered"]
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"] == UNSAVED, r.text
+    assert db.delegations.count_documents({}) == 0
     assert db.notifications.count_documents({}) == 0
+    assert db.audit_log.count_documents({"resource_type": "delegation"}) == 0
 
 
 def test_a_minor_delegates_notice_goes_with_their_guardian(client, isolated_app_database, monkeypatch):
@@ -248,7 +288,41 @@ def test_a_minor_delegates_notice_goes_with_their_guardian(client, isolated_app_
     _offer(client, by=TRAINER, to=TEEN[0])
     rows = _notices(db)
     assert sorted(r["user_id"] for r in rows) == sorted([TEEN[0], PARENT[0]]), rows
-    assert all(r.get("guardian_copy_for") == TEEN[0] for r in rows if r["user_id"] == PARENT[0])
+    copy = next(r for r in rows if r["user_id"] == PARENT[0])
+    assert copy.get("guardian_copy_for") == TEEN[0] and "link" not in copy, copy
+    # The copy says the same as the teen's own, which names the teen, so it is true for the guardian too.
+    assert copy["summary"] == ("Tess Trainer offers Tia Teen incident resolve. It grants nothing until Tia Teen "
+                               "accepts it, in Settings under Delegation, before it ends."), copy
+    # Only the person it names answers it, so the guardian's copy never needs action.
+    r = client.get("/api/notifications?view=action", headers=_headers(PARENT))
+    assert r.status_code == 200 and r.json()["items"] == [], r.text
+
+
+def _action_needed(client, who):
+    r = client.get("/api/notifications", headers=_headers(who))
+    assert r.status_code == 200, r.text
+    return {n["event_id"]: n.get("action_needed") for n in r.json()["items"] if n["event_type"] == "delegation.offered"}
+
+
+def test_the_notice_needs_action_only_while_the_offer_waits_for_the_delegates_answer(client, isolated_app_database,
+                                                                                     monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, True)
+    waiting, accepted, declined, withdrawn, lapsed = (_offer(client, by=TRAINER)["id"] for _ in range(5))
+    assert _respond(client, accepted, "accept").status_code == 200
+    assert _respond(client, declined, "decline").status_code == 200
+    assert client.post(f"/api/delegations/{withdrawn}/revoke", headers=_headers(TRAINER),
+                       json={"reason": "Found cover"}).status_code == 200
+    db.delegations.update_one({"id": lapsed},
+                              {"$set": {"ends_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()}})
+    assert _action_needed(client, GROOM) == {waiting: True, accepted: False, declined: False, withdrawn: False,
+                                             lapsed: False}
+    r = client.get("/api/notifications?view=action", headers=_headers(GROOM))
+    assert r.status_code == 200 and [n["event_id"] for n in r.json()["items"]] == [waiting], r.text
+    # Nobody can answer with the switch off, so nothing waits.
+    _switch(monkeypatch, False)
+    assert set(_action_needed(client, GROOM).values()) == {False}
 
 
 # ----------------------------------------------------------------------------- the listing
@@ -279,6 +353,20 @@ def test_the_listing_says_who_may_answer_or_withdraw_an_offer(client, isolated_a
         assert flags(who) == {offered["id"]: {"can_respond": False, "can_withdraw": True},
                               lapsing["id"]: {"can_respond": False, "can_withdraw": True},
                               answered["id"]: {"can_respond": None, "can_withdraw": None}}, who
+
+
+def test_a_former_delegator_now_in_a_role_that_cannot_delegate_is_not_offered_withdraw(client, isolated_app_database,
+                                                                                      monkeypatch):
+    """The card withdraws through its editor, which serves only the roles that delegate, so the listing does not offer
+    Withdraw to a delegator who has since moved to another role. A manager still can."""
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, True)
+    offered = _offer(client, by=TRAINER)
+    _role(db, TRAINER, "groom")
+    for who, can in (((TRAINER[0], "groom"), False), (MANAGER, True)):
+        rows = {d["id"]: d for d in _listing(client, who)["delegations"]}
+        assert rows[offered["id"]]["can_withdraw"] is can, who
 
 
 def test_with_the_switch_off_the_listing_is_unchanged_and_a_left_over_offer_can_only_be_withdrawn(

@@ -156,3 +156,40 @@ test("in its offers-only form the card shows only while offers are on and the pe
   expect(await screen.findByTestId("delegation-accept-d2")).toBeInTheDocument();
   expect(screen.queryByTestId("delegation-form")).not.toBeInTheDocument();
 });
+
+test("with offers off, an offer left from when they were on reads as an offer and can only be withdrawn", async () => {
+  listing({ can_delegate: true, delegations: [offer({ can_withdraw: true, lapsed: undefined })] });
+  render(<DelegationCard />);
+  expect(await screen.findByText(INTRO_OFF)).toBeInTheDocument();
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("offered, not answered");
+  expect(screen.getByTestId("delegation-withdraw-d2")).toBeInTheDocument();
+  expect(screen.queryByTestId("delegation-accept-d2")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("delegation-decline-d2")).not.toBeInTheDocument();
+});
+
+test("with offers on, someone who cannot delegate is told what an offer to them means", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  render(<DelegationCard />);
+  expect(await screen.findByText("A delegation offered to you hands you one of the delegator's capabilities for a window. It grants nothing until you accept it, and ends on its date or when it is revoked. An offer you don't answer lapses at that date. Nothing here changes your role.")).toBeInTheDocument();
+});
+
+test("in its offers-only form the card offers no Revoke, which those roles can never use", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ status: "active", live: true, can_respond: undefined, can_withdraw: undefined })] });
+  render(<DelegationCard offersOnly />);
+  expect(await screen.findByTestId("delegation-d2")).toHaveTextContent("live");
+  expect(screen.queryByTestId("delegation-revoke-d2")).not.toBeInTheDocument();
+});
+
+test("a withdrawn offer says withdrawn; a delegation revoked after it was accepted still says revoked", async () => {
+  listing({ acceptance_required: true, delegations: [
+    offer({ status: "revoked", offered_at: "2026-12-01T10:00:00+00:00", revoke_reason: "Found cover", can_respond: undefined, can_withdraw: undefined }),
+    offer({ id: "d4", status: "revoked", offered_at: "2026-12-01T10:00:00+00:00", accepted_at: "2026-12-01T11:00:00+00:00", revoke_reason: "Back early", can_respond: undefined, can_withdraw: undefined }),
+    offer({ id: "d5", status: "revoked", revoke_reason: "Not needed", can_respond: undefined, can_withdraw: undefined })] });
+  render(<DelegationCard />);
+  expect(await screen.findByTestId("delegation-d2")).toHaveTextContent("withdrawn: Found cover");
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("offer withdrawn");
+  expect(screen.getByTestId("delegation-d4")).toHaveTextContent("revoked: Back early");
+  expect(screen.getByTestId("delegation-d4")).not.toHaveTextContent("withdrawn");
+  expect(screen.getByTestId("delegation-d5")).toHaveTextContent("revoked: Not needed");
+  expect(screen.getByTestId("delegation-d5")).not.toHaveTextContent("withdrawn");
+});
