@@ -17,10 +17,12 @@ jest.mock('../components/SyncConflictsCard',()=>()=>null);
 // The card stands in for all four: it shows the zone Today gives it.
 jest.mock('../components/ScheduleConflictsCard',()=>(props)=>require('react').createElement('div',{'data-testid':'card-zone'},props.timezone||'no zone'));
 jest.mock('../components/OperationalResources',()=>()=>null);jest.mock('../components/today/SyncBadges',()=>({SyncHeaderBadge:()=>null,SyncDot:()=>null}));
-// The badge stands in for the list's as-of: it shows whether Today has a time to give it.
-jest.mock('../components/today/LastSyncedBadge',()=>(props)=>require('react').createElement('span',{'data-testid':'last-synced'},props.at?'synced':'never synced'));
+// The badge stands in for the list's as-of: it shows whether Today has a time to give it, and whether Today tells it a
+// read is out (the real badge is then disabled and spinning).
+jest.mock('../components/today/LastSyncedBadge',()=>(props)=>require('react').createElement('span',{'data-testid':'last-synced','data-refreshing':props.refreshing?'yes':'no'},props.at?'synced':'never synced'));
 jest.mock('sonner',()=>({toast:Object.assign(jest.fn(),{success:jest.fn(),error:jest.fn()})}));
 import {api} from '../lib/api';
+import {sealRecovery} from '../lib/recoveryLifecycle';
 import Today from './Today';
 
 const tasks=[{id:'gate',category:'custom',title:'Check gate',status:'due',scheduled_at:'2026-10-19T12:00:00Z'}];
@@ -563,4 +565,71 @@ test('read 3 fails, read 2 answers 401, then read 1 answers: no tasks, and the s
  expect(shows('Oldest answer')).toBe(false);
  expect(screen.getByTestId('today-tasks-read-signed-out')).toHaveTextContent('Sign in again to see this.');
  expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+});
+
+// FF-01-R006 (R006-1c-4), C2: the plan's own smallest change, which the lead accepted with the split ("SPLIT: three PRs
+// in order, 1c-3 the badge, 1c-4 Today's four, 1c-5 the trainer cards."). The lock seals the page: the read that was
+// out is out of scope and never comes back to end the spinner, so the lock ends it, and the sync time goes with the
+// tasks, as the engine pages' lock ends their loading.
+test('a lock while a refresh is out leaves no spinner and no sync time, and the read that lands after it changes nothing',async()=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ expect(screen.getByTestId('last-synced')).toHaveTextContent(/^synced$/);
+ let landLate;today=()=>new Promise(resolve=>{landLate=resolve;});
+ // A refresh is out.
+ await nextRead(1);
+ expect(screen.getByTestId('last-synced')).toHaveAttribute('data-refreshing','yes');
+ // The page is locked.
+ await act(async()=>{await sealRecovery();});
+ expect(screen.getByTestId('last-synced')).toHaveAttribute('data-refreshing','no');
+ expect(screen.getByTestId('last-synced')).toHaveTextContent('never synced');
+ expect(screen.queryByText('Composing today…')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+ // The read that was out lands after the lock.
+ await act(async()=>{landLate(answer);});
+ expect(screen.queryByTestId('complete-btn-gate')).not.toBeInTheDocument();
+ expect(screen.getByTestId('last-synced')).toHaveAttribute('data-refreshing','no');
+ expect(screen.getByTestId('last-synced')).toHaveTextContent('never synced');
+});
+
+test('a lock while the first read is out leaves no "Composing today…" and no spinner',async()=>{
+ today=()=>new Promise(()=>{});
+ await show();
+ expect(screen.getByText('Composing today…')).toBeInTheDocument();
+ expect(screen.getByTestId('last-synced')).toHaveAttribute('data-refreshing','yes');
+ await act(async()=>{await sealRecovery();});
+ expect(screen.queryByText('Composing today…')).not.toBeInTheDocument();
+ expect(screen.getByTestId('last-synced')).toHaveAttribute('data-refreshing','no');
+ expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+});
+
+// FF-01-R006 (R006-1c-4), the lead's R006-1c rulings (28 Nov 2026): "C4: the sign-in line wins in both orders, as the
+// 24 Nov rule has it." After a 401, a reload whose two reads are refused, one with a 404 and the other with a 403,
+// leaves the sign-in line and the cards off the page, whichever read gives which and whichever lands first. A failure
+// is still said as it arrives, never held for the other read: where the 403 lands first, its words show until the 404
+// lands.
+test.each([
+ ['the task read 403 lands first, then the horses read 404','/tasks/today',403,'/horses',404,'today-tasks-read-refused'],
+ ['the horses read 404 lands first, then the task read 403','/horses',404,'/tasks/today',403,'today-tasks-read-signed-out'],
+ ['the task read 404 lands first, then the horses read 403','/tasks/today',404,'/horses',403,'today-tasks-read-signed-out'],
+ ['the horses read 403 lands first, then the task read 404','/horses',403,'/tasks/today',404,'today-tasks-read-refused'],
+])('after a 401, a 404 and a 403 from the same reload keep the sign-in line: %s',async(_order,firstPath,firstStatus,laterPath,laterStatus,between)=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ today=()=>Promise.reject({response:{status:401}});
+ await nextRead(1);
+ expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+ const refuse={};
+ api.get.mockImplementation(path=>(path==='/tasks/today'||path==='/horses')?new Promise((_resolve,reject)=>{refuse[path]=reject;})
+   :Promise.reject({response:{status:404}}));
+ // The reload: both reads are out.
+ await nextRead(2);
+ await act(async()=>{refuse[firstPath]({response:{status:firstStatus}});});
+ // Said as it arrives.
+ expect(screen.getByTestId(between)).toBeInTheDocument();
+ await act(async()=>{refuse[laterPath]({response:{status:laterStatus}});});
+ expect(screen.getByTestId('today-tasks-read-signed-out')).toHaveTextContent('Sign in again to see this.');
+ expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('card-zone')).not.toBeInTheDocument();
 });
