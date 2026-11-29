@@ -19,12 +19,13 @@ exactly one of the next five:
 - ``profile_other_barn``: the profile is in another barn (a row naming no barn counts here: it is in no profile's barn);
 - ``profile_ended``: the profile is in the row's barn but has ended (deleted, archived, or a status of deleted,
   archived or inactive: core/rider_access.is_live_record, copied here);
-- ``malformed``: the stored value is not a string.
-None and "" tie nothing and are not counted.
+- ``malformed``: the stored value is not a string, or has spaces around it (readers match ids exactly, so as stored
+  it ties nothing; #1736's check trims a new one).
+None, "" and only spaces tie nothing, as the check reads them, and are not counted.
 
 The same rows count again, each in exactly one of four, by who made the row (``created_by`` on a rider record,
-``created_by_user_id`` on a lesson since #1745). Only a row's creation writes its tie, and an approved request's lesson
-is made by its approver, so the maker is who wrote the tie through the app. The role they held then is not kept: it is
+``created_by_user_id`` on a lesson since #1745). In the code on main ``bde4e079`` only a row's creation writes its tie, and an
+approved request's lesson is made by its approver, so the maker is who wrote the tie through the app. The role they held then is not kept: it is
 read from the role on their user record now, whether or not that account can still sign in. So these say which rows to
 look at, not what a maker could do when they wrote the tie:
 - ``maker_management_now``: the maker's home barn is the row's barn and their role there is admin, barn owner or barn
@@ -34,9 +35,12 @@ look at, not what a maker could do when they wrote the tie:
   not read);
 - ``maker_not_recorded``: the row names no maker (rider records before their maker was kept, lessons before #1745).
 
-``stands_maker_not_management`` is on top of those: rows whose profile ``stands`` but whose maker is not
-``maker_management_now``. They are the ties the role half of the check would refuse today, if their makers are as
-they are now.
+``stands_maker_other_now``, ``stands_maker_not_home_here`` and ``stands_maker_not_recorded`` are on top of those: the
+rows whose profile ``stands``, by their maker, where that maker is not management now. Only ``stands_maker_other_now``
+holds ties the role half of the check would refuse today (a maker at home in this barn, in another role); a guest
+member's role in a barn comes from their membership there, which is not read, and a maker not recorded cannot be
+judged. The role half refuses a tie from any maker outside management, whatever its profile: those rows are in
+``maker_other_now`` beside the profile counts, not crossed with them.
 """
 from __future__ import annotations
 
@@ -48,7 +52,8 @@ from collections import defaultdict
 
 OUTCOMES = ("stands", "profile_missing", "profile_other_barn", "profile_ended", "malformed")
 MAKER_OUTCOMES = ("maker_management_now", "maker_other_now", "maker_not_home_here", "maker_not_recorded")
-COUNTS = ("tied", *OUTCOMES, *MAKER_OUTCOMES, "stands_maker_not_management")
+STANDS_BY_MAKER = ("stands_maker_other_now", "stands_maker_not_home_here", "stands_maker_not_recorded")
+COUNTS = ("tied", *OUTCOMES, *MAKER_OUTCOMES, *STANDS_BY_MAKER)
 COLLECTIONS = ("riders", "lessons")
 ENDED_STATUSES = ("deleted", "archived", "inactive")   # core/rider_access._ENDED_PROFILE; a test keeps the two equal
 MANAGEMENT_ROLES = ("admin", "barn_owner", "barn_manager")   # core/barn_scope.BARN_MANAGEMENT_ROLES; a test keeps them equal
@@ -67,7 +72,7 @@ def ended(profile):
 
 def outcome(row, profiles):
     value = row.get("student_profile_id")
-    if not isinstance(value, str):
+    if not isinstance(value, str) or value != value.strip():
         return "malformed"
     profile = profiles.get(value)
     if profile is None:
@@ -96,14 +101,16 @@ def count(db):
     out = defaultdict(lambda: {name: dict.fromkeys(COUNTS, 0) for name in COLLECTIONS})
     for name in COLLECTIONS:
         for row in getattr(db, name).find({}, {"_id": 0, "barn_id": 1, "student_profile_id": 1, MAKER_FIELDS[name]: 1}):
-            if row.get("student_profile_id") in (None, ""):
+            value = row.get("student_profile_id")
+            if value is None or (isinstance(value, str) and not value.strip()):
                 continue
             counts = out[_key(row.get("barn_id")) or "unknown"][name]
             counts["tied"] += 1
             profile, made_by = outcome(row, profiles), maker(row, MAKER_FIELDS[name], people)
             counts[profile] += 1
             counts[made_by] += 1
-            counts["stands_maker_not_management"] += profile == "stands" and made_by != "maker_management_now"
+            if profile == "stands" and made_by != "maker_management_now":
+                counts["stands_" + made_by] += 1
     return {"barns": {barn: counts for barn, counts in sorted(out.items())},
             "totals": {name: {k: sum(c[name][k] for c in out.values()) for k in COUNTS} for name in COLLECTIONS}}
 
