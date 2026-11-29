@@ -167,6 +167,8 @@ test("a paid plan chosen at sign-up says that it renews and how to cancel", asyn
   await toPlanStepAs("trainer", TRAINER_FIELDS, { paymentRequired: true });
   expect(screen.getByTestId("signup-purchase-terms").textContent).toBe(RENEWS_MONTHLY);
   expect(screen.getByRole("link", { name: "How cancelling works" })).toHaveAttribute("href", "/terms#payments");
+  // #1754: the words are above the plan list, far from the button; the button is described by them.
+  expect(screen.getByTestId("signup-start-trial")).toHaveAccessibleDescription(RENEWS_MONTHLY);
 });
 
 test("inside the native app the store states its own terms, so sign-up adds none", async () => {
