@@ -173,6 +173,16 @@ def test_a_staff_member_with_an_ended_row_and_a_current_one_still_reads_the_summ
     assert body["visibility"] == {"scope": "staff"} and body["total_horses"] == 2
 
 
+def test_a_shared_horse_count_leaves_out_a_horse_whose_owner_removed_the_reader(client, isolated_app_database):
+    """FD-27 (lead, #1700, 28 Nov 22:37Z): where the policy shares the horse count, a reader whom a horse's owner
+    removed doesn't count that horse; another reader of the same barn counts it as before."""
+    _seed(isolated_app_database, policy={"mode": "community"})
+    isolated_app_database.horses.update_one({"id": "h-2"}, {"$set": {"removed_custodian_user_ids": ["u-rider"]}})
+    assert _read(client, "rider").json()["total_horses"] == 1
+    assert _read(client, "horse_owner").json()["total_horses"] == 2
+    assert _read(client, "parent").json()["total_horses"] == 2
+
+
 # FF-01-R006 (R006-1c-3): the summary names the zone its figures are counted on. The lead's ruling on the overview's
 # zone (#1770, choice A): "A badge must name the clock of the data it dates, and the overview's data is the summary's, so
 # it should not borrow from another read that can fail on its own"; and "the field is the same for every reader the
