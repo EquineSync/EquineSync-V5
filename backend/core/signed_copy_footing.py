@@ -36,9 +36,10 @@ Names are read from the user rows by id. Someone who has left the barn is still 
 account that no longer exists has no name. No user id is returned.
 
 **Opened by** (#1747 PR 2; the lead, 28 Nov 2026). Every open by a trainer of any kept copy of this agreement,
-newest first: who, when, which part, and the footing the open rested on (an open of a copy that is no longer the kept
-one, a minor's replaced guardian copy, is marked as an earlier signed copy, with that copy's date), which the open itself recorded in its required audit row
-(core/signed_copy_readers.open_part). They are read here from those rows, not through the audit route. A footing is
+newest first: who, when, which part, and the footing the open rested on. An open of a copy that is no longer the
+kept one (a minor's replaced guardian copy) is marked as an earlier signed copy, with that copy's date. The footing
+is the one the open itself recorded in its required audit row (core/signed_copy_readers.open_part); the rows are read
+here, not through the audit route. A footing is
 said as its record is now (read by its id; ``found: False`` where it is gone), and ``holds`` says whether it is still
 among the trainer's grounds today, asked of that ground: a child's ground among the records the rule finds now
 (core/child_rider_trainers.records_now), for someone who is a trainer here and while the child's grounds decide the
@@ -238,7 +239,8 @@ async def _ground(db, barn_id: str, people: Dict[str, Dict[str, Any]], fact: Dic
 
 async def _opens(db, request: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Every open by a trainer of any kept copy of this agreement, newest first: the required rows open_part writes
-    before the bytes go out, read here (by action and barn, which core/audit indexes with the time). A minor's counted
+    before the bytes go out, read here, not through the audit route. core/audit indexes the action and the barn
+    separately, each with the time; the matches are sorted by time, then id, in memory. A minor's counted
     copy can be replaced; an open of the earlier copy saw the same child's agreement, so it is listed too, and marked
     (the lead, 28 Nov 2026)."""
     from core import signed_copy_readers as readers
@@ -249,16 +251,17 @@ async def _opens(db, request: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def _earlier_copy(db, request: Dict[str, Any], copy: Dict[str, Any], opened_copy: Any) -> Optional[Dict[str, Any]]:
-    """None for an open of the copy that is kept now. For an open of a copy that no longer is: that copy's date, read
-    from its own row where it is still a guardian copy of this request in this barn (``kept_at: None`` otherwise)."""
+    """None for an open of the copy that is kept now, and for an open that names no copy (nothing is guessed). For an
+    open of a copy that no longer is: that copy's date, read from its own row where it is a guardian copy of this
+    request in this barn (``kept_at: None`` otherwise)."""
     from core import docusign_signed_copies as copies
     from core import guardian_envelopes
     from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
-    if opened_copy == copy.get("id"):
+    if not isinstance(opened_copy, str) or not opened_copy or opened_copy == copy.get("id"):
         return None
-    row = (await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+    row = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
         {"id": opened_copy, "barn_id": request.get("barn_id"), guardian_envelopes.PARENT_FIELD: request.get("id")},
-        {"_id": 0, f"{copies.FIELD}.fetched_at": 1}) if isinstance(opened_copy, str) and opened_copy else None)
+        {"_id": 0, f"{copies.FIELD}.fetched_at": 1})
     kept_at = ((row or {}).get(copies.FIELD) or {}).get("fetched_at")
     return {"kept_at": kept_at if isinstance(kept_at, str) and kept_at else None}
 
