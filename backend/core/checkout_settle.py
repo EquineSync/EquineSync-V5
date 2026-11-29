@@ -72,9 +72,17 @@ ALREADY_DURING_READ_BARN = (ALREADY_DURING_READ + " If the invoice still shows t
 # A run again that found nothing to release: its claim was released meanwhile (the fifth review of the settle PR).
 ALREADY_RELEASED_BARN = ("This invoice was already settled, and its checkout claim was released while the settle step "
                          "ran, by its payment event or another run of the step; this one recorded nothing.")
-RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it, "
-            "or are releasing it (an expiry, or a returned bank transfer). The settle step does not apply to it, and a "
-            "later checkout on it is settled by its own payment events. Nothing was read or changed.")
+RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it "
+            "(an expiry, or a returned bank transfer). The settle step does not apply to it, and a later checkout on it "
+            "is settled by its own payment events. Nothing was read or changed.")
+# Ended by its own events, whose release of the claim has not finished (the whole-PR and eleventh reviews): the event's
+# retry finishes it, and no other checkout can start until it does.
+RELEASING = ("The checkout the lookup bound for this invoice was ended by its own events (an expiry, or a returned "
+             "bank transfer), and their release of its claim has not finished: Stripe retries the event, which "
+             "finishes it. If Stripe has stopped retrying it, resend that event from its Dashboard. The settle step "
+             "does not apply. Nothing was read or changed.")
+# An invoice whose read-back failed (the eleventh review): its state after the call is not known.
+NOT_READ = {"status": "not_read", "command_state": "not_read"}
 CLAIM_UNRELEASED = ("The invoice was settled from Stripe's record of its payment, but its checkout claim could not be "
                     "confirmed released. Run the settle step again: it releases the claim and changes nothing else.")
 CLAIM_RELEASED_STEP = ("The invoice was already paid from Stripe's record of its payment, and its checkout claim was "
@@ -124,6 +132,13 @@ def already(paid_by: Optional[str]) -> str:
     return (f"This invoice is already settled: it records {named} as its payment. The settle step changed nothing and "
             "did not read Stripe, so it has not compared this checkout's payment; if that is another PaymentIntent, "
             "check it in Stripe.")
+
+
+def other_claim(kind: Optional[str]) -> str:
+    """A provider invoice the lookup bound that another claim now holds (the eleventh review): it was bound, so it is
+    never told otherwise."""
+    return (f"The checkout the lookup bound for this invoice is not its open attempt now: another claim is held on it "
+            f"({kind or 'unnamed'}), so the settle step does not act. Nothing was read or changed.")
 
 
 def barn_state(invoice: Dict[str, Any]) -> Dict[str, Any]:

@@ -477,12 +477,14 @@ def test_a_bind_its_own_events_released_is_answered_as_such(monkeypatch, release
 
 
 @pytest.mark.parametrize("released_by,stopped", [("expiry", "before_the_receipt"), ("expiry", "after_the_receipt"),
+                                                 ("returned_transfer", "before_the_receipt"),
                                                  ("returned_transfer", "after_the_receipt")])
 def test_a_bind_its_own_events_are_still_releasing_is_answered_as_such(monkeypatch, released_by, stopped):
     """The whole-PR review of the settle PR: a bound attempt's expiry, or its returned transfer, applies, and the claim
     release that follows stops part way (before its receipt is written, or after), so the delivery fails and Stripe
-    retries it. The settle step does not apply, and the answer says the attempt's own events are releasing it, never
-    that it was not bound by the lookup. Nothing is read or written."""
+    retries it. The settle step does not apply, and the answer says the attempt's own events are releasing it, that
+    Stripe's retry finishes it (or a resend, if Stripe has stopped), never that it was not bound by the lookup nor that
+    a later checkout can follow while the claim is held. Nothing is read or written (the eleventh review)."""
     from core import invoice_financial_commands as commands
     real, failures = commands.finish_webhook, []
     state = "expired" if released_by == "expiry" else "returned"
@@ -514,10 +516,13 @@ def test_a_bind_its_own_events_are_still_releasing_is_answered_as_such(monkeypat
         held = await _state(db, row)
         assert held[0]["financial_command"] is not None
         assert held[1][-1]["state"] == (state if stopped == "after_the_receipt" else "provider_pending")
+        if released_by == "returned_transfer":  # its invoice write lands before the release, and is all it leaves
+            assert held[0]["settlement_status"] == "returned"
         sink = []
         capture_audit(monkeypatch, sink)
         r = await _settle(db, row)
-        assert r.status_code == 409 and "its own events released it, or are releasing it" in r.text, r.text
+        assert r.status_code == 409 and "their release of its claim has not finished" in r.text, r.text
+        assert "resend that event" in r.text and "a later checkout" not in r.text, r.text
         assert "not bound by the checkout lookup" not in r.text
         assert fake.reads == [] and await _state(db, row) == held and await _settle_rows(db) == []
         assert not [a for a in sink if a["action"].startswith("admin.billing.invoice.checkout_settle")]
@@ -1132,7 +1137,7 @@ def _read_back_fails(monkeypatch):
     return lambda: monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real_find_one)
 
 
-@pytest.mark.parametrize("case", ["paid_by_this", "paid_by_another", "refused"])
+@pytest.mark.parametrize("case", ["paid_by_this", "paid_by_another", "refused", "refused_paid_by_another"])
 def test_an_invoice_that_cannot_be_read_again_is_answered_for_what_is_known(monkeypatch, case):
     """The seventh and eighth reviews of the settle PR: the webhook's function wrote nothing, and the step cannot read
     the invoice again. When the function answered the invoice already paid, which payment paid it is not known, so the
@@ -1149,13 +1154,17 @@ def test_an_invoice_that_cannot_be_read_again_is_answered_for_what_is_known(monk
         fake.intents["pi_other"] = {**fake.intents[INTENT], "id": "pi_other"}
         if case == "refused":  # the function refuses: the stored charge no longer matches Stripe's
             await db.invoices.update_one({"id": row["id"]}, {"$inc": {"amount_charged_cents": 1}})
+        if case == "refused_paid_by_another":  # that event's release fails, so the function refuses this payment
+            _fail_release_once(monkeypatch)
 
         async def call_then_fail(db_, invoice_id, obj, **kwargs):
             monkeypatch.setattr(hooks, "mark_invoice_paid", real)
             if case != "refused":
-                event = _other_event(session, row) if case == "paid_by_another" else _late(session, row, "card")
+                event = (_other_event(session, row) if case in ("paid_by_another", "refused_paid_by_another")
+                         else _late(session, row, "card"))
                 async with _hooks(db) as hook:
-                    assert (await hook.post(WEBHOOK, json=event)).status_code == 200
+                    code = 500 if case == "refused_paid_by_another" else 200
+                    assert (await hook.post(WEBHOOK, json=event)).status_code == code
             restore.append(_read_back_fails(monkeypatch))
             return await real(db_, invoice_id, obj, **kwargs)
         monkeypatch.setattr(hooks, "mark_invoice_paid", call_then_fail)
@@ -1169,6 +1178,15 @@ def test_an_invoice_that_cannot_be_read_again_is_answered_for_what_is_known(monk
             assert r.status_code == 409, r.text
             assert r.json()["detail"]["differs"] == ["invoice_payment_evidence_mismatch"], r.text
             assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "held"
+        elif case == "refused_paid_by_another":
+            # The function's refusal says the invoice is paid, by another payment: the held answer says so, and the
+            # note says the invoice was not read, never that it is as it began (the eleventh review).
+            detail = r.json()["detail"]
+            assert r.status_code == 409 and detail["differs"] == ["invoice_paid_by_another_payment_intent"], r.text
+            assert detail["next_step"].startswith("Nothing was changed") and "already recorded paid" in detail[
+                "next_step"], detail
+            assert outcome["outcome"] == "refused" and outcome["metadata"]["after"] == {
+                "status": "not_read", "command_state": "not_read"}, outcome
         else:
             assert r.status_code == 500 and "could not read it again" in r.text and "wrote nothing" in r.text, r.text
             assert outcome["outcome"] == "uncertain" and outcome["metadata"]["verdict"] == "unknown"

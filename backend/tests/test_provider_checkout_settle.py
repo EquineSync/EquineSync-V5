@@ -476,8 +476,9 @@ def test_a_bind_marker_that_names_no_session_is_not_settled(monkeypatch):
 
 @pytest.mark.parametrize("case", ["a_claim_is_held", "not_collectable"])
 def test_a_provider_invoice_held_or_not_collectable_is_refused_before_stripe_is_read(monkeypatch, case):
-    """The whole-PR review of the settle PR: a provider invoice with a claim held on it (`financial_effect`), or in a
-    status that is not collected (void here), is refused before Stripe is read, and nothing is written."""
+    """The whole-PR review of the settle PR: a provider invoice with another claim held on it (`financial_effect`),
+    or in a status that is not collected (void here), is refused before Stripe is read, and nothing is written. The
+    bound invoice with another claim is told so, never that the lookup did not bind it (the eleventh review)."""
     async def check(c, world):
         row, session = await _bound(c, world, monkeypatch)
         world.fake.pay(session)
@@ -488,7 +489,10 @@ def test_a_provider_invoice_held_or_not_collectable_is_refused_before_stripe_is_
         capture_audit(monkeypatch, [])
         r = await _settle(world.db, row)
         assert r.status_code == 409, r.text
-        assert ("not bound by the checkout lookup" if case == "a_claim_is_held" else "This invoice is void") in r.text
+        if case == "a_claim_is_held":
+            assert "another claim is held on it" in r.text and "not bound by the checkout lookup" not in r.text, r.text
+        else:
+            assert "This invoice is void" in r.text, r.text
         assert world.fake.reads == [] and await _state(world.db, row) == held and await _settle_rows(world.db) == []
     run(check, monkeypatch)
 
@@ -713,9 +717,12 @@ def test_an_audit_store_that_cannot_take_the_intent_settles_nothing(monkeypatch)
     run(check, monkeypatch)
 
 
-def test_a_settle_that_cannot_be_confirmed_is_recorded_uncertain(monkeypatch):
+@pytest.mark.parametrize("landed", [False, True], ids=["nothing_written", "write_landed"])
+def test_a_settle_that_cannot_be_confirmed_is_recorded_uncertain(monkeypatch, landed):
     """Once the settle function is called its write may exist: an error there is audited `uncertain`, and the
-    operator is told to open the invoice or run the step again, which settles only once."""
+    operator is told to open the invoice or run the step again, which settles only once: after a failure that wrote
+    nothing, the run again settles; after a write that landed, it finds the invoice settled and changes nothing (the
+    eleventh review)."""
     from routes import service_provider_payments as spp
     real = spp.mark_provider_invoice_paid
 
@@ -723,7 +730,9 @@ def test_a_settle_that_cannot_be_confirmed_is_recorded_uncertain(monkeypatch):
         row, session = await _bound(c, world, monkeypatch)
         world.fake.pay(session)
 
-        async def lost(*args, **kwargs):
+        async def lost(db_, invoice_id, obj, **kwargs):
+            if landed:  # its write lands, and its reply is lost
+                await real(db_, invoice_id, obj, **kwargs)
             raise RuntimeError("connection reset during the write")
         monkeypatch.setattr(spp, "mark_provider_invoice_paid", lost)
         sink = []
@@ -736,9 +745,14 @@ def test_a_settle_that_cannot_be_confirmed_is_recorded_uncertain(monkeypatch):
         assert outcome["outcome"] == "uncertain"
         monkeypatch.setattr(spp, "mark_provider_invoice_paid", real)  # run again (the whole-PR review)
         again = await _settle(world.db, row)
-        assert again.status_code == 200 and again.json()["verdict"] == "settled", again.text
-        assert (await _settle(world.db, row)).status_code == 409  # and only once
-        assert len(await _settle_rows(world.db)) == 1
+        if landed:
+            assert again.status_code == 409 and "already settled" in again.text, again.text
+            assert await _settle_rows(world.db) == []  # recorded by the first run's audit intent alone
+        else:
+            assert again.status_code == 200 and again.json()["verdict"] == "settled", again.text
+            assert (await _settle(world.db, row)).status_code == 409  # and only once
+            assert len(await _settle_rows(world.db)) == 1
+        assert (await _state(world.db, row))["status"] == "paid"
     run(check, monkeypatch)
 
 
