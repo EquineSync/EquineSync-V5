@@ -551,6 +551,8 @@ def test_a_settle_that_cannot_be_confirmed_is_recorded_uncertain(monkeypatch):
         capture_audit(monkeypatch, sink)
         r = await _settle(world.db, row)
         assert r.status_code == 500 and "could not confirm" in r.text, r.text
+        # A provider invoice has no checkout claim to release: the answer says what to look at (the fourth review).
+        assert "Open the invoice" in r.text and "claim" not in r.text, r.text
         [outcome] = [a for a in sink if a["action"] == AUDIT]
         assert outcome["outcome"] == "uncertain"
     run(check, monkeypatch)

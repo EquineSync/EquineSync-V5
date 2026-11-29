@@ -296,6 +296,9 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     complete_then = status == "complete" and payment != "paid" and fn != "again-neither kept"
                     if complete_then and lookup_mod.UNPAID_PAST_LIMIT in text:
                         wrong.append((case, "a bank transfer still to settle is told it may have expired"))
+                    if (lookup_mod.SETTLE_STEP_IF_PAID in text and not complete_then
+                            and lookup_mod.UNPAID_PAST_LIMIT not in text):  # the fourth review: both ways
+                        wrong.append((case, "a session that may have expired is not told it then stays held"))
                     asked = bool(resend_word.search(without_limit.lower()))
                     if lookup_mod.RESEND_LIMIT in text and not asked:
                         wrong.append((case, "names the resend limits with no resend to make"))

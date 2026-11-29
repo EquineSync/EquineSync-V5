@@ -2111,10 +2111,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"command_id": command.get("id"), "lookup_id": bind["lookup_id"], "session_id": session_id,
                       "payment_intent_id": intent_ref, "differs": differs, "reason": body.reason, "before": before},
         ) as act:
-            current = ((await db.invoices.find_one({"id": invoice_id}, {"_id": 0, "status": 1}) or {})
-                       if not differs and not finishing else {})
-            if current.get("status") in paid_statuses:
-                refused_detail = settle.ALREADY_DURING_READ  # its own event settled it while Stripe was read
+            current = ((await db.invoices.find_one({"id": invoice_id}, {"_id": 0, "status": 1, "financial_command": 1})
+                        or {}) if not differs and not finishing else {})
+            if current.get("status") in paid_statuses and not current.get("financial_command"):
+                # Its own event settled it, claim and all, while Stripe was read. One that left its claim held is
+                # finished below by the function's already-paid branch (the fourth review of the settle PR).
+                refused_detail = settle.ALREADY_DURING_READ_BARN
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
             elif not differs:
@@ -2129,41 +2131,37 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 except Exception:
                     logger.exception("invoice checkout settle %s: its write could not be confirmed", act.action_id)
                     failed = True
-                # What happened is read back, never assumed from the call: the function's own write (`wrote`), and
-                # whether the invoice is now paid with its claim released (the third review of the settle PR).
-                try:
-                    after = await db.invoices.find_one({"id": invoice_id}, {"_id": 0, "status": 1, "financial_command": 1})
-                except Exception:
-                    logger.exception("invoice checkout settle %s: the invoice could not be read again", act.action_id)
-                    raise HTTPException(500, settle.UNCONFIRMED)
-                paid_after = (after or {}).get("status") in paid_statuses
-                released = paid_after and not (after or {}).get("financial_command")
-                if written.get("wrote") or finishing:
-                    if not released and (failed or status == barn_hooks.ledger.STATUS_OK):
-                        # Paid, by this call or the one it finishes, with the claim still held: a run again releases it.
-                        act.note(verdict=settle.SETTLED_CLAIM_UNRELEASED, payment_intent_id=intent_ref)
+                # The function says what this call did: its own write (`wrote`) and its own release of the claim
+                # (`released`). Nothing is inferred from the invoice, which another writer may change meanwhile (the
+                # fourth review of the settle PR).
+                wrote, released = bool(written.get("wrote")), bool(written.get("released"))
+                if wrote or released:
+                    verdict = settle.SETTLED if wrote else settle.CLAIM_RELEASED
+                    try:
+                        entry = await lookup.insert_row(db, settle.ledger_entry(
+                            action=settle.BARN_LEDGER_ACTION, settle_id=act.action_id, invoice=invoice,
+                            session_id=session_id, payment_intent_id=intent_ref, reason=body.reason, user=user,
+                            now=now, verdict=verdict, claim_released=released))
+                    except Exception:
+                        logger.exception("invoice checkout settle %s: its row could not be written", act.action_id)
+                        entry = None
+                    act.note(verdict=verdict if released else settle.SETTLED_CLAIM_UNRELEASED,
+                             payment_intent_id=intent_ref, billing_action_id=(entry or {}).get("id"), before=before,
+                             after={"status": "paid", "command_state": None if released else command.get("state")})
+                    if not released:  # paid by this call, its claim still held: a run again releases it
                         raise HTTPException(500, settle.CLAIM_UNRELEASED)
-                    if not released:
-                        differs = [settle.refusal_code(summary)]  # finishing, and the function refused
-                    else:
-                        verdict = settle.SETTLED if written.get("wrote") else settle.CLAIM_RELEASED
                 elif failed:
-                    raise HTTPException(500, settle.UNCONFIRMED)
-                elif paid_after:
-                    # Paid, but not by this call: its event or another settle landed while this one ran, before its
-                    # write ("invoice_already_paid") or during it ("invoice_changed_during_settlement").
-                    refused_detail = settle.ALREADY_DURING_READ if released else settle.ALREADY_CLAIM_HELD
+                    # Nothing this call did is known. A run again is safe in every state: it settles only once, and
+                    # releases a claim left held.
+                    act.note(verdict=settle.UNKNOWN, payment_intent_id=intent_ref)
+                    raise HTTPException(500, settle.CLAIM_UNRELEASED if finishing else settle.UNCONFIRMED_BARN)
+                elif status == barn_hooks.ledger.STATUS_OK:
+                    # Paid, and nothing for this call to release: its event or another settle got there first.
+                    refused_detail = settle.ALREADY_DURING_READ_BARN
                     act.outcome_override, act.status_override = "refused", 409
                     act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
                 else:
                     differs = [settle.refusal_code(summary)]
-                if refused_detail is None and not differs:
-                    entry = await lookup.insert_row(db, settle.ledger_entry(
-                        action=settle.BARN_LEDGER_ACTION, settle_id=act.action_id, invoice=invoice,
-                        session_id=session_id, payment_intent_id=intent_ref, reason=body.reason, user=user, now=now,
-                        verdict=verdict))
-                    act.note(verdict=verdict, payment_intent_id=intent_ref, billing_action_id=entry["id"],
-                             before=before, after={"status": "paid", "command_state": None})
             if differs:
                 refused_detail = {"verdict": settle.HELD, "settled": False, "invoice_id": invoice_id,
                                   "session_id": session_id, "payment_intent_id": intent_ref, "differs": differs,
@@ -2174,6 +2172,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, refused_detail)
         summary = act.summary()
         try:
+            if entry is None:
+                raise LookupError("the settle's row was not written")
             await settle.note_audit(db, act.action_id, summary["audit_outcome_recorded"])
             entry, status_stored = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}, True
         except Exception:
@@ -2429,11 +2429,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     status, summary, _ = await provider_hooks.mark_provider_invoice_paid(
                         db, invoice_id, session, settled=invoice.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
                         outcome=written)
-                    after = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0}) or {}
                 except Exception:
                     logger.exception("provider checkout settle %s: its write could not be confirmed", act.action_id)
                     raise HTTPException(500, settle.UNCONFIRMED)
-                if not written.get("wrote") and after.get("status") in {"paid", "refunded", "partially_refunded"}:
+                try:
+                    after = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0}) or {}
+                except Exception:  # only the outcome's note reads it: the settle is decided on `written`
+                    logger.exception("provider checkout settle %s: the invoice could not be read again", act.action_id)
+                    after = {}
+                if not written.get("wrote") and status == provider_hooks.ledger.STATUS_OK:
                     # Paid, but not by this call: its event or another settle landed while this one ran. The function
                     # answers that as it answers its own settle, so only `written` tells them apart.
                     refused_detail = settle.ALREADY_DURING_READ
@@ -2446,7 +2450,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         action=settle.PROVIDER_LEDGER_ACTION, settle_id=act.action_id, invoice=invoice,
                         session_id=session_id, payment_intent_id=intent_ref, reason=body.reason, user=user, now=now))
                     act.note(verdict=settle.SETTLED, payment_intent_id=intent_ref, billing_action_id=entry["id"],
-                             before=before, after={"status": after.get("status"),
+                             before=before, after={"status": after.get("status", "paid"),
                                                    "settlement_status": after.get("settlement_status")})
             if differs:
                 refused_detail = {"verdict": settle.HELD, "settled": False, "invoice_id": invoice_id,
