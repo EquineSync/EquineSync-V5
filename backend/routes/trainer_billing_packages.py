@@ -1518,8 +1518,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         subscribed when it fired, cannot be resent from Stripe, and Stripe's
         own retries stop after three days. This reads the purchase's Checkout
         Session and PaymentIntent from Stripe and applies the state the
-        webhooks would have applied: activated on a paid session, failed on a
-        failed intent, otherwise reported unchanged. Platform billing roles only
+        webhooks would have applied: activated on a paid session, failed when a
+        Checkout the buyer completed then failed to pay (a returned transfer),
+        otherwise reported unchanged. An open or expired Session was never paid
+        and is left as it is (#1655). Platform billing roles only
         (the founder alone with IDENTITY_FEATURES=platform_role_matrix on);
         audited; a real Stripe read, never a webhook replay."""
         billing_access.require_not_minor(user)
@@ -1561,7 +1563,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, "Stripe reports this payment succeeded but the purchase is recorded failed; review before changing it.")
             outcome, summary, resource_id = await _activate_purchase(purchase_id, synthetic, settled=purchase.get("payment_rail") == RAIL_BANK_TRANSFER)
             applied = "activated" if outcome == ledger.STATUS_OK else "refused"
-        elif intent_status in ("canceled", "requires_payment_method") and purchase.get("status") == "pending" and purchase.get("settlement_status") in ("processing", "awaiting_authorization"):
+        # #1655: only a Checkout the buyer completed can hold a returned transfer. An unfinished Checkout's intent also
+        # reads requires_payment_method, and an abandoned one's reads canceled once its Session expires; neither was
+        # ever paid, so neither is failed, given a returned-payment fee, or told its transfer was returned.
+        elif (session_obj.get("status") == "complete" and intent_status in ("canceled", "requires_payment_method")
+              and purchase.get("status") == "pending" and purchase.get("settlement_status") in ("processing", "awaiting_authorization")):
             outcome, summary, resource_id = await _fail_purchase(purchase_id, synthetic)
             applied = "failed" if outcome == ledger.STATUS_OK else "refused"
         else:
