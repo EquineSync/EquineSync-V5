@@ -55,6 +55,9 @@ ALREADY_SETTLED = "already_settled"
 SETTLED_CLAIM_UNRELEASED = "settled_claim_unreleased"
 CLAIM_RELEASED = "claim_released"
 UNKNOWN = "unknown"  # the call failed and said nothing of what it did
+# The webhook's function could not read Stripe for its destination check, which comes before any write (the whole-PR
+# review of the settle PR): nothing was written.
+STRIPE_FAILED = "stripe_unreadable"
 ANOTHER_PAYMENT = "invoice_paid_by_another_payment_intent"  # a difference: paid, but not by this session's payment
 
 SETTLED_STEP = ("The invoice is settled from Stripe's record of its payment. Nothing else needs doing: if its payment "
@@ -69,9 +72,9 @@ ALREADY_DURING_READ_BARN = (ALREADY_DURING_READ + " If the invoice still shows t
 # A run again that found nothing to release: its claim was released meanwhile (the fifth review of the settle PR).
 ALREADY_RELEASED_BARN = ("This invoice was already settled, and its checkout claim was released while the settle step "
                          "ran, by its payment event or another run of the step; this one recorded nothing.")
-RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it "
-            "(an expiry, or a returned bank transfer). The settle step does not apply to it, and a later checkout on it "
-            "is settled by its own payment events. Nothing was read or changed.")
+RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it, "
+            "or are releasing it (an expiry, or a returned bank transfer). The settle step does not apply to it, and a "
+            "later checkout on it is settled by its own payment events. Nothing was read or changed.")
 CLAIM_UNRELEASED = ("The invoice was settled from Stripe's record of its payment, but its checkout claim could not be "
                     "confirmed released. Run the settle step again: it releases the claim and changes nothing else.")
 CLAIM_RELEASED_STEP = ("The invoice was already paid from Stripe's record of its payment, and its checkout claim was "
@@ -175,8 +178,13 @@ def refusal_code(summary: str) -> str:
     return (summary or "").split(" ", 1)[0] or "refused"
 
 
-def held_step(differs: List[str]) -> str:
+def held_step(differs: List[str], *, invoice_paid: bool = False) -> str:
+    """What a held answer says. Of an invoice already recorded paid (a run again, or one another payment paid), it
+    never says the invoice is not settled (the whole-PR review of the settle PR)."""
     said = "; ".join(WORDS.get(code, f"the payment webhook's settle refused it ({code})") for code in differs)
+    if invoice_paid:
+        return (f"Nothing was changed: {said}. The invoice is already recorded paid; check this checkout's payment in "
+                "Stripe before changing the invoice any other way.")
     return (f"Nothing was settled: {said}. The invoice was not changed. Check this payment in Stripe before settling the "
             "invoice any other way.")
 

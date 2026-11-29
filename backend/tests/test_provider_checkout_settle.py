@@ -340,6 +340,8 @@ def test_an_invoice_its_event_paid_with_another_payment_intent_is_held_and_named
         assert r.status_code == 409, r.text
         detail = r.json()["detail"]
         assert (detail["verdict"], detail["differs"]) == ("held", ["invoice_paid_by_another_payment_intent"]), detail
+        assert detail["next_step"].startswith("Nothing was changed") and "already recorded paid" in detail[
+            "next_step"], detail  # paid already: never "nothing was settled" of it (the whole-PR review)
         stored = await _state(world.db, row)
         assert (stored["status"], stored["stripe_payment_intent_id"]) == ("paid", "pi_other")
         # The event's call only, or the step's and, inside it, the event's.
@@ -472,6 +474,58 @@ def test_a_bind_marker_that_names_no_session_is_not_settled(monkeypatch):
     run(check, monkeypatch)
 
 
+@pytest.mark.parametrize("case", ["a_claim_is_held", "not_collectable"])
+def test_a_provider_invoice_held_or_not_collectable_is_refused_before_stripe_is_read(monkeypatch, case):
+    """The whole-PR review of the settle PR: a provider invoice with a claim held on it (`financial_effect`), or in a
+    status that is not collected (void here), is refused before Stripe is read, and nothing is written."""
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+        change = ({"financial_effect": {"id": "claim_other", "kind": "refund", "state": "processing"}}
+                  if case == "a_claim_is_held" else {"status": "void"})
+        await world.db.provider_invoices.update_one({"id": row["id"]}, {"$set": change})
+        held = await _state(world.db, row)
+        capture_audit(monkeypatch, [])
+        r = await _settle(world.db, row)
+        assert r.status_code == 409, r.text
+        assert ("not bound by the checkout lookup" if case == "a_claim_is_held" else "This invoice is void") in r.text
+        assert world.fake.reads == [] and await _state(world.db, row) == held and await _settle_rows(world.db) == []
+    run(check, monkeypatch)
+
+
+def test_a_settle_whose_invoice_cannot_be_read_again_notes_it_unread(monkeypatch):
+    """The whole-PR review of the settle PR: the settle lands and the invoice cannot be read again for the audit note.
+    The settle stands (its write is known), and the note says the settlement status was not read, never `None`."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from routes import service_provider_payments as spp
+    real, real_find_one = spp.mark_provider_invoice_paid, AsyncIOMotorCollection.find_one
+
+    def read_back_fails(self, *args, **kwargs):
+        if self.name == "provider_invoices":
+            async def fail():
+                raise RuntimeError("the invoice store is unavailable")
+            return fail()
+        return real_find_one(self, *args, **kwargs)
+
+    async def call_then_fail(db_, invoice_id, obj, **kwargs):
+        answer = await real(db_, invoice_id, obj, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", read_back_fails)
+        return answer
+
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch, "bank_transfer")
+        world.fake.pay(session)
+        monkeypatch.setattr(spp, "mark_provider_invoice_paid", call_then_fail)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(world.db, row)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real_find_one)
+        assert r.status_code == 200 and r.json()["verdict"] == "settled", r.text
+        [outcome] = [a for a in sink if a["action"] == AUDIT]
+        assert outcome["metadata"]["after"] == {"status": "paid", "settlement_status": "not_read"}, outcome
+    run(check, monkeypatch)
+
+
 def test_a_settle_whose_row_cannot_be_written_says_so(monkeypatch):
     """The fifth review of the settle PR: the settle happens and its billing-actions row cannot be written. The answer
     says the invoice is settled and that its row is missing, the audit log keeping the record."""
@@ -587,9 +641,11 @@ def test_only_a_checkout_the_lookup_bound_is_settled(monkeypatch, case):
     run(check, monkeypatch)
 
 
-def test_an_invoice_with_no_stored_account_is_settled_against_the_account_the_bind_recorded(monkeypatch):
+@pytest.mark.parametrize("paid_to", ["the_recorded_account", "another_account"])
+def test_an_invoice_with_no_stored_account_is_settled_against_the_account_the_bind_recorded(monkeypatch, paid_to):
     """An invoice that stored no payee account is bound by the account its session names (#1766), which the bind
-    records; the settle confirms Stripe's destination against that recorded account."""
+    records; the settle confirms Stripe's destination against that recorded account: a payment to it is settled, and
+    one to another account is held (the whole-PR review of the settle PR)."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _unstore_payee_account(c, world, "before_kyc_3")
@@ -598,9 +654,16 @@ def test_an_invoice_with_no_stored_account_is_settled_against_the_account_the_bi
         capture_audit(monkeypatch, [])
         assert (await _lookup(db, row)).json()["verdict"] == "bound"
         assert (await _state(db, row))["payee_connect_account_id"] == ACCOUNT
-        fake.pay(session)
+        if paid_to == "another_account":
+            fake.pay(session, transfer_data={"destination": "acct_someone_else"})
+        else:
+            fake.pay(session)
         r = await _settle(db, row)
-        assert r.status_code == 200 and r.json()["verdict"] == "settled", r.text
+        if paid_to == "another_account":
+            assert r.status_code == 409 and r.json()["detail"]["differs"] == ["destination"], r.text
+            assert (await _state(db, row))["status"] == "open" and await _settle_rows(db) == []
+        else:
+            assert r.status_code == 200 and r.json()["verdict"] == "settled", r.text
     run(check, monkeypatch)
 
 
@@ -651,7 +714,10 @@ def test_an_audit_store_that_cannot_take_the_intent_settles_nothing(monkeypatch)
 
 
 def test_a_settle_that_cannot_be_confirmed_is_recorded_uncertain(monkeypatch):
+    """Once the settle function is called its write may exist: an error there is audited `uncertain`, and the
+    operator is told to open the invoice or run the step again, which settles only once."""
     from routes import service_provider_payments as spp
+    real = spp.mark_provider_invoice_paid
 
     async def check(c, world):
         row, session = await _bound(c, world, monkeypatch)
@@ -668,4 +734,33 @@ def test_a_settle_that_cannot_be_confirmed_is_recorded_uncertain(monkeypatch):
         assert "Open the invoice" in r.text and "claim" not in r.text, r.text
         [outcome] = [a for a in sink if a["action"] == AUDIT]
         assert outcome["outcome"] == "uncertain"
+        monkeypatch.setattr(spp, "mark_provider_invoice_paid", real)  # run again (the whole-PR review)
+        again = await _settle(world.db, row)
+        assert again.status_code == 200 and again.json()["verdict"] == "settled", again.text
+        assert (await _settle(world.db, row)).status_code == 409  # and only once
+        assert len(await _settle_rows(world.db)) == 1
+    run(check, monkeypatch)
+
+
+def test_a_stripe_failure_inside_the_webhooks_check_is_answered_unreadable(monkeypatch):
+    """The whole-PR review of the settle PR: the webhook's function reads the PaymentIntent for its destination check
+    (Q34 point 3) before it writes anything, and Stripe fails that read. Nothing was written, so the step answers that
+    Stripe could not be read (502), recorded refused, never "could not confirm". Run again, it settles."""
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+
+        def unreachable():
+            raise stripe.APIConnectionError("Stripe could not be reached")
+        world.fake.while_intent_read[2] = unreachable  # the function's own read; the step's is the first
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(world.db, row)
+        assert r.status_code == 502 and "Stripe could not be read" in r.text, r.text
+        assert "could not confirm" not in r.text
+        assert (await _state(world.db, row))["status"] == "open" and await _settle_rows(world.db) == []
+        [outcome] = [a for a in sink if a["action"] == AUDIT]
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "stripe_unreadable"
+        again = await _settle(world.db, row)
+        assert again.status_code == 200 and again.json()["verdict"] == "settled", again.text
     run(check, monkeypatch)

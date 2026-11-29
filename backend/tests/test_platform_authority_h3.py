@@ -180,13 +180,19 @@ def test_h3_enforces_exactly_its_25_rows():
 
 
 def test_an_eligible_role_runs_nothing_until_a_delegation_exists(monkeypatch):
-    """D-04: billing admins are eligible on the money actions, and platform and billing admins on six repairs, for
-    a later recorded delegation (ADM-031). No delegation exists, so with the switch on none of them runs the route."""
+    """D-04: billing admins are eligible on the money actions, and platform and billing admins on eight repairs (the
+    two billing resyncs, the KYC resync, both checkout lookups, both checkout settles and the barn-credit give-back),
+    for a later recorded delegation (ADM-031). No delegation exists, so with the switch on none of them runs the
+    route."""
     pa = _pa()
     monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
     for key in MONEY:
         assert pa.AUTHORITY[key].execute == frozenset({"super_admin"}), key
         assert "billing_admin" in pa.AUTHORITY[key].eligible, key
+    repairs = {key for key in H3 if {"platform_admin", "billing_admin"} <= set(pa.AUTHORITY[key].eligible)}
+    assert len(repairs) == 8 and {
+        "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle",
+        "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"} <= repairs, sorted(repairs)
     for key in H3:
         entry = pa.AUTHORITY[key]
         assert pa.roles(key, BILLING_GATE) == tuple(sorted(entry.execute)), key
