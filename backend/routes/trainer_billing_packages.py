@@ -1518,10 +1518,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         subscribed when it fired, cannot be resent from Stripe, and Stripe's
         own retries stop after three days. This reads the purchase's Checkout
         Session and PaymentIntent from Stripe and applies the state the
-        webhooks would have applied: activated on a paid session, failed when a
-        Checkout the buyer completed then failed to pay (a returned transfer),
-        otherwise reported unchanged. An open or expired Session was never paid
-        and is left as it is (#1655). Platform billing roles only
+        webhooks would have applied: activated on a paid session, failed with the
+        returned-payment fee only for a transfer Stripe shows was returned (a
+        completed Checkout whose PaymentIntent then failed), otherwise reported
+        unchanged (#1655). Platform billing roles only
         (the founder alone with IDENTITY_FEATURES=platform_role_matrix on);
         audited; a real Stripe read, never a webhook replay."""
         billing_access.require_not_minor(user)
@@ -1549,10 +1549,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         payment_status = session_obj.get("payment_status")
         intent_id = session_obj.get("payment_intent") or purchase.get("stripe_payment_intent_id")
         intent_status = None
+        intent_failure = None
         if intent_id:
             intent = client.v1.payment_intents.retrieve(intent_id)
             intent_obj = intent if isinstance(intent, dict) else intent.to_dict()
             intent_status = intent_obj.get("status")
+            intent_failure = intent_obj.get("last_payment_error")
+        session_status = session_obj.get("status")
 
         synthetic = {"id": session_obj.get("id"), "object": "checkout.session", "payment_intent": intent_id,
                      "payment_status": payment_status, "metadata": session_obj.get("metadata") or {},
@@ -1563,10 +1566,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, "Stripe reports this payment succeeded but the purchase is recorded failed; review before changing it.")
             outcome, summary, resource_id = await _activate_purchase(purchase_id, synthetic, settled=purchase.get("payment_rail") == RAIL_BANK_TRANSFER)
             applied = "activated" if outcome == ledger.STATUS_OK else "refused"
-        # #1655: only a Checkout the buyer completed can hold a returned transfer. An unfinished Checkout's intent also
-        # reads requires_payment_method, and an abandoned one's reads canceled once its Session expires; neither was
-        # ever paid, so neither is failed, given a returned-payment fee, or told its transfer was returned.
-        elif (session_obj.get("status") == "complete" and intent_status in ("canceled", "requires_payment_method")
+        # #1655 (the lead, 29 Nov): a returned-payment fee only for a transfer Stripe shows was returned. The buyer
+        # completed the Checkout (so the transfer was authorised) and the PaymentIntent's own payment then failed:
+        # requires_payment_method with its last_payment_error, what checkout.session.async_payment_failed reports.
+        # A Checkout never authorised, abandoned or expired, or authorised and then cancelled, was never returned:
+        # it is answered unchanged, with no fee and no notice.
+        elif (session_status == "complete" and intent_status == "requires_payment_method" and intent_failure
               and purchase.get("status") == "pending" and purchase.get("settlement_status") in ("processing", "awaiting_authorization")):
             outcome, summary, resource_id = await _fail_purchase(purchase_id, synthetic)
             applied = "failed" if outcome == ledger.STATUS_OK else "refused"
@@ -1583,12 +1588,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(
             action="admin.billing.trainer_package_purchase.resync", user=user, request=request,
             resource_type="trainer_package_purchase", resource_id=purchase_id,
-            metadata={"applied": applied, "session_payment_status": payment_status, "intent_status": intent_status,
+            metadata={"applied": applied, "session_status": session_status, "session_payment_status": payment_status,
+                      "intent_status": intent_status,
                       "ledger_event_id": resync_event["id"]},
             _db=db,
         )
         row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
-        return {"applied": applied, "session_payment_status": payment_status, "intent_status": intent_status,
+        return {"applied": applied, "session_status": session_status, "session_payment_status": payment_status,
+                "intent_status": intent_status,
                 # Refused: nothing was changed; the reason says why (Stripe's Session is not this
                 # purchase's own payment, or the purchase is recorded failed).
                 **({"reason": summary} if applied == "refused" else {}),
