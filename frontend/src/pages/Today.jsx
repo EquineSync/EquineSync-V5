@@ -124,9 +124,13 @@ export default function Today() {
   const readSeq = useRef(0);
   const shownSeq = useRef(0);
   const saidSeq = useRef(0);
+  // FF-01-R006 (R006-1c-4), the lead (28 Nov 2026): "C1: the 60-second poll skips while a read is out, Today only."
+  // Whether the newest read started is still out, the read the spinner waits for: the poll starts none until it is back.
+  const newestOut = useRef(false);
   const reload = useCallback(async () => {
     const scoped = capture(); if (!scoped()) return;
     const mine = ++readSeq.current;
+    newestOut.current = true;
     setLoading(true);
     // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date. A refused one removes
     // them, and so does a 401, which means the sign-in has ended.
@@ -178,6 +182,7 @@ export default function Today() {
         reads.forEach((read) => read.catch((later) => { if (FINALITY[readFailure(later)] > first) said(later); }));
       }
     } finally {
+      if (mine === readSeq.current) newestOut.current = false;
       if (scoped() && mine === readSeq.current) setLoading(false);   // the newest read started is back
     }
   }, [capture, requestConfig]);
@@ -192,8 +197,11 @@ export default function Today() {
   const listOut = Boolean(data) && undrawn === data;
 
   // Periodic light refresh — no jank.
+  // FF-01-R006 (R006-1c-4): the timer starts no read while the newest read is out, so a server slower than the poll is
+  // not asked again before it answers, and the spinner ends with that answer. The next tick after it is back reads.
+  // Only the timer waits: a synced write, Try again and the badge still read at once.
   useEffect(() => {
-    const id = setInterval(reload, 60_000);
+    const id = setInterval(() => { if (!newestOut.current) reload(); }, 60_000);
     return () => clearInterval(id);
   }, [reload]);
 
