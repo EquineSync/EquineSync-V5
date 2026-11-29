@@ -94,9 +94,9 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
     the webhook calls it for each paid event, and the checkout settle step (FF-33-R001, Q33 on #1670) calls it with a
     session read fresh from Stripe. Returns (ledger status, summary, invoice id); a second call changes nothing.
     `outcome`, when given, gets `wrote` True once this call's own write lands, and `released` True once this call's own
-    release of the checkout's claim lands, with `paid_by`, the PaymentIntent the invoice it released records as its
-    payment: the settle step records what this call did, never what it infers from the invoice (the webhook passes
-    none)."""
+    release of the checkout's claim lands; a release on an invoice already paid adds `paid_by`, the PaymentIntent that
+    invoice records as its payment. The settle step records what this call did, never what it infers from the invoice
+    (the webhook passes none)."""
     existing = await db.invoices.find_one(
         {"id": invoice_id}, {"_id": 0},
     )
@@ -206,7 +206,7 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
         outcome["wrote"] = True
     released = await financial_commands.finish_webhook(db, existing, obj, state="settled")
     if outcome is not None and released:
-        outcome.update(released=True, paid_by=obj.get("payment_intent"))
+        outcome["released"] = True
     await fe.record_audit(db, existing, action="invoice.processor_settled", metadata=terminal['links'])
     return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
 

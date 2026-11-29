@@ -771,8 +771,11 @@ def test_a_release_made_by_the_webhook_functions_reread_is_recorded(monkeypatch)
         capture_audit(monkeypatch, [])
         r = await _settle(db, row)
         assert r.status_code == 200 and r.json()["verdict"] == "claim_released", r.text
+        # The invoice records this session's PaymentIntent as its payment, so the answer names that one alone.
+        assert r.json()["payment_intent_id"] == INTENT and "session_payment_intent_id" not in r.json(), r.text
         assert (await db.invoices.find_one({"id": row["id"]}))["financial_command"] is None
-        assert [r["verdict"] for r in await _settle_rows(db)] == ["claim_released"]
+        assert [(r["verdict"], r["payment_intent_id"], r.get("session_payment_intent_id"))
+                for r in await _settle_rows(db)] == [("claim_released", INTENT, None)]
     asyncio.run(scenario(check, monkeypatch))
 
 
