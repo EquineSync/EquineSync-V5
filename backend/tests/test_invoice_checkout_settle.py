@@ -1387,6 +1387,11 @@ def test_what_must_match_is_never_taken_as_matching_when_missing():
     assert settle.differences({**session, "currency": "eur"}, intent, **claim) == ["currency"]
     assert settle.differences(session, {**intent, "transfer_data": {}}, **{**claim, "destination": None}) == [
         "destination"]  # none recorded and none at Stripe is not a match
+    # Nor is an amount or a currency missing from the claim and from Stripe's record alike.
+    assert settle.differences({**session, "amount_total": None}, {**intent, "amount": None},
+                              **{**claim, "amount_cents": None}) == ["amount"]
+    assert settle.differences({**session, "currency": None}, {**intent, "currency": None},
+                              **{**claim, "currency": None}) == ["currency"]
 
 
 def test_a_missing_invoice_is_not_found(monkeypatch):
