@@ -44,6 +44,10 @@ PROVIDER_LEDGER_ACTION = "provider_invoice.checkout_settle"
 SETTLED = "settled"
 HELD = "held"
 ALREADY_SETTLED = "already_settled"
+# A barn settle whose write landed and whose claim release failed, and the run again that releases the claim (the second
+# review of the settle PR).
+SETTLED_CLAIM_UNRELEASED = "settled_claim_unreleased"
+CLAIM_RELEASED = "claim_released"
 
 SETTLED_STEP = ("The invoice is settled from Stripe's record of its payment. Nothing else needs doing: if its payment "
                 "event is delivered later, it changes nothing.")
@@ -54,7 +58,12 @@ ALREADY = ("This invoice is already settled, so the settle step changed nothing 
 ALREADY_DURING_READ = ("This invoice was already settled while the settle step ran, by its payment event or another "
                        "settle; this one recorded nothing.")
 RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it "
-            "(an expiry, or a returned bank transfer). The settle step does not apply; nothing was read or changed.")
+            "(an expiry, or a returned bank transfer). The settle step does not apply to it, and a later checkout on it "
+            "is settled by its own payment events. Nothing was read or changed.")
+CLAIM_UNRELEASED = ("The invoice was settled from Stripe's record of its payment, but its checkout claim could not be "
+                    "confirmed released. Run the settle step again: it releases the claim and changes nothing else.")
+CLAIM_RELEASED_STEP = ("The invoice was already paid from Stripe's record of its payment; its checkout claim, left held "
+                       "when releasing it failed, is now released. Nothing else changed.")
 STRIPE_NOT_CONFIGURED = ("Stripe is not configured on this server, so nothing was read; the invoice was not changed.")
 STRIPE_UNREADABLE = "Stripe could not be read; nothing was changed. Try again."
 UNCONFIRMED = ("The settle step could not confirm whether it settled the invoice. Open the invoice: if it shows paid, it "
@@ -136,11 +145,12 @@ def evidence(session: Dict[str, Any], intent: Dict[str, Any], *, now: str) -> Di
 
 
 def ledger_entry(*, action: str, settle_id: str, invoice: Dict[str, Any], session_id: str, payment_intent_id: str,
-                 reason: str, user: Dict[str, Any], now: str) -> Dict[str, Any]:
-    """The settle's billing-actions row, keyed by its audit intent's id. Written only when it settles."""
+                 reason: str, user: Dict[str, Any], now: str, verdict: str = SETTLED) -> Dict[str, Any]:
+    """The settle's billing-actions row, keyed by its audit intent's id. Written only when it settles, or releases the
+    claim a settle left held (`CLAIM_RELEASED`)."""
     return {
         "id": f"billing_action_{uuid4().hex[:12]}", "action": action, "tier": "platform", "settle_id": settle_id,
-        "invoice_id": invoice["id"], "barn_id": invoice.get("barn_id"), "verdict": SETTLED, "session_id": session_id,
+        "invoice_id": invoice["id"], "barn_id": invoice.get("barn_id"), "verdict": verdict, "session_id": session_id,
         "payment_intent_id": payment_intent_id, "reason": reason,
         "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
     }

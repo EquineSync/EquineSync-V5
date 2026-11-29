@@ -230,7 +230,9 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     if status == "expired":
         assert " The invoice then stays held." in step and "checkout settle step" not in step, step
     else:
-        assert "stays held" not in step and "checkout settle step" in step, step
+        assert " The invoice then stays held." not in step and "checkout settle step" in step, step
+        assert (" If it expired or was returned instead, and that event can no longer be resent, the invoice stays "
+                "held.") in step, step
 
 
 def test_every_answer_is_true_for_what_the_session_can_still_do():
@@ -280,8 +282,13 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     if lookup_mod.SETTLE_STEP_IF_PAID in text and (kept == "paid" or expired_then
                                                               or lookup_mod.SETTLE_STEP in text):
                         wrong.append((case, "a session paid, possibly paid, or expired at the bind told what follows if paid since"))
-                    if "checkout settle step" in text and "stays held" in text:  # the review of the settle PR
+                    # Past the limits the invoice stays held only where nothing can settle it: said outright for an
+                    # expired session, and otherwise only of a session that expired or was returned (the reviews of the
+                    # settle PR). It is never told to settle the invoice and, unconditionally, that it stays held.
+                    if "checkout settle step" in text and lookup_mod.STAYS_HELD in text:
                         wrong.append((case, "tells the operator to settle the invoice and that it stays held"))
+                    if lookup_mod.SETTLE_STEP_IF_PAID in text and lookup_mod.UNPAID_PAST_LIMIT not in text:
+                        wrong.append((case, "a session that may have expired or been returned omits that it stays held"))
                     asked = bool(resend_word.search(without_limit.lower()))
                     if lookup_mod.RESEND_LIMIT in text and not asked:
                         wrong.append((case, "names the resend limits with no resend to make"))
@@ -472,7 +479,8 @@ def _paid_events(session, row, rail, intent="pi_lost"):
 
 
 @pytest.mark.parametrize("rail", ["card", "bank_transfer"])
-@pytest.mark.parametrize("case", ["confirmed", "paid_elsewhere", "shows_no_destination", "unreadable"])
+@pytest.mark.parametrize("case", ["confirmed", "paid_elsewhere", "shows_no_destination", "none_recorded_either",
+                                  "unreadable"])
 def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destination(monkeypatch, caplog, case, rail):
     """Q37 on #1670 (Q34 point 3 and Q35: whichever path settles it): the paid event of a session the lookup bound reads
     its PaymentIntent once and settles only if Stripe shows the money went to the recorded account. A different
@@ -497,8 +505,11 @@ def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destinatio
             if case == "paid_elsewhere":
                 fake.intents["pi_lost"] = {"id": "pi_lost", "status": "succeeded",
                                            "transfer_data": {"destination": "acct_someone_else"}}
-            if case == "shows_no_destination":  # the review of the settle PR: no destination is never the account
+            if case in ("shows_no_destination", "none_recorded_either"):  # no destination is never the account
                 fake.intents["pi_lost"] = {"id": "pi_lost", "status": "succeeded", "transfer_data": None}
+            if case == "none_recorded_either":  # nor does an invoice that records none match it (the second review)
+                await db.invoices.update_one({"id": row["id"]}, {"$unset": {"stripe_destination_account_id": ""}})
+                held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
             if case == "unreadable":
                 fake.intent_error = stripe.APIConnectionError("Read timed out")
             caplog.set_level(logging.ERROR, logger="equinesync.barn_invoice_payments")
@@ -512,7 +523,7 @@ def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destinatio
                 return
             assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held  # nothing settled
             assert delivery["processing_status"] == "failed", delivery
-            if case in ("paid_elsewhere", "shows_no_destination"):
+            if case in ("paid_elsewhere", "shows_no_destination", "none_recorded_either"):
                 assert r.status_code == 200 and delivery["summary"].startswith("invoice_destination_requires_reconciliation")
                 paid_to = "acct_someone_else" if case == "paid_elsewhere" else "paid_to=None"
                 assert any(PAYMENT_EVIDENCE_MISMATCH in rec.getMessage() and paid_to in rec.getMessage()

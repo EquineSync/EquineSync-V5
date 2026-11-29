@@ -147,7 +147,7 @@ UNRESOLVED = frozenset({
     # FF-33-R001, Q33 on #1670: the settle step for a checkout either lookup bound, behind that lookup's switch.
     # Fail-closed the same way: a refusal before Stripe is read comes before the intent and writes nothing; once
     # Stripe is read, every answer has an intent row, a held one is recorded as its refused outcome, and only a
-    # settle writes.
+    # settle writes (or, run again, the release of a claim a settle left held).
     ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-settle"),
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit

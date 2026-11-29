@@ -435,6 +435,9 @@ RESEND_LIMIT = (" Stripe resends an event from its Dashboard for 15 days after t
 # (FF-33-R001 PR 5). Where the session may be paid, the settle step follows instead (the review of the settle PR: an
 # answer never says both).
 STAYS_HELD = " The invoice then stays held."
+# And beside the settle step for a session not paid at the bind, what else it can have become (the second review of
+# the settle PR): an expiry or a returned bank transfer whose event can no longer be resent leaves the invoice held.
+UNPAID_PAST_LIMIT = " If it expired or was returned instead, and that event can no longer be resent, the invoice stays held."
 
 # Q33 on #1670: a payment event that can no longer be resent is no longer a dead end; the checkout settle step settles
 # the invoice from Stripe's record of the payment (core/checkout_settle.py), behind the same switch as each lookup.
@@ -530,7 +533,8 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
                         "looked up again."),
             "action": row, "events_to_resend": resend,
             "next_step": (record + " " + then + (advice if resend == [] else "") + RESEND_LIMIT
-                          + (SETTLE_STEP if paid or unknown else SETTLE_STEP_IF_PAID if status != "expired" else STAYS_HELD)
+                          + (SETTLE_STEP if paid or unknown else SETTLE_STEP_IF_PAID + UNPAID_PAST_LIMIT
+                             if status != "expired" else STAYS_HELD)
                           + resend_deadline(status, row.get("session_expires_at")))}
 
 
@@ -576,8 +580,8 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
     asks = bool(resend or unread or status != "open")  # the text asks for a resend
     if session.get("payment_status") == "paid":  # Q33 on #1670: the checkout settle step
         settle = SETTLE_STEP
-    elif status != "expired" and asks:  # it may be paid yet (CodeRabbit on #1714)
-        settle = SETTLE_STEP_IF_PAID
+    elif status != "expired" and asks:  # it may be paid yet (CodeRabbit on #1714), or expired or returned
+        settle = SETTLE_STEP_IF_PAID + UNPAID_PAST_LIMIT
     else:
         settle = ""
     text += (RESEND_LIMIT + (settle or STAYS_HELD)) if asks else settle

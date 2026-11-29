@@ -127,7 +127,8 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
     receipt = (await db[financial_commands.COLLECTION].find_one({"_id": command["id"]}, {"bound_by_lookup": 1,
                                                                                          "session_id": 1})
                if command.get("id") else None)
-    if receipt and receipt.get("bound_by_lookup") and receipt.get("session_id") == obj.get("id"):
+    bound_session = bool(receipt and receipt.get("bound_by_lookup") and receipt.get("session_id") == obj.get("id"))
+    if bound_session:
         # FF-33-R001 (Q37 on #1670; Q34 point 3 and Q35: whichever path settles it): a session the checkout lookup
         # bound settles only once Stripe's PaymentIntent shows the money went to the account recorded for the attempt.
         # Ordinary checkouts are not read. A PaymentIntent that cannot be read raises, so the delivery fails and is
@@ -182,6 +183,14 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
         update["settled_at"] = paid_at
     changed = await db.invoices.update_one(financial_commands.webhook_scope(existing), {"$set": update})
     if changed.matched_count != 1:
+        if bound_session:
+            # A lookup-bound settle waits for Stripe between its read and its write (Q37's check), so a settle of the
+            # same payment can land meanwhile: the settle step, or this session's other event. Read again, an invoice
+            # paid by this PaymentIntent is answered as already paid (the second review of the settle PR).
+            again = await db.invoices.find_one({"id": invoice_id}, {"_id": 0, "status": 1, "stripe_payment_intent_id": 1})
+            if ((again or {}).get("status") == "paid"
+                    and (again or {}).get("stripe_payment_intent_id") == obj.get("payment_intent")):
+                return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
         return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
     if outcome is not None:
         outcome["wrote"] = True
