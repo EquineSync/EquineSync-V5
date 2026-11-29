@@ -608,6 +608,11 @@ def test_a_resync_that_loses_to_the_webhook_says_the_purchase_is_activated(world
 # returned. A Checkout never authorised, abandoned, expired, or authorised and then cancelled was never returned.
 RETURNED = {"code": "insufficient_funds", "type": "invalid_request_error",
                  "message": "The customer's account has insufficient funds to cover this payment."}
+# A bank account added by hand is verified with microdeposits before any debit is made. If that fails, Stripe reports
+# the same Session event and intent state as a return, with one of these codes: no transfer was made, so none returned.
+MICRODEPOSIT = {code: {"code": code, "type": "invalid_request_error"} for code in (
+    "payment_method_microdeposit_failed", "payment_method_microdeposit_verification_attempts_exceeded",
+    "payment_method_microdeposit_verification_timeout")}
 
 
 def _bank_resync(db, monkeypatch, row, session_status, intent_status, intent_error=None):
@@ -631,9 +636,20 @@ def _bank_resync(db, monkeypatch, row, session_status, intent_status, intent_err
     ("complete", "canceled", None),
     ("complete", "requires_payment_method", None),
     (None, "requires_payment_method", RETURNED),
+    ("open", "requires_payment_method", RETURNED),
+    ("expired", "requires_payment_method", RETURNED),
+    ("complete", "canceled", RETURNED),
+    ("complete", "requires_action", None),
+    ("complete", "processing", None),
+    ("complete", "requires_payment_method", MICRODEPOSIT["payment_method_microdeposit_failed"]),
+    ("complete", "requires_payment_method", MICRODEPOSIT["payment_method_microdeposit_verification_attempts_exceeded"]),
+    ("complete", "requires_payment_method", MICRODEPOSIT["payment_method_microdeposit_verification_timeout"]),
 ], ids=["never-authorised-no-intent-yet", "never-authorised", "abandoned-then-expired",
         "expired-before-a-payment-method", "authorised-then-cancelled-not-returned",
-        "authorised-intent-reports-no-failure", "session-status-unreadable"])
+        "authorised-intent-reports-no-failure", "session-status-unreadable",
+        "a-failed-attempt-then-abandoned", "a-failed-attempt-then-expired", "cancelled-after-a-failed-attempt",
+        "microdeposits-awaiting-verification", "transfer-still-processing",
+        "microdeposits-could-not-be-sent", "microdeposit-attempts-exceeded", "microdeposits-never-verified"])
 def test_a_resync_records_no_fee_unless_stripe_shows_a_returned_transfer(world, monkeypatch, session_status,
                                                                         intent_status, intent_error):
     db, _ = world
@@ -668,13 +684,13 @@ def test_a_resync_of_a_returned_transfer_fails_it_with_the_fee_once(world, monke
     assert row["status"] == "failed" and row["settlement_status"] == "returned"
     assert row["returned_payment_fee_due_cents"] == 2500
     assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "ok"
-    told = len(db.notifications.rows)
-    assert told >= 1
-    # A second resync of the same returned transfer records no second fee and tells nobody again.
+    assert len(_notices(db, "trainer_package.payment_returned")) == 1
+    # A second resync of the same returned transfer changes nothing: no second fee, nobody told again.
+    failed = dict(row)
     again = _bank_resync(db, monkeypatch, row, "complete", "requires_payment_method", RETURNED)
     assert again.status_code == 200, again.text
     assert again.json()["applied"] == "unchanged"
-    assert row["returned_payment_fee_due_cents"] == 2500 and len(db.notifications.rows) == told
+    assert row == failed and len(_notices(db, "trainer_package.payment_returned")) == 1
 
 
 
