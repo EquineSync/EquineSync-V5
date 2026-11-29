@@ -25,7 +25,7 @@ jest.mock("../components/onboarding/OperationalRecoveryStatus",()=>()=>null);
 import { api } from "../lib/api";
 import OwnerPortal from "./OwnerPortal";
 
-// The server never sends a sent row's horse name or the barn's note (service_request_as_sent); they are here so the
+// The server never sends a sent row's horse name or the barn's note (core/service_request_fence.as_sent); they are here so the
 // screen is shown to ignore them even if one arrived.
 const sentRow = { id: "sr9", type: "arena_use", status: "sent", horse_id: "h_gone", horse_name: "Fenced", arena_name: "Indoor",
   requested_date: "2026-12-01", requested_time: "10:00", rental_duration: "1_hour", details: "Flat work",

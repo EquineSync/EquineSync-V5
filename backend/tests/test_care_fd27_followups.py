@@ -364,6 +364,60 @@ def test_a_request_on_a_horse_with_no_fence_is_listed_for_everyone_as_before(cli
         assert rows["sr_no_horse"]["status"] == "pending" and rows["sr_no_horse"]["details"] == "Clinic setup", user
 
 
+# The editor sources read the same list for the same screens (core/service_editor_commands.request_source), so they
+# follow the same rule, through the same helper: a removed reader's rows, and their version, are the list's.
+
+EDITOR_SOURCES = ("service_request_editor", "service_decision_portal", "service_decision_notice")
+
+
+def source(client, user, adapter="service_request_editor"):
+    response = client.get(f"/api/editor-sources/{adapter}", headers=h(user), params={"subject_id": BARN, "review": True})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    return body["source_version"], {entry["label"]: entry["values"] for entry in body["review"]}
+
+
+@pytest.mark.parametrize("adapter", EDITOR_SOURCES)
+def test_an_editor_source_gives_a_removed_manager_only_the_lists_rows(client, db, adapter):
+    _requests(db)
+    _, rows = source(client, "mgr_removed", adapter)
+    assert sorted(rows) == ["sr_mine", "sr_no_horse", "sr_open"]
+    assert rows["sr_mine"]["status"] == "sent" and "horse_name" not in rows["sr_mine"]
+    assert rows["sr_open"]["status"] == "pending" and rows["sr_open"]["horse_name"] == "Open"
+
+
+def test_an_editor_source_gives_a_removed_author_their_request_only_as_they_sent_it(client, db):
+    _requests(db)
+    _, rows = source(client, "rider_removed")
+    assert sorted(rows) == ["sr_rider_removed"]
+    sent = rows["sr_rider_removed"]
+    assert sent["status"] == "sent" and sent["arena_name"] == "Indoor"
+    for gone in ("horse_name", "decline_reason"):
+        assert gone not in sent, gone
+
+
+def test_an_editor_sources_version_doesnt_tell_a_removed_reader_the_barn_decided(client, db):
+    _requests(db)
+    removed, other, author = (source(client, user)[0] for user in ("mgr_removed", "mgr_other", "rider_removed"))
+    db.service_requests.update_one({"id": "sr_fenced"}, {"$set": {"status": "declined", "decline_reason": "Not this week"}})
+    db.service_requests.update_one({"id": "sr_rider_removed"}, {"$set": {"decline_reason": "Arena closed all week"}})
+    db.service_requests.update_one({"id": "sr_mine"}, {"$set": {"approved_by_user_id": "mgr_new"}})
+    assert source(client, "mgr_removed")[0] == removed
+    assert source(client, "rider_removed")[0] == author
+    assert source(client, "mgr_other")[0] != other   # a reader the fence doesn't reach sees the list change, as before
+
+
+def test_an_editor_source_is_unchanged_for_a_reader_the_fence_doesnt_reach(client, db):
+    _requests(db)
+    for adapter in EDITOR_SOURCES:
+        _, rows = source(client, "mgr_other", adapter)
+        assert sorted(rows) == ["sr_fenced", "sr_mine", "sr_no_horse", "sr_open", "sr_rider_other", "sr_rider_removed"]
+        assert rows["sr_mine"]["status"] == "approved" and rows["sr_mine"]["horse_name"] == "Fenced"
+        assert rows["sr_rider_removed"]["decline_reason"] == "Arena closed for the farrier"
+    _, mine = source(client, "rider_other")
+    assert sorted(mine) == ["sr_rider_other"] and mine["sr_rider_other"]["status"] == "approved"
+
+
 def test_community_help_routes_to_the_current_trainer(client, db):
     from core import community_help
     from core.db import db as app_db

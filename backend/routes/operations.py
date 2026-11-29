@@ -56,7 +56,7 @@ from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
 from core.leasee_grants import asks_from_an_owner_record, is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
-from core import audit, barn_grants, barn_scope
+from core import audit, barn_grants, barn_scope, service_request_fence
 from core import minor_block_notice as block_notice
 from core import provider_messaging as pm
 from core.provider_messaging import compose_message
@@ -385,20 +385,6 @@ class ServiceRequestIn(BaseModel):
     requested_time: Optional[str] = None
     rental_duration: Optional[str] = None
     arena_name: Optional[str] = None
-
-
-# What the author of a service request sent (ServiceRequestIn, and the stamps of their own sending), the fields a
-# reader the horse's owner removed keeps: FD-27's "Removal is not retroactive: the removed user retains the information
-# they already hold". Not the horse's name, nor any decision, time or note the barn added since.
-SERVICE_REQUEST_SENT_FIELDS = ("id", "barn_id", "horse_id", "type", "details", "requested_date", "requested_time",
-                               "rental_duration", "arena_name", "event_id", "student_profile_id", "requested_by",
-                               "requester_name", "created_at")
-
-
-def service_request_as_sent(row: Dict[str, Any]) -> Dict[str, Any]:
-    """A request as its author sent it, for an author the horse's owner removed: its status is "sent" (the screen
-    reads "Sent on <date>"), never a decision the barn made since."""
-    return {**{key: row[key] for key in SERVICE_REQUEST_SENT_FIELDS if key in row}, "status": "sent"}
 
 
 class DeclineSRBody(BaseModel):
@@ -2872,16 +2858,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # list; everyone else sees the ones they raised.
         extra = {} if barn_scope.is_barn_lead(user) else {"requested_by": user.get("id")}
         # FD-27 (lead, #1700, 29 Nov 00:37Z): a request names a horse. A reader whom its owner removed sees no request
-        # on it but their own, and that one only as they sent it (service_request_as_sent). For everyone the fence
-        # doesn't reach the query is unchanged.
-        fence = await fence_clause(db, user, "horse_id")
-        if fence and not extra:
-            extra = {"$or": [fence, {"requested_by": user.get("id")}]}
+        # on it but their own, and that one only as they sent it, by the rule the editor sources share
+        # (core/service_request_fence). For everyone the fence doesn't reach the query is unchanged.
+        extra, fenced = await service_request_fence.reader_scope(db, user, extra)
         rows = await list_collection("service_requests", barn_filter(user, extra), sort_field="created_at")
-        if not fence:
-            return rows
-        fenced = set(fence["horse_id"]["$nin"])
-        return [service_request_as_sent(row) if row.get("horse_id") in fenced else row for row in rows]
+        return service_request_fence.as_the_reader_may_see(rows, fenced)
 
     @router.post("/service-requests")
     async def create_sr(body: ServiceRequestIn, request: Request, user=Depends(get_current_user)):
