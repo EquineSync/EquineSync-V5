@@ -568,9 +568,9 @@ test('read 3 fails, read 2 answers 401, then read 1 answers: no tasks, and the s
 });
 
 // FF-01-R006 (R006-1c-4), C2: the plan's own smallest change, which the lead accepted with the split ("SPLIT: three PRs
-// in order, 1c-3 the badge, 1c-4 Today's four, 1c-5 the trainer cards."). The lock seals the page: the read that was
-// out is out of scope and never comes back to end the spinner, so the lock ends it, and the sync time goes with the
-// tasks, as the engine pages' lock ends their loading.
+// in order, 1c-3 the badge, 1c-4 Today's four, 1c-5 the trainer cards."). The lock seals the page: if the read that
+// was out comes back, it is out of scope and shows nothing, so it can never end the spinner. The lock ends it, and the
+// sync time goes with the tasks, as the engine pages' lock ends their loading.
 test('a lock while a refresh is out leaves no spinner and no sync time, and the read that lands after it changes nothing',async()=>{
  await show();
  await screen.findByTestId('complete-btn-gate');
@@ -682,6 +682,21 @@ test.each([
  await act(async()=>{refuse[laterPath]({response:{status:laterStatus}});});
  expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
  expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
+});
+
+// The delta review of 1c-4: the lock resets the failure shown, so the tests above cannot tell whether a read that lands
+// on a sealed page is kept out by the page's scope check. Here the read that was out when the lock came fails on its
+// own, in each of the three ways a read can fail, and the sealed page says none of them.
+test.each([[403],[401],[500]])('a lock while a refresh is out, then that read fails (%s): the sealed page says nothing',async(status)=>{
+ await show();
+ await screen.findByTestId('complete-btn-gate');
+ let failLate;today=()=>new Promise((_resolve,reject)=>{failLate=reject;});
+ await nextRead(1);
+ await act(async()=>{await sealRecovery();});
+ await act(async()=>{failLate({response:{status}});});
+ expect(screen.queryByTestId('today-tasks-read-refused')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-signed-out')).not.toBeInTheDocument();
+ expect(screen.queryByTestId('today-tasks-read-failed')).not.toBeInTheDocument();
 });
 
 // A 403 with a failed other read is a refusal in either order too, as on main.

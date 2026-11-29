@@ -102,8 +102,8 @@ export default function Today() {
   const feedReviews = useRef(new Map());
   const [,setFeedReviewVersion] = useState(0);
   // FF-01-R006 (R006-1c-4): the lock also ends the spinner and the sync time, as the engine task pages' lock ends their
-  // loading. The page is sealed from then on: the read that was out still comes back, but out of scope, so it ends
-  // nothing.
+  // loading. The page is sealed from then on: if the read that was out comes back, it is out of scope and shows nothing,
+  // so it can never end them.
   const scope = useOperationalContext(() => { setData(null); showFailure(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
