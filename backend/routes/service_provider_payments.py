@@ -308,6 +308,82 @@ def provider_checkout_record(*, session_id: str, pricing: Dict[str, Any], charge
     }
 
 
+# =========================================================================
+# The paid event's settle, outside the router so the checkout settle step calls the same function
+# (FF-33-R001, Q33 on #1670). The webhook below calls it through `_mark_provider_invoice_paid`.
+# =========================================================================
+
+def _provider_session_matches(row, obj):
+    return bool(row and not row.get('financial_effect') and row.get('stripe_checkout_session_id')
+        and row['stripe_checkout_session_id'] == obj.get('id')
+        and isinstance(obj.get('amount_total'), int) and not isinstance(obj.get('amount_total'), bool)
+        and row.get('amount_charged_cents') == obj['amount_total']
+        and str(obj.get('currency') or '').upper() == str(row.get('currency') or 'USD').upper())
+
+def _provider_event_scope(row):
+    return {'id': row['id'], **{key: row[key] if key in row else {'$exists': False} for key in
+        ('status', 'financial_effect', 'stripe_checkout_session_id', 'stripe_payment_intent_id', 'amount_charged_cents', 'settlement_status')}}
+
+async def _payment_destination(intent_id: str) -> Optional[str]:
+    """Where Stripe says a PaymentIntent's money went. Raises what Stripe raises, so the delivery fails and is
+    retried."""
+    client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+    intent = await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_id)
+    intent = intent if isinstance(intent, dict) else intent.to_dict()
+    return (intent.get("transfer_data") or {}).get("destination")
+
+# A lookup-bound settle waits for Stripe between its read and its write; a write that lands meanwhile (a bank
+# transfer's authorisation) is met by reading the invoice again, up to this many times (CodeRabbit on #1714).
+LOOKUP_SETTLE_ATTEMPTS = 3
+
+async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False):
+    """Settle a provider invoice from its paid Checkout Session `obj`, as the payment webhook does. The one settle
+    path: the webhook calls it for each paid event, and the checkout settle step (FF-33-R001, Q33 on #1670) calls it
+    with a session read fresh from Stripe. Returns (ledger status, summary, invoice id); a second call changes
+    nothing."""
+    paid_to, confirmed = None, False  # the PaymentIntent's destination, read from Stripe once per delivery
+    for _attempt in range(LOOKUP_SETTLE_ATTEMPTS):
+        existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if existing is None:
+            return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+        if not _provider_session_matches(existing, obj) or obj.get('payment_status') != 'paid' or not obj.get('payment_intent'):
+            return ledger.STATUS_FAILED, f"invoice_session_requires_reconciliation {invoice_id}", invoice_id
+        if existing.get('status') == 'paid' and existing.get('stripe_payment_intent_id') == obj['payment_intent']:
+            return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+        if existing.get('status') not in {'open', 'overdue'}:
+            return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
+        bound_by_lookup = existing.get("checkout_lookup_bind") or {}
+        checked = bool(bound_by_lookup) and bound_by_lookup.get("session_id") in (None, obj.get("id"))
+        if checked and (existing.get("settlement_status") == "returned"
+                        or existing.get("stripe_payment_intent_id") not in (None, obj.get("payment_intent"))):
+            # A lookup-bound attempt settles only as itself: never over a return, nor over another PaymentIntent
+            # recorded on the invoice, on the first read or on a read again (CodeRabbit on #1714).
+            return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
+        if checked:
+            # FF-33-R001 (Q34 on #1670, point 3): the session the checkout lookup bound settles only once Stripe's
+            # PaymentIntent shows the money went to the recorded account. Ordinary checkouts are not read again,
+            # a later one on the same invoice included (a marker that names no session is read, never passed
+            # over).
+            if not confirmed:
+                paid_to, confirmed = await _payment_destination(obj["payment_intent"]), True
+            if paid_to != existing.get("payee_connect_account_id"):
+                logger.error("provider invoice %s: lookup-bound payment %s went to %s, not the recorded account "
+                             "%s; the invoice stays held for reconciliation", invoice_id, obj["payment_intent"],
+                             paid_to, existing.get("payee_connect_account_id"))
+                return ledger.STATUS_FAILED, f"invoice_destination_requires_reconciliation {invoice_id}", invoice_id
+        ts = _iso(_now())
+        update = {"status": "paid", "paid_at": ts, "stripe_payment_intent_id": obj["payment_intent"]}
+        if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:
+            update["settlement_status"] = "settled"
+            update["settled_at"] = ts
+        changed = await db.provider_invoices.update_one(_provider_event_scope(existing), {"$set": update})
+        if changed.matched_count == 1:
+            return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+        if not checked:  # an ordinary checkout: as before, the delivery fails and is reconciled
+            break
+    return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["service-provider-payments"])
 
@@ -1154,71 +1230,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # not subscription lifecycle events.
     # =========================================================================
 
-    def _provider_session_matches(row, obj):
-        return bool(row and not row.get('financial_effect') and row.get('stripe_checkout_session_id')
-            and row['stripe_checkout_session_id'] == obj.get('id')
-            and isinstance(obj.get('amount_total'), int) and not isinstance(obj.get('amount_total'), bool)
-            and row.get('amount_charged_cents') == obj['amount_total']
-            and str(obj.get('currency') or '').upper() == str(row.get('currency') or 'USD').upper())
-
-    def _provider_event_scope(row):
-        return {'id': row['id'], **{key: row[key] if key in row else {'$exists': False} for key in
-            ('status', 'financial_effect', 'stripe_checkout_session_id', 'stripe_payment_intent_id', 'amount_charged_cents', 'settlement_status')}}
-
-    async def _payment_destination(intent_id: str) -> Optional[str]:
-        """Where Stripe says a PaymentIntent's money went. Raises what Stripe raises, so the delivery fails and is
-        retried."""
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        intent = await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_id)
-        intent = intent if isinstance(intent, dict) else intent.to_dict()
-        return (intent.get("transfer_data") or {}).get("destination")
-
-    # A lookup-bound settle waits for Stripe between its read and its write; a write that lands meanwhile (a bank
-    # transfer's authorisation) is met by reading the invoice again, up to this many times (CodeRabbit on #1714).
-    LOOKUP_SETTLE_ATTEMPTS = 3
-
     async def _mark_provider_invoice_paid(invoice_id: str, obj: Dict[str, Any], *, settled: bool = False):
-        paid_to, confirmed = None, False  # the PaymentIntent's destination, read from Stripe once per delivery
-        for _attempt in range(LOOKUP_SETTLE_ATTEMPTS):
-            existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
-            if existing is None:
-                return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
-            if not _provider_session_matches(existing, obj) or obj.get('payment_status') != 'paid' or not obj.get('payment_intent'):
-                return ledger.STATUS_FAILED, f"invoice_session_requires_reconciliation {invoice_id}", invoice_id
-            if existing.get('status') == 'paid' and existing.get('stripe_payment_intent_id') == obj['payment_intent']:
-                return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
-            if existing.get('status') not in {'open', 'overdue'}:
-                return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
-            bound_by_lookup = existing.get("checkout_lookup_bind") or {}
-            checked = bool(bound_by_lookup) and bound_by_lookup.get("session_id") in (None, obj.get("id"))
-            if checked and (existing.get("settlement_status") == "returned"
-                            or existing.get("stripe_payment_intent_id") not in (None, obj.get("payment_intent"))):
-                # A lookup-bound attempt settles only as itself: never over a return, nor over another PaymentIntent
-                # recorded on the invoice, on the first read or on a read again (CodeRabbit on #1714).
-                return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
-            if checked:
-                # FF-33-R001 (Q34 on #1670, point 3): the session the checkout lookup bound settles only once Stripe's
-                # PaymentIntent shows the money went to the recorded account. Ordinary checkouts are not read again,
-                # a later one on the same invoice included (a marker that names no session is read, never passed
-                # over).
-                if not confirmed:
-                    paid_to, confirmed = await _payment_destination(obj["payment_intent"]), True
-                if paid_to != existing.get("payee_connect_account_id"):
-                    logger.error("provider invoice %s: lookup-bound payment %s went to %s, not the recorded account "
-                                 "%s; the invoice stays held for reconciliation", invoice_id, obj["payment_intent"],
-                                 paid_to, existing.get("payee_connect_account_id"))
-                    return ledger.STATUS_FAILED, f"invoice_destination_requires_reconciliation {invoice_id}", invoice_id
-            ts = _iso(_now())
-            update = {"status": "paid", "paid_at": ts, "stripe_payment_intent_id": obj["payment_intent"]}
-            if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:
-                update["settlement_status"] = "settled"
-                update["settled_at"] = ts
-            changed = await db.provider_invoices.update_one(_provider_event_scope(existing), {"$set": update})
-            if changed.matched_count == 1:
-                return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
-            if not checked:  # an ordinary checkout: as before, the delivery fails and is reconciled
-                break
-        return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
+        return await mark_provider_invoice_paid(db, invoice_id, obj, settled=settled)
 
     async def _mark_provider_invoice_returned(invoice_id: str, obj: Dict[str, Any]):
         """A returned bank transfer leaves the invoice open and unpaid, records
