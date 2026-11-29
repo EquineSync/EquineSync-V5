@@ -1,7 +1,7 @@
 // FF-22-R010: employee performance reviews, rated in words, never numbers; written by the
 // person's supervisor; visible to them only when the supervisor decides.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn(), post: jest.fn() } }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
@@ -279,6 +279,8 @@ describe("the card's reads", () => {
     expect(await screen.findByTestId("staff-reviews-truncated")).toHaveTextContent("Showing the most recent reviews only");
     fireEvent.click(await screen.findByTestId("staff-review-discard-r1"));
     expect(await screen.findByTestId("staff-reviews-list-stale")).toBeInTheDocument();
+    // What the card makes of the rows it kept is settled before the note is read.
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(screen.queryByTestId("staff-review-r1")).toBeNull();
     expect(screen.getByTestId("staff-reviews-truncated")).toHaveTextContent("Showing the most recent reviews only");
   });
