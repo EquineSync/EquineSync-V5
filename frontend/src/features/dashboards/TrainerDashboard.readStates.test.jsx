@@ -98,6 +98,34 @@ test("a 401 on a refresh clears the center and its cards and says to sign in aga
   expect(screen.queryByTestId("trainer-connection-tcl_1")).toBeNull();
 });
 
+test("a plain failure after a 401 leaves the sign-in line, never Trainer center unavailable", async () => {
+  api.get.mockImplementation(plan({ "/trainer/operating-center": [CENTER, fail(401), fail(503)] }));
+  show();
+  expect(await screen.findByTestId("staff-review-r1")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("trainer-dashboard-refresh")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("trainer-dashboard-refresh"));
+  expect(await screen.findByTestId("trainer-center-read-signed-out")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("trainer-dashboard-refresh")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("trainer-dashboard-refresh"));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/trainer/operating-center")).toHaveLength(3));
+  await waitFor(() => expect(screen.getByTestId("trainer-dashboard-refresh")).not.toBeDisabled());
+  expect(screen.getByTestId("trainer-center-read-signed-out")).toBeInTheDocument();
+  expect(screen.queryByText("Trainer center unavailable")).toBeNull();
+});
+
+test("a refused refresh (403) takes the center away: Trainer center unavailable, with no stale note", async () => {
+  api.get.mockImplementation(plan({ "/trainer/operating-center": [CENTER,
+    Object.assign(fail(403), { response: { status: 403, data: { detail: "Not a trainer here" } } })] }));
+  show();
+  expect(await screen.findByTestId("staff-review-r1")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("trainer-dashboard-refresh")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("trainer-dashboard-refresh"));
+  expect(await screen.findByText("Trainer center unavailable")).toBeInTheDocument();
+  expect(screen.getByText("Not a trainer here")).toBeInTheDocument();
+  expect(screen.queryByTestId("trainer-center-stale")).toBeNull();
+  expect(screen.queryByTestId("staff-review-r1")).toBeNull();
+});
+
 test("each card's own failure shows on the trainer center: payouts said in place, and the reviews' and connections' failed refreshes kept, marked", async () => {
   api.get.mockImplementation(plan({ "/trainer/connect/status": [fail(503)],
     "/staff-reviews": [{ reviews: [REVIEW], truncated: false }, fail(503)], "/trainer-authority/clients": [{ links: [LINK] }, fail(503)] }));

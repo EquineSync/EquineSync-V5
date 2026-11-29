@@ -271,4 +271,26 @@ describe("the card's reads", () => {
     expect(screen.queryByTestId("staff-review-r1")).toBeNull();
     expect(screen.getByTestId("staff-review-r5")).toBeInTheDocument();
   });
+
+  test("a list cut at its limit still says so after a review is dropped from it and the re-read fails", async () => {
+    api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews": [{ reviews: [review(), review({ id: "r5" })], truncated: true }, fail(503)] }));
+    api.post.mockRejectedValue(fail(404));
+    render(<StaffReviewsCard />);
+    expect(await screen.findByTestId("staff-reviews-truncated")).toHaveTextContent("Showing the most recent reviews only");
+    fireEvent.click(await screen.findByTestId("staff-review-discard-r1"));
+    expect(await screen.findByTestId("staff-reviews-list-stale")).toBeInTheDocument();
+    expect(screen.queryByTestId("staff-review-r1")).toBeNull();
+    expect(screen.getByTestId("staff-reviews-truncated")).toHaveTextContent("Showing the most recent reviews only");
+  });
+
+  test("a refused list of the staff you review hides the picker, and the reviews stay shown", async () => {
+    api.get.mockImplementation(plan({ can_write: true }, { "/staff-reviews/staff": [fail(403)], "/staff-reviews": [listOf(review())] }));
+    render(<StaffReviewsCard />);
+    expect(await screen.findByTestId("staff-review-r1")).toBeInTheDocument();
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/staff-reviews/staff"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByTestId("staff-review-subject")).toBeNull();
+    expect(screen.queryByTestId("staff-review-new")).toBeNull();
+    expect(screen.queryByTestId("staff-reviews-staff-read-failed")).toBeNull();
+  });
 });

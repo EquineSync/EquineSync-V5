@@ -185,6 +185,28 @@ describe("the card's reads", () => {
     expect(screen.getByTestId("trainer-connection-tcl_1")).toHaveTextContent("Tess");
   });
 
+  test("on a dashboard (quiet), a 401 after connections were shown says to sign in again", async () => {
+    api.get.mockImplementation(plan({ "/trainer-authority/clients": [{ links: [link()] }, fail(401)] }));
+    api.post.mockResolvedValue({ data: {} });
+    render(<TrainerConnectionsCard quiet />);
+    fireEvent.click(await screen.findByTestId("trainer-connection-accept-tcl_1"));
+    expect(await screen.findByTestId("trainer-connections-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+    expect(screen.queryByTestId("trainer-connection-tcl_1")).toBeNull();
+  });
+
+  test("each reload after a trainer's decision reads the people to invite again", async () => {
+    useAuth.mockReturnValue({ user: { id: "t1", role: "trainer" } });
+    api.get.mockImplementation(plan({ "/trainer-authority/clients": [{ links: [link({ side: "trainer", can_accept: false,
+      can_decline: false, can_withdraw: true })] }], "/trainer-authority/clients/candidates": [{ candidates: [] },
+      { candidates: [{ user_id: "o1", name: "Olive" }] }] }));
+    api.post.mockResolvedValue({ data: {} });
+    render(<TrainerConnectionsCard quiet />);
+    await waitFor(() => expect(reads("/trainer-authority/clients/candidates")).toBe(1));
+    fireEvent.click(await screen.findByTestId("trainer-connection-withdraw-tcl_1"));
+    await waitFor(() => expect(reads("/trainer-authority/clients/candidates")).toBe(2));
+    expect(await screen.findByRole("option", { name: "Olive" })).toBeInTheDocument();
+  });
+
   test("for a trainer on a dashboard (quiet), a failed first read is said", async () => {
     useAuth.mockReturnValue({ user: { id: "t1", role: "trainer" } });
     api.get.mockImplementation(plan({ "/trainer-authority/capabilities": [fail(503)] }));

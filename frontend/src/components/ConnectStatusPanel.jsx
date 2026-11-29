@@ -14,10 +14,10 @@ import SignInAgain from "./SignInAgain";
 // four-value status only. The onboarding link is minted by the backend and
 // opened in place; nothing here talks to Stripe directly.
 // FF-01-R006 (R006-1c-5), the lead (29 Nov 2026), on the cards' rules: a 403 or 404 hides the panel, as before; a 401
-// clears it and says to sign in again; any other failed read is said in place, with Try again, never only a toast, and
-// never replaces an ended sign-in. The panel reads once, when it is shown: the onboarding link leaves the page, and the
-// return from it loads the page again. The link's own 401 is the sign-in line at once; its 403 or 404 removes the
-// status at once and reads again, and what shows is what that read says.
+// clears it and says to sign in again, with no Try again; any other failed read is said in place, with Try again, never
+// only a toast. The panel reads once, when it is shown: the onboarding link leaves the page, and the return from it
+// loads the page again. So no read follows an ended sign-in here. The link's own 401 is the sign-in line at once; its
+// 403 or 404 removes the status at once and reads again, and what shows is what that read says.
 
 const SURFACES = {
   provider: {
@@ -73,7 +73,7 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
       .catch((e) => {
         if (e?.response?.status === 403 || e?.response?.status === 404) setHidden(true);
         else if (readFailure(e) === "signedOut") { setData(null); setProblem("signedOut"); }
-        else setProblem((previous) => (previous === "signedOut" ? previous : "failed"));
+        else setProblem("failed");
       });
   }, [config.status]);
   const retry = () => { setRetrying(true); load().finally(() => setRetrying(false)); };
