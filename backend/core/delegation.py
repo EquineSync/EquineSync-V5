@@ -18,8 +18,10 @@ With the switch off, a delegation is ``active`` at once, as before; an offer
 left from a time the switch was on can still be withdrawn. Rows that are
 ``active`` when the switch comes on stay ``active``.
 
-FF-04-R004 PR 2, with the switch on: a new offer tells the person it names in
-the app (``_tell_delegate``), and accepting re-checks the delegator
+FF-04-R004 PR 2, with the switch on: a new offer and its in-app notice to the
+person it names are saved in one transaction (``_save_offer``), and the notice
+needs action in the bell while the offer waits for their answer
+(``awaiting_answer``). Accepting re-checks the delegator
 (``_delegator_still_qualifies``, the lead's ruling 6 on #1672): an offer may
 have been made weeks earlier, so ``grant``'s check is made again at the moment
 of acceptance, and a refusal changes nothing. The listing says who may answer
@@ -172,9 +174,10 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
         "starts_at": start.isoformat(), "ends_at": end.isoformat(), "created_at": now,
         **({"offered_at": now} if offered else {}),
     }
-    await final_insert(db, COLLECTION, row)
     if offered:
-        await _tell_delegate(db, row)
+        await _save_offer(db, row)
+    else:
+        await final_insert(db, COLLECTION, row)
     return row
 
 
@@ -182,24 +185,60 @@ def _named(capabilities: List[str]) -> str:
     return ", ".join(str(c).replace(":", " ").replace("_", " ") for c in capabilities)
 
 
-async def _tell_delegate(db, row: Dict[str, Any]) -> None:
-    """FF-04-R004 PR 2: the in-app notice of an offer, to the person it names, through the one notice writer, so C47
-    routes a minor's notice with their guardian. It is written after the offer is saved, once per offer (its id names
-    the offer). One that cannot be written is logged and leaves the offer standing: the card lists it all the same."""
+UNSAVED = "The offer could not be confirmed as saved. Check the list before offering again."
+
+
+async def _save_offer(db, row: Dict[str, Any]) -> None:
+    """FF-04-R004 PR 2: an offer and its in-app notice to the person it names, in one transaction, so neither is saved
+    without the other (under the card's editor the offer carries the command's proof, so its receipt never reads
+    complete without the notice). The notice goes through the one notice writer, so C47 routes a minor's notice with
+    their guardian, and it names the delegate, so a guardian's copy is true for its reader too."""
+    from pymongo.errors import OperationFailure, PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     caps = _named(row.get("capabilities") or [])
+    to = row.get("to_name") or "the person it names"
+    notice = {
+        "id": f"delegation-offer:{row['id']}", "user_id": row["to_user_id"], "barn_id": row.get("barn_id"),
+        "event_id": row["id"], "event_type": "delegation.offered", "category": "delegation",
+        "title": f"Delegation offered: {caps}",
+        "summary": f"{row.get('from_name') or 'A colleague'} offers {to} {caps}. It grants nothing until {to} accepts "
+                   "it, in Settings under Delegation, before it ends.",
+        "link": "/settings", "link_label": "Answer", "task_id": None, "subject_horse_ids": [],
+        "occurred_at": row["created_at"], "created_at": row["created_at"], "read_at": None,
+    }
+
+    async def apply(session):
+        await final_insert(db, COLLECTION, row, session=session)
+        await in_app_notices.insert_one(db, dict(notice), session=session)
+
     try:
-        await in_app_notices.insert_one(db, {
-            "id": f"delegation-offer:{row['id']}", "user_id": row["to_user_id"], "barn_id": row.get("barn_id"),
-            "event_id": row["id"], "event_type": "delegation.offered", "category": "delegation",
-            "title": f"Delegation offered: {caps}",
-            "summary": f"{row.get('from_name') or 'A colleague'} offers you {caps}. It grants nothing until you accept "
-                       "it. Accept or decline it in Settings, under Delegation, before it ends.",
-            "link": "/settings", "link_label": "Answer", "task_id": None, "subject_horse_ids": [],
-            "occurred_at": row["created_at"], "created_at": row["created_at"], "read_at": None,
-        })
-    except Exception:
-        logger.warning("delegation offer %s: the notice to the delegate was not written", row.get("id"), exc_info=True)
+        for name in (COLLECTION, in_app_notices.COLLECTION):  # a collection is not created inside a transaction here
+            try:
+                await db.create_collection(name, check_exists=False)
+            except OperationFailure as error:
+                if error.code != 48:  # NamespaceExists
+                    raise
+        async with await db.client.start_session() as session:
+            await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                           write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    except PyMongoError:
+        logger.warning("delegation offer %s: not confirmed as saved", row.get("id"), exc_info=True)
+        raise HTTPException(503, UNSAVED) from None
+
+
+async def awaiting_answer(db, delegation_ids, user_id: Optional[str]) -> set:
+    """FF-04-R004 PR 2, for the bell's Action needed: of these delegations, the offers that wait for this person's
+    answer now (the switch on, still ``pending``, offered to them, not lapsed)."""
+    ids = sorted({i for i in delegation_ids or () if isinstance(i, str) and i})
+    if not acceptance_enabled() or not user_id or not ids:
+        return set()
+    moment = _now()
+    rows = await db[COLLECTION].find({"id": {"$in": ids}, "to_user_id": user_id, "status": "pending"},
+                                     {"_id": 0, "id": 1, "ends_at": 1}).to_list(None)
+    return {r["id"] for r in rows if not _lapsed(r, moment)}
 
 
 async def _delegator_still_qualifies(db, row: Dict[str, Any]) -> bool:
@@ -308,9 +347,11 @@ async def list_for(db, user: Dict[str, Any]) -> Dict[str, Any]:
             r["lapsed"] = r.get("status") == "pending" and _lapsed(r, moment)
         if r.get("status") == "pending":
             # PR 2: who may answer it (the person it names, until it lapses; only with the switch on, as respond) and
-            # who may withdraw it (the delegator or a manager, as revoke, with the switch on or off).
+            # who may withdraw it on the card (the delegator or a manager, as revoke, with the switch on or off, while
+            # in a role that delegates: the card withdraws through its editor, which serves only those roles).
             r["can_respond"] = offers and r.get("to_user_id") == user.get("id") and not r["lapsed"]
-            r["can_withdraw"] = r.get("from_user_id") == user.get("id") or role in {"admin", "barn_manager"}
+            r["can_withdraw"] = role in DELEGATOR_ROLES and (r.get("from_user_id") == user.get("id")
+                                                             or role in {"admin", "barn_manager"})
     out = {"delegations": rows, "delegable_capabilities": list(DELEGABLE_CAPABILITIES),
            "can_delegate": role in DELEGATOR_ROLES, "active_for_me": await active_delegated_capabilities(db, user)}
     if offers:
