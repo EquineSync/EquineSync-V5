@@ -395,8 +395,8 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
                         "looked up again."),
             "action": row, "events_to_resend": resend,
             "next_step": (record + " " + then + advice + notes
-                          + (shared.SETTLE_STEP if paid else shared.SETTLE_STEP_IF_PAID if asks else "")
-                          + (shared.RESEND_LIMIT if asks else ""))}
+                          + ((shared.RESEND_LIMIT + (shared.SETTLE_STEP if paid else shared.SETTLE_STEP_IF_PAID)) if asks
+                             else (shared.SETTLE_STEP if paid else "")))}
 
 
 INFERRED_STEP = (" Its destination is the account the checkout would have paid, inferred from stored data: Stripe "
@@ -460,10 +460,8 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
         text += INFERRED_STEP
     if status in {"open", "expired"}:
         text += NO_EXPIRY_RELEASE
-    if paid:
-        text += shared.SETTLE_STEP
-    elif asks:  # not paid at the bind, so it may be paid yet (Q33 on #1670, CodeRabbit on #1714)
-        text += shared.SETTLE_STEP_IF_PAID
-    if asks:
-        text += shared.RESEND_LIMIT
+    # Not paid at the bind, it may be paid yet (Q33 on #1670, CodeRabbit on #1714). The settle step follows the
+    # resend limits, never before them (the review of the settle PR).
+    settle = shared.SETTLE_STEP if paid else shared.SETTLE_STEP_IF_PAID if asks else ""
+    text += (shared.RESEND_LIMIT + settle) if asks else settle
     return text

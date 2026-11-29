@@ -1217,6 +1217,8 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
             wrong.append((fn, case, "a session that may since have been paid is not told what follows past the limits"))
         if shared.SETTLE_STEP_IF_PAID in text and (payment == "paid" or status == "expired"):
             wrong.append((fn, case, "a session paid, or expired, at the bind told what follows if it was since paid"))
+        if "checkout settle step" in text and "stays held" in text:  # the review of the settle PR
+            wrong.append((fn, case, "tells the operator to settle the invoice and that it stays held"))
         asked = bool(resend_word.search(without_limit.lower()))
         if shared.RESEND_LIMIT in text and not asked:
             wrong.append((fn, case, "names the resend limits with no resend to make"))

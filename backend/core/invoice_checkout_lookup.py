@@ -430,7 +430,11 @@ async def note_audit(db, lookup_id: str, recorded: Optional[bool], *, action: st
 
 
 RESEND_LIMIT = (" Stripe resends an event from its Dashboard for 15 days after the event was created, and with "
-                "`stripe events resend` for 30; an older event cannot be resent, and the invoice then stays held.")
+                "`stripe events resend` for 30; an older event cannot be resent.")
+# What follows the limits where nothing else can finish the attempt: an expired session, whose release is not built
+# (FF-33-R001 PR 5). Where the session may be paid, the settle step follows instead (the review of the settle PR: an
+# answer never says both).
+STAYS_HELD = " The invoice then stays held."
 
 # Q33 on #1670: a payment event that can no longer be resent is no longer a dead end; the checkout settle step settles
 # the invoice from Stripe's record of the payment (core/checkout_settle.py), behind the same switch as each lookup.
@@ -525,9 +529,9 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),
             "action": row, "events_to_resend": resend,
-            "next_step": (record + " " + then + (advice if resend == [] else "")
-                          + (SETTLE_STEP if paid or unknown else SETTLE_STEP_IF_PAID if status != "expired" else "")
-                          + RESEND_LIMIT + resend_deadline(status, row.get("session_expires_at")))}
+            "next_step": (record + " " + then + (advice if resend == [] else "") + RESEND_LIMIT
+                          + (SETTLE_STEP if paid or unknown else SETTLE_STEP_IF_PAID if status != "expired" else STAYS_HELD)
+                          + resend_deadline(status, row.get("session_expires_at")))}
 
 
 def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *, now: datetime) -> str:
@@ -569,12 +573,14 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
     if unread:
         text += (" The webhook record could not be read, so deliveries answered before the bind are not listed; "
                  + UNREAD_RESEND)
+    asks = bool(resend or unread or status != "open")  # the text asks for a resend
     if session.get("payment_status") == "paid":  # Q33 on #1670: the checkout settle step
-        text += SETTLE_STEP
-    elif status != "expired" and (resend or unread or status != "open"):  # it may be paid yet (CodeRabbit on #1714)
-        text += SETTLE_STEP_IF_PAID
-    if resend or unread or status != "open":  # the text asks for a resend
-        text += RESEND_LIMIT
+        settle = SETTLE_STEP
+    elif status != "expired" and asks:  # it may be paid yet (CodeRabbit on #1714)
+        settle = SETTLE_STEP_IF_PAID
+    else:
+        settle = ""
+    text += (RESEND_LIMIT + (settle or STAYS_HELD)) if asks else settle
     return text + resend_deadline(status, expires)
 
 

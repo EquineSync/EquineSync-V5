@@ -274,6 +274,8 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     if lookup_mod.SETTLE_STEP_IF_PAID in text and (kept == "paid" or expired_then
                                                               or lookup_mod.SETTLE_STEP in text):
                         wrong.append((case, "a session paid, possibly paid, or expired at the bind told what follows if paid since"))
+                    if "checkout settle step" in text and "stays held" in text:  # the review of the settle PR
+                        wrong.append((case, "tells the operator to settle the invoice and that it stays held"))
                     asked = bool(resend_word.search(without_limit.lower()))
                     if lookup_mod.RESEND_LIMIT in text and not asked:
                         wrong.append((case, "names the resend limits with no resend to make"))
@@ -464,7 +466,7 @@ def _paid_events(session, row, rail, intent="pi_lost"):
 
 
 @pytest.mark.parametrize("rail", ["card", "bank_transfer"])
-@pytest.mark.parametrize("case", ["confirmed", "paid_elsewhere", "unreadable"])
+@pytest.mark.parametrize("case", ["confirmed", "paid_elsewhere", "shows_no_destination", "unreadable"])
 def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destination(monkeypatch, caplog, case, rail):
     """Q37 on #1670 (Q34 point 3 and Q35: whichever path settles it): the paid event of a session the lookup bound reads
     its PaymentIntent once and settles only if Stripe shows the money went to the recorded account. A different
@@ -489,6 +491,8 @@ def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destinatio
             if case == "paid_elsewhere":
                 fake.intents["pi_lost"] = {"id": "pi_lost", "status": "succeeded",
                                            "transfer_data": {"destination": "acct_someone_else"}}
+            if case == "shows_no_destination":  # the review of the settle PR: no destination is never the account
+                fake.intents["pi_lost"] = {"id": "pi_lost", "status": "succeeded", "transfer_data": None}
             if case == "unreadable":
                 fake.intent_error = stripe.APIConnectionError("Read timed out")
             caplog.set_level(logging.ERROR, logger="equinesync.barn_invoice_payments")
@@ -502,9 +506,10 @@ def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destinatio
                 return
             assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held  # nothing settled
             assert delivery["processing_status"] == "failed", delivery
-            if case == "paid_elsewhere":
+            if case in ("paid_elsewhere", "shows_no_destination"):
                 assert r.status_code == 200 and delivery["summary"].startswith("invoice_destination_requires_reconciliation")
-                assert any(PAYMENT_EVIDENCE_MISMATCH in rec.getMessage() and "acct_someone_else" in rec.getMessage()
+                paid_to = "acct_someone_else" if case == "paid_elsewhere" else "paid_to=None"
+                assert any(PAYMENT_EVIDENCE_MISMATCH in rec.getMessage() and paid_to in rec.getMessage()
                            for rec in caplog.records), [rec.getMessage() for rec in caplog.records]
                 return
             assert r.status_code == 500  # Stripe retries the delivery; once its PaymentIntent reads, it settles
@@ -1196,7 +1201,7 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_for_the_release(
             deadline = (" For this session's expiry event, the 30 days from its scheduled expiry time end at "
                         f"{ends.strftime('%d %b %Y %H:%M UTC')} (sooner if it was expired early by hand).")
             assert body["next_step"].endswith(
-                " an older event cannot be resent, and the invoice then stays held." + deadline), body
+                " an older event cannot be resent. The invoice then stays held." + deadline), body
             assert ends - datetime.now(timezone.utc) < timedelta(days=1)  # under a day left at 29 days and 6 minutes
             # A lookup again, as after a lost answer, is answered from the lookup's row and names the same end.
             again = await _lookup(db, row)

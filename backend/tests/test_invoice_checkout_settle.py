@@ -39,6 +39,9 @@ class _Paid(_Stripe):
         self.read_error = None
         self.while_read = None  # run once while the session is read: something that lands meanwhile
         self.substitute = None  # a session Stripe returns in place of the one asked for
+        # Run while the n-th PaymentIntent read is in flight: the settle step's own read is the first, the webhook
+        # function's check (Q34, Q37) the second.
+        self.while_intent_read = {}
         self.checkout = SimpleNamespace(sessions=SimpleNamespace(create=self._create, list=self._list,
                                                                  retrieve=self._session))
         self.payment_intents = SimpleNamespace(retrieve=self._intent)
@@ -73,6 +76,9 @@ class _Paid(_Stripe):
         self.reads.append(("payment_intent", intent_id))
         if self.read_error:
             raise self.read_error
+        meanwhile = self.while_intent_read.pop(sum(1 for kind, _ in self.reads if kind == "payment_intent"), None)
+        if meanwhile:
+            meanwhile()
         return dict(self.intents[intent_id])
 
 
@@ -316,6 +322,118 @@ def test_a_settle_and_its_payment_event_at_once_settle_once(monkeypatch):
         assert await _settle_rows(db) == []
         [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
         assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "already_settled"
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_payment_event_just_before_the_settle_call_settles_once(monkeypatch):
+    """The event lands after the settle step read the invoice again and before it calls the webhook's function: the
+    function finds the invoice already paid and writes nothing, so the settle records nothing and says so (the review
+    of the settle PR)."""
+    from routes import barn_invoice_payments as hooks
+    real = hooks.mark_invoice_paid
+
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+
+        async def event_first(db_, invoice_id, obj, **kwargs):
+            monkeypatch.setattr(hooks, "mark_invoice_paid", real)  # the event runs the same function
+            async with _hooks(db) as hook:
+                assert (await hook.post(WEBHOOK, json=_late(session, row, "card"))).status_code == 200
+            return await real(db_, invoice_id, obj, **kwargs)
+        monkeypatch.setattr(hooks, "mark_invoice_paid", event_first)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(db, row)
+        assert r.status_code == 409 and "already settled" in r.text, r.text
+        assert (await db.invoices.find_one({"id": row["id"]}))["payment_evidence"]["provider"]["event_id"] == "evt_late"
+        assert await _settle_rows(db) == []
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "already_settled"
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_payment_event_during_the_webhook_functions_own_read_settles_once(monkeypatch):
+    """The event lands while the webhook's function reads the PaymentIntent for Q37's check: the event settles the
+    invoice, the function's write then misses, and the settle step, finding the invoice paid, says it was already
+    settled, not that it was held and left unchanged (the review of the settle PR)."""
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        loop = asyncio.get_running_loop()
+
+        async def deliver():
+            async with _hooks(db) as hook:
+                assert (await hook.post(WEBHOOK, json=_late(session, row, "card"))).status_code == 200
+        fake.while_intent_read[2] = lambda: asyncio.run_coroutine_threadsafe(deliver(), loop).result(timeout=60)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(db, row)
+        assert r.status_code == 409 and "already settled" in r.text, r.text
+        stored = await db.invoices.find_one({"id": row["id"]})
+        assert stored["status"] == "paid" and stored["payment_evidence"]["provider"]["event_id"] == "evt_late"
+        assert await _settle_rows(db) == []
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "already_settled"
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_two_settles_at_once_settle_once(monkeypatch):
+    """A second settle runs while the first's webhook function reads Stripe: one settles and records it; the other
+    finds the invoice paid and says it was already settled. One row, one payment (the review of the settle PR)."""
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        loop, second = asyncio.get_running_loop(), []
+
+        async def settle_again():
+            second.append(await _settle(db, row))
+        fake.while_intent_read[2] = lambda: asyncio.run_coroutine_threadsafe(settle_again(), loop).result(timeout=60)
+        capture_audit(monkeypatch, [])
+        first = await _settle(db, row)
+        assert second[0].status_code == 200 and second[0].json()["verdict"] == "settled", second[0].text
+        assert first.status_code == 409 and "already settled" in first.text, first.text
+        assert len(await _settle_rows(db)) == 1
+        assert (await db.invoices.find_one({"id": row["id"]}))["status"] == "paid"
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("released_by", ["returned_transfer", "expiry"])
+def test_a_bind_its_own_events_released_is_answered_as_such(monkeypatch, released_by):
+    """A bound attempt that its own events released (a returned bank transfer, or an expiry) is not this invoice's
+    attempt any more. The settle step does not apply, and the answer says why rather than calling it never bound (the
+    review of the settle PR). Nothing is read or written."""
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        rail = "bank_transfer" if released_by == "returned_transfer" else "card"
+        session = await _bound(c, db, row, fake, monkeypatch, rail)
+        async with _hooks(db) as hook:
+            if released_by == "returned_transfer":
+                events = [_event("evt_auth", "checkout.session.completed", session, row, payment_intent=INTENT,
+                                 payment_status="unpaid"),
+                          _event("evt_returned", "checkout.session.async_payment_failed", session, row,
+                                 payment_intent=INTENT, payment_status="unpaid")]
+            else:
+                events = [_event("evt_expired", "checkout.session.expired", session, row, status="expired",
+                                 payment_status="unpaid")]
+            for event in events:
+                assert (await hook.post(WEBHOOK, json=event)).status_code == 200
+        released = await _state(db, row)
+        assert released[0]["financial_command"] is None
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(db, row)
+        assert r.status_code == 409 and "its own events released it" in r.text, r.text
+        assert "not bound by the checkout lookup" not in r.text
+        assert fake.reads == [] and await _state(db, row) == released and await _settle_rows(db) == []
+        assert not [a for a in sink if a["action"].startswith("admin.billing.invoice.checkout_settle")]
     asyncio.run(scenario(check, monkeypatch))
 
 

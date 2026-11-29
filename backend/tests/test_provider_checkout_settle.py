@@ -37,6 +37,9 @@ class _Paid(lookup_tests._Stripe):
         self.reads, self.asked, self.read_error = [], {}, None
         self.while_read = None  # run once while the session is read: something that lands meanwhile
         self.substitute = None  # a session Stripe returns in place of the one asked for
+        # Run while the n-th PaymentIntent read is in flight: the settle step's own read is the first, the webhook
+        # function's check (Q34, Q37) the second.
+        self.while_intent_read = {}
         self.checkout = SimpleNamespace(sessions=SimpleNamespace(create=self._create, list=self._list,
                                                                  retrieve=self._session))
         self.payment_intents = SimpleNamespace(retrieve=self._intent)
@@ -66,6 +69,9 @@ class _Paid(lookup_tests._Stripe):
         self.reads.append(("payment_intent", intent_id))
         if self.read_error or self.intent_error:
             raise self.read_error or self.intent_error
+        meanwhile = self.while_intent_read.pop(sum(1 for kind, _ in self.reads if kind == "payment_intent"), None)
+        if meanwhile:
+            meanwhile()
         return dict(self.intents[intent_id])
 
 
@@ -290,6 +296,93 @@ def test_a_settle_and_its_payment_event_at_once_settle_once(monkeypatch):
         assert calls == [(row["id"], session["id"])]  # the event's call only
         [outcome] = [a for a in sink if a["action"] == AUDIT]
         assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "already_settled"
+    run(check, monkeypatch)
+
+
+def test_a_payment_event_just_before_the_settle_call_settles_once(monkeypatch):
+    """The event lands after the settle step read the invoice again and before it calls the webhook's function: the
+    function finds the invoice already paid by this PaymentIntent and writes nothing, so the settle records nothing and
+    says so (the review of the settle PR)."""
+    from routes import service_provider_payments as spp
+    real = spp.mark_provider_invoice_paid
+
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+
+        async def event_first(db_, invoice_id, obj, **kwargs):
+            monkeypatch.setattr(spp, "mark_provider_invoice_paid", real)  # the event runs the same function
+            assert (await c.post(WEBHOOK, json=_late(session, row, "card"))).status_code == 200
+            return await real(db_, invoice_id, obj, **kwargs)
+        monkeypatch.setattr(spp, "mark_provider_invoice_paid", event_first)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(world.db, row)
+        assert r.status_code == 409 and "already settled" in r.text, r.text
+        assert (await _state(world.db, row))["status"] == "paid" and await _settle_rows(world.db) == []
+        [outcome] = [a for a in sink if a["action"] == AUDIT]
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "already_settled"
+    run(check, monkeypatch)
+
+
+def test_a_payment_event_during_the_webhook_functions_own_read_settles_once(monkeypatch):
+    """The event lands while the webhook's function reads the PaymentIntent for its destination check: the event
+    settles the invoice, the function's write misses and, reading the invoice again, it finds it paid by this
+    PaymentIntent. The settle step says it was already settled and records nothing (the review of the settle PR)."""
+    import asyncio
+
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+        loop = asyncio.get_running_loop()
+
+        async def deliver():
+            assert (await c.post(WEBHOOK, json=_late(session, row, "card"))).status_code == 200
+        world.fake.while_intent_read[2] = lambda: asyncio.run_coroutine_threadsafe(deliver(), loop).result(timeout=60)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(world.db, row)
+        assert r.status_code == 409 and "already settled" in r.text, r.text
+        assert (await world.db.provider_billing_events.find_one({"id": "evt_late"}))["processing_status"] == "ok"
+        assert (await _state(world.db, row))["status"] == "paid" and await _settle_rows(world.db) == []
+        [outcome] = [a for a in sink if a["action"] == AUDIT]
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "already_settled"
+    run(check, monkeypatch)
+
+
+def test_two_settles_at_once_settle_once(monkeypatch):
+    """A second settle runs while the first's webhook function reads Stripe: one settles and records it; the other
+    finds the invoice paid and says it was already settled. One row, one payment (the review of the settle PR)."""
+    import asyncio
+
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+        loop, second = asyncio.get_running_loop(), []
+
+        async def settle_again():
+            second.append(await _settle(world.db, row))
+        world.fake.while_intent_read[2] = lambda: asyncio.run_coroutine_threadsafe(settle_again(), loop).result(timeout=60)
+        capture_audit(monkeypatch, [])
+        first = await _settle(world.db, row)
+        assert second[0].status_code == 200 and second[0].json()["verdict"] == "settled", second[0].text
+        assert first.status_code == 409 and "already settled" in first.text, first.text
+        assert len(await _settle_rows(world.db)) == 1 and (await _state(world.db, row))["status"] == "paid"
+    run(check, monkeypatch)
+
+
+def test_a_bind_marker_that_names_no_session_is_not_settled(monkeypatch):
+    """The settle step settles only the session the lookup's marker names (the review of the settle PR): a marker that
+    names none settles nothing, and Stripe is not read."""
+    async def check(c, world):
+        row, session = await _bound(c, world, monkeypatch)
+        world.fake.pay(session)
+        await world.db.provider_invoices.update_one({"id": row["id"]}, {"$unset": {"checkout_lookup_bind.session_id": ""}})
+        held = await _state(world.db, row)
+        capture_audit(monkeypatch, [])
+        r = await _settle(world.db, row)
+        assert r.status_code == 409 and "not bound by the checkout lookup" in r.text, r.text
+        assert world.fake.reads == [] and await _state(world.db, row) == held and await _settle_rows(world.db) == []
     run(check, monkeypatch)
 
 

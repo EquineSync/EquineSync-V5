@@ -88,10 +88,13 @@ async def _payment_destination(intent_id: str) -> Optional[str]:
     return (intent.get("transfer_data") or {}).get("destination")
 
 
-async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False, event_evidence=None):
+async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False, event_evidence=None,
+                            outcome: Optional[Dict[str, Any]] = None):
     """Settle a barn invoice from its paid Checkout Session `obj`, as the payment webhook does. The one settle path:
     the webhook calls it for each paid event, and the checkout settle step (FF-33-R001, Q33 on #1670) calls it with a
-    session read fresh from Stripe. Returns (ledger status, summary, invoice id); a second call changes nothing."""
+    session read fresh from Stripe. Returns (ledger status, summary, invoice id); a second call changes nothing.
+    `outcome`, when given, gets `wrote` True once this call's own write lands: the settle step records a settle only
+    then (the webhook passes none)."""
     existing = await db.invoices.find_one(
         {"id": invoice_id}, {"_id": 0},
     )
@@ -180,6 +183,8 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
     changed = await db.invoices.update_one(financial_commands.webhook_scope(existing), {"$set": update})
     if changed.matched_count != 1:
         return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
+    if outcome is not None:
+        outcome["wrote"] = True
     await financial_commands.finish_webhook(db, existing, obj, state="settled")
     await fe.record_audit(db, existing, action="invoice.processor_settled", metadata=terminal['links'])
     return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id

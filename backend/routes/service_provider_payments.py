@@ -336,11 +336,14 @@ async def _payment_destination(intent_id: str) -> Optional[str]:
 # transfer's authorisation) is met by reading the invoice again, up to this many times (CodeRabbit on #1714).
 LOOKUP_SETTLE_ATTEMPTS = 3
 
-async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False):
+async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False,
+                                     outcome: Optional[Dict[str, Any]] = None):
     """Settle a provider invoice from its paid Checkout Session `obj`, as the payment webhook does. The one settle
     path: the webhook calls it for each paid event, and the checkout settle step (FF-33-R001, Q33 on #1670) calls it
     with a session read fresh from Stripe. Returns (ledger status, summary, invoice id); a second call changes
-    nothing."""
+    nothing. It answers an invoice already paid by this PaymentIntent as it answers its own settle, so `outcome`, when
+    given, gets `wrote` True once this call's own write lands: the settle step records a settle only then (the
+    webhook passes none)."""
     paid_to, confirmed = None, False  # the PaymentIntent's destination, read from Stripe once per delivery
     for _attempt in range(LOOKUP_SETTLE_ATTEMPTS):
         existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
@@ -378,6 +381,8 @@ async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *
             update["settled_at"] = ts
         changed = await db.provider_invoices.update_one(_provider_event_scope(existing), {"$set": update})
         if changed.matched_count == 1:
+            if outcome is not None:
+                outcome["wrote"] = True
             return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
         if not checked:  # an ordinary checkout: as before, the delivery fails and is reconciled
             break

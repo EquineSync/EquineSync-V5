@@ -2066,6 +2066,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         bind = await lookup.earlier_bind(db, invoice)
         command = invoice.get("financial_command") or {}
         receipt = (await db[lookup.commands.COLLECTION].find_one({"_id": command["id"]})) if bind else None
+        if bind is None and await db.billing_actions.find_one(
+                {"action": lookup.LEDGER_ACTION, "invoice_id": invoice_id, "verdict": lookup.BOUND}, {"_id": 1}):
+            raise HTTPException(409, settle.RELEASED)  # bound once, then released by its own expiry or return
         if (bind is None or invoice.get("stripe_checkout_session_id") != bind["session_id"] or not receipt
                 or receipt.get("state") != "provider_pending" or receipt.get("session_id") != bind["session_id"]
                 or receipt.get("bound_by_lookup") != bind["lookup_id"]):
@@ -2106,18 +2109,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
             elif not differs:
                 act.effect_started()  # the webhook's function writes the invoice, its receipt and its fee
+                written: Dict[str, Any] = {}
                 try:
                     status, summary, _ = await barn_hooks.mark_invoice_paid(
                         db, invoice_id, session, settled=details.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
-                        event_evidence=settle.evidence(session, intent, now=now))
+                        event_evidence=settle.evidence(session, intent, now=now), outcome=written)
+                    paid_now = (await db.invoices.find_one({"id": invoice_id}, {"_id": 0, "status": 1}) or {}).get(
+                        "status") in {"paid", "refunded", "partially_refunded"}
                 except Exception:
                     logger.exception("invoice checkout settle %s: its write could not be confirmed", act.action_id)
                     raise HTTPException(500, settle.UNCONFIRMED)
-                if status == barn_hooks.ledger.STATUS_OK and settle.refusal_code(summary) == settle.ALREADY_PAID_SUMMARY:
-                    refused_detail = settle.ALREADY_DURING_READ  # its event landed after the read above: no write
+                if not written.get("wrote") and paid_now:
+                    # Paid, but not by this call: its event or another settle landed while this one ran, before its
+                    # write ("invoice_already_paid") or during it ("invoice_changed_during_settlement").
+                    refused_detail = settle.ALREADY_DURING_READ
                     act.outcome_override, act.status_override = "refused", 409
                     act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
-                elif status != barn_hooks.ledger.STATUS_OK:
+                elif not written.get("wrote"):
                     differs = [settle.refusal_code(summary)]
                 else:
                     entry = await lookup.insert_row(db, settle.ledger_entry(
@@ -2343,7 +2351,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if invoice.get("status") in {"paid", "refunded", "partially_refunded"}:
             raise HTTPException(409, settle.ALREADY)
         bind, session_id = invoice.get("checkout_lookup_bind") or {}, invoice.get("stripe_checkout_session_id")
-        if not bind or not session_id or bind.get("session_id") not in (None, session_id) or invoice.get("financial_effect"):
+        if not bind or not session_id or bind.get("session_id") != session_id or invoice.get("financial_effect"):
             raise HTTPException(409, settle.NOT_BOUND)
         if invoice.get("status") not in {"open", "overdue"}:
             raise HTTPException(409, f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was "
@@ -2384,14 +2392,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
             elif not differs:
                 act.effect_started()  # the webhook's function writes the invoice
+                written: Dict[str, Any] = {}
                 try:
                     status, summary, _ = await provider_hooks.mark_provider_invoice_paid(
-                        db, invoice_id, session, settled=invoice.get("payment_rail") == psf.RAIL_BANK_TRANSFER)
+                        db, invoice_id, session, settled=invoice.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
+                        outcome=written)
                     after = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0}) or {}
                 except Exception:
                     logger.exception("provider checkout settle %s: its write could not be confirmed", act.action_id)
                     raise HTTPException(500, settle.UNCONFIRMED)
-                if status != provider_hooks.ledger.STATUS_OK:
+                if not written.get("wrote") and after.get("status") in {"paid", "refunded", "partially_refunded"}:
+                    # Paid, but not by this call: its event or another settle landed while this one ran. The function
+                    # answers that as it answers its own settle, so only `written` tells them apart.
+                    refused_detail = settle.ALREADY_DURING_READ
+                    act.outcome_override, act.status_override = "refused", 409
+                    act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
+                elif not written.get("wrote"):
                     differs = [settle.refusal_code(summary)]
                 else:
                     entry = await lookup.insert_row(db, settle.ledger_entry(

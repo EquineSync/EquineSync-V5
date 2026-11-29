@@ -22,8 +22,9 @@ Anything else is answered `held`, with what differs, and nothing is written. Str
 money moves.
 
 A second settle, or the payment event arriving after one, changes nothing: the route refuses an invoice already settled
-before it reads Stripe, and the webhook's function answers an invoice already paid without writing. If the event lands
-while Stripe is read, the function finds the invoice paid and the settle records nothing.
+before it reads Stripe, and the webhook's function answers an invoice already paid without writing. A settle is
+recorded only when the function says its own write landed (`outcome`); if the event or another settle paid the invoice
+while this one ran, the step says it was already settled and records nothing.
 
 Behind FINANCE_FEATURES=checkout_lookup for barn invoices and provider_checkout_lookup for provider invoices: each
 surface goes live on its own evidence (Q36 on #1714).
@@ -44,18 +45,16 @@ SETTLED = "settled"
 HELD = "held"
 ALREADY_SETTLED = "already_settled"
 
-# What the payment webhook's function answers when it finds the invoice already paid (barn), so a settle racing its own
-# event records nothing.
-ALREADY_PAID_SUMMARY = "invoice_already_paid"
-
 SETTLED_STEP = ("The invoice is settled from Stripe's record of its payment. Nothing else needs doing: if its payment "
                 "event is delivered later, it changes nothing.")
 
 NOT_BOUND = ("This invoice's checkout was not bound by the checkout lookup, so the settle step does not apply: an "
              "ordinary checkout is settled by its own payment events. Nothing was read or changed.")
 ALREADY = ("This invoice is already settled, so the settle step changed nothing and did not read Stripe.")
-ALREADY_DURING_READ = ("This invoice was already settled by its payment event while Stripe was read; the settle step "
-                       "recorded nothing.")
+ALREADY_DURING_READ = ("This invoice was already settled while the settle step ran, by its payment event or another "
+                       "settle; this one recorded nothing.")
+RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it "
+            "(an expiry, or a returned bank transfer). The settle step does not apply; nothing was read or changed.")
 STRIPE_NOT_CONFIGURED = ("Stripe is not configured on this server, so nothing was read; the invoice was not changed.")
 STRIPE_UNREADABLE = "Stripe could not be read; nothing was changed. Try again."
 UNCONFIRMED = ("The settle step could not confirm whether it settled the invoice. Open the invoice: if it shows paid, it "
