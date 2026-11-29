@@ -248,6 +248,8 @@ function DashboardWorkspace({ actorId, barnId }) {
               refreshing={refreshing}
               verb="Overview · Updated"
               tone="secondary"
+              // FF-01-R006 (R006-1c-3): the zone the summary was counted on, from the same answer as the badge's time.
+              timezone={summary?.timezone}
             />
             <button
               data-testid="walkthrough-launch"
