@@ -176,8 +176,10 @@ def test_a_bound_session_stripe_shows_paid_is_settled_from_its_record(monkeypatc
         assert evidence["provider"]["event_id"] is None and evidence["provider"]["object_id"] == session["id"]
         assert (evidence["provider"]["event_type"], evidence["provider"]["authenticity"]) == (
             "operator.checkout_settle", "authenticated_provider_response")
-        # Stripe is read for the session and its PaymentIntent, and nothing is created.
-        assert fake.reads == [("session", session["id"]), ("payment_intent", INTENT)] and len(fake.created) == 1
+        # Stripe is read for the session and its PaymentIntent, and the webhook's function reads the PaymentIntent
+        # again to confirm its destination (Q37 on #1670). Nothing is created.
+        assert fake.reads == [("session", session["id"]), ("payment_intent", INTENT), ("payment_intent", INTENT)]
+        assert len(fake.created) == 1
         # The settle is recorded in the billing actions ledger and the audit log, with its reason.
         [entry] = await _settle_rows(db)
         assert entry == body["action"]
@@ -258,11 +260,11 @@ def test_a_payment_event_then_a_settle_changes_nothing(monkeypatch, rail):
             assert (await hook.post(WEBHOOK, json=_late(session, row, rail))).status_code == 200
         paid = await _state(db, row)
         assert paid[0]["status"] == "paid"
-        sink = []
+        reads, sink = list(fake.reads), []  # the event's own check read its PaymentIntent (Q37 on #1670)
         capture_audit(monkeypatch, sink)
         r = await _settle(db, row)
         assert r.status_code == 409 and "already settled" in r.text, r.text
-        assert fake.reads == [] and await _state(db, row) == paid and await _settle_rows(db) == []
+        assert fake.reads == reads and await _state(db, row) == paid and await _settle_rows(db) == []
         assert not [a for a in sink if a["action"].startswith("admin.billing.invoice.checkout_settle")]
     asyncio.run(scenario(check, monkeypatch))
 

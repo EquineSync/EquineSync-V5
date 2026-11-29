@@ -34,8 +34,9 @@ What the webhook does:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 import uuid
 import os
 from datetime import datetime, timezone
@@ -50,7 +51,7 @@ from core import provider_kyc as kyc
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core.provider_payments import connect_status_from_account
-from core.stripe_client import construct_webhook_event, construct_webhook_event_any
+from core.stripe_client import construct_webhook_event, construct_webhook_event_any, stripe_client
 
 logger = logging.getLogger("equinesync.barn_invoice_payments")
 
@@ -76,6 +77,15 @@ def _is_production() -> bool:
 
 
 from core.trainer_billing_authority import program_bound
+
+
+async def _payment_destination(intent_id: str) -> Optional[str]:
+    """Where Stripe says a PaymentIntent's money went. Raises what Stripe raises, so the delivery fails and is retried
+    (Q37 on #1670: never settle without the check)."""
+    client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+    intent = await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_id)
+    intent = intent if isinstance(intent, dict) else intent.to_dict()
+    return (intent.get("transfer_data") or {}).get("destination")
 
 
 async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False, event_evidence=None):
@@ -110,6 +120,22 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
         return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
     if existing.get("status") not in {"open", "overdue"}:
         return ledger.STATUS_FAILED, f"invoice_not_collectable {invoice_id}", invoice_id
+    command = existing.get("financial_command") or {}
+    receipt = (await db[financial_commands.COLLECTION].find_one({"_id": command["id"]}, {"bound_by_lookup": 1,
+                                                                                         "session_id": 1})
+               if command.get("id") else None)
+    if receipt and receipt.get("bound_by_lookup") and receipt.get("session_id") == obj.get("id"):
+        # FF-33-R001 (Q37 on #1670; Q34 point 3 and Q35: whichever path settles it): a session the checkout lookup
+        # bound settles only once Stripe's PaymentIntent shows the money went to the account recorded for the attempt.
+        # Ordinary checkouts are not read. A PaymentIntent that cannot be read raises, so the delivery fails and is
+        # retried; nothing is settled without the check.
+        paid_to = await _payment_destination(obj["payment_intent"]) if obj.get("payment_intent") else None
+        if paid_to is None or paid_to != existing.get("stripe_destination_account_id"):
+            logger.error("%s: a lookup-bound payment did not go to the account recorded for the attempt; nothing was "
+                         "applied. invoice=%s checkout_session=%s payment_intent=%s paid_to=%s recorded=%s",
+                         PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"), paid_to,
+                         existing.get("stripe_destination_account_id"))
+            return ledger.STATUS_FAILED, f"invoice_destination_requires_reconciliation {invoice_id}", invoice_id
     paid_at = _iso(_now())
     terminal = fe.envelope(existing, action="invoice.processor_settled", operation_id=(event_evidence or {}).get('event_id'),
         links={'command_id':(existing.get('financial_command') or {}).get('id'), 'provider_event_id':(event_evidence or {}).get('event_id'),

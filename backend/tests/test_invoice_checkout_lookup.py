@@ -61,8 +61,22 @@ class _Stripe:
         self.lose_reply, self.make_session = lose_reply, make_session
         self.list_error = None
         self.ignore_window = False  # a Stripe answer that disregards the `created` filter
+        # PaymentIntents the payment webhook reads for a lookup-bound session (Q37 on #1670): one set here is served as
+        # it is; any other is the destination charge the checkout asked for, paid to the account it named.
+        self.intents, self.intent_reads, self.intent_error = {}, [], None
         self.v1 = self
         self.checkout = SimpleNamespace(sessions=SimpleNamespace(create=self._create, list=self._list))
+        self.payment_intents = SimpleNamespace(retrieve=self._payment_intent)
+
+    def _payment_intent(self, intent_id, params=None, options=None):
+        self.intent_reads.append(intent_id)
+        if self.intent_error:
+            raise self.intent_error
+        if intent_id in self.intents:
+            return dict(self.intents[intent_id])
+        asked = self.created[-1]["params"]["payment_intent_data"]
+        return {"id": intent_id, "object": "payment_intent", "status": "succeeded",
+                "transfer_data": dict(asked["transfer_data"]), "metadata": dict(asked["metadata"])}
 
     def add(self, **fields):
         now = int(time.time())
@@ -102,6 +116,7 @@ async def _setup(c, actors, actor, monkeypatch, fake, *, features="checkout_look
     assert made.status_code == 200, made.text
     monkeypatch.setattr("routes.billing.stripe_client", lambda *_: fake)
     monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: fake)
+    monkeypatch.setattr("routes.barn_invoice_payments.stripe_client", lambda *a, **k: fake)  # Q37: its PaymentIntent read
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_no_provider")
     monkeypatch.setenv("FINANCE_FEATURES", features)
     monkeypatch.delenv("IDENTITY_FEATURES", raising=False)  # today's billing set, whatever the shell has (CodeRabbit)
@@ -435,6 +450,82 @@ def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatc
         assert paid["status"] == "paid" and paid["financial_command"] is None
         assert (await db.invoice_financial_commands.find_one({"_id": command_id}))["state"] == "settled"
         assert len(fake.created) == 2  # the lookup never asked Stripe to create anything
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def _paid_events(session, row, rail, intent="pi_lost"):
+    """The events a payment sends: a card completes paid; a bank transfer completes authorised and then settles."""
+    if rail == "bank_transfer":
+        return [_event("evt_authorised", "checkout.session.completed", session, row, payment_intent=intent,
+                       payment_status="unpaid"),
+                _event("evt_settled", "checkout.session.async_payment_succeeded", session, row, payment_intent=intent,
+                       payment_status="paid")]
+    return [_event("evt_paid", "checkout.session.completed", session, row, payment_intent=intent, payment_status="paid")]
+
+
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+@pytest.mark.parametrize("case", ["confirmed", "paid_elsewhere", "unreadable"])
+def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destination(monkeypatch, caplog, case, rail):
+    """Q37 on #1670 (Q34 point 3 and Q35: whichever path settles it): the paid event of a session the lookup bound reads
+    its PaymentIntent once and settles only if Stripe shows the money went to the recorded account. A different
+    destination holds the invoice, logged with the code the other refused barn payments use. A PaymentIntent that
+    cannot be read fails the delivery, which Stripe retries, and nothing is settled without the check."""
+    import logging
+    from routes.barn_invoice_payments import PAYMENT_EVIDENCE_MISMATCH
+
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row, rail)
+        session = fake.sessions[0]
+        capture_audit(monkeypatch, [])
+        assert (await _lookup(db, row)).json()["verdict"] == "bound"
+        *authorise, paid = _paid_events(session, row, rail)
+        async with _hooks(db) as hook:
+            for event in authorise:  # a bank transfer's authorisation settles nothing, so it reads nothing
+                assert (await hook.post("/api/webhook/stripe-barn-invoices", json=event)).status_code == 200
+            assert fake.intent_reads == []
+            held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+            if case == "paid_elsewhere":
+                fake.intents["pi_lost"] = {"id": "pi_lost", "status": "succeeded",
+                                           "transfer_data": {"destination": "acct_someone_else"}}
+            if case == "unreadable":
+                fake.intent_error = stripe.APIConnectionError("Read timed out")
+            caplog.set_level(logging.ERROR, logger="equinesync.barn_invoice_payments")
+            r = await hook.post("/api/webhook/stripe-barn-invoices", json=paid)
+            assert fake.intent_reads == ["pi_lost"]
+            delivery = await db.barn_invoice_billing_events.find_one({"id": paid["id"]})
+            if case == "confirmed":
+                assert r.status_code == 200 and delivery["processing_status"] == "ok", delivery
+                stored = await db.invoices.find_one({"id": row["id"]})
+                assert stored["status"] == "paid" and stored["financial_command"] is None
+                return
+            assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held  # nothing settled
+            assert delivery["processing_status"] == "failed", delivery
+            if case == "paid_elsewhere":
+                assert r.status_code == 200 and delivery["summary"].startswith("invoice_destination_requires_reconciliation")
+                assert any(PAYMENT_EVIDENCE_MISMATCH in rec.getMessage() and "acct_someone_else" in rec.getMessage()
+                           for rec in caplog.records), [rec.getMessage() for rec in caplog.records]
+                return
+            assert r.status_code == 500  # Stripe retries the delivery; once its PaymentIntent reads, it settles
+            fake.intent_error = None
+            assert (await hook.post("/api/webhook/stripe-barn-invoices", json=paid)).status_code == 200
+            assert fake.intent_reads == ["pi_lost", "pi_lost"]
+            assert (await db.invoices.find_one({"id": row["id"]}))["status"] == "paid"
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+def test_an_ordinary_checkouts_payment_never_reads_its_payment_intent(monkeypatch, rail):
+    """Q37 on #1670: only a session the lookup bound is read again; an ordinary barn checkout's live path is unchanged."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(lose_reply=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        assert (await _checkout(c, row, rail)).status_code == 200
+        async with _hooks(db) as hook:
+            for event in _paid_events(fake.sessions[0], row, rail):
+                assert (await hook.post("/api/webhook/stripe-barn-invoices", json=event)).status_code == 200
+        assert (await db.invoices.find_one({"id": row["id"]}))["status"] == "paid" and fake.intent_reads == []
     asyncio.run(scenario(check, monkeypatch))
 
 
