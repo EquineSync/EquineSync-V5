@@ -65,7 +65,9 @@ test("a supervisor writes a review with every area, and 'Does not apply' is offe
   api.get.mockImplementation(serve({ can_write: true }));
   api.post.mockResolvedValue({ data: {} });
   render(<StaffReviewsCard />);
-  fireEvent.change(await screen.findByTestId("staff-review-subject"), { target: { value: "g1" } });
+  // The staff member is chosen once the list of staff you review has answered.
+  await screen.findByRole("option", { name: "Gail" });
+  fireEvent.change(screen.getByTestId("staff-review-subject"), { target: { value: "g1" } });
   fireEvent.click(screen.getByTestId("staff-review-new"));
   const overall = screen.getByTestId("staff-review-overall");
   expect(within(overall).getByText("Does not apply")).toBeTruthy();
