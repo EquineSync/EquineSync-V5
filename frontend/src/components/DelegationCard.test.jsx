@@ -13,7 +13,7 @@ jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options 
 } }));
 beforeEach(() => { mockAccessExecute.mockReset(); mockAccessExecute.mockResolvedValue({ data: { ok: true } }); });
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
@@ -145,15 +145,20 @@ test("a lapsed offer says so and can no longer be answered; a declined one says 
   expect(screen.getByTestId("delegation-d3")).toHaveTextContent("declined: Away that week");
 });
 
+// Every list read answered and rendered, so an absent card is absent because of what the list said.
+const settled = () => act(async () => { await Promise.all(api.get.mock.results.map((r) => r.value)); });
+
 test("in its offers-only form the card shows only while offers are on and the person has a delegation", async () => {
   listing({ delegations: [offer({ status: "active", live: true })] });
   const off = render(<DelegationCard offersOnly />);
-  await waitFor(() => expect(listed()).toBe(1));
+  await settled();
+  expect(listed()).toBe(1);
   expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
   off.unmount();
   listing({ acceptance_required: true, delegations: [] });
   const none = render(<DelegationCard offersOnly />);
-  await waitFor(() => expect(listed()).toBe(2));
+  await settled();
+  expect(listed()).toBe(2);
   expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
   none.unmount();
   listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
