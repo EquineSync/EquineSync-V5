@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Read-only count: stored ties to a student profile that the #1736 check would now refuse (issue #1736, step 3).
+"""Read-only count: stored ties to a student profile, by whether #1736's check would accept them now (issue #1736, step 3).
 
 From #1736 on, a rider record's ``student_profile_id`` and a lesson's own are checked when they are written: the
 profile must exist, must not have ended, and must be in the record's barn (core/student_profile_ties.py). Rows written
-before then were stored as given. This script tells the lead how many stored ties would fail that check, per barn,
-before anything is decided about them. It writes nothing and has no apply step.
+before then were stored as given, and a trainer could write them. This script tells the lead, per barn, how many
+stored ties name a profile the check would refuse, and who made the rows that carry them, before anything is decided
+about them. It writes nothing and has no apply step.
 
 LEAD-RUN, on staging first, with the read-only connection from 1Password: never put it on a command line. It imports
 no app code and runs under ``python -I``. It never prints names, person ids or profile ids: only barn ids and counts.
@@ -17,7 +18,18 @@ exactly one of the next five:
 - ``profile_ended``: the profile is in the row's barn but has ended (deleted, archived, or a status of deleted,
   archived or inactive: core/rider_access.is_live_record, copied here);
 - ``malformed``: the stored value is not a string.
-None and "" tie nothing and are not counted. Who wrote a tie is not counted: the role a writer held then is not kept.
+None and "" tie nothing and are not counted.
+
+The same rows count again, each in exactly one of four, by who made the row (``created_by`` on a rider record,
+``created_by_user_id`` on a lesson since #1745), read as that person stands NOW: the role a maker held when the row was
+written is not kept, and the tie may have been set by the maker or come from an approval's body. So these are a guide
+to which rows to look at, not a finding about who wrote what:
+- ``maker_management_now``: the maker's home barn is the row's barn and their role there is admin, barn owner or barn
+  manager;
+- ``maker_other_now``: the maker's home barn is the row's barn, in any other role (a trainer among them);
+- ``maker_not_home_here``: no such person, or their home barn is another (a guest member counts here: memberships are
+  not read);
+- ``maker_not_recorded``: the row names no maker (rider records before their maker was kept, lessons before #1745).
 """
 from __future__ import annotations
 
@@ -28,9 +40,13 @@ import warnings
 from collections import defaultdict
 
 OUTCOMES = ("stands", "profile_missing", "profile_other_barn", "profile_ended", "malformed")
-COUNTS = ("tied", *OUTCOMES)
+MAKER_OUTCOMES = ("maker_management_now", "maker_other_now", "maker_not_home_here", "maker_not_recorded")
+COUNTS = ("tied", *OUTCOMES, *MAKER_OUTCOMES)
 COLLECTIONS = ("riders", "lessons")
 ENDED_STATUSES = ("deleted", "archived", "inactive")   # core/rider_access._ENDED_PROFILE; a test keeps the two equal
+MANAGEMENT_ROLES = ("admin", "barn_owner", "barn_manager")   # core/barn_scope.BARN_MANAGEMENT_ROLES; a test keeps them equal
+MAKER_FIELDS = {"riders": "created_by", "lessons": "created_by_user_id"}
+HOME_BARN_WHEN_UNSET = "primary"   # core/tenancy.resolve_barn_id
 
 
 def _key(value):
@@ -55,17 +71,30 @@ def outcome(row, profiles):
     return "profile_ended" if ended(profile) else "stands"
 
 
+def maker(row, field, people):
+    person = people.get(_key(row.get(field)))
+    if not _key(row.get(field)):
+        return "maker_not_recorded"
+    barn = _key(row.get("barn_id"))
+    if person is None or not barn or (_key(person.get("barn_id")) or HOME_BARN_WHEN_UNSET) != barn:
+        return "maker_not_home_here"
+    role = str(person.get("role") or "").strip().lower()
+    return "maker_management_now" if role in MANAGEMENT_ROLES else "maker_other_now"
+
+
 def count(db):
     profiles = {row["id"]: row for row in db.student_profiles.find(
         {}, {"_id": 0, "id": 1, "barn_id": 1, "deleted_at": 1, "archived_at": 1, "status": 1}) if _key(row.get("id"))}
+    people = {row["id"]: row for row in db.users.find({}, {"_id": 0, "id": 1, "barn_id": 1, "role": 1}) if _key(row.get("id"))}
     out = defaultdict(lambda: {name: dict.fromkeys(COUNTS, 0) for name in COLLECTIONS})
     for name in COLLECTIONS:
-        for row in getattr(db, name).find({}, {"_id": 0, "barn_id": 1, "student_profile_id": 1}):
+        for row in getattr(db, name).find({}, {"_id": 0, "barn_id": 1, "student_profile_id": 1, MAKER_FIELDS[name]: 1}):
             if row.get("student_profile_id") in (None, ""):
                 continue
             counts = out[_key(row.get("barn_id")) or "unknown"][name]
             counts["tied"] += 1
             counts[outcome(row, profiles)] += 1
+            counts[maker(row, MAKER_FIELDS[name], people)] += 1
     return {"barns": {barn: counts for barn, counts in sorted(out.items())},
             "totals": {name: {k: sum(c[name][k] for c in out.values()) for k in COUNTS} for name in COLLECTIONS}}
 

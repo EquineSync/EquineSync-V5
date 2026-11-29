@@ -587,8 +587,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if status == "unknown":
                 raise HTTPException(422, "Enter the rider's age or date of birth. It decides whether a guardian is needed before any payment.")
             # #1736: the tie to a student profile is barn management's to write, to a current profile in this barn.
-            await student_profile_ties.check(db, user, body.student_profile_id, record="rider record")
+            tie = await student_profile_ties.check(db, user, body.student_profile_id, record="rider record")
         doc = body.model_dump()
+        doc["student_profile_id"] = tie   # as checked: without surrounding spaces, or None
         doc["minor_status"] = status
         doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by": user.get("id")})
         stamp_barn(user, doc)

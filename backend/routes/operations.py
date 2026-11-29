@@ -1225,8 +1225,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # #1736: the lesson's own tie to a student profile is barn management's to write, to a current profile in this
         # barn. First, so a writer who may not tie is refused before any other check reads anything.
         from core import student_profile_ties
-        await student_profile_ties.check(db, user, body.student_profile_id, record="lesson")
+        tie = await student_profile_ties.check(db, user, body.student_profile_id, record="lesson")
         doc = body.model_dump()
+        doc["student_profile_id"] = tie   # as checked: without surrounding spaces, or None
         # Best-effort name resolution so list views render without an extra
         # lookup hop. Missing references are tolerated (operationally a
         # rider record may be added later, after the lesson is sketched in).
@@ -1264,7 +1265,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         stamp_barn(user, doc)
         students = await _students_for_subjects(
             user=user,
-            student_profile_id=body.student_profile_id,
+            student_profile_id=tie,
             rider=rider,
         )
         guard_scope = _guarded_scope_reference(

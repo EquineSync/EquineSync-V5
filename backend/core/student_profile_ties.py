@@ -32,13 +32,16 @@ def may_write(user: Optional[Dict[str, Any]]) -> bool:
     return barn_scope.is_barn_management(user)
 
 
-async def check(db, user: Dict[str, Any], student_profile_id: Optional[str], *, record: str) -> None:
+async def check(db, user: Dict[str, Any], student_profile_id: Optional[str], *, record: str) -> Optional[str]:
     """Refuse a tie this writer may not make, or one to a profile that is not current in its barn. ``record`` names
-    what is being tied ("rider record", "lesson") in the refusal. None or "" ties nothing and is not refused."""
-    if student_profile_id is None or student_profile_id == "":
-        return
+    what is being tied ("rider record", "lesson") in the refusal. Returns the id to store: without surrounding spaces,
+    or None when nothing is being set (None, "", or only spaces), which is never refused."""
+    tie = student_profile_id.strip() if isinstance(student_profile_id, str) else None
+    if not tie:
+        return None
     if not may_write(user):
         raise HTTPException(403, f"Only barn management ties a {record} to a student profile.")
-    profile = await db.student_profiles.find_one(barn_filter(user, {"id": student_profile_id}), {"_id": 0})
+    profile = await db.student_profiles.find_one(barn_filter(user, {"id": tie}), {"_id": 0})
     if not profile or not rider_access.is_live_record(profile):
         raise HTTPException(422, NO_SUCH_PROFILE)
+    return tie
