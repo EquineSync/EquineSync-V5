@@ -97,7 +97,9 @@ export default function Today() {
   const submissions = useRef(new Set());
   const feedReviews = useRef(new Map());
   const [,setFeedReviewVersion] = useState(0);
-  const scope = useOperationalContext(() => { setData(null); setReadFailed(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); feedReviews.current.clear(); });
+  // FF-01-R006 (R006-1c-4): the lock also ends the spinner and the sync time, as the engine task pages' lock ends their
+  // loading. The page is sealed from then on, so the read that was out never comes back to end them.
+  const scope = useOperationalContext(() => { setData(null); setReadFailed(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
