@@ -187,18 +187,21 @@ class _FakeStripeObj(dict):
 
 
 class _FakeStripeClient:
-    def __init__(self, calls, session_payment_status="paid", intent_status="succeeded"):
+    def __init__(self, calls, session_payment_status="paid", intent_status="succeeded", session_status="complete"):
         self.calls = calls
         self.v1 = self
         self.session_payment_status = session_payment_status
         self.intent_status = intent_status
+        # Stripe always reports a Session's own status: "open", "complete" or "expired" (#1655).
+        self.session_status = session_status
         self.accounts = type("Accounts", (), {"create": self._account_create})()
         self.account_links = type("AccountLinks", (), {"create": self._link_create})()
         self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {"create": self._checkout_create, "retrieve": self._checkout_retrieve})()})()
 
     def _checkout_retrieve(self, session_id, params=None):
         self.calls.append({"kind": "checkout_session_retrieve", "id": session_id})
-        return _FakeStripeObj({"id": session_id, "object": "checkout.session", "payment_status": self.session_payment_status,
+        return _FakeStripeObj({"id": session_id, "object": "checkout.session", "status": self.session_status,
+                               "payment_status": self.session_payment_status,
                                "amount_total": 40000, "currency": "usd",  # as _bank_purchase stores it
                                "payment_intent": "pi_resync", "metadata": {"trainer_package_purchase_id": "tpp-stuck"}, "livemode": False})
 

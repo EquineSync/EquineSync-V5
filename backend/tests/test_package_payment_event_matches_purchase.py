@@ -599,6 +599,53 @@ def test_a_resync_that_loses_to_the_webhook_says_the_purchase_is_activated(world
     assert len(_notices(db, "trainer_package.purchased")) == 1
 
 
+# #1655: a bank-transfer purchase the buyer has not finished paying looks, to its PaymentIntent alone, like a returned
+# transfer: an unfinished Checkout's intent reads requires_payment_method, an abandoned one's reads canceled once the
+# Session expires. Only the Session's own status tells them apart. A Session that is still "open", or "expired"
+# without being completed, was never paid: the resync changes nothing, records no returned-payment fee and tells
+# nobody a transfer was returned. Only a "complete" Session whose payment then failed is a returned transfer.
+def _bank_resync(db, monkeypatch, row, session_status, intent_status):
+    session = {"id": row["stripe_checkout_session_id"], "object": "checkout.session", "status": session_status,
+               "payment_status": "unpaid", "payment_intent": "pi_resync", "amount_total": row["amount_cents"],
+               "currency": "usd", "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False}
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client",
+                        lambda api_key=None: _ResyncStripe(session, intent_status=intent_status))
+    client, _ = _client(_admin(), db)
+    return client.post(f"/api/admin/billing/trainer-package-purchases/{row['id']}/resync")
+
+
+@pytest.mark.parametrize("session_status, intent_status", [
+    ("open", "requires_payment_method"),
+    ("expired", "canceled"),
+    ("expired", "requires_payment_method"),
+], ids=["unfinished-checkout", "abandoned-checkout-expired", "expired-before-a-payment-method"])
+def test_a_resync_of_a_checkout_the_buyer_did_not_complete_changes_nothing(world, monkeypatch, session_status, intent_status):
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    assert row["settlement_status"] == "awaiting_authorization"
+    r = _bank_resync(db, monkeypatch, row, session_status, intent_status)
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == "unchanged" and r.json()["intent_status"] == intent_status
+    assert _untouched(row) and "returned_payment_fee_due_cents" not in row
+    assert row["settlement_status"] == "awaiting_authorization"
+    assert db.notifications.rows == []
+    ledger_row = db.trainer_package_billing_events.rows[-1]
+    assert ledger_row["type"] == "operator.resync" and ledger_row["processing_status"] == "ignored"
+
+
+@pytest.mark.parametrize("intent_status", ["canceled", "requires_payment_method"], ids=["cancelled", "returned"])
+def test_a_resync_of_a_completed_checkout_whose_transfer_failed_fails_it_with_the_fee(world, monkeypatch, intent_status):
+    """The buyer completed the Checkout, so the transfer was authorised; its payment then failed. That is a returned
+    transfer, and the resync applies what the webhook would have: the purchase fails and the fee is due."""
+    db, _ = world
+    row = _bought(db, monkeypatch, rail="bank_transfer")
+    r = _bank_resync(db, monkeypatch, row, "complete", intent_status)
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] == "failed"
+    assert row["status"] == "failed" and row["returned_payment_fee_due_cents"] == 2500
+    assert db.trainer_package_billing_events.rows[-1]["processing_status"] == "ok"
+
+
 @pytest.mark.parametrize("over, reason", [
     ({"amount_total": 1}, "amount_mismatch"),
     ({"currency": "eur"}, "currency_mismatch"),
@@ -606,9 +653,9 @@ def test_a_resync_that_loses_to_the_webhook_says_the_purchase_is_activated(world
 def test_a_resync_of_a_returned_transfer_whose_session_does_not_match_cancels_nothing_and_says_so(world, monkeypatch, over, reason):
     db, _ = world
     row = _bought(db, monkeypatch, rail="bank_transfer")
-    session = {"id": row["stripe_checkout_session_id"], "object": "checkout.session", "payment_status": "unpaid",
-               "payment_intent": "pi_resync", "amount_total": row["amount_cents"], "currency": "usd",
-               "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False, **over}
+    session = {"id": row["stripe_checkout_session_id"], "object": "checkout.session", "status": "complete",
+               "payment_status": "unpaid", "payment_intent": "pi_resync", "amount_total": row["amount_cents"],
+               "currency": "usd", "metadata": {"trainer_package_purchase_id": row["id"]}, "livemode": False, **over}
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client",
                         lambda api_key=None: _ResyncStripe(session, intent_status="canceled"))
     client, _ = _client(_admin(), db)
