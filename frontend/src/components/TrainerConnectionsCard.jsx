@@ -14,12 +14,16 @@ import { Card, StatusPill } from "./Primitives";
 // client and the owner accepts; either side can end it. A minor's guardian answers for them. The server says what each
 // person may do with each connection; this card only shows it. Renders nothing when switched off, and on a dashboard
 // (`quiet`) nothing for someone who is not a trainer and has no connections.
-// FF-01-R006 (R006-1c-5), the lead (29 Nov 2026): its reads are on the cards' rules, on every page that shows it. A
-// failed first read says so, with Try again, never "No trainer connections yet."; a failed reload after a decision keeps
-// the connections shown, "Not refreshed since <time>", with Try again; a refused read (403/404) hides the card; a 401
-// clears it and says to sign in again; a decision's own 401/403/404 feeds the read. Quiet, for someone who is not a
-// trainer, the lead's exception: until the card has shown connections, a read that fails (or finds the sign-in ended)
-// shows nothing, since nothing says the person has a connection to show. A trainer's card is always said.
+// FF-01-R006 (R006-1c-5). The lead's ruling on 1c-5's reach (29 Nov 2026): "choice A. Change the three components, so
+// every surface that renders them gets the same states, with your quiet-mode exception on the owner and guardian
+// dashboards (a failed first read stays hidden, since nothing says the person has a connection to show; a failed
+// refresh after rows were shown keeps them, marked "Not refreshed since <time>")." The lead's ruling 3 (29 Nov 2026):
+// "With nothing shown yet, the quiet connections card stays hidden on a 401, as on any failed first read." ... "Once
+// the card has shown rows, a 401 clears them and says the sign-in line". Otherwise the cards' rules (the lead, 23 and 24
+// Nov 2026): a failed first read says so, with Try again, never "No trainer connections yet."; a failed reload keeps
+// the connections shown, marked, with Try again; a refused read (403/404) hides the card; a 401 clears it and says to
+// sign in again; a decision's own 401/403/404 feeds the read. The exception is for someone who is not a trainer: on
+// the trainer's own dashboard (also quiet), a trainer's failed first read is said.
 const refusal = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || fallback;
@@ -84,16 +88,20 @@ function Connections({ quiet, silent, isTrainer, loadCaps, onShown }) {
     running.current = true;
     setBusy(true);
     let saved = false;
-    let heard = false;
+    // What is read again afterwards: everything ("all"), all but the connections, which read again on their own
+    // ("beside"), or nothing ("none").
+    let again = "all";
     try { await fn(); saved = true; toast.success(done); }
     catch (err) {
-      // The decision's own answer feeds the read: a 401 is the sign-in line at once, never also a toast; a 403 removes
-      // the connections and reads again; a 404 drops this one and reads again. Anything else reloads, as before.
-      heard = hear(err, id);
+      // The decision's own answer feeds the read: a 401 is the sign-in line at once, never also a toast, and nothing is
+      // read; a 403 removes the connections and reads them again; a 404 drops this one and reads them again. After a
+      // 403 or 404 the switch and the people to invite are read again too, as after every decision before.
+      const heard = hear(err, id);
+      if (heard) again = err?.response?.status === 401 ? "none" : "beside";
       if (!(heard && err?.response?.status === 401)) toast.error(refusal(err, "The change could not be saved."));
     }
     try {
-      if (!heard) { setRound((n) => n + 1); await Promise.all([loadCaps(), loadLinks()]); }
+      if (again !== "none") { setRound((n) => n + 1); await Promise.all([loadCaps(), again === "all" ? loadLinks() : null]); }
     } finally { running.current = false; if (live.current) setBusy(false); }
     return saved;
   };

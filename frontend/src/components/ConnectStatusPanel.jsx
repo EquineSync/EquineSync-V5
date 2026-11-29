@@ -13,11 +13,13 @@ import SignInAgain from "./SignInAgain";
 // (status, reasons, deadline, next action); the barn status is the legacy
 // four-value status only. The onboarding link is minted by the backend and
 // opened in place; nothing here talks to Stripe directly.
-// FF-01-R006 (R006-1c-5), the lead (29 Nov 2026), on the cards' rules: a 403 or 404 hides the panel, as before; a 401
-// clears it and says to sign in again, with no Try again; any other failed read is said in place, with Try again, never
-// only a toast. The panel reads once, when it is shown: the onboarding link leaves the page, and the return from it
-// loads the page again. So no read follows an ended sign-in here. The link's own 401 is the sign-in line at once; its
-// 403 or 404 removes the status at once and reads again, and what shows is what that read says.
+// FF-01-R006 (R006-1c-5): the panel on the cards' rules (the lead, 23 and 24 Nov 2026), on every surface that shows it
+// (the lead's reach ruling, 29 Nov 2026: "every surface that renders them gets the same states"): a 403 or 404 hides
+// the panel, as before; a 401 clears it and says to sign in again, with no Try again; any other failed read is said in
+// place, with Try again, never only a toast. The panel reads once, when it is shown: the onboarding link leaves the
+// page, and the return from it loads the page again. So no read follows an ended sign-in here. The link's own 401 is
+// the sign-in line at once; its 403 or 404 removes the status at once and reads again, and what shows is what that
+// read says.
 
 const SURFACES = {
   provider: {
