@@ -739,6 +739,12 @@ def test_a_failed_microdeposit_verification_fails_the_purchase_with_no_fee(world
     before = copy.deepcopy(row)
     _post(db, event)
     assert row == before and len(_notices(db, "trainer_package.bank_verification_failed")) == 1
+    # Another failure event for the same purchase reaches the already-failed answer: it says so, with the
+    # not-verified notice (written once), never the return notice and never a fee.
+    again = _post(db, _failed_event(row))
+    assert again["processing_status"] == "ok" and again["summary"] == f"purchase_already_failed {row['id']}"
+    assert row == before and _notices(db, "trainer_package.payment_returned") == []
+    assert len(_notices(db, "trainer_package.bank_verification_failed")) == 1
 
 
 def test_a_returned_transfer_is_still_failed_with_the_fee(world, monkeypatch):
