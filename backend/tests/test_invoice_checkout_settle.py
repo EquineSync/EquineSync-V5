@@ -1,0 +1,461 @@
+"""FF-33-R001, Q33 on #1670: the settle step for a barn-invoice checkout the lookup bound.
+
+The checkout lookup binds the session of a checkout whose Stripe reply was lost, and that session's own payment event
+then settles the invoice. An event that reached us before the bind was answered 200 and never applied, Stripe resends
+one for 30 days at most, and an event can be lost for other reasons, so a payer whose money was taken could stay shown
+as unpaid. The settle step reads the bound session and its PaymentIntent from Stripe, fresh, and settles the invoice
+with the payment webhook's own function (`routes.barn_invoice_payments.mark_invoice_paid`), as the event would have.
+
+Real loopback Mongo; Stripe is always a fake that never leaves the process. Behind FINANCE_FEATURES=checkout_lookup.
+"""
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+import stripe
+
+from audit_test_support import capture_audit
+from privileged_session_support import proven_verdict
+from test_designated_adult_payers import scenario
+from test_invoice_checkout_lookup import (BILLING_ADMIN, _Stripe, _admin, _checkout, _event, _hooks, _lookup,
+                                          _lose_reply, _setup)
+
+SETTLE = "/api/admin/billing/invoices/{}/checkout-settle"
+WEBHOOK = "/api/webhook/stripe-barn-invoices"
+REASON = {"reason": "The payment event for this checkout is past Stripe's resend window"}
+INTENT = "pi_test_1"
+# What the answer says when it settles, written out: a constant imported from the module would follow its changes.
+SETTLED_STEP = ("The invoice is settled from Stripe's record of its payment. Nothing else needs doing: if its payment "
+                "event is delivered later, it changes nothing.")
+
+
+class _Paid(_Stripe):
+    """The lookup's fake, with the session and its PaymentIntent readable by id, as Stripe serves them. A payment
+    builds the PaymentIntent from what the checkout asked Stripe for: its destination, fee and metadata."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.intents, self.reads, self.asked = {}, [], {}
+        self.read_error = None
+        self.while_read = None  # run once while the session is read: something that lands meanwhile
+        self.checkout = SimpleNamespace(sessions=SimpleNamespace(create=self._create, list=self._list,
+                                                                 retrieve=self._session))
+        self.payment_intents = SimpleNamespace(retrieve=self._intent)
+
+    def _create(self, params, options=None):
+        try:
+            return super()._create(params, options)
+        finally:
+            if self.make_session:
+                self.asked[self.sessions[-1]["id"]] = params
+
+    def pay(self, session, intent_id=INTENT, **intent):
+        asked = self.asked[session["id"]]["payment_intent_data"]
+        session.update(status="complete", payment_status="paid", payment_intent=intent_id)
+        self.intents[intent_id] = {"id": intent_id, "object": "payment_intent", "status": "succeeded",
+                                   "amount": session["amount_total"], "currency": "usd",
+                                   "application_fee_amount": asked["application_fee_amount"],
+                                   "transfer_data": dict(asked["transfer_data"]), "metadata": dict(asked["metadata"]),
+                                   **intent}
+        return self.intents[intent_id]
+
+    def _session(self, session_id, params=None, options=None):
+        self.reads.append(("session", session_id))
+        if self.read_error:
+            raise self.read_error
+        meanwhile, self.while_read = self.while_read, None
+        if meanwhile:
+            meanwhile()
+        return dict(next(s for s in self.sessions if s["id"] == session_id))
+
+    def _intent(self, intent_id, params=None, options=None):
+        self.reads.append(("payment_intent", intent_id))
+        if self.read_error:
+            raise self.read_error
+        return dict(self.intents[intent_id])
+
+
+async def _bound(c, db, row, fake, monkeypatch, rail="card", *, paid=False):
+    """A checkout whose reply was lost, bound by the lookup; paid at Stripe before the bind when `paid`."""
+    await _lose_reply(c, db, row, rail)
+    session = fake.sessions[-1]
+    if paid:
+        fake.pay(session)
+    capture_audit(monkeypatch, [])
+    r = await _lookup(db, row)
+    assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+    return session
+
+
+async def _settle(db, row, body=REASON, user=None):
+    async with _admin(db, user) as admin:
+        return await admin.post(SETTLE.format(row["id"]), json=body)
+
+
+async def _state(db, row):
+    """The invoice and its claim receipts, as stored."""
+    return (await db.invoices.find_one({"id": row["id"]}, {"_id": 0}),
+            await db.invoice_financial_commands.find({"invoice_id": row["id"]}).sort("_id", 1).to_list(20))
+
+
+async def _settle_rows(db):
+    return await db.billing_actions.find({"action": "invoice.checkout_settle"}, {"_id": 0}).to_list(20)
+
+
+@pytest.mark.parametrize("switches", ["", "provider_checkout_lookup"], ids=["off", "provider_switch_only"])
+def test_switched_off_the_settle_is_absent_and_the_invoice_stays_pending(monkeypatch, switches):
+    """The settle step is behind the barn lookup's own switch (Q33; Q36: the provider switch never opens it)."""
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        held = await _state(db, row)
+        monkeypatch.setenv("FINANCE_FEATURES", switches)
+        capture_audit(monkeypatch, [])
+        r = await _settle(db, row)
+        assert r.status_code == 404, r.text
+        assert fake.reads == [] and await _state(db, row) == held and await _settle_rows(db) == []
+        assert held[0]["status"] == "open" and held[0]["financial_command"]["state"] == "provider_pending"
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_only_platform_billing_authority_with_a_step_up_and_a_reason(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        held = await _state(db, row)
+        capture_audit(monkeypatch, [])
+        support = {"id": "support-1", "platform_role": "support_admin", "role": "admin", "barn_id": "barn"}
+        for who in (support, {**actors["issuer"]}):
+            assert (await _settle(db, row, user=who)).status_code == 403, who
+        stale = {**BILLING_ADMIN, "_privileged_session": proven_verdict(step_up=False)}
+        r = await _settle(db, row, user=stale)
+        assert r.status_code == 403 and "Step-up verification required" in r.text, r.text
+        assert (await _settle(db, row, body={})).status_code == 422
+        assert (await _settle(db, row, body={"reason": "x"})).status_code == 422
+        assert fake.reads == [] and await _state(db, row) == held and await _settle_rows(db) == []
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("paid", ["since_the_bind", "at_the_bind"])
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+def test_a_bound_session_stripe_shows_paid_is_settled_from_its_record(monkeypatch, rail, paid):
+    """Q33: a lookup-bound attempt whose session Stripe shows paid, and whose invoice is not settled here, is settled
+    from a fresh read of its PaymentIntent, as the payment webhook would have settled it. No age test, no money moves,
+    and Stripe is read, never written."""
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch, rail, paid=paid == "at_the_bind")
+        if paid == "since_the_bind":
+            fake.pay(session)
+        command_id = (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["id"]
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(db, row)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["verdict"], body["settled"], body["differs"]) == ("settled", True, [])
+        assert (body["invoice_id"], body["session_id"], body["payment_intent_id"]) == (row["id"], session["id"], INTENT)
+        assert body["next_step"] == SETTLED_STEP
+        stored = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        assert (stored["status"], stored["paid_via"], stored["stripe_payment_intent_id"]) == (
+            "paid", "stripe_connect", INTENT)
+        assert stored["financial_command"] is None and stored["platform_fee_status"] == "collected"
+        assert stored.get("settlement_status") == ("settled" if rail == "bank_transfer" else None)
+        assert (await db.invoice_financial_commands.find_one({"_id": command_id}))["state"] == "settled"
+        # The payment's evidence names where it came from: Stripe's own record, read by the settle step, with no event.
+        evidence = stored["payment_evidence"]
+        assert evidence["action"] == "invoice.processor_settled" and evidence["state"] == "completed"
+        assert (evidence["links"]["checkout_session_id"], evidence["links"]["payment_intent_id"]) == (session["id"],
+                                                                                                     INTENT)
+        assert "provider_event_id" not in evidence["links"]
+        assert evidence["provider"]["event_id"] is None and evidence["provider"]["object_id"] == session["id"]
+        assert (evidence["provider"]["event_type"], evidence["provider"]["authenticity"]) == (
+            "operator.checkout_settle", "authenticated_provider_response")
+        # Stripe is read for the session and its PaymentIntent, and nothing is created.
+        assert fake.reads == [("session", session["id"]), ("payment_intent", INTENT)] and len(fake.created) == 1
+        # The settle is recorded in the billing actions ledger and the audit log, with its reason.
+        [entry] = await _settle_rows(db)
+        assert entry == body["action"]
+        assert (entry["invoice_id"], entry["verdict"], entry["session_id"], entry["payment_intent_id"],
+                entry["reason"], entry["performed_by"]) == (row["id"], "settled", session["id"], INTENT,
+                                                            REASON["reason"], BILLING_ADMIN["id"])
+        assert entry["settle_id"] == body["audit"]["audit_action_id"] and entry["audit_outcome_recorded"] is True
+        [intent] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle.intent"]
+        assert (intent["resource_id"], intent["metadata"]["reason"], intent["metadata"]["session_id"]) == (
+            row["id"], REASON["reason"], session["id"])
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
+        assert (outcome["outcome"], outcome["metadata"]["action_id"]) == ("success", entry["settle_id"])
+        assert outcome["metadata"]["verdict"] == "settled" and outcome["metadata"]["payment_intent_id"] == INTENT
+        assert outcome["metadata"]["before"] == {"status": "open", "command_state": "provider_pending"}
+        assert outcome["metadata"]["after"] == {"status": "paid", "command_state": None}
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_the_settle_runs_the_payment_webhooks_own_settle(monkeypatch):
+    """Q33: one settle path. The settle step calls the function the payment webhook calls, never a copy of it."""
+    from routes import barn_invoice_payments as hooks
+    calls, real = [], hooks.mark_invoice_paid
+
+    async def spy(db, invoice_id, obj, **kwargs):
+        calls.append((invoice_id, obj.get("id"), obj.get("payment_intent")))
+        return await real(db, invoice_id, obj, **kwargs)
+    monkeypatch.setattr(hooks, "mark_invoice_paid", spy)
+
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        assert (await _settle(db, row)).status_code == 200
+        assert calls == [(row["id"], session["id"], INTENT)]
+        # And the webhook's event reaches the same function.
+        async with _hooks(db) as hook:
+            late = _event("evt_late", "checkout.session.completed", session, row, payment_intent=INTENT,
+                          payment_status="paid")
+            assert (await hook.post(WEBHOOK, json=late)).status_code == 200
+        assert calls == [(row["id"], session["id"], INTENT)] * 2
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def _late(session, row, rail):
+    """The payment event that was lost: a card's completed session, a bank transfer's settlement."""
+    kind = "checkout.session.async_payment_succeeded" if rail == "bank_transfer" else "checkout.session.completed"
+    return _event("evt_late", kind, session, row, payment_intent=INTENT, payment_status="paid")
+
+
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+def test_a_settle_then_its_late_payment_event_changes_nothing(monkeypatch, rail):
+    """Q33: if the webhook's event arrives after a settle, it changes nothing."""
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch, rail)
+        fake.pay(session)
+        assert (await _settle(db, row)).status_code == 200
+        settled = await _state(db, row)
+        async with _hooks(db) as hook:
+            assert (await hook.post(WEBHOOK, json=_late(session, row, rail))).status_code == 200
+        delivery = await db.barn_invoice_billing_events.find_one({"id": "evt_late"})
+        assert delivery["processing_status"] == "ok", delivery
+        assert await _state(db, row) == settled and len(await _settle_rows(db)) == 1
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+def test_a_payment_event_then_a_settle_changes_nothing(monkeypatch, rail):
+    """Q33: if the event settled the invoice first, the settle step changes nothing and does not ask Stripe."""
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch, rail)
+        fake.pay(session)
+        async with _hooks(db) as hook:
+            assert (await hook.post(WEBHOOK, json=_late(session, row, rail))).status_code == 200
+        paid = await _state(db, row)
+        assert paid[0]["status"] == "paid"
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(db, row)
+        assert r.status_code == 409 and "already settled" in r.text, r.text
+        assert fake.reads == [] and await _state(db, row) == paid and await _settle_rows(db) == []
+        assert not [a for a in sink if a["action"].startswith("admin.billing.invoice.checkout_settle")]
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_second_settle_changes_nothing(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        assert (await _settle(db, row)).status_code == 200
+        settled, reads = await _state(db, row), list(fake.reads)
+        r = await _settle(db, row)
+        assert r.status_code == 409 and "already settled" in r.text, r.text
+        assert fake.reads == reads and await _state(db, row) == settled and len(await _settle_rows(db)) == 1
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_settle_and_its_payment_event_at_once_settle_once(monkeypatch):
+    """The payment event lands while the settle step reads Stripe: the invoice is read again before the webhook's
+    function is called, so the event settles it alone and the settle step records nothing and says so."""
+    from routes import barn_invoice_payments as hooks
+    calls, real = [], hooks.mark_invoice_paid
+
+    async def spy(db_, invoice_id, obj, **kwargs):
+        calls.append((invoice_id, obj.get("id")))
+        return await real(db_, invoice_id, obj, **kwargs)
+    monkeypatch.setattr(hooks, "mark_invoice_paid", spy)
+
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        loop = asyncio.get_running_loop()
+
+        async def deliver():
+            async with _hooks(db) as hook:
+                assert (await hook.post(WEBHOOK, json=_late(session, row, "card"))).status_code == 200
+        fake.while_read = lambda: asyncio.run_coroutine_threadsafe(deliver(), loop).result(timeout=60)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(db, row)
+        assert r.status_code == 409 and "already settled" in r.text, r.text
+        stored = await db.invoices.find_one({"id": row["id"]})
+        assert stored["status"] == "paid" and stored["payment_evidence"]["provider"]["event_id"] == "evt_late"
+        assert calls == [(row["id"], session["id"])]  # the event's call only
+        assert await _settle_rows(db) == []
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["verdict"] == "already_settled"
+    asyncio.run(scenario(check, monkeypatch))
+
+
+# What keeps the settle from running (Q33: the PaymentIntent succeeded; its amount, currency and destination are the
+# claim's; it belongs to the bound session), and the differences each case is answered with.
+HELD = {
+    "never_paid": (lambda fake, s: None, ["session_not_paid", "payment_intent_missing"]),
+    "bank_transfer_still_settling": (
+        lambda fake, s: (fake.pay(s, status="processing"), s.update(payment_status="unpaid")),
+        ["session_not_paid", "payment_intent_not_succeeded"]),
+    "intent_not_succeeded": (lambda fake, s: fake.pay(s, status="requires_action"), ["payment_intent_not_succeeded"]),
+    "other_amount": (lambda fake, s: fake.pay(s, amount=s["amount_total"] + 1), ["amount"]),
+    "other_currency": (lambda fake, s: fake.pay(s, currency="eur"), ["currency"]),
+    "other_destination": (lambda fake, s: fake.pay(s, transfer_data={"destination": "acct_someone_else"}),
+                          ["destination"]),
+    "names_another_invoice": (lambda fake, s: fake.pay(s, metadata={"equinesync_invoice_id": "inv_other"}),
+                              ["payment_intent_names_another_invoice"]),
+    "another_sessions_intent": (lambda fake, s: fake.pay(s, id="pi_other"), ["payment_intent_not_the_sessions"]),
+}
+
+
+@pytest.mark.parametrize("case", list(HELD))
+def test_nothing_is_settled_unless_stripe_shows_the_bound_session_paid_as_claimed(monkeypatch, case):
+    """Q33: anything other than a succeeded PaymentIntent of the bound session, for the claim's amount, currency and
+    destination, is reported and nothing is written."""
+    make, differs = HELD[case]
+
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        make(fake, session)
+        held = await _state(db, row)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(db, row)
+        assert r.status_code == 409, r.text
+        detail = r.json()["detail"]
+        assert (detail["verdict"], detail["settled"], detail["differs"]) == ("held", False, differs)
+        assert detail["next_step"].startswith("Nothing was settled") and "The invoice was not changed" in detail["next_step"]
+        assert await _state(db, row) == held and await _settle_rows(db) == []
+        assert fake.reads[0] == ("session", session["id"])
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
+        assert (outcome["outcome"], outcome["metadata"]["verdict"], outcome["metadata"]["differs"]) == (
+            "refused", "held", differs)
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("case", ["never_looked_up", "reply_arrived", "lookup_found_nothing"])
+def test_only_a_checkout_the_lookup_bound_is_settled(monkeypatch, case):
+    """Q33 settles a bound attempt only: an ordinary checkout, or a held one the lookup has not bound, is settled by
+    its own events. Nothing is read or written."""
+    async def check(c, db, actors, actor):
+        fake = _Paid(lose_reply=case != "reply_arrived", make_session=case != "lookup_found_nothing")
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        if case == "reply_arrived":
+            assert (await _checkout(c, row)).status_code == 200
+            fake.pay(fake.sessions[-1])
+        else:
+            await _lose_reply(c, db, row)
+            if case == "lookup_found_nothing":
+                capture_audit(monkeypatch, [])
+                assert (await _lookup(db, row)).json()["verdict"] == "not_found"
+        before = await _state(db, row)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(db, row)
+        assert r.status_code == 409 and "not bound by the checkout lookup" in r.text, r.text
+        assert fake.reads == [] and await _state(db, row) == before and await _settle_rows(db) == []
+        assert not [a for a in sink if a["action"].startswith("admin.billing.invoice.checkout_settle")]
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_missing_invoice_is_not_found(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        capture_audit(monkeypatch, [])
+        r = await _settle(db, {"id": "inv_missing"})
+        assert r.status_code == 404 and fake.reads == [], r.text
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_stripe_unreadable_or_unconfigured_changes_nothing(monkeypatch):
+    from core.stripe_client import stripe_client as real_client
+
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        held = await _state(db, row)
+        capture_audit(monkeypatch, [])
+        fake.read_error = stripe.APIConnectionError("Read timed out")
+        r = await _settle(db, row)
+        assert r.status_code == 502 and "Stripe could not be read" in r.text, r.text
+        assert await _state(db, row) == held and await _settle_rows(db) == []
+        fake.read_error = None
+        monkeypatch.setattr("routes.admin_billing_actions.stripe_client", real_client)
+        monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+        r = await _settle(db, row)
+        assert r.status_code == 503 and "Stripe is not configured" in r.text, r.text
+        assert await _state(db, row) == held and await _settle_rows(db) == []
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_an_audit_store_that_cannot_take_the_intent_settles_nothing(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        held = await _state(db, row)
+        capture_audit(monkeypatch, [])
+        from core import audit as audit_mod
+
+        async def unavailable(**kwargs):
+            raise audit_mod.AuditUnavailable(kwargs.get("action"))
+        monkeypatch.setattr("core.audit.record_required", unavailable)
+        r = await _settle(db, row)
+        assert r.status_code == 503, r.text
+        assert await _state(db, row) == held and await _settle_rows(db) == []
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_settle_that_cannot_be_confirmed_is_recorded_uncertain(monkeypatch):
+    """Once the settle function is called its write may exist: an error there is audited `uncertain`, and the
+    operator is told to open the invoice before running the step again."""
+    from routes import barn_invoice_payments as hooks
+
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+
+        async def lost(*args, **kwargs):
+            raise RuntimeError("connection reset during the write")
+        monkeypatch.setattr(hooks, "mark_invoice_paid", lost)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _settle(db, row)
+        assert r.status_code == 500 and "could not confirm" in r.text, r.text
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_settle"]
+        assert outcome["outcome"] == "uncertain"
+    asyncio.run(scenario(check, monkeypatch))

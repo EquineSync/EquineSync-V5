@@ -30,11 +30,11 @@ from test_designated_adult_payers import accept, invoice, scenario
 # Q33's sentence for a session paid at the bind, written out: the one for a session that may have been paid since
 # shares its words (CodeRabbit on #1714), and a constant imported from the module would follow any change to them
 # (mutant B09 survived that way).
-PAID_Q33 = (" If its payment event can no longer be resent, the invoice stays pending until the settle step for paid "
-            "sessions exists (FF-33-R001, Q33 on #1670).")
+PAID_Q33 = (" If its payment event can no longer be resent, settle the invoice from Stripe's record of the "
+            "payment with the checkout settle step (FF-33-R001, Q33 on #1670).")
 # And Q33's sentence for a session not paid at the bind, said as a possibility, written out for the same reason.
-IF_PAID_Q33 = (" If it has since been paid and its payment event can no longer be resent, the invoice stays pending "
-               "until the settle step for paid sessions exists (FF-33-R001, Q33 on #1670).")
+IF_PAID_Q33 = (" If it has since been paid and its payment event can no longer be resent, settle the invoice "
+               "from Stripe's record of the payment with the checkout settle step (FF-33-R001, Q33 on #1670).")
 
 LOOKUP = "/api/admin/billing/invoices/{}/checkout-lookup"
 BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "role": "admin", "barn_id": "primary"}
@@ -193,7 +193,7 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     step = lookup_mod.already_bound(row, [])["next_step"]
     if status == "expired_row_without_payment_status":  # the eighth review: an expired session was never paid
         status = "expired"
-        assert "may already be paid" not in step and lookup_mod.SETTLE_NOT_BUILT not in step, step
+        assert "may already be paid" not in step and lookup_mod.SETTLE_STEP not in step, step
     # The eleventh review: an open session may still be open, or have become a bank transfer since returned, so its
     # resend is asked only once it was paid, expired, settled or returned.
     asked = (" If it was paid or has expired, or completed as a bank transfer that has since settled or been returned, "
@@ -238,7 +238,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                 # it may already be paid, and is answered so.
                 first = lookup_mod.already_bound({"lookup_id": "lk_1", "session_id": "cs_1", "session_expires_at": expires},
                                                  resend)["next_step"]
-                if "may already be paid" not in first or lookup_mod.SETTLE_NOT_BUILT not in first:
+                if "may already be paid" not in first or lookup_mod.SETTLE_STEP not in first:
                     wrong.append((("again-neither kept", resend), "a row that kept neither status is not called possibly paid"))
                 answers.append(("again-neither kept", None, first))
                 for fn, kept, text in answers:
@@ -254,10 +254,10 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     # are named, the answer says what follows if its payment event can no longer be resent.
                     expired_then = fn != "again-neither kept" and status == "expired"
                     if (kept != "paid" and not expired_then and lookup_mod.RESEND_LIMIT in text
-                            and lookup_mod.SETTLE_NOT_BUILT not in text and lookup_mod.SETTLE_IF_PAID not in text):
+                            and lookup_mod.SETTLE_STEP not in text and lookup_mod.SETTLE_STEP_IF_PAID not in text):
                         wrong.append((case, "a session that may since have been paid is not told what follows past the limits"))
-                    if lookup_mod.SETTLE_IF_PAID in text and (kept == "paid" or expired_then
-                                                              or lookup_mod.SETTLE_NOT_BUILT in text):
+                    if lookup_mod.SETTLE_STEP_IF_PAID in text and (kept == "paid" or expired_then
+                                                              or lookup_mod.SETTLE_STEP in text):
                         wrong.append((case, "a session paid, possibly paid, or expired at the bind told what follows if paid since"))
                     asked = bool(resend_word.search(without_limit.lower()))
                     if lookup_mod.RESEND_LIMIT in text and not asked:
@@ -287,7 +287,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                         if resend == [] and "settled or been returned" not in low:
                             wrong.append((case, "asks for a resend before the transfer has settled or been returned"))
                     if (fn != "again-neither kept" and status in ("open", "expired")
-                            and ("may already be paid" in low or lookup_mod.SETTLE_NOT_BUILT in text)):
+                            and ("may already be paid" in low or lookup_mod.SETTLE_STEP in text)):
                         wrong.append((case, "a session open or expired at the bind called possibly paid"))
     assert not wrong, wrong
 
@@ -501,7 +501,7 @@ def test_an_event_answered_before_the_bind_is_named_and_applies_when_resent(monk
         assert "resend" in body["next_step"]
         assert "from its Dashboard for 15 days after the event was created" in body["next_step"]
         assert "`stripe events resend` for 30" in body["next_step"]
-        # Q33 on #1670: until the settle step exists, a paid bind says what happens if its event cannot be resent.
+        # Q33 on #1670: a paid bind says what to do if its event cannot be resent: the checkout settle step.
         assert PAID_Q33 in body["next_step"]
         async with _hooks(db) as hook:  # Stripe resends the event it was answered for
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=done)).status_code == 200
@@ -1484,8 +1484,8 @@ def test_a_lookup_whose_answer_was_lost_answers_again_without_binding(monkeypatc
         assert "resend them from Stripe" in detail["next_step"]
         assert "evt_early" in detail["next_step"] and "evt_late" in detail["next_step"]
         assert "from its Dashboard for 15 days after the event was created" in detail["next_step"]
-        # The session was paid when it was bound (Q33 on #1670): the answer says the invoice stays pending until the
-        # settle step exists if the payment event can no longer be resent, as the bind's own answer did.
+        # The session was paid when it was bound (Q33 on #1670): the answer names the checkout settle step for a
+        # payment event that can no longer be resent, as the bind's own answer did.
         assert entry["session_payment_status"] == "paid"
         assert PAID_Q33 in detail["next_step"]
         # Answered from the earlier lookup's row: Stripe is not read, nothing is bound or recorded again.

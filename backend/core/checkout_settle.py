@@ -1,0 +1,152 @@
+"""FF-33-R001, Q33 on #1670: the checkout settle step.
+
+The checkout lookup binds the Checkout Session of a checkout whose Stripe reply was lost (core/invoice_checkout_lookup.py,
+core/provider_checkout_lookup.py), and that session's own payment event then settles the invoice. An event that
+reached us before the bind was answered 200 and never applied; Stripe resends an event for 30 days at most, and an
+event can be lost for other reasons. A payer whose payment was taken must not stay shown as unpaid (the lead, 24 Nov).
+
+So for an invoice the lookup bound, which Stripe shows paid and which is not settled here, an operator (platform billing
+authority, step-up, a reason, the fail-closed audit) asks Stripe for the bound session and its PaymentIntent, fresh, and
+the invoice is settled by the payment webhook's own function, as its event would have settled it:
+`routes.barn_invoice_payments.mark_invoice_paid` and `routes.service_provider_payments.mark_provider_invoice_paid`.
+There is no age test: the condition is "bound, paid at Stripe, not settled here", and the 30 days only say when a
+resend stops being possible.
+
+Before it settles, all of these must hold (Q33; Q34 point 3 and Q35: a lookup-bound invoice's destination is confirmed
+against the recorded account before any settle):
+  * the session read is the one the lookup bound, and Stripe shows it paid;
+  * its PaymentIntent is the session's, names this invoice in its metadata, and succeeded;
+  * the PaymentIntent and the session carry the claim's amount and currency;
+  * the PaymentIntent's destination is the account recorded for the attempt.
+Anything else is answered `held`, with what differs, and nothing is written. Stripe is read, never written, and no
+money moves.
+
+A second settle, or the payment event arriving after one, changes nothing: the route refuses an invoice already settled
+before it reads Stripe, and the webhook's function answers an invoice already paid without writing. If the event lands
+while Stripe is read, the function finds the invoice paid and the settle records nothing.
+
+Behind FINANCE_FEATURES=checkout_lookup for barn invoices and provider_checkout_lookup for provider invoices: each
+surface goes live on its own evidence (Q36 on #1714).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Dict, List, Optional
+from uuid import uuid4
+
+BARN_AUDIT_ACTION = "admin.billing.invoice.checkout_settle"
+PROVIDER_AUDIT_ACTION = "admin.billing.provider_invoice.checkout_settle"
+BARN_LEDGER_ACTION = "invoice.checkout_settle"
+PROVIDER_LEDGER_ACTION = "provider_invoice.checkout_settle"
+
+SETTLED = "settled"
+HELD = "held"
+ALREADY_SETTLED = "already_settled"
+
+# What the payment webhook's function answers when it finds the invoice already paid (barn), so a settle racing its own
+# event records nothing.
+ALREADY_PAID_SUMMARY = "invoice_already_paid"
+
+SETTLED_STEP = ("The invoice is settled from Stripe's record of its payment. Nothing else needs doing: if its payment "
+                "event is delivered later, it changes nothing.")
+
+NOT_BOUND = ("This invoice's checkout was not bound by the checkout lookup, so the settle step does not apply: an "
+             "ordinary checkout is settled by its own payment events. Nothing was read or changed.")
+ALREADY = ("This invoice is already settled, so the settle step changed nothing and did not read Stripe.")
+ALREADY_DURING_READ = ("This invoice was already settled by its payment event while Stripe was read; the settle step "
+                       "recorded nothing.")
+STRIPE_NOT_CONFIGURED = ("Stripe is not configured on this server, so nothing was read; the invoice was not changed.")
+STRIPE_UNREADABLE = "Stripe could not be read; nothing was changed. Try again."
+UNCONFIRMED = ("The settle step could not confirm whether it settled the invoice. Open the invoice: if it shows paid, it "
+               "was settled; if not, run the settle step again, which settles it only once.")
+
+# Each difference, said for the operator (`held_step`). A refusal from the webhook's own function is named by its code.
+WORDS = {
+    "session": "the session Stripe returned is not the one the lookup bound",
+    "session_not_paid": "Stripe does not show the session paid",
+    "payment_intent_missing": "the session has no PaymentIntent",
+    "payment_intent_not_the_sessions": "the PaymentIntent Stripe returned is not the session's",
+    "payment_intent_names_another_invoice": "the PaymentIntent names another invoice",
+    "payment_intent_not_succeeded": "the PaymentIntent has not succeeded",
+    "amount": "the amount is not the one claimed",
+    "currency": "the currency is not the one claimed",
+    "destination": "the money did not go to the account recorded for this attempt",
+}
+
+
+def intent_id(session: Dict[str, Any]) -> Optional[str]:
+    """The session's PaymentIntent id, whether Stripe returned it as an id or expanded."""
+    value = session.get("payment_intent")
+    if isinstance(value, dict):
+        value = value.get("id")
+    return value if isinstance(value, str) and value else None
+
+
+def _cents(value: Any) -> Optional[int]:
+    return value if type(value) is int else None
+
+
+def differences(session: Dict[str, Any], intent: Optional[Dict[str, Any]], *, session_id: str, invoice_id: str,
+                invoice_key: str, amount_cents: Any, currency: Any, destination: Any) -> List[str]:
+    """What keeps the settle from running, in a fixed order; empty when Stripe's record settles the claim. `invoice_key`
+    is the metadata key under which the checkout names its invoice on the PaymentIntent."""
+    found = []
+    if session.get("id") != session_id:
+        found.append("session")
+    if session.get("payment_status") != "paid":
+        found.append("session_not_paid")
+    if intent is None:
+        found.append("payment_intent_missing")
+        return found
+    if intent.get("id") != intent_id(session):
+        found.append("payment_intent_not_the_sessions")
+    if (intent.get("metadata") or {}).get(invoice_key) != invoice_id:
+        found.append("payment_intent_names_another_invoice")
+    if intent.get("status") != "succeeded":
+        found.append("payment_intent_not_succeeded")
+    claimed = _cents(amount_cents)
+    if claimed is None or _cents(intent.get("amount")) != claimed or _cents(session.get("amount_total")) != claimed:
+        found.append("amount")
+    want = str(currency or "").lower()
+    if not want or any(str(value or "").lower() != want for value in (intent.get("currency"), session.get("currency"))):
+        found.append("currency")
+    recorded = destination if isinstance(destination, str) and destination else None
+    if recorded is None or (intent.get("transfer_data") or {}).get("destination") != recorded:
+        found.append("destination")
+    return found
+
+
+def refusal_code(summary: str) -> str:
+    """The code of a refusal from the webhook's function: its summary's first word."""
+    return (summary or "").split(" ", 1)[0] or "refused"
+
+
+def held_step(differs: List[str]) -> str:
+    said = "; ".join(WORDS.get(code, f"the payment webhook's settle refused it ({code})") for code in differs)
+    return (f"Nothing was settled: {said}. The invoice was not changed. Check this payment in Stripe before settling the "
+            "invoice any other way.")
+
+
+def evidence(session: Dict[str, Any], intent: Dict[str, Any], *, now: str) -> Dict[str, Any]:
+    """The payment's evidence for the webhook's function: Stripe's own record, read by this step, with no event."""
+    raw = json.dumps({"session": session, "payment_intent": intent}, sort_keys=True, default=str).encode()
+    return {"event_id": None, "event_type": "operator.checkout_settle", "object_id": session.get("id"),
+            "source_created": None, "received_at": now, "authenticity": "authenticated_provider_response",
+            "raw_sha256": hashlib.sha256(raw).hexdigest(), "parse_result": "parsed"}
+
+
+def ledger_entry(*, action: str, settle_id: str, invoice: Dict[str, Any], session_id: str, payment_intent_id: str,
+                 reason: str, user: Dict[str, Any], now: str) -> Dict[str, Any]:
+    """The settle's billing-actions row, keyed by its audit intent's id. Written only when it settles."""
+    return {
+        "id": f"billing_action_{uuid4().hex[:12]}", "action": action, "tier": "platform", "settle_id": settle_id,
+        "invoice_id": invoice["id"], "barn_id": invoice.get("barn_id"), "verdict": SETTLED, "session_id": session_id,
+        "payment_intent_id": payment_intent_id, "reason": reason,
+        "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
+    }
+
+
+async def note_audit(db, settle_id: str, recorded: Optional[bool]) -> None:
+    """Keep on the row whether the audit outcome row was stored (as the lookup does)."""
+    await db.billing_actions.update_one({"settle_id": settle_id}, {"$set": {"audit_outcome_recorded": recorded}})

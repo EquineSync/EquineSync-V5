@@ -2043,6 +2043,108 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "action": entry,
         }
 
+    @router.post("/admin/billing/invoices/{invoice_id}/checkout-settle")
+    async def settle_bound_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
+                                            user=Depends(get_current_user)):
+        """FF-33-R001, Q33 on #1670: settle a barn invoice whose checkout the lookup bound, once Stripe shows its session
+        paid, with the payment webhook's own function (rules in core/checkout_settle.py). Reads the session and its
+        PaymentIntent fresh; never writes to Stripe, and no money moves. Anything but a succeeded PaymentIntent of the
+        bound session, for the claim's amount, currency and destination, leaves the invoice as it was.
+        Behind FINANCE_FEATURES=checkout_lookup."""
+        _require_billing_action(user, "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle")  # FF-42-R001 H3
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the lookup
+        if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
+            raise HTTPException(404, "Not found")
+        from core import checkout_settle as settle
+        from core import platform_service_fee as psf
+        from routes import barn_invoice_payments as barn_hooks
+        invoice = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        if invoice.get("status") in {"paid", "refunded", "partially_refunded"}:
+            raise HTTPException(409, settle.ALREADY)
+        bind = await lookup.earlier_bind(db, invoice)
+        command = invoice.get("financial_command") or {}
+        receipt = (await db[lookup.commands.COLLECTION].find_one({"_id": command["id"]})) if bind else None
+        if (bind is None or invoice.get("stripe_checkout_session_id") != bind["session_id"] or not receipt
+                or receipt.get("state") != "provider_pending" or receipt.get("session_id") != bind["session_id"]
+                or receipt.get("bound_by_lookup") != bind["lookup_id"]):
+            raise HTTPException(409, settle.NOT_BOUND)
+        if invoice.get("status") not in {"open", "overdue"}:
+            raise HTTPException(409, f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was "
+                                     "read or changed.")
+        details, session_id = receipt.get("details") or {}, bind["session_id"]
+        try:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except ValueError:  # no key configured: answered, never an unhandled error
+            raise HTTPException(503, settle.STRIPE_NOT_CONFIGURED)
+        try:
+            session = lookup.plain(await asyncio.to_thread(client.v1.checkout.sessions.retrieve, session_id))
+            intent_ref = settle.intent_id(session)
+            intent = (lookup.plain(await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_ref))
+                      if intent_ref else None)
+        except stripe.StripeError as exc:
+            logger.warning("invoice checkout settle: Stripe could not be read (%s)", type(exc).__name__)
+            raise HTTPException(502, settle.STRIPE_UNREADABLE)
+        differs = settle.differences(session, intent, session_id=session_id, invoice_id=invoice_id,
+                                     invoice_key="equinesync_invoice_id", amount_cents=details.get("amount_cents"),
+                                     currency=details.get("currency"), destination=details.get("destination_account_id"))
+        before = {"status": invoice.get("status"), "command_state": command.get("state")}
+        now = lookup.now_iso()
+        entry, refused_detail = None, None
+        # Stripe has been read; from here the settle is audited fail-closed: a durable intent row before the webhook's
+        # function can write, and an outcome row after ("uncertain" if its write cannot be confirmed).
+        async with audit.required_action(
+            action=settle.BARN_AUDIT_ACTION, user=user, request=request, resource_type="invoice", resource_id=invoice_id,
+            metadata={"command_id": command.get("id"), "lookup_id": bind["lookup_id"], "session_id": session_id,
+                      "payment_intent_id": intent_ref, "differs": differs, "reason": body.reason, "before": before},
+        ) as act:
+            current = (await db.invoices.find_one({"id": invoice_id}, {"_id": 0, "status": 1}) or {}) if not differs else {}
+            if current.get("status") in {"paid", "refunded", "partially_refunded"}:
+                refused_detail = settle.ALREADY_DURING_READ  # its own event settled it while Stripe was read
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
+            elif not differs:
+                act.effect_started()  # the webhook's function writes the invoice, its receipt and its fee
+                try:
+                    status, summary, _ = await barn_hooks.mark_invoice_paid(
+                        db, invoice_id, session, settled=details.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
+                        event_evidence=settle.evidence(session, intent, now=now))
+                except Exception:
+                    logger.exception("invoice checkout settle %s: its write could not be confirmed", act.action_id)
+                    raise HTTPException(500, settle.UNCONFIRMED)
+                if status == barn_hooks.ledger.STATUS_OK and settle.refusal_code(summary) == settle.ALREADY_PAID_SUMMARY:
+                    refused_detail = settle.ALREADY_DURING_READ  # its event landed after the read above: no write
+                    act.outcome_override, act.status_override = "refused", 409
+                    act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
+                elif status != barn_hooks.ledger.STATUS_OK:
+                    differs = [settle.refusal_code(summary)]
+                else:
+                    entry = await lookup.insert_row(db, settle.ledger_entry(
+                        action=settle.BARN_LEDGER_ACTION, settle_id=act.action_id, invoice=invoice,
+                        session_id=session_id, payment_intent_id=intent_ref, reason=body.reason, user=user, now=now))
+                    act.note(verdict=settle.SETTLED, payment_intent_id=intent_ref, billing_action_id=entry["id"],
+                             before=before, after={"status": "paid", "command_state": None})
+            if differs:
+                refused_detail = {"verdict": settle.HELD, "settled": False, "invoice_id": invoice_id,
+                                  "session_id": session_id, "payment_intent_id": intent_ref, "differs": differs,
+                                  "next_step": settle.held_step(differs)}
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(verdict=settle.HELD, differs=differs, payment_intent_id=intent_ref, before=before, after=before)
+        if refused_detail is not None:
+            raise HTTPException(409, refused_detail)
+        summary = act.summary()
+        try:
+            await settle.note_audit(db, act.action_id, summary["audit_outcome_recorded"])
+            entry, status_stored = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}, True
+        except Exception:
+            logger.exception("invoice checkout settle %s: the audit outcome status was not stored on its row",
+                             act.action_id)
+            status_stored = False
+        return {"audit": summary, "audit_status_stored": status_stored, "verdict": settle.SETTLED, "settled": True,
+                "invoice_id": invoice_id, "session_id": session_id, "payment_intent_id": intent_ref, "differs": [],
+                "next_step": settle.SETTLED_STEP, "action": entry}
+
     @router.post("/admin/billing/provider-invoices/{invoice_id}/checkout-lookup")
     async def look_up_lost_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
                                                      user=Depends(get_current_user)):
@@ -2219,6 +2321,104 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           else plookup.next_step(verdict, projection)),
             "action": entry,
         }
+
+    @router.post("/admin/billing/provider-invoices/{invoice_id}/checkout-settle")
+    async def settle_bound_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
+                                                     user=Depends(get_current_user)):
+        """FF-33-R001, Q33 on #1670: settle a provider invoice whose checkout the lookup bound, once Stripe shows its
+        session paid, with the payment webhook's own function (rules in core/checkout_settle.py), which confirms the
+        destination against the recorded account first (Q34 point 3, Q35). Reads the session and its PaymentIntent
+        fresh; never writes to Stripe, and no money moves. Behind its own switch, FINANCE_FEATURES=provider_checkout_lookup
+        (Q36 on #1714); the barn lookup's checkout_lookup does not open it."""
+        _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle")  # H3
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the lookup
+        if not finance_features.enabled(finance_features.PROVIDER_CHECKOUT_LOOKUP):
+            raise HTTPException(404, "Not found")
+        from core import checkout_settle as settle
+        from core import platform_service_fee as psf
+        from routes import service_provider_payments as provider_hooks
+        invoice = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Provider invoice not found")
+        if invoice.get("status") in {"paid", "refunded", "partially_refunded"}:
+            raise HTTPException(409, settle.ALREADY)
+        bind, session_id = invoice.get("checkout_lookup_bind") or {}, invoice.get("stripe_checkout_session_id")
+        if not bind or not session_id or bind.get("session_id") not in (None, session_id) or invoice.get("financial_effect"):
+            raise HTTPException(409, settle.NOT_BOUND)
+        if invoice.get("status") not in {"open", "overdue"}:
+            raise HTTPException(409, f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was "
+                                     "read or changed.")
+        try:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except ValueError:  # no key configured: answered, never an unhandled error
+            raise HTTPException(503, settle.STRIPE_NOT_CONFIGURED)
+        try:
+            session = lookup.plain(await asyncio.to_thread(client.v1.checkout.sessions.retrieve, session_id))
+            intent_ref = settle.intent_id(session)
+            intent = (lookup.plain(await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_ref))
+                      if intent_ref else None)
+        except stripe.StripeError as exc:
+            logger.warning("provider checkout settle: Stripe could not be read (%s)", type(exc).__name__)
+            raise HTTPException(502, settle.STRIPE_UNREADABLE)
+        differs = settle.differences(session, intent, session_id=session_id, invoice_id=invoice_id,
+                                     invoice_key="provider_invoice_id", amount_cents=invoice.get("amount_charged_cents"),
+                                     currency=invoice.get("currency") or "USD",
+                                     destination=invoice.get("payee_connect_account_id"))
+        before = {"status": invoice.get("status"), "settlement_status": invoice.get("settlement_status")}
+        now = lookup.now_iso()
+        entry, refused_detail = None, None
+        async with audit.required_action(
+            action=settle.PROVIDER_AUDIT_ACTION, user=user, request=request, resource_type="provider_invoice",
+            resource_id=invoice_id,
+            metadata={"lookup_id": bind.get("lookup_id"), "destination_basis": bind.get("destination_basis"),
+                      "session_id": session_id, "payment_intent_id": intent_ref, "differs": differs,
+                      "reason": body.reason, "before": before},
+        ) as act:
+            current = ((await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0, "status": 1}) or {})
+                       if not differs else {})
+            if current.get("status") in {"paid", "refunded", "partially_refunded"}:
+                # Its own event settled it while Stripe was read. (The webhook's function answers an invoice already
+                # paid by this PaymentIntent as it answers its own settle, so this read is what tells them apart.)
+                refused_detail = settle.ALREADY_DURING_READ
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
+            elif not differs:
+                act.effect_started()  # the webhook's function writes the invoice
+                try:
+                    status, summary, _ = await provider_hooks.mark_provider_invoice_paid(
+                        db, invoice_id, session, settled=invoice.get("payment_rail") == psf.RAIL_BANK_TRANSFER)
+                    after = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0}) or {}
+                except Exception:
+                    logger.exception("provider checkout settle %s: its write could not be confirmed", act.action_id)
+                    raise HTTPException(500, settle.UNCONFIRMED)
+                if status != provider_hooks.ledger.STATUS_OK:
+                    differs = [settle.refusal_code(summary)]
+                else:
+                    entry = await lookup.insert_row(db, settle.ledger_entry(
+                        action=settle.PROVIDER_LEDGER_ACTION, settle_id=act.action_id, invoice=invoice,
+                        session_id=session_id, payment_intent_id=intent_ref, reason=body.reason, user=user, now=now))
+                    act.note(verdict=settle.SETTLED, payment_intent_id=intent_ref, billing_action_id=entry["id"],
+                             before=before, after={"status": after.get("status"),
+                                                   "settlement_status": after.get("settlement_status")})
+            if differs:
+                refused_detail = {"verdict": settle.HELD, "settled": False, "invoice_id": invoice_id,
+                                  "session_id": session_id, "payment_intent_id": intent_ref, "differs": differs,
+                                  "next_step": settle.held_step(differs)}
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(verdict=settle.HELD, differs=differs, payment_intent_id=intent_ref, before=before, after=before)
+        if refused_detail is not None:
+            raise HTTPException(409, refused_detail)
+        summary = act.summary()
+        try:
+            await settle.note_audit(db, act.action_id, summary["audit_outcome_recorded"])
+            entry, status_stored = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}, True
+        except Exception:
+            logger.exception("provider checkout settle %s: the audit outcome status was not stored on its row",
+                             act.action_id)
+            status_stored = False
+        return {"audit": summary, "audit_status_stored": status_stored, "verdict": settle.SETTLED, "settled": True,
+                "invoice_id": invoice_id, "session_id": session_id, "payment_intent_id": intent_ref, "differs": [],
+                "next_step": settle.SETTLED_STEP, "action": entry}
 
     @router.post("/admin/billing/barn-credit/applications/{entry_id}/give-back")
     async def give_back_abandoned_barn_credit(entry_id: str, body: BarnCreditGiveBackBody, request: Request,
