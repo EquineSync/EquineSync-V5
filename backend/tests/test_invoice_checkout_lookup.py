@@ -225,6 +225,12 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     assert "once the session is paid" not in step
     if status in ("complete", "expired"):
         assert "may since have been paid" not in step, step
+    # Past Stripe's resend limits an expired session's invoice stays held (its release is not built); any other may be
+    # paid, and the settle step follows instead (the review of the settle PR).
+    if status == "expired":
+        assert " The invoice then stays held." in step and "checkout settle step" not in step, step
+    else:
+        assert "stays held" not in step and "checkout settle step" in step, step
 
 
 def test_every_answer_is_true_for_what_the_session_can_still_do():
