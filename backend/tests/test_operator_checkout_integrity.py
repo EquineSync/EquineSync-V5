@@ -75,6 +75,51 @@ def test_operator_paid_write_selector_matches_only_the_original_eligible_claim(m
     asyncio.run(barn.scenario(check, monkeypatch))
 
 
+@pytest.mark.parametrize("stage", ["first_read", "after_unmatched_write"])
+def test_recovery_does_not_release_a_different_held_claim(monkeypatch, stage):
+    """Only observe the proposed release. The fixture with a different claim is a separate read-only snapshot."""
+    async def check(c, db, actors, actor):
+        row, _ = await bound_barn(c, db, actors, actor, monkeypatch)
+        original, receipts = await barn._state(db, row)
+        paid = deepcopy(original)
+        paid.update(status="paid", stripe_payment_intent_id=barn.INTENT)
+        paid["financial_command"]["id"] = "fixture-later-claim"
+        writer = barn_invoice_payments.mark_invoice_paid
+        find = AsyncIOMotorCollection.find_one
+        reads, release_attempts = [], []
+
+        async def read_snapshot(collection, *args, **kwargs):
+            if collection.name != "invoices":
+                return await find(collection, *args, **kwargs)
+            reads.append(1)
+            return deepcopy(original if stage == "after_unmatched_write" and len(reads) == 1 else paid)
+
+        async def unmatched(collection, selector, update):
+            assert collection.name == "invoices" and update["$set"]["status"] == "paid"
+            return SimpleNamespace(matched_count=0)
+
+        async def observe_release(db_, invoice, obj, *, state):
+            release_attempts.append(invoice["financial_command"]["id"])
+            return False
+
+        async def inspect_recovery(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(AsyncIOMotorCollection, "find_one", read_snapshot)
+                patch.setattr(AsyncIOMotorCollection, "update_one", unmatched)
+                patch.setattr(invoice_financial_commands, "finish_webhook", observe_release)
+                return await writer(*args, **kwargs)
+
+        monkeypatch.setattr(barn_invoice_payments, "mark_invoice_paid", inspect_recovery)
+        capture_audit(monkeypatch, [])
+        result = await barn._settle(db, row)
+        assert result.status_code == 409 and len(reads) == (1 if stage == "first_read" else 2), result.text
+        assert release_attempts == []
+        assert await barn._state(db, row) == (original, receipts)
+        assert await barn._settle_rows(db) == []
+
+    asyncio.run(barn.scenario(check, monkeypatch))
+
+
 @pytest.mark.parametrize("status", ["partially_refunded", "refunded"])
 def test_claim_only_release_records_the_observed_invoice_status(monkeypatch, status):
     async def check(c, db, actors, actor):
@@ -134,11 +179,11 @@ def test_lost_release_acknowledgment_does_not_claim_a_known_release(monkeypatch,
         assert after["financial_command"] is None
         [event] = [event for event in sink if event["action"] == "admin.billing.invoice.checkout_settle"]
         assert event["outcome"] == "uncertain"
-        assert event["metadata"]["before"] == {"status": initial["status"], "command_state": "provider_pending"}
+        assert event["metadata"].get("before") == {"status": initial["status"], "command_state": "provider_pending"}
         if readable:
             assert event["metadata"]["after"] == {"status": after["status"], "command_state": None}
         else:
-            assert event["metadata"]["after"]["command_state"] == "not_read"
+            assert event["metadata"].get("after") == {"status": "not_read", "command_state": "not_read"}
         entries = await barn._settle_rows(db)
         if claim_only:
             assert entries == []
@@ -154,7 +199,7 @@ def test_provider_refusal_keeps_its_reason_and_marks_unread_after_state(monkeypa
         row, session = await provider._bound(c, world, monkeypatch, "bank_transfer")
         world.fake.pay(session)
         initial = await provider._state(world.db, row)
-        code = "provider_invoice_destination_requires_reconciliation"
+        code = "invoice_destination_requires_reconciliation"
         find = AsyncIOMotorCollection.find_one
         refused = False
 
