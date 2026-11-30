@@ -237,16 +237,16 @@ def test_existing_guardian_later_known_to_be_a_minor_still_receives_ward_notices
 def test_a_guardian_hold_effective_during_link_change_precedes_its_notice(client, setup_links, monkeypatch):
     from core import rider_profile_links, safeguarding
     from core.db import db as motor
-    audience = rider_profile_links._audience
+    tell = rider_profile_links._notices
     opened = []
-    async def file_before_first_profile_fence(store, barn_id, profile_id):
-        if profile_id == "child-a" and not opened:
+    async def file_before_first_profile_fence(store, barn, rider, before, after, revision, stamp):
+        if after == "child-a" and not opened:
             reporter = await motor.users.find_one({"id": "trainer_br"})
             held = await safeguarding.create_report(motor, reporter, details="Synthetic protected report",
                 about_user_id="guardian-a", about_description=None, student_profile_id="child-a", anonymous=True, evidence_urls=[])
             opened.append(held["id"])
-        return await audience(store, barn_id, profile_id)
-    monkeypatch.setattr(rider_profile_links, "_audience", file_before_first_profile_fence)
+        return await tell(store, barn, rider, before, after, revision, stamp)
+    monkeypatch.setattr(rider_profile_links, "_notices", file_before_first_profile_fence)
     ok(link(client, "child-a"))
     assert len(opened) == 1 and setup_links.safeguarding_reports.find_one({"id": opened[0]})["guardian_notice_exception"]
     assert set(notices(setup_links)) == {"guardian-both"}
@@ -264,3 +264,20 @@ def test_unkeyed_create_with_a_lost_confirmation_asks_to_check_the_official_reco
         "full_name": "Ordinary rider", "age": 15, "student_profile_id": "child-b"})
     assert created.status_code == 503
     assert "check the rider records before creating another" in created.json()["detail"].lower()
+
+
+def test_known_preinsert_notice_failure_releases_quick_add_claim_for_same_key(client, setup_links, monkeypatch):
+    from pymongo.errors import OperationFailure
+    async def fail(*args, **kwargs):
+        raise OperationFailure("Synthetic failure before rider insert")
+    hdr = {**headers("manager_br"), "X-Editor-Request-ID": "link-preinsert-claim"}
+    body = {"full_name": "Recoverable rider", "age": 15, "student_profile_id": "child-a"}
+    with monkeypatch.context() as patch:
+        patch.setattr(in_app_notices, "update_one", fail)
+        result = client.post("/api/riders", headers=hdr, json=body)
+    assert result.status_code == 503
+    assert setup_links.riders.count_documents({"full_name": "Recoverable rider"}) == 0
+    assert setup_links.quick_add_command_receipts.count_documents({"request_id": "link-preinsert-claim"}) == 0
+    ok(client.post("/api/riders", headers=hdr, json=body))
+    assert setup_links.riders.count_documents({"full_name": "Recoverable rider"}) == 1
+    assert setup_links.notifications.count_documents({"event_type": KIND}) == 2
