@@ -237,3 +237,58 @@ describe.each(screens)("$name instruction review", ({ name, Page, control }) => 
     expect(reads()).toBe(2);
   });
 });
+
+const movedHold = { horse_id: "old-comet", horse_name: "Old Comet", urgent: true, task_ids: ["walk"],
+  merged_into: { id: null, name: null } };
+
+test.each([
+  ["a null row", null],
+  ["an absent horse identity", { urgent: true }],
+  ["a blank horse identity", { horse_id: "  ", urgent: true }],
+  ["a numeric horse identity", { horse_id: 4, urgent: true }],
+  ["an absent urgency", { horse_id: "other" }],
+  ["a textual urgency", { horse_id: "other", urgent: "false" }],
+  ["a merged row missing its task list", { horse_id: "old-comet", urgent: true, merged_into: { id: null, name: null } }],
+  ["a malformed task list", { ...movedHold, task_ids: "walk" }],
+  ["a blank moved task identity", { ...movedHold, task_ids: ["  "] }],
+  ["a numeric moved task identity", { ...movedHold, task_ids: [3] }],
+])("%s in a nonempty answer cannot replace a known moved-task hold", async (_reason, malformed) => {
+  mine = () => Promise.resolve({ data: { items: [movedHold] } });
+  await rehab();
+  expect(screen.queryByTestId("task-instruction-review-old-comet")?.textContent ?? "").toContain("Urgent");
+  mine = () => Promise.resolve({ data: { items: [{ horse_id: "comet", urgent: false, version: 3 }, malformed] } });
+  await readAgainOnFocus();
+  expect(screen.queryByText(failedCheck)).toBeTruthy();
+  expect(screen.queryByTestId("task-instruction-review-old-comet")?.textContent ?? "").toContain("Urgent");
+  expect(screen.queryByTestId("task-instruction-review-comet")).toBeNull();
+  fireEvent.click(screen.getByTestId("rehab-complete-walk"));
+  expect(enqueueComplete).not.toHaveBeenCalled();
+});
+
+test("a readable nonempty replacement applies routine and urgent rows with optional metadata omitted", async () => {
+  mine = () => Promise.resolve({ data: { items: [movedHold] } });
+  await rehab();
+  expect(screen.queryByTestId("task-instruction-review-old-comet")?.textContent ?? "").toContain("Urgent");
+  mine = () => Promise.resolve({ data: { items: [
+    { horse_id: "comet", urgent: false, version: 4 },
+    { horse_id: "other", urgent: true },
+    { horse_id: "retired", urgent: true, merged_into: { id: null, name: null }, task_ids: [] },
+  ] } });
+  await readAgainOnFocus();
+  expect(screen.queryByText(failedCheck)).toBeNull();
+  expect(screen.queryByTestId("task-instruction-review-old-comet")).toBeNull();
+  expect(screen.queryByTestId("task-instruction-review-comet")?.textContent ?? "").toContain("Review version 4");
+  fireEvent.click(screen.getByTestId("rehab-complete-walk"));
+  await waitFor(() => expect(enqueueComplete).toHaveBeenCalledTimes(1));
+});
+
+test("sealing an already unchecked page removes its warning and its retry", async () => {
+  mine = () => Promise.reject(new Error("offline"));
+  await rehab();
+  expect(screen.queryByText(failedCheck)).toBeTruthy();
+  await act(async () => { await sealRecovery(); });
+  expect(screen.queryByText(failedCheck)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  await readAgainOnFocus();
+  expect(reads()).toBe(1);
+});
