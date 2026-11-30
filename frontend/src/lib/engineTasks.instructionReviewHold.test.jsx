@@ -161,7 +161,7 @@ describe.each(screens)("$name instruction review", ({ name, Page, control }) => 
   }
 
   async function assertHeld() {
-    expect(screen.queryByTestId("task-instruction-review-comet")?.textContent).toContain("Urgent");
+    expect(screen.queryByTestId("task-instruction-review-comet")?.textContent ?? "").toContain("Urgent");
     if (name === "Turnout") {
       expect(screen.getByTestId(control)).toBeDisabled();
       expect(screen.getByTestId("turnout-skip-out")).toBeEnabled();
@@ -209,7 +209,7 @@ describe.each(screens)("$name instruction review", ({ name, Page, control }) => 
 
   test("an absent route clears the previous hold without showing a failed-check notice", async () => {
     await openPage();
-    expect(screen.queryByTestId("task-instruction-review-comet")?.textContent).toContain("Urgent");
+    expect(screen.queryByTestId("task-instruction-review-comet")?.textContent ?? "").toContain("Urgent");
     mine = () => Promise.reject({ response: { status: 404 } });
     await readAgainOnFocus();
     expect(screen.queryByText(failedCheck)).toBeNull();
