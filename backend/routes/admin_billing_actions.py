@@ -1293,7 +1293,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not recorded:
                 detail = "Invoice not found" if recorded is None else "This operation did not void the invoice. Refresh it before retrying."
                 return JSONResponse(status_code=refusal_status,
-                                    content={"ok": False, "detail": detail, "state": ops.STATE_NOT_EFFECTED,
+                                    content={"ok": False, "detail": detail,
                                              **act.summary(), **op.summary()})
             resp = ops.scrub_receipt({"ok": True, "status": "void", "action": entry, **act.summary(), **op.summary()})
             op.set_receipt(resp)
