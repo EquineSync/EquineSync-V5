@@ -2121,14 +2121,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         try:
             session = lookup.plain(await asyncio.to_thread(client.v1.checkout.sessions.retrieve, session_id))
             intent_ref = settle.intent_id(session)
-            intent = (lookup.plain(await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_ref))
+            intent = (lookup.plain(await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_ref,
+                                                          params={"expand": ["latest_charge"]}))
                       if intent_ref else None)
-        except stripe.StripeError as exc:
+            differs = settle.differences(session, intent, session_id=session_id, invoice_id=invoice_id,
+                                         invoice_key="equinesync_invoice_id", amount_cents=details.get("amount_cents"),
+                                         currency=details.get("currency"), destination=details.get("destination_account_id"))
+        except (stripe.StripeError, settle.UnreadableCharge) as exc:
             logger.warning("invoice checkout settle: Stripe could not be read (%s)", type(exc).__name__)
             raise HTTPException(502, settle.STRIPE_UNREADABLE)
-        differs = settle.differences(session, intent, session_id=session_id, invoice_id=invoice_id,
-                                     invoice_key="equinesync_invoice_id", amount_cents=details.get("amount_cents"),
-                                     currency=details.get("currency"), destination=details.get("destination_account_id"))
         before = {"status": invoice.get("status"), "command_state": command.get("state")}
         now = lookup.now_iso()
         entry, refused_detail, verdict = None, None, settle.SETTLED
@@ -2480,15 +2481,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         try:
             session = lookup.plain(await asyncio.to_thread(client.v1.checkout.sessions.retrieve, session_id))
             intent_ref = settle.intent_id(session)
-            intent = (lookup.plain(await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_ref))
+            intent = (lookup.plain(await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_ref,
+                                                          params={"expand": ["latest_charge"]}))
                       if intent_ref else None)
-        except stripe.StripeError as exc:
+            differs = settle.differences(session, intent, session_id=session_id, invoice_id=invoice_id,
+                                         invoice_key="provider_invoice_id", amount_cents=invoice.get("amount_charged_cents"),
+                                         currency=invoice.get("currency") or "USD",
+                                         destination=invoice.get("payee_connect_account_id"))
+        except (stripe.StripeError, settle.UnreadableCharge) as exc:
             logger.warning("provider checkout settle: Stripe could not be read (%s)", type(exc).__name__)
             raise HTTPException(502, settle.STRIPE_UNREADABLE)
-        differs = settle.differences(session, intent, session_id=session_id, invoice_id=invoice_id,
-                                     invoice_key="provider_invoice_id", amount_cents=invoice.get("amount_charged_cents"),
-                                     currency=invoice.get("currency") or "USD",
-                                     destination=invoice.get("payee_connect_account_id"))
         before = {"status": invoice.get("status"), "settlement_status": invoice.get("settlement_status")}
         now = lookup.now_iso()
         entry, refused_detail, held_after, stripe_failed = None, None, before, False

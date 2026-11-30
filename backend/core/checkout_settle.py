@@ -17,7 +17,9 @@ against the recorded account before any settle):
   * the session read is the one the lookup bound, and Stripe shows it paid;
   * its PaymentIntent is the session's, names this invoice in its metadata, and succeeded;
   * the PaymentIntent and the session carry the claim's amount and currency;
-  * the PaymentIntent's destination is the account recorded for the attempt.
+  * the PaymentIntent's destination is the account recorded for the attempt;
+  * its expanded latest charge shows no refund, full or partial, and no dispute (Q38).
+A succeeded payment whose latest charge cannot be read is answered STRIPE_UNREADABLE.
 Anything else is answered `held`, with what differs, and nothing is written. Stripe is read, never written, and no
 money moves.
 
@@ -111,6 +113,8 @@ WORDS = {
     "amount": "the amount is not the one claimed",
     "currency": "the currency is not the one claimed",
     "destination": "the money did not go to the account recorded for this attempt",
+    "charge_refunded": "some or all of this payment was refunded",
+    "charge_disputed": "this payment was disputed",
     "invoice_paid_by_another_payment_intent": ("the invoice is recorded paid by another payment, not this session's "
                                                "PaymentIntent"),
 }
@@ -159,6 +163,25 @@ def _cents(value: Any) -> Optional[int]:
     return value if type(value) is int else None
 
 
+class UnreadableCharge(ValueError):
+    """The expanded record cannot establish both the refund amount and the dispute flag."""
+
+
+def _charge_differences(charge: Any) -> List[str]:
+    if not isinstance(charge, dict) or charge.get("object") != "charge":
+        raise UnreadableCharge
+    refunded = _cents(charge.get("amount_refunded"))
+    disputed = charge.get("disputed")
+    if refunded is None or refunded < 0 or not isinstance(disputed, bool):
+        raise UnreadableCharge
+    found = []
+    if refunded > 0:
+        found.append("charge_refunded")
+    if disputed:
+        found.append("charge_disputed")
+    return found
+
+
 def differences(session: Dict[str, Any], intent: Optional[Dict[str, Any]], *, session_id: str, invoice_id: str,
                 invoice_key: str, amount_cents: Any, currency: Any, destination: Any) -> List[str]:
     """What keeps the settle from running, in a fixed order; empty when Stripe's record settles the claim. `invoice_key`
@@ -177,6 +200,8 @@ def differences(session: Dict[str, Any], intent: Optional[Dict[str, Any]], *, se
         found.append("payment_intent_names_another_invoice")
     if intent.get("status") != "succeeded":
         found.append("payment_intent_not_succeeded")
+    else:
+        found.extend(_charge_differences(intent.get("latest_charge")))
     claimed = _cents(amount_cents)
     if claimed is None or _cents(intent.get("amount")) != claimed or _cents(session.get("amount_total")) != claimed:
         found.append("amount")
