@@ -27,8 +27,12 @@ test.each([true, false])("FF-16-R001 family finds only its linked rider when pra
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/riders");
 });
 
-test.each([true, false])("FF-16-R001 staff Lessons roster follows the server's practice switch (%s)", async offered => {
-  useAuth.mockReturnValue({ user: { id: "t", role: "trainer", barn_id: "b" } });
+test.each([
+  ["trainer", true, true], ["trainer", false, false],
+  ["admin", true, true], ["barn_owner", true, true], ["barn_manager", true, true],
+  ["groom", true, false], ["working_student", true, false],
+])("FF-16-R001 the %s Lessons roster with practice available %s offers a profile link %s", async (role, available, offered) => {
+  useAuth.mockReturnValue({ user: { id: "t", role, barn_id: "b" } });
   let settle;
   const capability = new Promise(resolve => { settle = resolve; });
   api.get.mockImplementation(async url => {
@@ -42,7 +46,7 @@ test.each([true, false])("FF-16-R001 staff Lessons roster follows the server's p
   });
   render(<MemoryRouter><Lessons /></MemoryRouter>);
   await screen.findByText(rider.name, { selector: "div" });
-  await act(async () => settle(offered));
+  await act(async () => settle(available));
   if (offered) expect(screen.queryByRole("link", { name: /rider profile/i })).toHaveAttribute("href", "/rider-profiles/r1");
   else expect(screen.queryByRole("link", { name: /rider profile/i })).not.toBeInTheDocument();
 });

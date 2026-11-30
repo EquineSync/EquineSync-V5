@@ -44,6 +44,7 @@ beforeEach(() => {
 test("FF-16-R001 displays the returned identity, trainer, lesson context and recorded horses independently of ownership", async () => {
   show();
   expect(await screen.findByRole("heading", { name: "Casey Rider" })).toBeInTheDocument();
+  expect(screen.queryByText("Age 13–17")).toBeInTheDocument();
   for (const text of [/Robin Trainer/, /Guardian/, /Raven/, /2:00 PM/i]) expect(screen.queryByText(text)).not.toBeNull();
   expect(screen.getByText(/last 90 days and ahead/)).toBeInTheDocument();
   expect(screen.queryByText(/PRIVATE/)).not.toBeInTheDocument();
@@ -73,16 +74,40 @@ test("FF-16-R001 a minor keeps their own profile when history is refused, with n
 });
 
 test.each(["barn_owner", "admin", "barn_manager", "trainer"])("FF-16-R001 %s can choose a rider from the staff directory", async role => {
+  replies[root + "/profile"] = { ...profile, relationship: "staff" };
   show(role, "/rider-profiles");
-  await waitFor(() => expect(screen.queryByRole("link", { name: "Casey Rider" })?.getAttribute("href")).toBe("/rider-profiles/r1"));
+  await act(async () => {});
+  const link = screen.queryByRole("link", { name: "Casey Rider" });
+  expect(link).toHaveAttribute("href", "/rider-profiles/r1");
+  fireEvent.click(link);
+  await screen.findByRole("heading", { name: "Casey Rider" });
+  expect(screen.queryByText("Barn staff")).toBeInTheDocument();
+  expect(api.get.mock.calls.filter(([url]) => url === root + "/profile")).toHaveLength(1);
 });
-test.each(["working_student", "groom", "parent", "veterinarian"])("FF-16-R001 %s is never offered the staff rider directory", async role => {
+test.each(["working_student", "groom", "parent", "horse_owner", "rider", "veterinarian"])("FF-16-R001 %s is never offered the staff rider directory", async role => {
   show(role, "/rider-profiles");
   await act(async () => {});
   expect(screen.queryByText(/unavailable/i)).not.toBeNull();
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/riders");
   expect(screen.queryByRole("link", { name: "Casey Rider" })).not.toBeInTheDocument();
 });
+
+test.each([403, 404])("FF-16-R001 a refused directory availability read (%s) names the unavailable directory", async status => {
+  replies["/practice/available"] = () => failure(status);
+  show("trainer", "/rider-profiles");
+  await act(async () => {});
+  expect(screen.queryByRole("status")).toHaveTextContent(/^Rider directory is unavailable\.$/);
+  expect(api.get.mock.calls.map(([url]) => url)).toEqual(["/practice/available"]);
+  expect(screen.queryByText(/PRIVATE REFUSAL/)).not.toBeInTheDocument();
+});
+
+test.each([[0, "0 lessons"], [1, "1 lesson"], [2, "2 lessons"]])(
+  "FF-16-R001 the recent lesson count reads %s with the matching noun", async (recent, count) => {
+    replies[root + "/profile"] = { ...profile, lessons: { ...profile.lessons, recent } };
+    show();
+    await screen.findByRole("heading", { name: "Casey Rider" });
+    expect(screen.queryByText(count + " in the last 90 days · 2 upcoming")).toBeInTheDocument();
+  });
 
 test("FF-16-R001 switch off or refused profile never falls through to history", async () => {
   replies[root + "/profile"] = () => failure(404);
@@ -145,16 +170,26 @@ test("FF-16-R009 uses separate server groups for different kinds or disciplines 
   expect(within(report).queryByRole("row", { name: /Source Rider self-report/ })).not.toBeNull();
 });
 
+test.each([["guardian", "parent"], ["staff", "trainer"]])(
+  "FF-16-R009 an empty %s history with a returned gap describes only what is shown", async (relationship, role) => {
+    replies[root + "/profile"] = { ...profile, relationship };
+    replies[root + "/history"] = { ...history, pieces: [], gaps: ["Event results are not switched on here."] };
+    show(role);
+    await act(async () => {});
+    expect(screen.queryByText("Event results are not switched on here.")).toBeInTheDocument();
+    expect(screen.queryByText("No recorded history is shown here for this rider.")).toBeInTheDocument();
+    expect(screen.queryByText("No recorded history for this rider.")).not.toBeInTheDocument();
+  });
+
 test.each([
   ["guardian", "parent", "No recorded history is available to you for this rider."],
   ["staff", "trainer", "No recorded history for this rider."],
-])("FF-16-R009 an empty %s history describes its own projection and keeps the server-reported gaps", async (relationship, role, message) => {
+])("FF-16-R009 an empty %s history without gaps describes its own projection", async (relationship, role, message) => {
   replies[root + "/profile"] = { ...profile, relationship };
-  replies[root + "/history"] = { ...history, pieces: [], gaps: ["Event results are not switched on here."] };
+  replies[root + "/history"] = { ...history, pieces: [], gaps: [] };
   show(role);
   await act(async () => {});
   expect(screen.queryByText(message)).not.toBeNull();
-  expect(screen.queryByText("Event results are not switched on here.")).not.toBeNull();
 });
 
 test("FF-16-R009 an ended sign-in on comparison clears profile and history and offers sign-in", async () => {
@@ -255,14 +290,14 @@ test("FF-16-R009 malformed history values cannot become a successful empty answe
   expect(screen.queryByText(/no recorded history/i)).toBeNull();
 });
 
-test.each(["groom", "working_student"])("FF-16-R001 %s can still open a single server-permitted profile without a directory entry", async role => {
+test.each(["groom", "working_student"])("FF-16-R001 %s opening a typed detail URL sees unavailable without reading the rider", async role => {
   replies[root + "/profile"] = { ...profile, relationship: "staff" };
-  show(role);
+  show(role, "/rider-profiles/r1");
   await act(async () => {});
-  expect(api.get.mock.calls.map(([url]) => url)).toContain(root + "/profile");
-  expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeNull();
+  expect(api.get).not.toHaveBeenCalled();
+  expect(screen.queryByRole("status")).toHaveTextContent(/unavailable/i);
+  expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Rider profiles" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Dashboard" })?.getAttribute("href")).toBe("/dashboard");
 });
 
 test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_owner"]])(
@@ -271,10 +306,20 @@ test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_
       guardians: [{ name: "Sam Guardian", consent: "granted", scopes: ["LESSON_PARTICIPATION"] }] };
     show(role);
     await screen.findByRole("heading", { name: "Casey Rider" });
+    expect(screen.queryByRole("link", { name: "My lessons" })).toHaveAttribute("href", "/my-lessons");
+    expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/riders");
     expect(screen.queryByText(/2010-02-03/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Guardians" })).not.toBeInTheDocument();
     expect(screen.queryByText("Sam Guardian")).not.toBeInTheDocument();
-    expect(screen.queryByText("Age not recorded")).not.toBeNull();
+  });
+
+test.each([["trainer", "staff"], ["parent", "guardian"]])(
+  "FF-16-R001 the %s reader sees the unknown age band named explicitly", async (role, relationship) => {
+    replies[root + "/profile"] = { ...profile, relationship, rider: { ...profile.rider, age_band: "unknown" } };
+    show(role);
+    await screen.findByRole("heading", { name: "Casey Rider" });
+    expect(screen.queryByText("Age band not known")).toBeInTheDocument();
+    expect(screen.queryByText("Age not recorded")).not.toBeInTheDocument();
   });
 
 test("FF-16-R001 an unknown staff age band never says age is unrecorded beside a visible date of birth", async () => {

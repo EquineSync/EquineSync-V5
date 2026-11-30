@@ -22,7 +22,7 @@ test("FF-16-R001 the application registers the staff directory and permitted rid
   expect(routes.get("/rider-profiles")).toEqual(["permit", "PROFILE_DIRECTORY_ROLES"]);
   expect(routes.get("/rider-profiles/:riderId")).toEqual(["permit", "PROFILE_READERS"]);
   expect(PROFILE_DIRECTORY_ROLES).toEqual(["admin", "barn_owner", "barn_manager", "trainer"]);
-  expect(PROFILE_READERS).toEqual([...PROFILE_DIRECTORY_ROLES, "groom", "working_student", "parent", "horse_owner", "rider"]);
+  expect(PROFILE_READERS).toEqual([...PROFILE_DIRECTORY_ROLES, "parent", "horse_owner", "rider"]);
 });
 
 test.each(["pages/RiderProfiles.jsx", "components/RiderHistory.jsx"])(
