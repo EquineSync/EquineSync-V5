@@ -2226,7 +2226,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     if release_before is not None:
                         act.note(before=release_before, after=after, claim_released=release_attribution)
                     act.note(verdict=settle.UNKNOWN, payment_intent_id=intent_ref)
-                    raise HTTPException(500, settle.CLAIM_UNRELEASED if finishing else settle.UNCONFIRMED_BARN)
+                    raise HTTPException(500, settle.CLAIM_UNRELEASED if finishing or release_before is not None
+                                        else settle.UNCONFIRMED_BARN)
                 else:
                     # Nothing for this call to do: its event or another settle got there first (the function answered
                     # the invoice paid), or the function refused. An invoice now paid by this PaymentIntent is answered
@@ -2238,7 +2239,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         logger.exception("invoice checkout settle %s: the invoice could not be read again", act.action_id)
                         if status == barn_hooks.ledger.STATUS_OK:
                             # Already paid, by which payment is not known, so nothing is assumed (the seventh review).
-                            act.note(verdict=settle.UNKNOWN, payment_intent_id=intent_ref)
+                            act.note(verdict=settle.UNKNOWN, payment_intent_id=intent_ref, after=settle.NOT_READ)
                             raise HTTPException(500, settle.PAID_UNREAD)
                         now_row = None  # it refused, so this call wrote nothing: the refusal is the answer (the eighth)
                         held_after = settle.NOT_READ
