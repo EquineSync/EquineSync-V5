@@ -346,3 +346,40 @@ def test_confirmed_payment_attempts_its_financial_audit_once_across_release_reco
         assert done == {**paid, "financial_command": None}
 
     asyncio.run(barn.scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("acknowledged", [True, False], ids=["outcome_acknowledged", "outcome_unconfirmed"])
+def test_original_payment_row_records_its_own_uncertain_audit_acknowledgment(monkeypatch, acknowledged):
+    from core import audit
+
+    async def check(c, db, actors, actor):
+        row, _ = await bound_barn(c, db, actors, actor, monkeypatch)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        record = audit.record_required
+        attempted = []
+
+        async def record_outcome(**kwargs):
+            if kwargs["action"] == "admin.billing.invoice.checkout_settle":
+                attempted.append((kwargs["outcome"], kwargs["status_code"], kwargs["metadata"]["action_id"]))
+                if not acknowledged:
+                    raise audit.AuditUnavailable(kwargs["action"])
+            return await record(**kwargs)
+
+        with monkeypatch.context() as patch:
+            barn._fail_release_once(patch)
+            patch.setattr(audit, "record_required", record_outcome)
+            response = await barn._settle(db, row)
+        assert response.status_code == 500 and "original checkout claim is still held" in response.text, response.text
+        [payment] = await barn._settle_rows(db)
+        assert attempted == [("uncertain", 500, payment["settle_id"])]
+        assert payment["verdict"] == "settled" and payment["claim_released"] is False
+        assert payment.get("audit_outcome_recorded") is acknowledged
+        recovered = await barn._settle(db, row)
+        assert recovered.status_code == 200 and recovered.json()["verdict"] == "claim_released"
+        entries = await barn._settle_rows(db)
+        assert len(entries) == 2 and payment in entries
+        [release] = [entry for entry in entries if entry["verdict"] == "claim_released"]
+        assert release["settle_id"] != payment["settle_id"] and release["audit_outcome_recorded"] is True
+
+    asyncio.run(barn.scenario(check, monkeypatch))
