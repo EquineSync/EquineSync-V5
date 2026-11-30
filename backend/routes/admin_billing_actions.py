@@ -2124,9 +2124,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             intent = (lookup.plain(await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_ref,
                                                           params={"expand": ["latest_charge"]}))
                       if intent_ref else None)
-            differs = settle.differences(session, intent, session_id=session_id, invoice_id=invoice_id,
-                                         invoice_key="equinesync_invoice_id", amount_cents=details.get("amount_cents"),
-                                         currency=details.get("currency"), destination=details.get("destination_account_id"))
+            checkout = settle.OperatorCheckout(
+                session=session, binding=bind, invoice_key="equinesync_invoice_id", invoice_id=invoice_id,
+                amount_cents=details.get("amount_cents"), currency=details.get("currency"),
+                destination=details.get("destination_account_id"))
+            differs = checkout.differences(intent)
         except (stripe.StripeError, settle.UnreadableCharge) as exc:
             logger.warning("invoice checkout settle: Stripe could not be read (%s)", type(exc).__name__)
             raise HTTPException(502, settle.STRIPE_UNREADABLE)
@@ -2165,7 +2167,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     status, summary, _ = await barn_hooks.mark_invoice_paid(
                         db, invoice_id, {**session, "payment_intent": intent_ref},
                         settled=details.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
-                        event_evidence=settle.evidence(session, intent, now=now), outcome=written, operator_claim=command)
+                        event_evidence=settle.evidence(session, intent, now=now), outcome=written,
+                        operator_checkout=checkout, operator_claim=command)
                     failed = False
                 except settle.HeldPayment as held:
                     differs, failed = held.differences, False
@@ -2520,10 +2523,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             intent = (lookup.plain(await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_ref,
                                                           params={"expand": ["latest_charge"]}))
                       if intent_ref else None)
-            differs = settle.differences(session, intent, session_id=session_id, invoice_id=invoice_id,
-                                         invoice_key="provider_invoice_id", amount_cents=invoice.get("amount_charged_cents"),
-                                         currency=invoice.get("currency") or "USD",
-                                         destination=invoice.get("payee_connect_account_id"))
+            checkout = settle.OperatorCheckout(
+                session=session, binding=bind, invoice_key="provider_invoice_id", invoice_id=invoice_id,
+                amount_cents=invoice.get("amount_charged_cents"), currency=invoice.get("currency") or "USD",
+                destination=invoice.get("payee_connect_account_id"))
+            differs = checkout.differences(intent)
         except (stripe.StripeError, settle.UnreadableCharge) as exc:
             logger.warning("provider checkout settle: Stripe could not be read (%s)", type(exc).__name__)
             raise HTTPException(502, settle.STRIPE_UNREADABLE)
@@ -2563,7 +2567,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     status, summary, _ = await provider_hooks.mark_provider_invoice_paid(
                         db, invoice_id, {**session, "payment_intent": intent_ref},
                         settled=invoice.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
-                        outcome=written)
+                        outcome=written, operator_checkout=checkout)
                 except settle.HeldPayment as held:
                     differs = held.differences
                     status = summary = None

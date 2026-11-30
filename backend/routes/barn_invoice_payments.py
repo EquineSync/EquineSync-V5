@@ -79,7 +79,8 @@ def _is_production() -> bool:
 from core.trainer_billing_authority import program_bound
 
 
-async def _bound_by_lookup(db, invoice: Dict[str, Any], obj: Dict[str, Any]) -> bool:
+async def _bound_by_lookup(db, invoice: Dict[str, Any], obj: Dict[str, Any],
+                           operator_checkout: Optional[checkout_settle.OperatorCheckout] = None) -> bool:
     """Whether the checkout lookup bound the session `obj` to the invoice's held claim (FF-33-R001): its receipt names
     the session and the lookup that bound it. An invoice with no claim held has none."""
     command = invoice.get("financial_command") or {}
@@ -87,7 +88,9 @@ async def _bound_by_lookup(db, invoice: Dict[str, Any], obj: Dict[str, Any]) -> 
         return False
     receipt = await db[financial_commands.COLLECTION].find_one({"_id": command["id"]},
                                                                {"bound_by_lookup": 1, "session_id": 1})
-    return bool(receipt and receipt.get("bound_by_lookup") and receipt.get("session_id") == obj.get("id"))
+    if not receipt or not receipt.get("bound_by_lookup") or receipt.get("session_id") != obj.get("id"):
+        return False
+    return operator_checkout is None or receipt["bound_by_lookup"] == operator_checkout.binding.get("lookup_id")
 
 
 def _operator_claim_eligible(invoice, claim, session_id):
@@ -106,7 +109,8 @@ async def _finish_paid_claim(db, invoice, session, outcome):
 
 
 async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False, event_evidence=None,
-                            outcome: Optional[Dict[str, Any]] = None, operator_claim: Optional[Dict[str, Any]] = None):
+                            outcome: Optional[Dict[str, Any]] = None, operator_claim: Optional[Dict[str, Any]] = None,
+                            operator_checkout: Optional[checkout_settle.OperatorCheckout] = None):
     """Settle a barn invoice from its paid Checkout Session `obj`, as the payment webhook does. The one settle path:
     the webhook calls it for each paid event, and the checkout settle step (FF-33-R001, Q33 on #1670) calls it with a
     session read fresh from Stripe. Returns (ledger status, summary, invoice id); a second call changes nothing.
@@ -157,7 +161,9 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
         return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
     if existing.get("status") not in {"open", "overdue"}:
         return ledger.STATUS_FAILED, f"invoice_not_collectable {invoice_id}", invoice_id
-    bound_session = await _bound_by_lookup(db, existing, obj)
+    bound_session = await _bound_by_lookup(db, existing, obj, operator_checkout)
+    if operator_claim is not None and (operator_checkout is None or not bound_session):
+        return ledger.STATUS_FAILED, f"checkout_binding_not_confirmed {invoice_id}", invoice_id
     if bound_session:
         # FF-33-R001 (Q37 on #1670; Q34 point 3 and Q35: whichever path settles it): a session the checkout lookup
         # bound settles only once Stripe's PaymentIntent shows the money went to the account recorded for the attempt.
@@ -167,7 +173,7 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
         if obj.get("payment_intent"):
             paid_to = await checkout_settle.read_payment_destination(
                 stripe_client(os.environ.get("STRIPE_API_KEY")), obj["payment_intent"],
-                existing.get("stripe_destination_account_id"), operator=operator_claim is not None)
+                existing.get("stripe_destination_account_id"), operator_checkout=operator_checkout)
         if paid_to is None or paid_to != existing.get("stripe_destination_account_id"):
             logger.error("%s: a lookup-bound payment did not go to the account recorded for the attempt; nothing was "
                          "applied. invoice=%s checkout_session=%s payment_intent=%s paid_to=%s recorded=%s",

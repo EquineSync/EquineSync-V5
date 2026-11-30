@@ -329,7 +329,8 @@ def _provider_event_scope(row):
 LOOKUP_SETTLE_ATTEMPTS = 3
 
 async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False,
-                                     outcome: Optional[Dict[str, Any]] = None):
+                                     outcome: Optional[Dict[str, Any]] = None,
+                                     operator_checkout: Optional[checkout_settle.OperatorCheckout] = None):
     """Settle a provider invoice from its paid Checkout Session `obj`, as the payment webhook does. The one settle
     path: the webhook calls it for each paid event, and the checkout settle step (FF-33-R001, Q33 on #1670) calls it
     with a session read fresh from Stripe. Returns (ledger status, summary, invoice id); a second call changes
@@ -349,6 +350,9 @@ async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *
             return ledger.STATUS_FAILED, f"invoice_state_requires_reconciliation {invoice_id}", invoice_id
         bound_by_lookup = existing.get("checkout_lookup_bind") or {}
         checked = bool(bound_by_lookup) and bound_by_lookup.get("session_id") in (None, obj.get("id"))
+        if outcome is not None and (operator_checkout is None or not checked
+                                    or bound_by_lookup != operator_checkout.binding):
+            return ledger.STATUS_FAILED, f"checkout_binding_not_confirmed {invoice_id}", invoice_id
         if checked and (existing.get("settlement_status") == "returned"
                         or existing.get("stripe_payment_intent_id") not in (None, obj.get("payment_intent"))):
             # A lookup-bound attempt settles only as itself: never over a return, nor over another PaymentIntent
@@ -362,7 +366,7 @@ async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *
             if not confirmed:
                 paid_to = await checkout_settle.read_payment_destination(
                     stripe_client(os.environ.get("STRIPE_API_KEY")), obj["payment_intent"],
-                    existing.get("payee_connect_account_id"), operator=outcome is not None)
+                    existing.get("payee_connect_account_id"), operator_checkout=operator_checkout)
                 confirmed = True
             if paid_to != existing.get("payee_connect_account_id"):
                 logger.error("provider invoice %s: lookup-bound payment %s went to %s, not the recorded account "
@@ -374,7 +378,11 @@ async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *
         if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:
             update["settlement_status"] = "settled"
             update["settled_at"] = ts
-        changed = await db.provider_invoices.update_one(_provider_event_scope(existing), {"$set": update})
+        scope = _provider_event_scope(existing)
+        if operator_checkout is not None:
+            scope.update(checkout_lookup_bind=operator_checkout.binding,
+                         payee_connect_account_id=existing.get("payee_connect_account_id"))
+        changed = await db.provider_invoices.update_one(scope, {"$set": update})
         if changed.matched_count == 1:
             if outcome is not None:
                 outcome["wrote"] = True

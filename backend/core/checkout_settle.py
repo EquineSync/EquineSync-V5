@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -122,6 +123,7 @@ WORDS = {
     "destination": "the money did not go to the account recorded for this attempt",
     "charge_refunded": "some or all of this payment was refunded",
     "charge_disputed": "this payment was disputed",
+    "checkout_binding_not_confirmed": "the original checkout lookup binding could not be confirmed",
     UNKNOWN_PAYMENT: "the invoice records no PaymentIntent that identifies this payment",
     ANOTHER_PAYMENT: "the invoice is recorded paid by another payment, not this session's PaymentIntent",
 }
@@ -205,23 +207,40 @@ class HeldPayment(Exception):
         super().__init__(", ".join(differences))
 
 
-async def read_payment_destination(client, payment_id: str, expected: Optional[str], *, operator: bool) -> Optional[str]:
-    """Read the bound payment once. The operator also checks its expanded charge at this last provider read."""
-    params = {"params": {"expand": ["latest_charge"]}} if operator else {}
+@dataclass(frozen=True)
+class OperatorCheckout:
+    """The bound checkout and invoice terms against which each authenticated provider snapshot is checked."""
+
+    session: Dict[str, Any]
+    binding: Dict[str, Any]
+    invoice_key: str
+    invoice_id: str
+    amount_cents: Any
+    currency: Any
+    destination: Any
+
+    def differences(self, intent: Optional[Dict[str, Any]]) -> List[str]:
+        return differences(self.session, intent, session_id=self.binding["session_id"], invoice_id=self.invoice_id,
+                           invoice_key=self.invoice_key, amount_cents=self.amount_cents, currency=self.currency,
+                           destination=self.destination)
+
+
+async def read_payment_destination(client, payment_id: str, expected: Optional[str], *,
+                                   operator_checkout: Optional[OperatorCheckout]) -> Optional[str]:
+    """Use one final provider read for all operator eligibility fields. A bound event requires only its destination."""
+    params = {"params": {"expand": ["latest_charge"]}} if operator_checkout is not None else {}
     record = await asyncio.to_thread(client.v1.payment_intents.retrieve, payment_id, **params)
     intent = record if isinstance(record, dict) else record.to_dict()
     destination = (intent.get("transfer_data") or {}).get("destination")
-    if operator:
-        found = []
-        if intent.get("id") != payment_id:
-            found.append("payment_intent_not_the_sessions")
-        if intent.get("status") != "succeeded":
-            found.append("payment_intent_not_succeeded")
-        else:
-            found.extend(_charge_differences(intent.get("latest_charge")))
+    if operator_checkout is not None:
+        found = operator_checkout.differences(intent)
+        # The shared writer's established destination refusal refers to the invoice as it read it.
+        # Require both that account and the originally admitted destination.
+        if "destination" in found:
+            found[found.index("destination")] = "invoice_destination_requires_reconciliation"
+        elif not destination or destination != expected:
+            found.append("invoice_destination_requires_reconciliation")
         if found:
-            if not destination or destination != expected:
-                found.append("invoice_destination_requires_reconciliation")
             raise HeldPayment(found)
     return destination
 
