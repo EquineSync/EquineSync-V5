@@ -107,6 +107,8 @@ class MedLogIn(BaseModel):
 
 
 MED_LOG_NOTE_LIMIT = 5000
+# A rider record's fields that only staff read (GET /riders): who made it (#1736).
+_STAFF_ONLY_RIDER_FIELDS = frozenset({"created_by"})
 
 
 class MedLogPatchIn(BaseModel):
@@ -462,7 +464,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if rider_access.is_rider_staff(user):
             rows = await db.riders.find(barn_filter(user), {"_id": 0}).sort("created_at", -1).to_list(length=500)
         else:
-            rows = await rider_access.riders_visible_to(db, user)
+            # #1736 (lead, 28 Nov 2026): a family is not shown who made a rider record, as it is not shown who made a
+            # lesson (#1745). Staff still read it.
+            rows = [{k: v for k, v in r.items() if k not in _STAFF_ONLY_RIDER_FIELDS}
+                    for r in await rider_access.riders_visible_to(db, user)]
         # F-25-1: older records may carry no age; staff see which ones need it.
         return [{**r, "needs_age": rider_access.rider_needs_age(r)} for r in rows]
 
@@ -576,11 +581,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # silently refused on every payment path, because an unknown age fails
         # closed. The age or date of birth is required at creation.
         status = rider_access.minor_status_for_rider_fields(body.age, body.birthdate)
+        from core import student_profile_ties
         from core.quick_add_commands import refusal_writes_nothing
-        async with refusal_writes_nothing():  # a pure check of the form's own fields
+        async with refusal_writes_nothing():  # checks of the form's own fields, and one read; nothing is written yet
             if status == "unknown":
                 raise HTTPException(422, "Enter the rider's age or date of birth. It decides whether a guardian is needed before any payment.")
+            # #1736: the tie to a student profile is barn management's to write, to a current profile in this barn.
+            tie = await student_profile_ties.check(db, user, body.student_profile_id, record="rider record")
         doc = body.model_dump()
+        doc["student_profile_id"] = tie   # as checked: without surrounding spaces, or None
         doc["minor_status"] = status
         doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by": user.get("id")})
         stamp_barn(user, doc)

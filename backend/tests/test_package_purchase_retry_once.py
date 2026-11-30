@@ -58,6 +58,12 @@ class _IdempotentStripe:
         self.fail_next: Exception | None = None
         self.session_status: Dict[str, str] = {}  # id -> open / expired / complete
         self.on_create = None  # side effect run before answering (the other request finishing)
+        # #1775: the PaymentIntent a failed bank payment names, as Stripe answers it: a return unless a test says
+        # otherwise. intent_read_error makes the next read raise (Stripe unreachable).
+        self.intents: Dict[str, Dict[str, Any]] = {}
+        self.intents_read: List[str] = []
+        self.intent_read_error: Exception | None = None
+        self.payment_intents = type("PaymentIntents", (), {"retrieve": self._intent})()
         self.v1 = self
         self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {
             "create": self._create, "expire": self._expire, "retrieve": self._retrieve})()})()
@@ -91,6 +97,14 @@ class _IdempotentStripe:
         self.expired.append(session_id)
         self.session_status[session_id] = "expired"
         return _FakeStripeObj({"id": session_id, "status": "expired"})
+
+    def _intent(self, intent_id, params=None, options=None):
+        self.intents_read.append(intent_id)
+        if self.intent_read_error is not None:
+            exc, self.intent_read_error = self.intent_read_error, None
+            raise exc
+        return _FakeStripeObj(copy.deepcopy(self.intents.get(intent_id) or {
+            "id": intent_id, "status": "requires_payment_method", "last_payment_error": {"code": "insufficient_funds"}}))
 
     def _retrieve(self, session_id, params=None, options=None):
         self.retrieved.append(session_id)

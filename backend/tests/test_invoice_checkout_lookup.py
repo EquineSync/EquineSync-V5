@@ -13,6 +13,7 @@ import asyncio
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -752,73 +753,32 @@ def test_a_session_recorded_while_stripe_is_read_is_never_reported_missing(monke
     asyncio.run(scenario(check, monkeypatch))
 
 
-def _late_reply_around_the_answer(monkeypatch, db, row, *, after_the_hold):
-    """Write the checkout's late reply to the invoice from another client, either just before the negative
-    answer's first write in its transaction, or (after_the_hold) on another thread once the answer holds the
-    invoice, where it waits for the answer's commit."""
-    writer = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
-    late = {"started": False, "thread": None, "blocked": False}
-
-    def write():
-        writer[db.name].invoices.update_one({"id": row["id"]}, {"$set": {"stripe_checkout_session_id": "cs_late"}})
-
-    def in_flight():
-        ops = writer.admin.command("currentOp", {"ns": f"{db.name}.invoices", "op": "update"})["inprog"]
-        return any((op.get("command") or {}).get("u", {}).get("$set", {}).get("stripe_checkout_session_id") == "cs_late"
-                   or "cs_late" in str(op.get("command")) for op in ops)
-    cls = type(db.invoices)
-    originals = {name: getattr(cls, name) for name in ("update_one", "find_one_and_update")}
-
-    def wrapped(name):
-        async def call(coll, *args, **kwargs):
-            in_answer = coll.name in ("invoices", "invoice_financial_commands") and kwargs.get("session") is not None
-            if in_answer and not late["started"] and not after_the_hold:
-                late["started"] = True
-                write()
-            result = await originals[name](coll, *args, **kwargs)
-            update = args[1] if len(args) > 1 else kwargs.get("update")
-            holds = coll.name == "invoices" and "checkout_lookup_hold" in str((update or {}).get("$set"))
-            if holds and not late["started"] and after_the_hold:  # just after the hold, in a transaction or not
-                late["started"] = True
-                late["thread"] = threading.Thread(target=write)
-                late["thread"].start()
-                # While the answer's transaction holds the invoice, the reply's update is issued and still in
-                # flight on the server, and has not landed.
-                deadline = time.monotonic() + 10
-                while not in_flight() and time.monotonic() < deadline:
-                    await asyncio.sleep(0.05)
-                await asyncio.sleep(0.3)
-                landed = writer[db.name].invoices.find_one({"id": row["id"]}, {"stripe_checkout_session_id": 1})
-                late["blocked"] = (in_flight() and late["thread"].is_alive()
-                                   and landed.get("stripe_checkout_session_id") != "cs_late")
-            return result
-        return call
-    for name in originals:
-        monkeypatch.setattr(cls, name, wrapped(name))
-
-    def finish():
-        for name, method in originals.items():
-            monkeypatch.setattr(cls, name, method)
-        if late["thread"]:
-            late["thread"].join(timeout=30)
-        writer.close()
-        return late
-    return finish
-
-
 def test_a_late_reply_written_before_a_negative_answer_holds_the_invoice_is_never_recorded_beside_it(monkeypatch):
     async def check(c, db, actors, actor):
         fake = _Stripe(make_session=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         await _lose_reply(c, db, row)
         command_id = (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["id"]
-        finish = _late_reply_around_the_answer(monkeypatch, db, row, after_the_hold=False)
+        collection = type(db.invoices)
+        update_one = collection.update_one
+        written = False
+
+        def write_reply_first(original):
+            async def wrapped(coll, *args, **kwargs):
+                nonlocal written
+                if (not written and coll.name in ("invoices", "invoice_financial_commands")
+                        and kwargs.get("session") is not None):
+                    await update_one(db.invoices, {"id": row["id"]}, {"$set": {"stripe_checkout_session_id": "cs_late"}})
+                    written = True
+                return await original(coll, *args, **kwargs)
+            return wrapped
+
         capture_audit(monkeypatch, [])
-        try:
+        with monkeypatch.context() as patch:
+            for name in ("update_one", "find_one_and_update"):
+                patch.setattr(collection, name, write_reply_first(getattr(collection, name)))
             r = await _lookup(db, row)
-        finally:
-            late = finish()
-        assert late["started"], "the late reply was never written"
+        assert written, "the late reply was never written"
         assert r.status_code == 409 and "nothing was bound" in r.json()["detail"], r.text
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
         assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
@@ -834,19 +794,101 @@ def test_a_late_reply_after_the_hold_waits_for_the_negative_answer_and_then_land
         fake = _Stripe(make_session=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         await _lose_reply(c, db, row)
-        finish = _late_reply_around_the_answer(monkeypatch, db, row, after_the_hold=True)
+        invoice = {"id": row["id"]}
+        collection = type(db.invoices)
+        update_one = collection.update_one
+        loop = asyncio.get_running_loop()
+        dispatched = asyncio.Event()
+        hold_observation = None
+        reply = None
+        late_reply = {"$set": {"stripe_checkout_session_id": "cs_late"}}
+
+        class ReplyCommands(pymongo.monitoring.CommandListener):
+            def started(self, event):
+                if event.command_name == "update":
+                    loop.call_soon_threadsafe(dispatched.set)
+
+            def succeeded(self, event):
+                pass
+
+            def failed(self, event):
+                pass
+
+        async def pause_at_hold(coll, *args, **kwargs):
+            nonlocal hold_observation, reply
+            result = await update_one(coll, *args, **kwargs)
+            update = args[1] if len(args) > 1 else kwargs.get("update", {})
+            hold = update.get("$set", {}).get("checkout_lookup_hold")
+            if coll.name != "invoices" or hold is None:
+                return result
+
+            inside = await coll.find_one(invoice, session=kwargs.get("session"))
+            outside = await coll.find_one(invoice)
+            hold_observation = (hold, inside.get("checkout_lookup_hold"), "checkout_lookup_hold" in outside)
+            if inside.get("checkout_lookup_hold") != hold or "checkout_lookup_hold" in outside:
+                return result  # report the observation outside the route's exception handling
+
+            # Ask MongoDB whether this row is write-locked now. A competing transaction returns a real
+            # WriteConflict; the normal write below waits instead, and is the only late reply that lands.
+            async with await db.client.start_session() as contender:
+                with pytest.raises(pymongo.errors.OperationFailure) as rejected:
+                    async with contender.start_transaction():
+                        await update_one(db.invoices, invoice, late_reply, session=contender)
+                assert rejected.value.code == 112 and rejected.value.has_error_label("TransientTransactionError")
+
+            assert reply is None, "the successful lookup must issue only one late reply"
+            reply = loop.run_in_executor(writer_thread, writer[db.name].invoices.update_one, invoice, late_reply)
+            # An early error also opens the barrier so it is reported immediately.
+            reply.add_done_callback(lambda _: dispatched.set())
+            await dispatched.wait()
+            if reply.done():
+                reply.result()
+                raise AssertionError("the late reply landed before the negative answer could commit")
+            return result
+
+        # A database change stream gives us the commit order even if Python did not run between commits.
+        changes_for_invoice = [{"$match": {"$or": [
+            {"ns.coll": "billing_actions", "operationType": "insert", "fullDocument.invoice_id": row["id"]},
+            {"ns.coll": "invoices", "operationType": "update",
+             "updateDescription.updatedFields.stripe_checkout_session_id": "cs_late"},
+        ]}}]
+
+        async def run():
+            async with db.watch(changes_for_invoice) as changes:
+                with monkeypatch.context() as patch:
+                    patch.setattr(collection, "update_one", pause_at_hold)
+                    r = await _lookup(db, row)
+                assert hold_observation is not None, "the negative answer never held the invoice"
+                expected, visible_inside, visible_outside = hold_observation
+                assert visible_inside == expected, "the answer must hold this invoice"
+                assert not visible_outside, "the negative answer exposed its uncommitted hold"
+                assert r.status_code == 200 and r.json()["verdict"] == "not_found", r.text
+                assert reply is not None, "the ordinary late write was not dispatched"
+                assert (await reply).modified_count == 1
+
+                first, second = await changes.next(), await changes.next()
+                assert first["ns"]["coll"] == "billing_actions", "the negative answer must commit before the reply"
+                entry = first["fullDocument"]
+                assert entry["verdict"] == "not_found" and entry["session_id"] is None
+                assert second["ns"]["coll"] == "invoices"
+                receipt = await db.invoice_financial_commands.find_one({"_id": entry["command_id"]})
+                assert receipt["state"] == "processing" and receipt["last_lookup_id"] == entry["lookup_id"]
+                stored = await db.invoices.find_one(invoice)
+                assert stored["stripe_checkout_session_id"] == "cs_late" and "checkout_lookup_hold" not in stored
+
         capture_audit(monkeypatch, [])
-        try:
-            r = await _lookup(db, row)
-        finally:
-            late = finish()
-        # The reply's update waited on the hold while the answer was open, and the answer was true when it
-        # committed: the reply then lands after it, as a reply arriving just after the answer would.
-        assert late["started"] and late["blocked"], "the late reply did not wait for the answer's hold"
-        assert not late["thread"].is_alive()
-        assert r.status_code == 200 and r.json()["verdict"] == "not_found", r.text
-        stored = await db.invoices.find_one({"id": row["id"]})
-        assert stored["stripe_checkout_session_id"] == "cs_late" and "checkout_lookup_hold" not in stored
+        # Join the bounded driver call before closing its client, even if the lookup or its watchdog fails.
+        with (pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], event_listeners=[ReplyCommands()],
+                                  serverSelectionTimeoutMS=5000, timeoutMS=20000) as writer,
+              ThreadPoolExecutor(max_workers=1) as writer_thread):
+            try:
+                await asyncio.wait_for(run(), timeout=30)  # infrastructure watchdog, never the ordering oracle
+            finally:
+                if reply is not None:
+                    if not reply.done():
+                        reply.cancel()
+                    elif not reply.cancelled():
+                        reply.exception()  # retrieve any driver error during an earlier failure's cleanup
     asyncio.run(scenario(check, monkeypatch))
 
 
