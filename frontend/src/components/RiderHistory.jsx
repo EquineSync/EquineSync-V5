@@ -83,10 +83,11 @@ function Pieces({ data, riderId, base, staff, config, onExpiry }) {
     setSubmitted(null);
     setSelected(keys => keys.includes(key) ? keys.filter(item => item !== key) : [...keys, key]);
   };
+  const emptyHistory = staff ? "No recorded history for this rider." : "No recorded history is available to you for this rider.";
   return <>
     {data.note && <p className="text-equine-inkMuted">{data.note}</p>}
     {data.gaps.map(gap => <p key={gap}>{gap}</p>)}
-    {data.pieces.length === 0 ? <p>{staff ? "No recorded history for this rider." : "No recorded history is available to you for this rider."}</p> : <>
+    {data.pieces.length === 0 ? <p>{data.gaps.length ? "No recorded history is shown here for this rider." : emptyHistory}</p> : <>
       <fieldset><legend className="font-semibold mt-4">Choose two records to compare</legend>
         <ul>{data.pieces.map(piece => <li key={piece.key} className="py-3 border-b border-equine-hairline">
           <label className="inline-flex gap-2 items-center">

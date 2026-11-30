@@ -24,7 +24,7 @@ import SoftWarning from "../components/SoftWarning";
 import { normalizeStaffDirectory, staffOptions } from "../lib/staffDirectory";
 import LessonPrep from "../components/LessonPrep";
 import PracticeChecklistDraft from "../components/PracticeChecklistDraft";
-import { profileStaff, riderProfilePath } from "../lib/riderProfiles";
+import { canBrowseRiderDirectory, riderProfilePath } from "../lib/riderProfiles";
 import { useRiderPracticeAvailable } from "../lib/riderPracticeCapability";
 import { useSummaryOffered } from "../components/CitedSummary";
 
@@ -48,7 +48,7 @@ export default function Lessons() {
 function LessonsWorkspace() {
   const { user } = useAuth();
   const isTrainer = user?.role === "trainer";
-  const profileOffered = useRiderPracticeAvailable(profileStaff(user));
+  const profileOffered = useRiderPracticeAvailable(canBrowseRiderDirectory(user));
   const reviewOn = useLessonReviewScreens();  // FF-15-R005/R006 screens, only while the API offers them
   // FF-38-R011 T1: one check per page; absent while AI_FEATURES leaves it off.
   const prepOffered = useSummaryOffered("lesson-prep", isTrainer);

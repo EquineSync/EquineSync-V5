@@ -10,7 +10,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { platformDashboardFirst } from "../lib/roleLanding";
 import { activeBarn } from "../lib/api";
 import { barnDate, barnTime } from "../lib/barnTime";
-import { PROFILE_READERS, canBrowseRiderDirectory, profileStaff, riderProfilePath } from "../lib/riderProfiles";
+import { PROFILE_READERS, canBrowseRiderDirectory, riderProfilePath } from "../lib/riderProfiles";
 
 const capability = data => typeof data?.available === "boolean" ? data : null;
 const directory = data => Array.isArray(data) && data.every(row => isRow(row) && isText(row.full_name))
@@ -42,10 +42,10 @@ function ProfileContext({ data }) {
     <Card className="mb-5">
       <h2 className="font-display text-2xl">Rider context</h2>
       <p>{relationships[relationship]}</p>
-      {(age || !birthdate) && <p>{age || "Age not recorded"}</p>}
+      {(age || !birthdate) && <p>{age || "Age band not known"}</p>}
       {birthdate && <p>Date of birth · {birthdate}</p>}
       <p>Trainer · {data.trainer?.name || "No trainer named"}</p>
-      <p>{lessons.recent} lessons in the last {lessons.recent_days} days · {lessons.upcoming} upcoming</p>
+      <p>{lessons.recent} {lessons.recent === 1 ? "lesson" : "lessons"} in the last {lessons.recent_days} days · {lessons.upcoming} upcoming</p>
       {next && <p>Next lesson · {barnDate(next, zone) ? barnTime(next, zone) : "Barn time unavailable"}</p>}
       {lessons.truncated && <p>Lesson counts and horses reflect a limited set of records.</p>}
       {practice && <p>Active practice items · {practice.active_items}</p>}
@@ -66,7 +66,7 @@ function ProfileContext({ data }) {
   </>;
 }
 
-function Workspace({ riderId, directoryAllowed, staff }) {
+function Workspace({ riderId, directoryAllowed }) {
   const { locked, lock, requestConfig } = useOperationalContext();
   const pick = useCallback(data => isProfile(data, riderId) ? data : null, [riderId]);
   const read = { config: requestConfig, onExpiry: lock };
@@ -74,7 +74,7 @@ function Workspace({ riderId, directoryAllowed, staff }) {
   if (!riderId) {
     if (!directoryAllowed) return <p role="status">The rider directory is unavailable.</p>;
     return <main key="directory"><PageHeader title="Rider profiles" />
-      <RiderEvidenceRead {...read} path="/practice/available" pick={capability} label="Rider profiles">{answer => answer.available ?
+      <RiderEvidenceRead {...read} path="/practice/available" pick={capability} label="Rider directory">{answer => answer.available ?
         <RiderEvidenceRead {...read} path="/riders" pick={directory} label="Rider directory">{riders => riders.length ?
           <Card><ul>{riders.map(row => <li key={row.id}><Link className="underline" to={riderProfilePath(row.id)}>{row.full_name || "Unnamed rider"}</Link></li>)}</ul></Card>
           : <p role="status">No riders are listed in this barn.</p>}</RiderEvidenceRead>
@@ -84,7 +84,6 @@ function Workspace({ riderId, directoryAllowed, staff }) {
   const base = `/riders/${encodeURIComponent(riderId)}`;
   return <main key={base} className="max-w-5xl mx-auto space-y-3">
     {directoryAllowed ? <Link className="underline" to="/rider-profiles">Rider profiles</Link>
-      : staff ? <Link className="underline" to="/dashboard">Dashboard</Link>
       : <Link className="underline" to="/my-lessons">My lessons</Link>}
     <RiderEvidenceRead {...read} path={base + "/profile"} pick={pick} label="Rider profile">{data => <>
       <ProfileContext data={data} />
@@ -98,5 +97,5 @@ export default function RiderProfiles() {
   const { user } = useAuth();
   if (!PROFILE_READERS.includes(user?.role) || platformDashboardFirst(user)) return <p role="status">Rider profiles are unavailable.</p>;
   const identity = [user.id, activeBarn?.get?.() || user.barn_id || user.primary_barn_id, user.role, user.platform_role, user.minor_status];
-  return <Workspace key={JSON.stringify(identity)} riderId={riderId} directoryAllowed={canBrowseRiderDirectory(user)} staff={profileStaff(user)} />;
+  return <Workspace key={JSON.stringify(identity)} riderId={riderId} directoryAllowed={canBrowseRiderDirectory(user)} />;
 }
