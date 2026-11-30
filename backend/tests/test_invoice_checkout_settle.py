@@ -1371,8 +1371,15 @@ def _check_latest_charge(monkeypatch, make_charge, differs):
             del intent["latest_charge"]
         held = await _state(db, row)
         assert held[0]["status"] == "open" and held[0]["financial_command"]["state"] == "provider_pending"
+        audit = []
+        capture_audit(monkeypatch, audit)
         response = await _settle(db, row)
         assert_charge_answer(response, differs)
+        if differs is None:
+            assert audit == []
+        else:
+            assert [entry["action"] for entry in audit] == ["admin.billing.invoice.checkout_settle" + ".intent", "admin.billing.invoice.checkout_settle"]
+            assert audit[-1]["outcome"] == "refused"
         assert await _state(db, row) == held
         assert await _settle_rows(db) == []
         assert fake.reads == [("session", session["id"]), ("payment_intent", INTENT)]
