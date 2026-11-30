@@ -13,6 +13,7 @@ import asyncio
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -834,7 +835,7 @@ def test_a_late_reply_after_the_hold_waits_for_the_negative_answer_and_then_land
                 assert rejected.value.code == 112 and rejected.value.has_error_label("TransientTransactionError")
 
             assert reply is None, "the successful lookup must issue only one late reply"
-            reply = loop.run_in_executor(None, writer[db.name].invoices.update_one, invoice, late_reply)
+            reply = loop.run_in_executor(writer_thread, writer[db.name].invoices.update_one, invoice, late_reply)
             # An early error also opens the barrier so it is reported immediately.
             reply.add_done_callback(lambda _: dispatched.set())
             await dispatched.wait()
@@ -870,8 +871,10 @@ def test_a_late_reply_after_the_hold_waits_for_the_negative_answer_and_then_land
                 assert stored["stripe_checkout_session_id"] == "cs_late" and "checkout_lookup_hold" not in stored
 
         capture_audit(monkeypatch, [])
-        with pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], event_listeners=[ReplyCommands()],
-                                 serverSelectionTimeoutMS=5000, timeoutMS=20000) as writer:
+        # Join the bounded driver call before closing its client, even if the lookup or its watchdog fails.
+        with (pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], event_listeners=[ReplyCommands()],
+                                  serverSelectionTimeoutMS=5000, timeoutMS=20000) as writer,
+              ThreadPoolExecutor(max_workers=1) as writer_thread):
             try:
                 await asyncio.wait_for(run(), timeout=30)  # infrastructure watchdog, never the ordering oracle
             finally:
