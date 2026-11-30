@@ -2133,6 +2133,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         before = {"status": invoice.get("status"), "command_state": command.get("state")}
         now = lookup.now_iso()
         entry, refused_detail, verdict = None, None, settle.SETTLED
+        unconfirmed_release_detail = None
         held_after, stripe_failed = before, False
         read_back = {"_id": 0, "status": 1, "financial_command": 1, "stripe_payment_intent_id": 1}
         # Stripe has been read; from here the settle is audited fail-closed: a durable intent row before the webhook's
@@ -2224,7 +2225,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                              row_recorded=entry is not None,
                              before=before if wrote else release_before, after=after, claim_released=release_attribution)
                     if release_unconfirmed:
-                        raise HTTPException(500, release_guidance + (settle.row_unrecorded(act.action_id) if entry is None else ""))
+                        # Finish this action's uncertain audit before annotating its confirmed payment row.
+                        act.outcome_override, act.status_override = "uncertain", 500
+                        unconfirmed_release_detail = release_guidance
+                        if entry is None:
+                            unconfirmed_release_detail += settle.row_unrecorded(act.action_id)
                 elif failed:
                     # Nothing this call did is known. A run again is safe in every state: it settles only once, and
                     # releases a claim left held.
@@ -2289,6 +2294,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             except Exception:
                 logger.exception("invoice checkout settle %s: the audit outcome status was not stored on its row",
                                  act.action_id)
+        if unconfirmed_release_detail is not None:
+            raise HTTPException(500, unconfirmed_release_detail)
         return {"audit": summary, "audit_status_stored": status_stored, "verdict": verdict, "settled": True,
                 "invoice_id": invoice_id, "session_id": session_id, "payment_intent_id": intent_ref, "differs": [],
                 "next_step": ((settle.CLAIM_RELEASED_STEP if verdict == settle.CLAIM_RELEASED else settle.SETTLED_STEP)
