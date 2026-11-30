@@ -207,6 +207,11 @@ def _tie(people: Dict[str, Dict[str, Any]], tie: Dict[str, Any]) -> Dict[str, An
 async def _ground(db, barn_id: str, people: Dict[str, Dict[str, Any]], fact: Dict[str, Any]) -> Dict[str, Any]:
     from core import child_rider_trainers as rule
     record, tie = fact["record"], _tie(people, fact["tie"])
+    if tie["kind"] == rule.BY_RIDER_RECORD:
+        from core.rider_profile_links import link_provenance
+        change = await link_provenance(db, barn_id, fact["tie"]["rider"])
+        if change:
+            tie["link_change"] = change
     if fact["kind"] == rule.LESSON:
         # Who rides: the tying rider record's name; else the name the row keeps for the rider it now has (with a
         # substitute, the substitute's, never the rider it was booked for).

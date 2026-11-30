@@ -224,6 +224,9 @@ export default function SignedCopyFooting({ doc }) {
                         return words ? <div key={`${change.kind}-${c}`}>{words}</div> : null;
                       })}
                       <div>{tieWords(ground.tie)}</div>
+                      {ground.tie?.kind === "rider_record" && <div>{ground.tie.link_change
+                        ? `Profile linked by ${ground.tie.link_change.by || NO_NAME}${onDate(ground.tie.link_change.at)}.`
+                        : "Profile link maker and time: not recorded."}</div>}
                     </li>
                   );
                 })}
