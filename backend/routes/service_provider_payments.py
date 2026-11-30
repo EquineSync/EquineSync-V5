@@ -38,7 +38,6 @@ blocked by a disabled/restricted facility.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import stripe
@@ -52,6 +51,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from core import audit
 from core.billing_access import require_not_minor
+from core import checkout_settle
 from core import platform_authority
 from core import privileged_session
 from core.permissions import has_platform_role
@@ -324,14 +324,6 @@ def _provider_event_scope(row):
     return {'id': row['id'], **{key: row[key] if key in row else {'$exists': False} for key in
         ('status', 'financial_effect', 'stripe_checkout_session_id', 'stripe_payment_intent_id', 'amount_charged_cents', 'settlement_status')}}
 
-async def _payment_destination(intent_id: str) -> Optional[str]:
-    """Where Stripe says a PaymentIntent's money went. Raises what Stripe raises, so the delivery fails and is
-    retried."""
-    client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-    intent = await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_id)
-    intent = intent if isinstance(intent, dict) else intent.to_dict()
-    return (intent.get("transfer_data") or {}).get("destination")
-
 # A lookup-bound settle waits for Stripe between its read and its write; a write that lands meanwhile (a bank
 # transfer's authorisation) is met by reading the invoice again, up to this many times (CodeRabbit on #1714).
 LOOKUP_SETTLE_ATTEMPTS = 3
@@ -368,7 +360,10 @@ async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *
             # a later one on the same invoice included (a marker that names no session is read, never passed
             # over).
             if not confirmed:
-                paid_to, confirmed = await _payment_destination(obj["payment_intent"]), True
+                paid_to = await checkout_settle.read_payment_destination(
+                    stripe_client(os.environ.get("STRIPE_API_KEY")), obj["payment_intent"],
+                    existing.get("payee_connect_account_id"), operator=outcome is not None)
+                confirmed = True
             if paid_to != existing.get("payee_connect_account_id"):
                 logger.error("provider invoice %s: lookup-bound payment %s went to %s, not the recorded account "
                              "%s; the invoice stays held for reconciliation", invoice_id, obj["payment_intent"],

@@ -18,7 +18,8 @@ against the recorded account before any settle):
   * its PaymentIntent is the session's, names this invoice in its metadata, and succeeded;
   * the PaymentIntent and the session carry the claim's amount and currency;
   * the PaymentIntent's destination is the account recorded for the attempt;
-  * its expanded latest charge shows no refund, full or partial, and no dispute (Q38).
+  * its expanded latest charge shows no refund, full or partial, and no dispute (Q38), including on the existing
+    final destination read before a new operator payment write.
 A succeeded payment whose latest charge cannot be read is answered STRIPE_UNREADABLE.
 Anything else is answered `held`, with what differs, and nothing is written. Stripe is read, never written, and no
 money moves.
@@ -39,6 +40,7 @@ surface goes live on its own evidence (Q36 on #1714).
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from typing import Any, Dict, List, Optional
@@ -193,6 +195,35 @@ def _charge_differences(charge: Any) -> List[str]:
     if disputed:
         found.append("charge_disputed")
     return found
+
+
+class HeldPayment(Exception):
+    """The operator's final provider read found affirmative differences before the payment write."""
+
+    def __init__(self, differences: List[str]):
+        self.differences = differences
+        super().__init__(", ".join(differences))
+
+
+async def read_payment_destination(client, payment_id: str, expected: Optional[str], *, operator: bool) -> Optional[str]:
+    """Read the bound payment once. The operator also checks its expanded charge at this last provider read."""
+    params = {"params": {"expand": ["latest_charge"]}} if operator else {}
+    record = await asyncio.to_thread(client.v1.payment_intents.retrieve, payment_id, **params)
+    intent = record if isinstance(record, dict) else record.to_dict()
+    destination = (intent.get("transfer_data") or {}).get("destination")
+    if operator:
+        found = []
+        if intent.get("id") != payment_id:
+            found.append("payment_intent_not_the_sessions")
+        if intent.get("status") != "succeeded":
+            found.append("payment_intent_not_succeeded")
+        else:
+            found.extend(_charge_differences(intent.get("latest_charge")))
+        if found:
+            if not destination or destination != expected:
+                found.append("invoice_destination_requires_reconciliation")
+            raise HeldPayment(found)
+    return destination
 
 
 def differences(session: Dict[str, Any], intent: Optional[Dict[str, Any]], *, session_id: str, invoice_id: str,

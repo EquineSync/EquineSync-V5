@@ -34,7 +34,6 @@ What the webhook does:
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any, Dict, Optional
 import uuid
@@ -78,15 +77,6 @@ def _is_production() -> bool:
 
 
 from core.trainer_billing_authority import program_bound
-
-
-async def _payment_destination(intent_id: str) -> Optional[str]:
-    """Where Stripe says a PaymentIntent's money went. Raises what Stripe raises, so the delivery fails and is retried
-    (Q37 on #1670: never settle without the check)."""
-    client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-    intent = await asyncio.to_thread(client.v1.payment_intents.retrieve, intent_id)
-    intent = intent if isinstance(intent, dict) else intent.to_dict()
-    return (intent.get("transfer_data") or {}).get("destination")
 
 
 async def _bound_by_lookup(db, invoice: Dict[str, Any], obj: Dict[str, Any]) -> bool:
@@ -174,7 +164,11 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
         # bound settles only once Stripe's PaymentIntent shows the money went to the account recorded for the attempt.
         # Ordinary checkouts are not read. A PaymentIntent that cannot be read raises, so the delivery fails and is
         # retried; nothing is settled without the check.
-        paid_to = await _payment_destination(obj["payment_intent"]) if obj.get("payment_intent") else None
+        paid_to = None
+        if obj.get("payment_intent"):
+            paid_to = await checkout_settle.read_payment_destination(
+                stripe_client(os.environ.get("STRIPE_API_KEY")), obj["payment_intent"],
+                existing.get("stripe_destination_account_id"), operator=operator_claim is not None)
         if paid_to is None or paid_to != existing.get("stripe_destination_account_id"):
             logger.error("%s: a lookup-bound payment did not go to the account recorded for the attempt; nothing was "
                          "applied. invoice=%s checkout_session=%s payment_intent=%s paid_to=%s recorded=%s",

@@ -2167,9 +2167,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         settled=details.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
                         event_evidence=settle.evidence(session, intent, now=now), outcome=written, operator_claim=command)
                     failed = False
-                except stripe.StripeError as exc:
-                    # Its only Stripe read is its destination check (Q37), before any write: nothing was written (the
-                    # whole-PR review of the settle PR).
+                except settle.HeldPayment as held:
+                    differs, failed = held.differences, False
+                except (stripe.StripeError, settle.UnreadableCharge) as exc:
+                    # The destination and charge check (Q37/Q38) precedes the payment write.
                     logger.warning("invoice checkout settle %s: Stripe could not be read for the webhook's check (%s)",
                                    act.action_id, type(exc).__name__)
                     failed, stripe_failed = False, True
@@ -2204,6 +2205,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if stripe_failed:
                     act.outcome_override, act.status_override = "refused", 502
                     act.note(verdict=settle.STRIPE_FAILED, payment_intent_id=intent_ref)
+                elif differs:
+                    held_after = await _held_state(db.invoices, invoice_id, read_back, settle.barn_state, act.action_id)
                 elif wrote or released:
                     verdict = settle.SETTLED if wrote else settle.CLAIM_RELEASED
                     # After its write the function raises only from its release (`fe.record_audit` swallows its own
@@ -2255,10 +2258,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         held_after = settle.NOT_READ
                     paid_now = (now_row or {}).get("status") in paid_statuses
                     by_this = (now_row or {}).get("stripe_payment_intent_id") == intent_ref
-                    # A run again whose claim is still held after the call did not release it: never "released
-                    # meanwhile" (the seventh review).
+                    # The original claim can still be held whether the invoice was paid at admission or later.
                     held_now = ((now_row or {}).get("financial_command") or {}).get("id")
-                    still_held = finishing and held_now == command.get("id")
+                    still_held = held_now == command["id"]
                     if now_row is not None:
                         held_after = settle.barn_state(now_row)
                     if paid_now and by_this and not still_held:
@@ -2562,9 +2564,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         db, invoice_id, {**session, "payment_intent": intent_ref},
                         settled=invoice.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
                         outcome=written)
-                except stripe.StripeError as exc:
-                    # Its only Stripe read is its destination check (Q34 point 3), before any write: nothing was
-                    # written (the whole-PR review of the settle PR).
+                except settle.HeldPayment as held:
+                    differs = held.differences
+                    status = summary = None
+                except (stripe.StripeError, settle.UnreadableCharge) as exc:
+                    # The destination and charge check (Q34/Q38) precedes the payment write.
                     logger.warning("provider checkout settle %s: Stripe could not be read for the webhook's check (%s)",
                                    act.action_id, type(exc).__name__)
                     status = summary = None
@@ -2583,6 +2587,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if stripe_failed:
                     act.outcome_override, act.status_override = "refused", 502
                     act.note(verdict=settle.STRIPE_FAILED, payment_intent_id=intent_ref)
+                elif differs:
+                    held_after = ({k: after.get(k) for k in ("status", "settlement_status")} if after else
+                                  {"status": "not_read", "settlement_status": "not_read"})
                 elif not written.get("wrote") and ((status == provider_hooks.ledger.STATUS_OK and not paid_after)
                                                    or (paid_after and by_this)):
                     # Paid, but not by this call: its event or another settle landed while this one ran. The function
