@@ -24,6 +24,8 @@ import SoftWarning from "../components/SoftWarning";
 import { normalizeStaffDirectory, staffOptions } from "../lib/staffDirectory";
 import LessonPrep from "../components/LessonPrep";
 import PracticeChecklistDraft from "../components/PracticeChecklistDraft";
+import { canBrowseRiderDirectory, riderProfilePath } from "../lib/riderProfiles";
+import { useRiderPracticeAvailable } from "../lib/riderPracticeCapability";
 import { useSummaryOffered } from "../components/CitedSummary";
 
 const CONFLICT_WINDOW_MIN = 60;
@@ -46,6 +48,7 @@ export default function Lessons() {
 function LessonsWorkspace() {
   const { user } = useAuth();
   const isTrainer = user?.role === "trainer";
+  const profileOffered = useRiderPracticeAvailable(canBrowseRiderDirectory(user));
   const reviewOn = useLessonReviewScreens();  // FF-15-R005/R006 screens, only while the API offers them
   // FF-38-R011 T1: one check per page; absent while AI_FEATURES leaves it off.
   const prepOffered = useSummaryOffered("lesson-prep", isTrainer);
@@ -339,6 +342,8 @@ function LessonsWorkspace() {
           ) : riders.map((r) => (
             <div key={r.id} className="py-3 hairline">
               <div className="text-equine-ivory">{r.full_name}</div>
+              {profileOffered && <Link className="underline" to={riderProfilePath(r.id)}
+                aria-label={`Rider profile for ${r.full_name}`}>Rider profile</Link>}
               <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{r.skill_level}{r.goals ? ` · ${r.goals}` : ""}</div>
             </div>
           ))}

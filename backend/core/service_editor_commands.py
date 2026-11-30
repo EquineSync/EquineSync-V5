@@ -3,7 +3,7 @@ from contextvars import ContextVar
 from fastapi import Depends,HTTPException,Response
 from pydantic import BaseModel,ConfigDict,Field
 from core.editor_commands import register_editor_command,version
-from core import recovery_notifications as recovery,barn_scope
+from core import recovery_notifications as recovery,barn_scope,service_request_fence
 from core.tenancy import barn_filter,resolve_barn_id
 from core.horse_scope import horse_read_filter
 from core.provider_lessee_reads import is_active_lessee
@@ -23,9 +23,13 @@ class Decision(BaseModel):
     reason:str=''
 async def request_source(db,user):
     extra={} if barn_scope.is_barn_lead(user) else {'$or':[{'requested_by':user['id']},{'owner_user_id':user['id']}]}
+    # FD-27 (lead, #1700): GET /service-requests's rule, through the same helper (core/service_request_fence): a request
+    # on a horse whose owner removed this reader only if they sent it, and as they sent it, so their review and
+    # source_version never carry what the barn did since on that horse.
+    extra,fenced=await service_request_fence.reader_scope(db,user,extra)
     rows=await db.service_requests.find(barn_filter(user,extra),{'_id':0}).sort('id',1).to_list(10001)
     if len(rows)>10000:raise HTTPException(409,'Service-request inventory requires a bounded review before editing')
-    return rows
+    return service_request_fence.as_the_reader_may_see(rows,fenced)
 async def authorize_horse(db,user,horse_id):
     horse=await db.horses.find_one(horse_read_filter(user,{'id':horse_id}))
     uid=user['id']

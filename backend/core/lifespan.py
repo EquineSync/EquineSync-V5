@@ -608,6 +608,22 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await db.lesson_standing_commitments.create_index([("opening_id", 1), ("ends_on", 1)], name="lesson_commitments_by_opening_only")
             except Exception:
                 logger.exception("trainer-elsewhere index creation failed; reads across barns stay correct, only slower")
+            # #1746: the dashboard's lessons tile and the staff list of a day's lessons read one barn's starts in a
+            # window of dates. Not unique; created only if no index on those keys exists under any name
+            # (_ensure_index_on_keys), so one made by hand cannot stop it. Its own step: a failure costs only speed.
+            try:
+                await _ensure_index_on_keys(db.lessons, [("barn_id", 1), ("start_time", 1)])
+            except Exception:
+                logger.exception("lessons-by-barn index creation failed; the lessons tile and list stay correct, only slower")
+            # core/signed_copy_footing reads each shown lesson's substitution events by lesson (EVENTS_INDEX there), so
+            # the index is made here and a manager's first panel view never starts an index build (#1747, the lead,
+            # 28 Nov 2026). Its own step: a failure costs only speed, so it is logged and never stops a boot.
+            try:
+                await _ensure_index_on_keys(db.lesson_training_events, [("record_id", 1), ("event_type", 1), ("created_at", 1)])
+            except Exception as exc:  # noqa: BLE001 - its type and code only: a message can name the database
+                code = getattr(exc, "code", None)
+                logger.warning("substitution-events index creation failed: %s%s; the panel's reads stay correct, only slower",
+                               type(exc).__name__, f" (code {code})" if code is not None else "")
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")

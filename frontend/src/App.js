@@ -103,6 +103,8 @@ import MyLessons from "./pages/MyLessons";
 import MyAssessments from "./pages/MyAssessments";
 import RiderAssessments from "./pages/RiderAssessments";
 import RiderPractice from "./pages/RiderPractice";
+import RiderProfiles from "./pages/RiderProfiles";
+import { PROFILE_READERS, PROFILE_DIRECTORY_ROLES } from "./lib/riderProfiles";
 import SubscriptionSuccess from "./pages/SubscriptionSuccess";
 import TrainerPackagePurchase from "./pages/TrainerPackagePurchase";
 import InvoicePaymentReturn from "./pages/InvoicePaymentReturn";
@@ -162,6 +164,7 @@ import { INSTRUCTION_REVIEW_LEAD_ROLES, INSTRUCTION_REVIEW_STAFF_ROLES } from ".
 import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
 import NativeGmailReturn from "./components/NativeGmailReturn";
 import TrainingEventDutiesResults from "./pages/TrainingEventDutiesResults";
+import TrainingEventTravel from "./pages/TrainingEventTravel";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
@@ -455,6 +458,8 @@ function App() {
               {/* FF-16-R008: the server decides who reads which assessment view; staff who are family read as family. */}
               <Route path="/my-assessments/:riderId" element={permit(<MyAssessments />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
               <Route path="/rider-assessments" element={permit(<RiderAssessments />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
+              <Route path="/rider-profiles" element={permit(<RiderProfiles />, PROFILE_DIRECTORY_ROLES)} />
+              <Route path="/rider-profiles/:riderId" element={permit(<RiderProfiles />, PROFILE_READERS)} />
               <Route path="/rider-practice" element={permit(<RiderPractice />, ["admin", "barn_manager", "trainer"])} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.ownerDirectory)} />
@@ -572,6 +577,9 @@ function App() {
               <Route path="/training-events/:eventId/results" element={permit(<TrainingEventDutiesResults section="results" />, TRAINING_EVENT_ROLES)} />
               <Route path="/training-events" element={permit(<TrainingEventsList />, TRAINING_EVENT_ROLES)} />
               <Route path="/training-events/:eventId" element={permit(<TrainingEventDetail />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/transport" element={permit(<TrainingEventTravel section="transport" />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/costs" element={permit(<TrainingEventTravel section="costs" />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/itinerary" element={permit(<TrainingEventTravel section="itinerary" />, TRAINING_EVENT_ROLES)} />
               <Route path="/add-people" element={permit(<AddPeople />, ["admin", "barn_owner", "barn_manager", "trainer"])} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />

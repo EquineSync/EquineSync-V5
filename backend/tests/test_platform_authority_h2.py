@@ -126,8 +126,8 @@ def _codes(text: str) -> frozenset:
 def test_h2_enforces_exactly_its_15_rows():
     pa = _pa()
     assert len(H2) == 15 and len(set(H2)) == 15
-    assert set(H2) <= set(pa.ENFORCED) and not set(H2) & set(H1)
-    assert set(pa.ENFORCED) == set(H1) | set(H2)  # H1 and H2 together, nothing else yet
+    assert set(pa.H2) == set(H2) and not set(H2) & set(H1)
+    assert set(H2) <= set(pa.ENFORCED)  # H3's test holds ENFORCED to H1, H2 and H3 together
     # ... and they are the companion document's critical-access, editor-alias and retention-apply groups.
     table = MATRIX.with_suffix(".md").read_text(encoding="utf-8")
     groups = {}

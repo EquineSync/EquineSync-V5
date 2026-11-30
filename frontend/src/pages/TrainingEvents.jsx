@@ -1,3 +1,4 @@
+import { isMinorAccount, riderAgeUnknown } from "../lib/billingAccess";
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
@@ -415,6 +416,11 @@ export function TrainingEventDetail() {
           </nav>}
           <p>{event.status}{event.start_date ? ` · ${event.start_date}` : ""}{event.end_date && event.end_date !== event.start_date ? ` to ${event.end_date}` : ""}{event.location ? ` · ${event.location}` : ""}</p>
           <Divisions event={event} />
+          {event.id === eventId && <nav className="flex flex-wrap gap-4" aria-label="Event planning">
+            <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/transport"}>Transport and stabling</Link>
+            {!isMinorAccount(user) && !riderAgeUnknown(user) && <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/costs"}>Event cost estimates</Link>}
+            <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/itinerary"}>Event itinerary</Link>
+          </nav>}
           {event.can_manage ? (
             <>
               <div className="flex gap-2">

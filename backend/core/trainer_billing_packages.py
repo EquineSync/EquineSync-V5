@@ -73,6 +73,22 @@ MIN_TRAINER_PROCEEDS_CENTS = 1000
 ACH_DISCOUNT_BPS = psf.ACH_DISCOUNT_BPS
 ACH_SETTLEMENT_BUSINESS_DAYS = psf.ACH_SETTLEMENT_BUSINESS_DAYS
 RETURNED_PAYMENT_FEE_CENTS = psf.RETURNED_PAYMENT_FEE_CENTS
+
+# #1775 (the lead's ruling, 29 Nov 2026): how a failed bank payment is settled. A returned transfer carries the
+# returned-payment fee (Terms 3.4, 3.6). A bank account that failed microdeposit verification was never debited:
+# the purchase is failed with no fee.
+SETTLEMENT_RETURNED = "returned"
+SETTLEMENT_VERIFICATION_FAILED = "verification_failed"
+MICRODEPOSIT_FAILURE_PREFIX = "payment_method_microdeposit_"
+
+
+def failed_bank_payment_settlement(intent: Optional[dict]) -> str:
+    """The one decision, for the webhook and the operator resync alike, of what a failed bank payment was: a failed
+    microdeposit verification (Stripe's payment_method_microdeposit_* codes on the PaymentIntent's last_payment_error)
+    or a returned transfer (any other failure, or none named). The caller decides that the payment failed."""
+    failure = (intent or {}).get("last_payment_error")
+    code = str(failure.get("code") or "") if isinstance(failure, dict) else ""
+    return SETTLEMENT_VERIFICATION_FAILED if code.startswith(MICRODEPOSIT_FAILURE_PREFIX) else SETTLEMENT_RETURNED
 RAIL_CARD = psf.RAIL_CARD
 RAIL_BANK_TRANSFER = psf.RAIL_BANK_TRANSFER
 PAYMENT_RAILS = psf.PAYMENT_RAILS
