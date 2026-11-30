@@ -135,11 +135,14 @@ def test_cancellation_row_uses_the_effect_confirmed_for_its_rail(monkeypatch, ac
         asyncio.run(run())
     assert caught.value is cancelled
     if expected is None:
-        insert.assert_not_awaited()
-        act.note.assert_not_called()
+        assert insert.await_count == 0
+        assert act.note.call_count == 0
     else:
-        insert.assert_awaited_once()
+        assert insert.await_count == 1
         entry = insert.await_args.args[1]
         assert entry["verdict"] == "settled" and entry["claim_released"] is True
-        act.note.assert_called_once_with(verdict="settled", payment_intent_id=barn.INTENT,
-                                         billing_action_id=entry["id"], row_recorded=True, claim_released=True)
+        assert act.note.call_count == 1
+        assert act.note.call_args.kwargs == {
+            "verdict": "settled", "payment_intent_id": barn.INTENT, "billing_action_id": entry["id"],
+            "row_recorded": True, "claim_released": True,
+        }
