@@ -311,6 +311,7 @@ test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_
     expect(screen.queryByText(/2010-02-03/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Guardians" })).not.toBeInTheDocument();
     expect(screen.queryByText("Sam Guardian")).not.toBeInTheDocument();
+    expect(screen.queryByText("Age band not known")).toBeInTheDocument();
   });
 
 test.each([["trainer", "staff"], ["parent", "guardian"]])(
@@ -327,7 +328,7 @@ test("FF-16-R001 an unknown staff age band never says age is unrecorded beside a
   show("trainer");
   await screen.findByRole("heading", { name: "Casey Rider" });
   expect(screen.queryByText("Date of birth · 2010-02-03")).not.toBeNull();
-  expect(screen.queryByText("Age not recorded")).not.toBeInTheDocument();
+  expect(screen.queryByText("Age band not known")).not.toBeInTheDocument();
 });
 
 test.each([["2026-11-10", "Lesson · 2026-11-10"], [null, "Lesson · Date unknown"]])(
