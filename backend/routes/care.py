@@ -621,7 +621,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.quick_add_commands import insert_record as insert_quick_record
         if tie:
             from core import rider_profile_links
-            async with refusal_writes_nothing():
+            async with refusal_writes_nothing(also=(rider_profile_links.NoRiderInsert,)):
                 await rider_profile_links.write(db, user, doc["id"], tie, new_rider=doc)
         else:
             await insert_quick_record(db, "riders", doc)

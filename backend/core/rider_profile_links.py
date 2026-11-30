@@ -11,7 +11,7 @@ from core.account_memberships import principal_is_current
 from core.care_item_instructions import guardian_stands_for_minor
 from core.editor_commands import identity, version
 from core.rider_access import is_live_record
-from core.safeguarding import guardian_notice_exceptions
+from core.safeguarding import advance_admission_fence, guardian_notice_exceptions
 from core.student_contact_authority import Store, current_actor, fence
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -54,6 +54,12 @@ async def link_provenance(db, barn_id, rider):
 
 async def directory(db, user, after, limit, rider_id=None):
     barn_scope.require_barn_lead(user)
+    # The visible link and its edit version must describe the same instant.
+    async with await db.client.start_session(snapshot=True) as session:
+        return await _directory(Store(db, session), user, after, limit, rider_id)
+
+
+async def _directory(db, user, after, limit, rider_id):
     if rider_id:
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), RIDER_FIELDS)
         if not rider or not is_live_record(rider):
@@ -102,6 +108,11 @@ async def _audience(store, barn_id, profile_id):
 
 
 async def _notices(store, barn, rider, before, after, revision, stamp):
+    # A newly opened hold and these notices must serialize even when the
+    # profile had no protected report when our transaction began.
+    for pid in sorted({before, after} - {None}):
+        if await store.student_profiles.find_one({"id": pid, "barn_id": barn["id"]}, {"_id": 1}):
+            await advance_admission_fence(store.db, barn["id"], pid, session=store.session)
     old, old_held = await _audience(store, barn["id"], before)
     new, new_held = await _audience(store, barn["id"], after)
     name = (rider.get("full_name") or "").strip() or "Unnamed rider"
@@ -122,6 +133,10 @@ async def _notices(store, barn, rider, before, after, revision, stamp):
                                         upsert=True, already_routed=True)
 
 
+class NoRiderInsert(HTTPException):
+    """No transaction attempt reached the Quick Add domain insert."""
+
+
 async def write(db, user, rider_id, target, *, expected=0, request_id=None, new_rider=None):
     """Create with its checked tie, or edit an existing rider. A receipt and all notices commit with the effect."""
     barn_scope.require_barn_management(user)
@@ -132,7 +147,10 @@ async def write(db, user, rider_id, target, *, expected=0, request_id=None, new_
     fingerprint = version([rider_id, target, expected])
     stamp = datetime.now(timezone.utc).isoformat()
 
+    insert_started = False
+
     async def execute(session):
+        nonlocal insert_started
         store = Store(db, session)
         authority = await current_actor(store, user, barn_id, "facility")
         if key:
@@ -168,6 +186,7 @@ async def write(db, user, rider_id, target, *, expected=0, request_id=None, new_
         if new_rider is not None:
             # Quick Add recovers from this insert. Its existence must prove the
             # link history and guardian notices were committed in the same transaction.
+            insert_started = True
             await quick_add_commands.insert_record(db, "riders", rider, session=session)
         result = {"id": rider_id, "version": revision}
         if key:
@@ -181,4 +200,8 @@ async def write(db, user, rider_id, target, *, expected=0, request_id=None, new_
     except DuplicateKeyError:
         raise HTTPException(409, "A change is already in progress. Check the current rider record.") from None
     except PyMongoError:
+        if new_rider is not None:
+            if not insert_started:
+                raise NoRiderInsert(503, "The rider was not created. Retry the original action.") from None
+            raise HTTPException(503, "Creation could not be confirmed. Check the rider records before creating another.") from None
         raise HTTPException(503, "The change could not be confirmed. Retry the same action.") from None
