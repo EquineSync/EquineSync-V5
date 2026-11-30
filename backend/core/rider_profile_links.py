@@ -18,12 +18,14 @@ from core.tenancy import barn_filter, resolve_barn_id
 HISTORY = "rider_student_profile_links"
 RECEIPTS = "rider_student_profile_link_receipts"
 LIVE_FIELDS = {"deleted_at": 1, "archived_at": 1, "status": 1}
-PROFILE_FIELDS = {**LIVE_FIELDS, "_id": 0, "id": 1, "display_name": 1}
+PROFILE_FIELDS = {**LIVE_FIELDS, "_id": 0, "id": 1, "display_name": 1, "full_name": 1}
 RIDER_FIELDS = {**LIVE_FIELDS, "_id": 0, "id": 1, "full_name": 1, "student_profile_id": 1}
 
 
 def _profile(row):
-    return {"id": row["id"], "name": row.get("display_name") or "Name not recorded"}
+    names = (row.get("display_name"), row.get("full_name"))
+    name = next((value.strip() for value in names if isinstance(value, str) and value.strip()), "Name not recorded")
+    return {"id": row["id"], "name": name}
 
 
 async def _page(collection, user, fields, after, limit):
