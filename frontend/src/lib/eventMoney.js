@@ -6,7 +6,7 @@ export const dollarHelp = "Enter a dollar amount from $0.00 to $100,000.00 with 
 
 export function eventCents(value) {
   const text = value.trim().replace(/^\$/, "");
-  if (!/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?|\.\d{1,2})$/.test(text)) return null;
+  if (!/^(?:(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{0,2})?|\.\d{1,2})$/.test(text)) return null;
   const [dollars, fraction = ""] = text.replace(/,/g, "").split(".");
   const cents = Number(dollars) * 100 + Number(fraction.padEnd(2, "0"));
   return Number.isSafeInteger(cents) && cents <= 10000000 ? cents : null;

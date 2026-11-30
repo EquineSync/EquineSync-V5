@@ -82,6 +82,7 @@ export function TripForm({ trip, horses, staff, write, close }) {
 }
 
 export function ObservationForm({ trip, horseName, write, close, correct }) {
+  const [version] = useState(trip.version);
   const [kind, setKind] = useState(correct?.kind || "departed");
   const [horse, setHorse] = useState(correct?.horse_id || "");
   const [at, setAt] = useState(correct?.at || "");
@@ -97,7 +98,7 @@ export function ObservationForm({ trip, horseName, write, close, correct }) {
       reasonInput.current?.focus();
       return;
     }
-    const body = { version: trip.version, kind, at, note: note.trim() || null, horse_id: onHorse ? horse : null };
+    const body = { version, kind, at, note: note.trim() || null, horse_id: onHorse ? horse : null };
     if (correct) Object.assign(body, { corrects_observation_id: correct.id, retract });
     if (await write("post", "/trips/" + encodeURIComponent(trip.id) + "/observations", body, "Observation saved.")) close();
   }
