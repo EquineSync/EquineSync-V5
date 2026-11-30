@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { fmtTime } from "../lib/api";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
+import HeldInstructionsCheck from "../components/HeldInstructionsCheck";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 import { Link } from "react-router-dom";
 import { limitLines, observationPayload } from "../lib/rehabLimits";
@@ -91,7 +92,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
 };
 
 export default function Rehab() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, instructionReviewCheck } =
     useEngineTasksToday(["rehab"]);
   const done = tasks.filter((t) => t.status === "completed" || t.status === "skipped").length;
 
@@ -111,6 +112,7 @@ export default function Rehab() {
           </Link>
         }
       />
+      <HeldInstructionsCheck reviews={instructionReviewCheck} />
 
       <Card className="mb-6 flex items-center justify-between flex-wrap gap-3" data-testid="rehab-summary">
         <div className="flex items-center gap-3">

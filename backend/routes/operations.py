@@ -56,7 +56,7 @@ from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
 from core.leasee_grants import asks_from_an_owner_record, is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
-from core import audit, barn_grants, barn_scope
+from core import audit, barn_grants, barn_scope, service_request_fence
 from core import minor_block_notice as block_notice
 from core import provider_messaging as pm
 from core.provider_messaging import compose_message
@@ -1222,7 +1222,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def _prepare_lesson(body: LessonIn, request: Request, user) -> Dict[str, Any]:
         """create_lesson's checks: the rider and horse records, safety stops, the trainer, and the guardian gate.
         Returns the lesson to insert; nothing is written here."""
+        # #1736: the lesson's own tie to a student profile is barn management's to write, to a current profile in this
+        # barn. First, so a writer who may not tie is refused before any other check reads anything.
+        from core import student_profile_ties
+        tie = await student_profile_ties.check(db, user, body.student_profile_id, record="lesson")
         doc = body.model_dump()
+        doc["student_profile_id"] = tie   # as checked: without surrounding spaces, or None
         # Best-effort name resolution so list views render without an extra
         # lookup hop. Missing references are tolerated (operationally a
         # rider record may be added later, after the lesson is sketched in).
@@ -1260,7 +1265,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         stamp_barn(user, doc)
         students = await _students_for_subjects(
             user=user,
-            student_profile_id=body.student_profile_id,
+            student_profile_id=tie,
             rider=rider,
         )
         guard_scope = _guarded_scope_reference(
@@ -2857,7 +2862,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # Audit finding 15: the roles that approve a request see the barn's
         # list; everyone else sees the ones they raised.
         extra = {} if barn_scope.is_barn_lead(user) else {"requested_by": user.get("id")}
-        return await list_collection("service_requests", barn_filter(user, extra), sort_field="created_at")
+        # FD-27 (lead, #1700, 29 Nov 00:37Z): a request names a horse. A reader whom its owner removed sees no request
+        # on it but their own, and that one only as they sent it, by the rule the editor sources share
+        # (core/service_request_fence). For everyone the fence doesn't reach the query is unchanged.
+        extra, fenced = await service_request_fence.reader_scope(db, user, extra)
+        rows = await list_collection("service_requests", barn_filter(user, extra), sort_field="created_at")
+        return service_request_fence.as_the_reader_may_see(rows, fenced)
 
     @router.post("/service-requests")
     async def create_sr(body: ServiceRequestIn, request: Request, user=Depends(get_current_user)):

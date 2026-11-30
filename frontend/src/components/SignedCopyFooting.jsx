@@ -23,6 +23,13 @@ export const DOES_NOT_APPLY = {
   lease: "This list is for a child's agreement that names no horse. A lease is opened by the horse's own trainers. "
     + "They are not shown here.",
 };
+// #1747 PR 2: every open of this signed copy by a trainer, newest first, with the footing the open itself recorded.
+export const OPENED_TITLE = "Opened by";
+export const OPENED_NOBODY = "No trainer has opened this signed copy.";
+export const FOOTING_NOT_RECORDED = "Footing not recorded.";
+export const NO_LONGER_HOLDS = "This footing no longer holds.";
+export const EARLIER_COPY = "An earlier signed copy of this agreement";
+const PART_WORDS = { document: "signed agreement", certificate: "signing certificate" };
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const KIND_WORD = { lesson: "lessons", standing_place: "standing places", agreement: "training agreements" };
 // How a lesson was made: the words before the person's name. A place filled from the waiting list is said apart
@@ -114,6 +121,44 @@ export const groundWords = (ground) => {
     `${whoWords("Proposed by", ground.proposed)}. ${whoWords("Accepted by", ground.accepted)}.`];
 };
 
+// Who opened it: the name, marked when no longer a member; with no name on record, said as a trainer's.
+const NO_NAME_OPENER = "A trainer whose name is not available";
+const openerWords = (person) => (person?.name
+  ? personWords(person)
+  : `${NO_NAME_OPENER}${person?.here === false ? ` (${LEFT})` : ""}`);
+
+// The footing an open recorded, as its record is now. The tie is said by kind; who made it is the grounds' part.
+const openTieWords = (tie) => {
+  if (tie?.kind === "lesson") return "Tied to the child by the lesson itself, which names the child.";
+  if (tie?.kind === "agreement") return tieWords(tie);
+  if (tie?.kind === "rider_record") {
+    return `Tied to the child by ${tie.rider_name ? `the rider record "${tie.rider_name}"` : "a rider record"}.`;
+  }
+  return "";                                       // a tie of no kind these words know: nothing guessed
+};
+const GONE = { lesson: "a lesson", standing_place: "a standing place", agreement: "a training agreement", horse: "a horse",
+  client_link: "a client link" };
+const HORSE_BY = { roster: "on the trainer's roster", assignment: "as its assigned trainer" };
+export const footingWords = (footing) => {
+  if (!footing) return FOOTING_NOT_RECORDED;
+  let what;
+  if (!footing.found) what = `On ${GONE[footing.ground] || "a record"} that is no longer on record.`;
+  else if (footing.ground === "lesson") what = `On a lesson on ${fmtDateTime(footing.starts_at)}.`;
+  else if (footing.ground === "standing_place") {
+    const day = WEEKDAYS[footing.weekday] ? `${WEEKDAYS[footing.weekday]}s` : "every week";
+    what = `On a standing place: ${day}${footing.start ? ` at ${footing.start}` : ""}.`;
+  } else if (footing.ground === "agreement") what = `On a training agreement in force from ${fmtDate(footing.in_force_from)}.`;
+  else if (footing.ground === "horse") {
+    what = `On the horse${footing.horse_name ? ` "${footing.horse_name}"` : ""}${HORSE_BY[footing.by] ? `, ${HORSE_BY[footing.by]}` : ""}.`;
+  } else if (footing.ground === "client_link") what = "On a client link with the rider.";
+  else return FOOTING_NOT_RECORDED;
+  // Only a child's ground has a tie to the child; the horse and the rider's link are the ground itself.
+  const tie = openTieWords(footing.tie);
+  return tie ? `${what} ${tie}` : what;
+};
+export const openedWords = (entry) => `${openerWords(entry.by)} opened the ${PART_WORDS[entry.part] || "signed copy"}`
+  + `${entry.at ? ` on ${fmtDateTime(entry.at)}` : ""}.`;
+
 export default function SignedCopyFooting({ doc }) {
   const [open, setOpen] = useState(false);
   const [answer, setAnswer] = useState(null);
@@ -190,6 +235,23 @@ export default function SignedCopyFooting({ doc }) {
               ))}
             </section>
           ))}
+          {answer && Array.isArray(answer.opened) && (
+            <section aria-label={OPENED_TITLE}>
+              <h4 className="font-medium">{OPENED_TITLE}</h4>
+              {answer.opened.length === 0 && <div>{OPENED_NOBODY}</div>}
+              <ul className="mt-1 space-y-2">
+                {answer.opened.map((entry, o) => (
+                  <li key={`${entry.at}-${o}`} className="border-l-2 border-equine-hairline pl-2">
+                    {`${openedWords(entry)} ${footingWords(entry.footing)}`}
+                    {entry.earlier_copy && (
+                      <div>{`${EARLIER_COPY}${entry.earlier_copy.kept_at ? `, kept on ${fmtDate(entry.earlier_copy.kept_at)}` : ""}.`}</div>
+                    )}
+                    {entry.holds === false && <div className="font-medium">{NO_LONGER_HOLDS}</div>}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </div>
       )}
     </div>
