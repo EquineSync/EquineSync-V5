@@ -60,6 +60,7 @@ UNKNOWN = "unknown"  # the call failed and said nothing of what it did
 # The webhook's function could not read Stripe for its destination check, which comes before any write (the whole-PR
 # review of the settle PR): nothing was written.
 STRIPE_FAILED = "stripe_unreadable"
+UNKNOWN_PAYMENT = "invoice_payment_intent_unknown"
 ANOTHER_PAYMENT = "invoice_paid_by_another_payment_intent"  # a difference: paid, but not by this session's payment
 
 SETTLED_STEP = ("The invoice is settled from Stripe's record of its payment. Nothing else needs doing: if its payment "
@@ -115,9 +116,15 @@ WORDS = {
     "destination": "the money did not go to the account recorded for this attempt",
     "charge_refunded": "some or all of this payment was refunded",
     "charge_disputed": "this payment was disputed",
-    "invoice_paid_by_another_payment_intent": ("the invoice is recorded paid by another payment, not this session's "
-                                               "PaymentIntent"),
+    UNKNOWN_PAYMENT: "the invoice records no PaymentIntent that identifies this payment",
+    ANOTHER_PAYMENT: "the invoice is recorded paid by another payment, not this session's PaymentIntent",
 }
+
+
+def unmatched_payment(invoice: Dict[str, Any]) -> str:
+    """Describe a paid invoice whose recorded payment could not be matched to this checkout."""
+    recorded = invoice.get("stripe_payment_intent_id")
+    return ANOTHER_PAYMENT if isinstance(recorded, str) and recorded else UNKNOWN_PAYMENT
 
 
 def row_unrecorded(action_id: str) -> str:

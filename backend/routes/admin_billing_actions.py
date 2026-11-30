@@ -2149,7 +2149,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if paid_then and current.get("stripe_payment_intent_id") != intent_ref:
                 # Paid, but not by this session's PaymentIntent: the step does not act on it, whatever its claim (the
                 # seventh review of the settle PR). A payment event that left its claim held releases it on its retry.
-                differs, held_after = [settle.ANOTHER_PAYMENT], settle.barn_state(current)
+                differs, held_after = [settle.unmatched_payment(current)], settle.barn_state(current)
             elif paid_then and not current.get("financial_command"):
                 # Its own event, or another run, settled it and released its claim while Stripe was read. One that
                 # left its claim held is finished below by the function's already-paid branch (the fourth review).
@@ -2162,7 +2162,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 status = summary = None
                 try:
                     status, summary, _ = await barn_hooks.mark_invoice_paid(
-                        db, invoice_id, session, settled=details.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
+                        db, invoice_id, {**session, "payment_intent": intent_ref},
+                        settled=details.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
                         event_evidence=settle.evidence(session, intent, now=now), outcome=written, operator_claim=command)
                     failed = False
                 except stripe.StripeError as exc:
@@ -2255,14 +2256,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref,
                                  refusal=None if status == barn_hooks.ledger.STATUS_OK else settle.refusal_code(summary))
                     elif paid_now and not by_this:
-                        differs = [settle.ANOTHER_PAYMENT]
+                        differs = [settle.unmatched_payment(now_row)]
+                        if status != barn_hooks.ledger.STATUS_OK:
+                            act.note(refusal=settle.refusal_code(summary))
                     else:
                         differs = [settle.refusal_code(summary)]
             if differs:
                 refused_detail = {"verdict": settle.HELD, "settled": False, "invoice_id": invoice_id,
                                   "session_id": session_id, "payment_intent_id": intent_ref, "differs": differs,
                                   "next_step": settle.held_step(differs, invoice_paid=(
-                                      held_after.get("status") in paid_statuses or settle.ANOTHER_PAYMENT in differs))}
+                                      held_after.get("status") in paid_statuses
+                                      or any(reason in (settle.ANOTHER_PAYMENT, settle.UNKNOWN_PAYMENT) for reason in differs)))}
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(verdict=settle.HELD, differs=differs, payment_intent_id=intent_ref, before=before,
                          after=held_after)
@@ -2529,7 +2533,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if paid_then and current.get("stripe_payment_intent_id") != intent_ref:
                 # Paid, but not by this session's PaymentIntent: the step does not act on it (the seventh review of
                 # the settle PR).
-                differs = [settle.ANOTHER_PAYMENT]
+                differs = [settle.unmatched_payment(current)]
                 held_after = {"status": current.get("status"), "settlement_status": current.get("settlement_status")}
             elif paid_then:
                 # Its own event settled it while Stripe was read. (The webhook's function answers an invoice already
@@ -2542,7 +2546,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 written: Dict[str, Any] = {}
                 try:
                     status, summary, _ = await provider_hooks.mark_provider_invoice_paid(
-                        db, invoice_id, session, settled=invoice.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
+                        db, invoice_id, {**session, "payment_intent": intent_ref},
+                        settled=invoice.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
                         outcome=written)
                 except stripe.StripeError as exc:
                     # Its only Stripe read is its destination check (Q34 point 3), before any write: nothing was
@@ -2565,7 +2570,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if stripe_failed:
                     act.outcome_override, act.status_override = "refused", 502
                     act.note(verdict=settle.STRIPE_FAILED, payment_intent_id=intent_ref)
-                elif not written.get("wrote") and (status == provider_hooks.ledger.STATUS_OK
+                elif not written.get("wrote") and ((status == provider_hooks.ledger.STATUS_OK and not paid_after)
                                                    or (paid_after and by_this)):
                     # Paid, but not by this call: its event or another settle landed while this one ran. The function
                     # answers that as it answers its own settle, so only `written` tells them apart; it refuses an
@@ -2577,7 +2582,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 elif not written.get("wrote"):
                     # Paid by another payment, named as such, or the function's refusal; noted as last read (the
                     # eighth review).
-                    differs = ([settle.ANOTHER_PAYMENT] if paid_after else [settle.refusal_code(summary)])
+                    if paid_after:
+                        differs = [settle.unmatched_payment(after)]
+                        if status != provider_hooks.ledger.STATUS_OK:
+                            act.note(refusal=settle.refusal_code(summary))
+                    else:
+                        differs = [settle.refusal_code(summary)]
                     held_after = ({k: after.get(k) for k in ("status", "settlement_status")} if after else
                                   {"status": "not_read", "settlement_status": "not_read"})
                 else:

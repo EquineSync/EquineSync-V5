@@ -153,15 +153,17 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
         return ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
     if already_paid:
         if (existing.get("financial_command") and existing.get("stripe_payment_intent_id") != obj.get("payment_intent")
-                and await _bound_by_lookup(db, existing, obj)):
+                and (operator_claim is not None or await _bound_by_lookup(db, existing, obj))):
             # FF-33-R001 (the eighth review of the settle PR): a claim the checkout lookup bound is released only for
             # the payment the invoice records, as the re-read below requires; another PaymentIntent's payment is never
             # taken for it, and the recorded payment's own event or the settle step releases the claim.
-            logger.error("%s: a lookup-bound payment named another PaymentIntent than the one that paid the invoice; "
-                         "nothing was applied. invoice=%s checkout_session=%s payment_intent=%s recorded=%s",
+            logger.error("%s: the recorded payment did not identify the lookup-bound PaymentIntent; nothing was applied. "
+                         "invoice=%s checkout_session=%s payment_intent=%s recorded=%s",
                          PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"),
                          existing.get("stripe_payment_intent_id"))
-            return ledger.STATUS_FAILED, f"invoice_paid_by_another_payment_intent {invoice_id}", invoice_id
+            refusal = (checkout_settle.unmatched_payment(existing) if operator_claim is not None
+                       else checkout_settle.ANOTHER_PAYMENT)
+            return ledger.STATUS_FAILED, f"{refusal} {invoice_id}", invoice_id
         await _finish_paid_claim(db, existing, obj, outcome)
         return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
     if existing.get("status") not in {"open", "overdue"}:
