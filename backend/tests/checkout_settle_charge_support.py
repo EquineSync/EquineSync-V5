@@ -3,6 +3,7 @@
 
 OMITTED = object()
 
+
 def charge(**fields):
     return {"id": "ch_test", "object": "charge", "amount_refunded": 0, "refunded": False, "disputed": False, **fields}
 

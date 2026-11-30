@@ -1317,7 +1317,7 @@ def test_a_paid_invoice_that_a_new_claim_holds_is_answered_already_settled(monke
 HELD = {
     "never_paid": (lambda fake, s: None, ["session_not_paid", "payment_intent_missing"]),
     "bank_transfer_still_settling": (
-        lambda fake, s: (fake.pay(s, status="processing"), s.update(payment_status="unpaid")),
+        lambda fake, s: (fake.pay(s, status="processing", latest_charge=None), s.update(payment_status="unpaid")),
         ["session_not_paid", "payment_intent_not_succeeded"]),
     "intent_not_succeeded": (lambda fake, s: fake.pay(s, status="requires_action"), ["payment_intent_not_succeeded"]),
     "other_amount": (lambda fake, s: fake.pay(s, amount=s["amount_total"] + 1), ["amount"]),
