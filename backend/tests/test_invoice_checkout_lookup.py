@@ -799,6 +799,7 @@ def test_a_late_reply_after_the_hold_waits_for_the_negative_answer_and_then_land
         update_one = collection.update_one
         loop = asyncio.get_running_loop()
         dispatched = asyncio.Event()
+        hold_observation = None
         reply = None
         late_reply = {"$set": {"stripe_checkout_session_id": "cs_late"}}
 
@@ -814,7 +815,7 @@ def test_a_late_reply_after_the_hold_waits_for_the_negative_answer_and_then_land
                 pass
 
         async def pause_at_hold(coll, *args, **kwargs):
-            nonlocal reply
+            nonlocal hold_observation, reply
             result = await update_one(coll, *args, **kwargs)
             update = args[1] if len(args) > 1 else kwargs.get("update", {})
             hold = update.get("$set", {}).get("checkout_lookup_hold")
@@ -823,8 +824,9 @@ def test_a_late_reply_after_the_hold_waits_for_the_negative_answer_and_then_land
 
             inside = await coll.find_one(invoice, session=kwargs.get("session"))
             outside = await coll.find_one(invoice)
-            assert inside.get("checkout_lookup_hold") == hold, "the answer must hold this invoice"
-            assert "checkout_lookup_hold" not in outside, "the negative answer exposed its uncommitted hold"
+            hold_observation = (hold, inside.get("checkout_lookup_hold"), "checkout_lookup_hold" in outside)
+            if inside.get("checkout_lookup_hold") != hold or "checkout_lookup_hold" in outside:
+                return result  # report the observation outside the route's exception handling
 
             # Ask MongoDB whether this row is write-locked now. A competing transaction returns a real
             # WriteConflict; the normal write below waits instead, and is the only late reply that lands.
@@ -856,8 +858,12 @@ def test_a_late_reply_after_the_hold_waits_for_the_negative_answer_and_then_land
                 with monkeypatch.context() as patch:
                     patch.setattr(collection, "update_one", pause_at_hold)
                     r = await _lookup(db, row)
-                assert reply is not None, "the negative answer never held the invoice"
+                assert hold_observation is not None, "the negative answer never held the invoice"
+                expected, visible_inside, visible_outside = hold_observation
+                assert visible_inside == expected, "the answer must hold this invoice"
+                assert not visible_outside, "the negative answer exposed its uncommitted hold"
                 assert r.status_code == 200 and r.json()["verdict"] == "not_found", r.text
+                assert reply is not None, "the ordinary late write was not dispatched"
                 assert (await reply).modified_count == 1
 
                 first, second = await changes.next(), await changes.next()
