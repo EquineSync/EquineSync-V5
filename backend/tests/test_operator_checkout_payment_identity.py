@@ -146,3 +146,71 @@ def test_original_barn_claim_is_not_released_without_the_verified_payment_id(mon
         assert await barn._state(db, row) == (original, receipts) and await barn._settle_rows(db) == []
 
     payment_case("barn", "card", monkeypatch, check)
+
+
+@pytest.mark.parametrize("kind", ["barn", "provider"])
+@pytest.mark.parametrize("latest,reasons", [
+    pytest.param({"amount_refunded": 1}, ["charge_refunded"], id="refund"),
+    pytest.param({"disputed": True}, ["charge_disputed"], id="dispute"),
+    pytest.param({"amount_refunded": 1, "disputed": True}, ["charge_refunded", "charge_disputed"], id="both"),
+    pytest.param(None, None, id="unreadable"),
+    pytest.param({}, [], id="clean"),
+])
+def test_operator_uses_charge_on_the_existing_final_destination_read(monkeypatch, kind, latest, reasons):
+    async def check(db, row, session, fake, collection, routes, hooks, name):
+        intent_id = session["payment_intent"]
+        first = await routes._state(db, row)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        reads = []
+        retrieve = fake.payment_intents.retrieve
+
+        def next_record(intent, params=None, options=None):
+            reads.append((intent, params))
+            if len(reads) == 2:
+                fake.intents[intent]["latest_charge"] = None if latest is None else barn.charge(**latest)
+            return retrieve(intent, params, options)
+
+        monkeypatch.setattr(fake.payment_intents, "retrieve", next_record)
+        result = await routes._settle(db, row)
+        assert [intent for intent, _ in reads] == [intent_id, intent_id]
+        expected_status = 502 if reasons is None else 409 if reasons else 200
+        assert result.status_code == expected_status, result.text
+        assert all((params or {}).get("expand") == ["latest_charge"] for _, params in reads)
+        [event] = [e for e in sink if e["action"].endswith("checkout_settle")]
+        if reasons == []:
+            assert result.json()["verdict"] == "settled"
+            assert (await collection.find_one({"id": row["id"]}))["status"] == "paid"
+            assert len(await routes._settle_rows(db)) == 1
+        else:
+            if reasons is None:
+                assert result.json()["detail"] == "Stripe could not be read; nothing was changed. Try again."
+                assert event["metadata"]["verdict"] == "stripe_unreadable"
+            else:
+                detail = result.json()["detail"]
+                assert detail["verdict"] == "held" and detail["differs"] == reasons
+                assert event["metadata"]["differs"] == reasons
+            assert event["outcome"] == "refused"
+            assert await routes._state(db, row) == first
+            assert await routes._settle_rows(db) == []
+
+    payment_case(kind, "card", monkeypatch, check)
+
+
+@pytest.mark.parametrize("kind", ["barn", "provider"])
+def test_ordinary_bound_event_keeps_its_single_destination_only_read(monkeypatch, kind):
+    async def check(db, row, session, fake, collection, routes, hooks, name):
+        reads = []
+        retrieve = fake.payment_intents.retrieve
+
+        def record(intent, params=None, options=None):
+            reads.append((intent, params))
+            return retrieve(intent, params, options)
+
+        monkeypatch.setattr(fake.payment_intents, "retrieve", record)
+        status, _, _ = await getattr(hooks, name)(db, row["id"], session)
+        assert status == hooks.ledger.STATUS_OK
+        assert reads == [(session["payment_intent"], None)]
+        assert (await collection.find_one({"id": row["id"]}))["status"] == "paid"
+
+    payment_case(kind, "card", monkeypatch, check)
