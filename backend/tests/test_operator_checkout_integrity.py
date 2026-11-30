@@ -383,3 +383,44 @@ def test_original_payment_row_records_its_own_uncertain_audit_acknowledgment(mon
         assert release["settle_id"] != payment["settle_id"] and release["audit_outcome_recorded"] is True
 
     asyncio.run(barn.scenario(check, monkeypatch))
+
+
+def test_refused_open_request_reports_the_original_claim_seen_on_the_paid_readback(monkeypatch):
+    """Observe a writer refusal and its final paid snapshot without performing a payment or release."""
+    async def check(c, db, actors, actor):
+        row, _ = await bound_barn(c, db, actors, actor, monkeypatch)
+        original, receipts = await barn._state(db, row)
+        assert original["status"] == "open"
+        paid = {**original, "status": "paid", "stripe_payment_intent_id": barn.INTENT}
+        refusals = []
+        real_find = AsyncIOMotorCollection.find_one
+
+        async def refuse_writer(*args, operator_claim, **kwargs):
+            refusals.append(operator_claim["id"])
+            return barn_invoice_payments.ledger.STATUS_FAILED, "invoice_payment_evidence_mismatch", row["id"]
+
+        async def read_after_refusal(collection, selector, *args, **kwargs):
+            if refusals and collection.name == "invoices" and selector.get("id") == row["id"]:
+                return deepcopy(paid)
+            return await real_find(collection, selector, *args, **kwargs)
+
+        sink = []
+        capture_audit(monkeypatch, sink)
+        with monkeypatch.context() as patch:
+            patch.setattr(barn_invoice_payments, "mark_invoice_paid", refuse_writer)
+            patch.setattr(AsyncIOMotorCollection, "find_one", read_after_refusal)
+            result = await barn._settle(db, row)
+
+        assert refusals == [original["financial_command"]["id"]]
+        assert result.status_code == 409, result.text
+        detail = result.json()["detail"]
+        assert isinstance(detail, dict), detail
+        assert detail["verdict"] == "held" and detail["differs"] == ["invoice_payment_evidence_mismatch"]
+        assert "already recorded paid" in detail["next_step"]
+        [event] = [entry for entry in sink if entry["action"] == "admin.billing.invoice.checkout_settle"]
+        assert event["outcome"] == "refused" and event["metadata"]["differs"] == detail["differs"]
+        assert event["metadata"]["after"] == {"status": "paid", "command_state": "provider_pending"}
+        assert await barn._state(db, row) == (original, receipts)
+        assert await barn._settle_rows(db) == []
+
+    asyncio.run(barn.scenario(check, monkeypatch))
