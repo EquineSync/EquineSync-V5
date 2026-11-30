@@ -162,7 +162,9 @@ export default function Today() {
       // does a 404, which a route that is not there gives before that check.
       const accepted = error?.response?.status === 403;
       const previous = failureShown.current;
-      showFailure(previous === "signedOut" && !accepted ? previous : kind, error?.response?.status === 404);
+      // A failure or a 404 supplies no new authority to remount a card hidden by a previous read.
+      const keepCardState = kind === "failed" || error?.response?.status === 404;
+      showFailure(previous === "signedOut" && !accepted ? previous : kind, keepCardState);
     };
     const reads = [];
     try {
