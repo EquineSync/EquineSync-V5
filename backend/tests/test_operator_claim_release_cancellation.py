@@ -1,10 +1,12 @@
 """Cancellation may interrupt an operator retry after its only effect, releasing a paid invoice's claim."""
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from motor.motor_asyncio import AsyncIOMotorCollection
 
-from core import audit, invoice_checkout_lookup as lookup, invoice_financial_commands as commands
+from core import audit, checkout_settle as settle, invoice_checkout_lookup as lookup, invoice_financial_commands as commands
 import test_invoice_checkout_settle as barn
 
 
@@ -110,3 +112,34 @@ def test_cancelled_barn_recovery_records_only_its_confirmed_claim_release(monkey
         assert "billing_action_id" in meta and meta["billing_action_id"] == (entry["id"] if acknowledged else None)
 
     asyncio.run(barn.scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("action, written, expected", [
+    pytest.param("invoice.checkout_settle", {"wrote": True, "released": True}, "settled", id="payment_and_release"),
+    pytest.param("provider_invoice.checkout_settle", {"released": True}, None, id="provider_release_only"),
+])
+def test_cancellation_row_uses_the_effect_confirmed_for_its_rail(monkeypatch, action, written, expected):
+    # Only the barn has a claim-release action. A payment acknowledged by this call takes precedence.
+    insert = AsyncMock(side_effect=lambda database, entry: entry)
+    monkeypatch.setattr(lookup, "insert_row", insert)
+    act = SimpleNamespace(action_id="test_settle", note=Mock())
+    cancelled = asyncio.CancelledError("synthetic cancellation")
+
+    async def run():
+        async with settle.settlement_row(None, act, written, action=action, invoice={"id": "test_invoice"},
+                                         session_id="test_session", payment_intent_id=barn.INTENT,
+                                         reason="test reason", user={}, now="2026-01-01"):
+            raise cancelled
+
+    with pytest.raises(asyncio.CancelledError) as caught:
+        asyncio.run(run())
+    assert caught.value is cancelled
+    if expected is None:
+        insert.assert_not_awaited()
+        act.note.assert_not_called()
+    else:
+        insert.assert_awaited_once()
+        entry = insert.await_args.args[1]
+        assert entry["verdict"] == "settled" and entry["claim_released"] is True
+        act.note.assert_called_once_with(verdict="settled", payment_intent_id=barn.INTENT,
+                                         billing_action_id=entry["id"], row_recorded=True, claim_released=True)
