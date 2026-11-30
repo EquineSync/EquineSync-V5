@@ -144,8 +144,8 @@ def test_claim_only_release_records_the_observed_invoice_status(monkeypatch, sta
 
 
 @pytest.mark.parametrize("claim_only", [False, True], ids=["payment_written", "claim_only"])
-@pytest.mark.parametrize("readable", [True, False], ids=["read_back", "unread"])
-def test_lost_release_acknowledgment_does_not_claim_a_known_release(monkeypatch, claim_only, readable):
+@pytest.mark.parametrize("readback", ["read_back", "other_claim", "still_held", "unread"])
+def test_lost_release_acknowledgment_does_not_claim_a_known_release(monkeypatch, claim_only, readback):
     async def check(c, db, actors, actor):
         row, _ = await bound_barn(c, db, actors, actor, monkeypatch)
         if claim_only:
@@ -159,13 +159,18 @@ def test_lost_release_acknowledgment_does_not_claim_a_known_release(monkeypatch,
 
         async def release_then_lose_reply(*args, **kwargs):
             nonlocal post_release
-            assert await finish(*args, **kwargs) is True
+            if readback != "still_held":
+                assert await finish(*args, **kwargs) is True
             post_release = True
             raise RuntimeError("synthetic release acknowledgment lost")
 
         async def read_after_release(collection, *args, **kwargs):
-            if post_release and not readable and collection.name == "invoices":
-                raise RuntimeError("synthetic invoice read unavailable")
+            if post_release and collection.name == "invoices":
+                if readback == "unread":
+                    raise RuntimeError("synthetic invoice read unavailable")
+                if readback == "other_claim":
+                    observed = await find(collection, *args, **kwargs)
+                    return {**observed, "financial_command": {"id": "fixture-later-claim", "state": "processing"}}
             return await find(collection, *args, **kwargs)
 
         sink = []
@@ -176,21 +181,34 @@ def test_lost_release_acknowledgment_does_not_claim_a_known_release(monkeypatch,
             result = await barn._settle(db, row)
         assert result.status_code == 500 and post_release, result.text
         after, _ = await barn._state(db, row)
-        assert after["financial_command"] is None
+        assert bool(after["financial_command"]) == (readback == "still_held")
         [event] = [event for event in sink if event["action"] == "admin.billing.invoice.checkout_settle"]
         assert event["outcome"] == "uncertain"
-        assert event["metadata"].get("verdict") != "settled_claim_unreleased"
-        assert event["metadata"].get("before") == {"status": initial["status"], "command_state": "provider_pending"}
-        if readable:
-            assert event["metadata"]["after"] == {"status": after["status"], "command_state": None}
+        metadata = event["metadata"]
+        assert metadata.get("before") == {"status": initial["status"], "command_state": "provider_pending"}
+        expected_verdict = "unknown" if claim_only else "settled_claim_unreleased" if readback == "still_held" else "settled"
+        assert metadata["verdict"] == expected_verdict
+        assert "claim_released" in metadata and metadata["claim_released"] is (False if readback == "still_held" else None)
+        if readback == "still_held":
+            assert metadata["after"] == {"status": after["status"], "command_state": "provider_pending"}
+            assert "claim is still held" in result.text and "Run the settle step again" in result.text
+        elif readback == "unread":
+            assert metadata.get("after") == {"status": "not_read", "command_state": "not_read"}
+            assert "Check the invoice" in result.text and "if the original checkout claim is still held" in result.text
         else:
-            assert event["metadata"].get("after") == {"status": "not_read", "command_state": "not_read"}
+            assert metadata["after"] == {"status": after["status"], "command_state": "processing" if readback == "other_claim" else None}
+            assert "original checkout claim is no longer held" in result.text
+            assert "Run the settle step again" not in result.text
         entries = await barn._settle_rows(db)
         if claim_only:
             assert entries == []
         else:
             [entry] = entries
-            assert entry["verdict"] == "settled" and "claim_released" not in entry
+            assert entry["verdict"] == "settled"
+            if readback == "still_held":
+                assert entry["claim_released"] is False
+            else:
+                assert "claim_released" not in entry
 
     asyncio.run(barn.scenario(check, monkeypatch))
 
@@ -259,5 +277,38 @@ def test_unconfirmed_recovery_reports_the_payment_seen_before_releasing_its_clai
         assert recovered.status_code == 200 and recovered.json()["verdict"] == "claim_released", recovered.text
         [entry] = await barn._settle_rows(db)
         assert entry["verdict"] == "claim_released" and entry["claim_released"] is True
+
+    asyncio.run(barn.scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("origin", ["operator", "webhook"])
+def test_journal_keeps_processor_protection_and_records_how_payment_was_verified(monkeypatch, origin):
+    from core import financial_journal
+
+    async def check(c, db, actors, actor):
+        fake = barn._Paid()
+        row, _ = await barn._setup(c, actors, actor, monkeypatch, fake, db=db)
+        issued = await db.invoices.find_one({"id": row["id"]})
+        await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_ledger": financial_journal.initialize(issued)}})
+        session = await barn._bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        capture_audit(monkeypatch, [])
+        if origin == "operator":
+            result = await barn._settle(db, row)
+        else:
+            async with barn._hooks(db) as hook:
+                result = await hook.post(barn.WEBHOOK, json=barn._late(session, row, "card"))
+        assert result.status_code == 200, result.text
+        stored, _ = await barn._state(db, row)
+        [entry] = [e for e in stored["financial_ledger"]["entries"] if e["kind"] == "processor_payment"]
+        assert entry["payment_basis"] == financial_journal.PROCESSOR_BASIS
+        assert entry["evidence_reference"] == barn.INTENT and entry["amount_cents"] > 0
+        origin_evidence = entry["evidence"]["provider"]
+        assert origin_evidence == stored["payment_evidence"]["provider"]
+        if origin == "operator":
+            assert origin_evidence["authenticity"] == "authenticated_provider_response"
+            assert origin_evidence["event_id"] is None and origin_evidence["event_type"] == "operator.checkout_settle"
+        else:
+            assert origin_evidence["event_id"] == "evt_late" and origin_evidence["event_type"] == "checkout.session.completed"
 
     asyncio.run(barn.scenario(check, monkeypatch))

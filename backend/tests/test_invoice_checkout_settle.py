@@ -577,6 +577,8 @@ def test_a_bind_its_own_events_are_still_releasing_is_answered_as_such(monkeypat
         r = await _settle(db, row)
         assert r.status_code == 409 and "their release of its claim has not finished" in r.text, r.text
         assert "resend that event" in r.text and "a later checkout" not in r.text, r.text
+        assert "Dashboard for 15 days" in r.text and "stripe events resend" in r.text and "for 30" in r.text
+        assert "older event cannot be resent" in r.text and "invoice then stays held" in r.text
         assert "not bound by the checkout lookup" not in r.text
         assert fake.reads == [] and await _state(db, row) == held and await _settle_rows(db) == []
         assert not [a for a in sink if a["action"].startswith("admin.billing.invoice.checkout_settle")]
