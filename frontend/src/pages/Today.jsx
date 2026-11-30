@@ -91,7 +91,12 @@ export default function Today() {
   // FF-01-R006 (R006-1c-4): the read failure shown, as it is set, so a read's later failure can tell what its first one
   // replaced. Every change of `readFailed` goes through `showFailure`.
   const failureShown = useRef(null);
-  const showFailure = useCallback((kind) => { failureShown.current = kind; setReadFailed(kind); }, []);
+  const [cardsHidden, setCardsHidden] = useState(false);
+  const showFailure = useCallback((kind, keepCardState = false) => {
+    failureShown.current = kind;
+    setReadFailed(kind);
+    if (!keepCardState) setCardsHidden(kind === "signedOut");
+  }, []);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   // Optimistic overlay: { [task_id]: 'completed' | 'skipped' }
   const [optimistic, setOptimistic] = useState({});
@@ -157,7 +162,7 @@ export default function Today() {
       // does a 404, which a route that is not there gives before that check.
       const accepted = error?.response?.status === 403;
       const previous = failureShown.current;
-      showFailure(previous === "signedOut" && !accepted ? previous : kind);
+      showFailure(previous === "signedOut" && !accepted ? previous : kind, error?.response?.status === 404);
     };
     const reads = [];
     try {
@@ -189,8 +194,15 @@ export default function Today() {
       // still says nothing about the session." So a later 403 is heard too while the sign-in line shows.
       const first = FINALITY[readFailure(e)];
       if (first < FINALITY.signedOut) {
-        reads.forEach((read) => read.catch((later) => {
-          const lifts = later?.response?.status === 403 && failureShown.current === "signedOut";
+        const firstWasMissing = e?.response?.status === 404;
+        reads.forEach((read) => read.then(() => {
+          // A readable sibling confirms the session, even if it answered before the 404. It cannot supply the
+          // missing half of this reload or remount cards removed by the earlier 401.
+          if (firstWasMissing && scoped() && mine === shownSeq.current && failureShown.current === "signedOut") {
+            showFailure("refused", true);
+          }
+        }, (later) => {
+          const lifts = firstWasMissing && later?.response?.status === 403;
           if (FINALITY[readFailure(later)] > first || lifts) said(later);
         }));
       }
@@ -463,9 +475,9 @@ export default function Today() {
       <PendingWrites kinds={["daily_check", "daily_check_amend", "incident", "medication_log"]} testid="today-pending-writes" />
       {/* FF-01-R006 (R006-1b): each card says when it read, on the barn's clock: the zone this page's own read named. */}
       {/* Each card in its own boundary: one that cannot draw its answer says so, and the others still render. */}
-      {/* The cards read once, so their rows would outlast this page's own 401: while the sign-in has ended they are off
-          the page. They mount and read afresh as soon as this page's read says anything else. */}
-      {readFailed !== "signedOut" && (
+      {/* These cards read once. A 401 removes them, and a 404 with a readable sibling can correct the sign-in
+          message while the cards stay off the page. */}
+      {!cardsHidden && (
         <>
           <WidgetBoundary name="SyncConflictsCard" what="Held writes" testid="sync-conflicts-boundary">
             <SyncConflictsCard timezone={data?.timezone} />
