@@ -387,7 +387,8 @@ async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *
             if outcome is not None:
                 outcome["wrote"] = True
             return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
-        if not checked:  # an ordinary checkout: as before, the delivery fails and is reconciled
+        # A new operator request verifies the payment again after a missed write. A bound event may retry here.
+        if operator_checkout is not None or not checked:
             break
     return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
 
