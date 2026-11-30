@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -13,7 +13,7 @@ jest.mock("../lib/api", () => ({
 
 const path = "/rider-profile-links";
 const rider = { id: "local", name: "Riley", profile: null, version: 0, last_change: null };
-const profile = { id: "child-a", name: "Avery Student" };
+const profile = { id: "child-a", name: /^Avery Student/ };
 const page = items => ({ data: { items, next_after: null } });
 const actor = role => useAuth.mockReturnValue({ user: { id: role, role, barn_id: "orchard" } });
 const app = () => <MemoryRouter initialEntries={["/rider-profile-links?rider=local"]}><RiderProfileLinks /></MemoryRouter>;
@@ -38,7 +38,7 @@ test("manager retries an uncertain save with the identical action and sees the c
   api.put.mockRejectedValueOnce(new Error("Confirmation unavailable")).mockImplementationOnce(async () => { saved = true; });
   render(app());
   fireEvent.click(await screen.findByRole("button", { name: "Link student profile" }));
-  await screen.findByRole("option", { name: "Avery Student" });
+  await screen.findByRole("option", { name: /^Avery Student/ });
   fireEvent.change(screen.getByRole("combobox"), { target: { value: profile.id } });
   fireEvent.click(screen.getByRole("button", { name: "Save link" }));
   fireEvent.click(await screen.findByRole("button", { name: "Retry same change" }));
@@ -75,4 +75,48 @@ test("changing identity clears an open chooser and cannot restore its delayed st
   expect(screen.queryByText("Avery Student")).toBeNull();
   expect(screen.queryByText("Riley")).toBeNull();
   expect(api.put).not.toHaveBeenCalled();
+});
+
+test("same-name riders and profiles keep their record references across chooser pages, save and reload", async () => {
+  const other = { ...rider, id: "local-2", name: "Casey" };
+  const first = { ...rider, name: "Casey" };
+  const a = { id: "child-a", name: "Alex" }, b = { id: "child-b", name: "Alex" };
+  let linked = false;
+  api.get.mockImplementation(async (route, config) => {
+    if (route.endsWith("/students")) return config.params.after ? page([b]) :
+      { data: { items: [a], next_after: "child-a" } };
+    return page([first, linked ? { ...other, profile: b, version: 1 } : other]);
+  });
+  api.put.mockImplementation(async () => { linked = true; });
+  const { unmount } = render(app());
+  await screen.findAllByRole("button", { name: "Link student profile" });
+  const chosen = screen.queryByRole("region", { name: "Casey · Rider reference local-2" });
+  expect(chosen).not.toBeNull();
+  fireEvent.click(within(chosen).getByRole("button", { name: "Link student profile" }));
+  await screen.findByRole("option", { name: "Alex · Student reference child-a" });
+  fireEvent.click(screen.getByRole("button", { name: "More profiles" }));
+  await screen.findByRole("option", { name: "Alex · Student reference child-b" });
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "child-b" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save link" }));
+  await screen.findByText("Profile link saved.");
+  expect(api.put.mock.calls.map(([route, body]) => [route, body.student_profile_id])).toEqual([[path + "/local-2", "child-b"]]);
+  unmount();
+  render(app());
+  const selected = await screen.findByRole("region", { name: "Casey · Rider reference local-2" });
+  expect(within(selected).getByText("Student reference child-b")).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Casey · Rider reference local" })).getByText("No profile linked")).toBeInTheDocument();
+});
+
+test("an unavailable legacy link needs an explicit removal confirmation", async () => {
+  api.get.mockImplementation(async route => route.endsWith("/students") ? page([]) :
+    page([{ ...rider, profile: { id: null, name: "Profile unavailable" } }]));
+  render(app());
+  fireEvent.click(await screen.findByRole("button", { name: "Edit link" }));
+  await waitFor(() => expect(screen.queryByText("Reading student profiles…")).toBeNull());
+  const removal = screen.getByRole("button", { name: "Remove link" });
+  expect(removal.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Remove the existing unavailable profile link" }));
+  expect(removal.disabled).toBe(false);
+  fireEvent.click(removal);
+  expect(api.put.mock.calls[0][1].student_profile_id).toBeNull();
 });
