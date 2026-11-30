@@ -52,6 +52,12 @@ KEY_SHAPES = {
     "reorder_candidate": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
     "certificate": _record(type={"anyOf": [{"type": "string", "enum": ["coggins", "health_certificate"]}, {"type": "null"}]},
                            veterinarian_name=NULLABLE_STRING, veterinarian_name_clear={"type": "boolean"}),
+    # FF-08-R007 (c), the Care checklist's findings: a kind from a fixed list, ids, whole-number offsets or no span.
+    "findings": {"type": "array", "items": _record(
+        kind={"type": "string", "enum": ["conflict", "unclear", "missing_detail"]},
+        source_ids={"type": "array", "items": {"type": "string"}},
+        span={"anyOf": [_record(source_id={"type": "string"}, field={"type": "string"}, start={"type": "integer"},
+                                end={"type": "integer"}), {"type": "null"}]})},
 }
 
 
