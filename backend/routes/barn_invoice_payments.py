@@ -247,8 +247,12 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
         return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
     if outcome is not None:
         outcome["wrote"] = True
-    await _finish_paid_claim(db, existing, obj, outcome)
-    await fe.record_audit(db, existing, action="invoice.processor_settled", metadata=terminal['links'])
+    try:
+        await _finish_paid_claim(db, existing, obj, outcome)
+    finally:
+        # This call's payment write was acknowledged. A failed claim release must not skip its
+        # best-effort financial audit; a claim-only retry never reaches this point.
+        await fe.record_audit(db, existing, action="invoice.processor_settled", metadata=terminal['links'])
     return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
 
 
