@@ -209,3 +209,55 @@ def test_cancelled_settle_attempts_one_local_row_only_for_its_confirmed_payment(
             world.fake.pay(session)
             await check(world.db, row, world.fake)
         provider.run(run, monkeypatch)
+
+
+@pytest.mark.parametrize("terminal", ["expired", "returned"])
+@pytest.mark.parametrize("observed_claim", ["pending", "released", "unread"])
+def test_advanced_terminal_receipt_reports_its_event_and_observed_claim(monkeypatch, terminal, observed_claim):
+    async def check(c, db, actors, actor):
+        fake = barn._Paid()
+        row, _ = await barn._setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await barn._bound(c, db, row, fake, monkeypatch, "card" if terminal == "expired" else "bank_transfer")
+        admission, _ = await barn._state(db, row)
+        if terminal == "expired":
+            events = [("evt_fixture_expiry", "checkout.session.expired", {"status": "expired", "payment_status": "unpaid"})]
+        else:
+            events = [("evt_fixture_authorized", "checkout.session.completed", {"payment_intent": barn.INTENT}),
+                      ("evt_fixture_return", "checkout.session.async_payment_failed", {"payment_intent": barn.INTENT})]
+        async with barn._hooks(db) as hook:
+            for eid, kind, fields in events:
+                payload = barn._event(eid, kind, session, row, **{"payment_status": "unpaid", **fields})
+                assert (await hook.post(barn.WEBHOOK, json=payload)).status_code == 200
+        current, receipts = await barn._state(db, row)
+        assert current["financial_command"] is None and any(r["state"] == terminal for r in receipts)
+        find = AsyncIOMotorCollection.find_one
+        reads = []
+        fake.reads.clear()
+
+        async def invoice_snapshot(collection, *args, **kwargs):
+            if collection.name != "invoices":
+                return await find(collection, *args, **kwargs)
+            reads.append(1)
+            if len(reads) == 1:
+                return deepcopy(admission)
+            if observed_claim == "unread":
+                raise RuntimeError("synthetic invoice read unavailable")
+            if observed_claim == "pending":
+                return {**current, "financial_command": admission["financial_command"]}
+            return deepcopy(current)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(AsyncIOMotorCollection, "find_one", invoice_snapshot)
+            result = await barn._settle(db, row)
+        assert len(reads) == 2, result.text
+        assert terminal in result.text, result.text
+        if observed_claim == "unread":
+            assert result.status_code == 500 and result.json()["detail"]["verdict"] == "unknown"
+        else:
+            claim = "still held" if observed_claim == "pending" else "no longer held"
+            assert result.status_code == 409 and "original checkout claim is " + claim in result.text, result.text
+            assert "settle step again" not in result.text.lower()
+        assert fake.reads == [] and await barn._state(db, row) == (current, receipts)
+        assert await barn._settle_rows(db) == []
+
+    asyncio.run(barn.scenario(check, monkeypatch))
