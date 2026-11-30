@@ -33,6 +33,7 @@ import DayPlanCard from "../components/DayPlanCard";
 import ShiftChangesCard from "../components/ShiftChangesCard";
 import RehabReviewItems from "../components/RehabReviewItems";
 import DocumentReviewQueue from "../components/DocumentReviewQueue";
+import HeldInstructionsCheck from "../components/HeldInstructionsCheck";
 import { newlyRefused, useInstructionReviewHold, withoutRefused } from "../lib/instructionReviews";
 import ReadProblem from "../components/ReadProblem";
 import SignInAgain from "../components/SignInAgain";
@@ -63,8 +64,6 @@ const readAs = (request, readable, problem) => request.then((response) => {
 // How much of the display a failed read ends: a failed read keeps the tasks, a refusal removes them, and an ended
 // sign-in removes them and asks for a new one. Of two reads' failures, the one that ends more is the one said.
 const FINALITY = { failed: 0, refused: 1, signedOut: 2 };
-// Today says when the held-instruction check could not run, so a hold kept from the last answer stands here.
-const HOLD_SAID = { saysUnchecked: true };
 // While the held-instruction check could not run, a completion is sent but not called settled (the server holds).
 const UNCHECKED_ONE = "Sent. Held instructions couldn't be checked, so this may still be refused.";
 const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these may still be refused.";
@@ -108,7 +107,7 @@ export default function Today() {
 
   const { capture, requestConfig } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
-  const instructionReviews = useInstructionReviewHold(true, HOLD_SAID);
+  const instructionReviews = useInstructionReviewHold();
   const reloadReviews = instructionReviews.reload;
   const reportFeedReview = useCallback((id,state)=>{
     const previous=feedReviews.current.get(id);
@@ -488,16 +487,7 @@ export default function Today() {
       <LegacyNotesReview />
       {/* FF-01-R006 (R006-1b), the lead (23 Nov 2026): a held-instruction check that could not run is said, with Try
           again. Completion still goes ahead: the server enforces the hold. */}
-      {instructionReviews.unchecked && (
-        <div role="alert" data-testid="instruction-reviews-unchecked"
-          className="mb-4 text-equine-clay text-[13px] py-2 flex items-center gap-3 flex-wrap">
-          <span>Held instructions could not be checked.</span>
-          <button type="button" className="btn-secondary min-h-[44px]" onClick={reloadReviews}
-            disabled={instructionReviews.retrying} aria-busy={instructionReviews.retrying || undefined}>
-            {instructionReviews.retrying ? "Trying again…" : "Try again"}
-          </button>
-        </div>
-      )}
+      <HeldInstructionsCheck reviews={instructionReviews} />
       {/* FF-01-R006 (R006-1b): a failed refresh keeps the tasks, marked; a failed or refused first read says so. */}
       {data && readFailed === "failed" && !listOut && (
         <ReadProblem kind="failed" stale what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />
