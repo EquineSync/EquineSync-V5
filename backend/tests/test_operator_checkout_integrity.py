@@ -424,3 +424,36 @@ def test_refused_open_request_reports_the_original_claim_seen_on_the_paid_readba
         assert await barn._settle_rows(db) == []
 
     asyncio.run(barn.scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("stored_id,reason", [
+    pytest.param(None, "invoice_payment_intent_unknown", id="missing"),
+    pytest.param("pi_fixture_other", "invoice_paid_by_another_payment_intent", id="different"),
+])
+def test_bound_payment_event_records_only_known_payment_identity_on_refusal(monkeypatch, stored_id, reason):
+    async def check(c, db, actors, actor):
+        fake = barn._Paid()
+        row, _ = await barn._setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await barn._bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        update = {"$set": {"status": "paid"}}
+        if stored_id is None:
+            update["$unset"] = {"stripe_payment_intent_id": ""}
+        else:
+            update["$set"]["stripe_payment_intent_id"] = stored_id
+        await db.invoices.update_one({"id": row["id"]}, update)
+        baseline = await barn._state(db, row)
+        reads_before = list(fake.reads)
+
+        async with barn._hooks(db) as hook:
+            response = await hook.post(barn.WEBHOOK, json=barn._late(session, row, "card"))
+
+        assert response.status_code == 200, response.text
+        delivery = await db.barn_invoice_billing_events.find_one({"id": "evt_late"})
+        assert delivery["processing_status"] == "failed"
+        assert delivery["summary"].split()[0] == reason, delivery["summary"]
+        assert await barn._state(db, row) == baseline
+        assert fake.reads == reads_before
+        assert await barn._settle_rows(db) == []
+
+    asyncio.run(barn.scenario(check, monkeypatch))
