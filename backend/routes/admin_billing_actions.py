@@ -2107,7 +2107,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # expired, and a return marks the settlement returned (the bind wrote this attempt's own settlement status).
         if bind is not None and (invoice.get("last_expired_checkout_session_id") == bind["session_id"]
                                  or invoice.get("settlement_status") == "returned"):
-            raise HTTPException(409, settle.RELEASING)
+            raise HTTPException(409, settle.RELEASING + lookup.RESEND_LIMIT + lookup.STAYS_HELD)
         receipt_states = {"provider_pending", "settled"} if finishing else {"provider_pending"}
         if (bind is None or invoice.get("stripe_checkout_session_id") != bind["session_id"] or not receipt
                 or receipt.get("state") not in receipt_states or receipt.get("session_id") != bind["session_id"]
@@ -2181,6 +2181,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 wrote, released = bool(written.get("wrote")), bool(written.get("released"))
                 release_before = written.get("release_before")
                 release_attribution = released
+                release_guidance = settle.CLAIM_RELEASE_UNREAD
                 after = {"status": "paid", "command_state": None}
                 if release_before is not None and (failed or not wrote or not released):
                     # The release changes only the claim. Read the actual status for claim-only recovery.
@@ -2192,8 +2193,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         observed = None
                     after = settle.barn_state(observed) if observed else settle.NOT_READ
                     if failed:
-                        still_original = observed and (observed.get("financial_command") or {}).get("id") == command["id"]
-                        release_attribution = False if still_original else None
+                        release_attribution = None
+                        if observed:
+                            if (observed.get("financial_command") or {}).get("id") == command["id"]:
+                                release_attribution = False
+                                release_guidance = settle.CLAIM_UNRELEASED
+                            else:
+                                release_guidance = settle.CLAIM_NO_LONGER_HELD
                 if stripe_failed:
                     act.outcome_override, act.status_override = "refused", 502
                     act.note(verdict=settle.STRIPE_FAILED, payment_intent_id=intent_ref)
@@ -2218,15 +2224,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                              row_recorded=entry is not None,
                              before=before if wrote else release_before, after=after, claim_released=release_attribution)
                     if release_unconfirmed:
-                        raise HTTPException(500, settle.CLAIM_UNRELEASED + (settle.row_unrecorded(act.action_id)
-                                                                            if entry is None else ""))
+                        raise HTTPException(500, release_guidance + (settle.row_unrecorded(act.action_id) if entry is None else ""))
                 elif failed:
                     # Nothing this call did is known. A run again is safe in every state: it settles only once, and
                     # releases a claim left held.
                     if release_before is not None:
                         act.note(before=release_before, after=after, claim_released=release_attribution)
                     act.note(verdict=settle.UNKNOWN, payment_intent_id=intent_ref)
-                    raise HTTPException(500, settle.CLAIM_UNRELEASED if finishing or release_before is not None
+                    raise HTTPException(500, release_guidance if finishing or release_before is not None
                                         else settle.UNCONFIRMED_BARN)
                 else:
                     # Nothing for this call to do: its event or another settle got there first (the function answered

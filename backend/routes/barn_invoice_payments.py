@@ -194,7 +194,7 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
         "stripe_payment_intent_id": obj.get("payment_intent"),
     }
     if existing.get('financial_ledger'):
-        from core.financial_journal import position
+        from core.financial_journal import PROCESSOR_BASIS, position
         from copy import deepcopy
         try:
             balance = position(existing)
@@ -203,9 +203,11 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
             if amount != balance['remaining_service_cents'] or not obj.get('payment_intent'):
                 raise ValueError('Payment allocation differs from the saved quote')
             entries = deepcopy(existing['financial_ledger'])
+            # Refunds and manual reversals rely on the processor basis. The nested provider evidence
+            # distinguishes an authenticated operator read from a delivered webhook event.
             entries['entries'].append({'id': 'processor:' + obj['id'], 'kind': 'processor_payment',
                 'currency': 'USD', 'amount_cents': amount, 'charged_cents': existing.get('amount_charged_cents'), 'destination_account': existing.get('stripe_destination_account_id'), 'evidence_reference': obj['payment_intent'],
-                'recorded_at': paid_at, 'payment_basis': 'verified_processor_terminal_event',
+                'recorded_at': paid_at, 'payment_basis': PROCESSOR_BASIS,
                 'evidence': {**terminal, 'amount_cents':amount, 'links':{**terminal['links'],'entry_id':'processor:' + obj['id']}}})
             position({**existing, 'financial_ledger': entries})
             update['financial_ledger'] = entries

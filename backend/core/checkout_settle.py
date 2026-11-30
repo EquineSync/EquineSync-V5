@@ -82,12 +82,16 @@ RELEASED = ("The checkout the lookup bound for this invoice is no longer its ope
 # retry finishes it, and no other checkout can start until it does.
 RELEASING = ("The checkout the lookup bound for this invoice was ended by its own events (an expiry, or a returned "
              "bank transfer), and their release of its claim has not finished: Stripe retries the event, which "
-             "finishes it. If Stripe has stopped retrying it, resend that event from its Dashboard. The settle step "
+             "finishes it. If automatic retries have stopped, resend that event while it is eligible. The settle step "
              "does not apply. Nothing was read or changed.")
 # An invoice whose read-back failed (the eleventh review): its state after the call is not known.
 NOT_READ = {"status": "not_read", "command_state": "not_read"}
 CLAIM_UNRELEASED = ("The invoice was settled from Stripe's record of its payment, but its checkout claim could not be "
-                    "confirmed released. Run the settle step again: it releases the claim and changes nothing else.")
+                    "confirmed released. The original checkout claim is still held. Run the settle step again to release it.")
+CLAIM_NO_LONGER_HELD = ("The payment was recorded and the original checkout claim is no longer held. This run could "
+                        "not confirm which action released it. No further release is needed for this checkout.")
+CLAIM_RELEASE_UNREAD = ("The payment was recorded, but this run could not confirm the checkout claim's current status. "
+                        "Check the invoice. Run the settle step again only if the original checkout claim is still held.")
 CLAIM_RELEASED_STEP = ("The invoice was already paid from Stripe's record of its payment, and its checkout claim was "
                        "still held; the claim is now released. Nothing else changed.")
 STRIPE_NOT_CONFIGURED = ("Stripe is not configured on this server, so nothing was read; the invoice was not changed.")
