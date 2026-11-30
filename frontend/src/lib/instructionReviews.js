@@ -76,6 +76,16 @@ export function urgentHeldHorses(task, byHorse) {
 const NONE = { available: false, items: [], byHorse: {} };
 // A failed check says nothing new about the worker's existing holds.
 const keepUnchecked = (previous) => ({ ...previous, unchecked: true, retrying: false });
+const hasId = (value) => typeof value === "string" && value.trim().length > 0;
+
+function canReadHold(row) {
+  if (!hasId(row?.horse_id) || typeof row.urgent !== "boolean") return false;
+  // Ordinary rows can omit task_ids. A merged profile includes them even when the destination is withheld.
+  if ("merged_into" in row || "task_ids" in row) {
+    return Array.isArray(row.task_ids) && row.task_ids.every(hasId);
+  }
+  return true;
+}
 
 // A fresh read of the worker's reviews to do, for Today and the four engine task pages. Read again when the window regains
 // focus or the page asks (after a sync failure), so a change recorded or reviewed elsewhere shows here. Only the
@@ -96,9 +106,12 @@ export function useMyInstructionReviews(enabled = true) {
     api.get(MINE)
       .then((r) => {
         if (mine !== seq.current) return;
-        const items = Array.isArray(r?.data?.items) ? r.data.items : null;
-        if (items) setState({ available: true, items, byHorse: reviewsByHorse(items), answered: true });
-        else setState(keepUnchecked);
+        const items = r?.data?.items;
+        if (Array.isArray(items) && items.every(canReadHold)) {
+          setState({ available: true, items, byHorse: reviewsByHorse(items), answered: true });
+        } else {
+          setState(keepUnchecked);
+        }
       })
       .catch((e) => {
         if (mine !== seq.current) return;

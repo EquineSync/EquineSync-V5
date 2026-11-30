@@ -64,7 +64,6 @@ const readAs = (request, readable, problem) => request.then((response) => {
 // How much of the display a failed read ends: a failed read keeps the tasks, a refusal removes them, and an ended
 // sign-in removes them and asks for a new one. Of two reads' failures, the one that ends more is the one said.
 const FINALITY = { failed: 0, refused: 1, signedOut: 2 };
-// Today says when the held-instruction check could not run, so a hold kept from the last answer stands here.
 // While the held-instruction check could not run, a completion is sent but not called settled (the server holds).
 const UNCHECKED_ONE = "Sent. Held instructions couldn't be checked, so this may still be refused.";
 const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these may still be refused.";
