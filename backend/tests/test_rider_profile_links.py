@@ -281,3 +281,31 @@ def test_known_preinsert_notice_failure_releases_quick_add_claim_for_same_key(cl
     ok(client.post("/api/riders", headers=hdr, json=body))
     assert setup_links.riders.count_documents({"full_name": "Recoverable rider"}) == 1
     assert setup_links.notifications.count_documents({"event_type": KIND}) == 2
+
+
+def test_a_no_leads_report_retries_its_fence_and_official_report_proof_together(client, setup_links, monkeypatch):
+    from core import safeguarding, access_editor_commands
+    from pymongo.errors import OperationFailure
+    setup_links.users.delete_many({"role": {"$in": ["admin", "barn_manager"]}})
+    original = safeguarding.final_insert
+    seen = []
+    async def lose_first_insert(db, collection, doc, *, session=None):
+        seen.append(bool(session and session.in_transaction))
+        token = access_editor_commands.CURRENT.set({"_id": "held-test-command"})
+        try:
+            await original(db, collection, doc, session=session)
+        finally:
+            access_editor_commands.CURRENT.reset(token)
+        if seen == [True]:
+            raise OperationFailure("Synthetic transient insertion failure", code=112,
+                                   details={"errorLabels": ["TransientTransactionError"]})
+    monkeypatch.setattr(safeguarding, "final_insert", lose_first_insert)
+    response = client.post("/api/safeguarding/reports", headers=headers("trainer_br"), json={
+        "details": "Synthetic no-lead report", "student_profile_id": "child-a", "about_user_id": "guardian-a"})
+    assert response.status_code == 201
+    assert seen == [True, True]
+    reports = list(setup_links.safeguarding_reports.find({}))
+    assert len(reports) == 1 and reports[0]["guardian_notice_exception"]
+    assert reports[0]["access_command_proofs"]["held-test-command"]["result"]["id"] == reports[0]["id"]
+    assert setup_links.student_guardian_admission_fences.count_documents({}) == 1
+    assert setup_links.notifications.count_documents({"event_type": "safeguarding.report_opened"}) == 0
