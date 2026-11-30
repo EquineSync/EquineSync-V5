@@ -30,6 +30,7 @@ export function validTransport(data, event, tripRefusal) {
 
 function Trip({ trip, staff, horses, horseName, personName, manage, writable, write }) {
   const [panel, setPanel] = useState(null);
+  const cancellationVersion = useRef(null);
   const [reason, setReason] = useState("");
   const [missingReason, setMissingReason] = useState(false);
   const reasonInput = useRef(null);
@@ -39,6 +40,10 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
   const status = manage ? trip.status : trip;
   const load = manage ? trip.load : trip.my_horses;
   const activeTrip = manage && !trip.cancelled;
+  function openCancellation() {
+    cancellationVersion.current = trip.version;
+    setPanel("cancel");
+  }
   async function cancel(e) {
     e.preventDefault();
     if (!reason.trim()) {
@@ -46,7 +51,7 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
       reasonInput.current?.focus();
       return;
     }
-    if (await write("post", suffix + "/cancel", { version: trip.version, reason: reason.trim() }, "Trip cancelled.")) close();
+    if (await write("post", suffix + "/cancel", { version: cancellationVersion.current, reason: reason.trim() }, "Trip cancelled.")) close();
   }
   return <Card><h3 className="font-display text-xl">{trip.label}</h3>
     <p>{words(trip.kind)} · {words(trip.direction)}{trip.cancelled && " · Cancelled"}</p>
@@ -79,7 +84,7 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
       {!panel && <div className="flex flex-wrap gap-3">
         {writable && <button type="button" className="btn-secondary" onClick={() => setPanel("edit")}>Edit {trip.label}</button>}
         <button type="button" className="btn-secondary" onClick={() => setPanel("observe")}>Record observation for {trip.label}</button>
-        {!status.departed && <button type="button" className="btn-secondary" onClick={() => setPanel("cancel")}>Cancel {trip.label}</button>}
+        {!status.departed && <button type="button" className="btn-secondary" onClick={openCancellation}>Cancel {trip.label}</button>}
       </div>}
       {writable && panel === "edit" && <TripForm {...{ trip, horses, staff, write, close }} />}
       {panel === "observe" && <ObservationForm key={correct?.id || "new"} {...{ trip, horseName, write, close, correct }} />}
