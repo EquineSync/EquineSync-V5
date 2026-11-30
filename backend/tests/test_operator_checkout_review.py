@@ -212,7 +212,8 @@ def test_cancelled_settle_attempts_one_local_row_only_for_its_confirmed_payment(
 
 
 @pytest.mark.parametrize("terminal", ["expired", "returned"])
-@pytest.mark.parametrize("observed_claim", ["pending", "released", "unread"])
+@pytest.mark.parametrize("observed_claim", ["pending", "released", "unread",
+                                          "marked_pending", "marked_released", "marked_unread"])
 def test_advanced_terminal_receipt_reports_its_event_and_observed_claim(monkeypatch, terminal, observed_claim):
     async def check(c, db, actors, actor):
         fake = barn._Paid()
@@ -230,6 +231,10 @@ def test_advanced_terminal_receipt_reports_its_event_and_observed_claim(monkeypa
                 assert (await hook.post(barn.WEBHOOK, json=payload)).status_code == 200
         current, receipts = await barn._state(db, row)
         assert current["financial_command"] is None and any(r["state"] == terminal for r in receipts)
+        held_after_event = {**current, "financial_command": admission["financial_command"]}
+        marked, _, claim_state = observed_claim.partition("_")
+        initial = held_after_event if marked == "marked" else admission
+        claim_state = claim_state or observed_claim
         find = AsyncIOMotorCollection.find_one
         reads = []
         fake.reads.clear()
@@ -239,11 +244,11 @@ def test_advanced_terminal_receipt_reports_its_event_and_observed_claim(monkeypa
                 return await find(collection, *args, **kwargs)
             reads.append(1)
             if len(reads) == 1:
-                return deepcopy(admission)
-            if observed_claim == "unread":
+                return deepcopy(initial)
+            if claim_state == "unread":
                 raise RuntimeError("synthetic invoice read unavailable")
-            if observed_claim == "pending":
-                return {**current, "financial_command": admission["financial_command"]}
+            if claim_state == "pending":
+                return deepcopy(held_after_event)
             return deepcopy(current)
 
         with monkeypatch.context() as patch:
@@ -251,12 +256,14 @@ def test_advanced_terminal_receipt_reports_its_event_and_observed_claim(monkeypa
             result = await barn._settle(db, row)
         assert len(reads) == 2, result.text
         assert terminal in result.text, result.text
-        if observed_claim == "unread":
+        if claim_state == "unread":
             assert result.status_code == 500 and result.json()["detail"]["verdict"] == "unknown"
         else:
-            claim = "still held" if observed_claim == "pending" else "no longer held"
+            claim = "still held" if claim_state == "pending" else "no longer held"
             assert result.status_code == 409 and "original checkout claim is " + claim in result.text, result.text
             assert "settle step again" not in result.text.lower()
+            if claim_state == "released":
+                assert "resend that event" not in result.text.lower()
         assert fake.reads == [] and await barn._state(db, row) == (current, receipts)
         assert await barn._settle_rows(db) == []
 
