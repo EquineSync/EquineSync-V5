@@ -31,9 +31,10 @@ of the checkout's claim), and the step records exactly that, never what it infer
 another settle paid the invoice with this session's PaymentIntent while this one ran, the step says it was already
 settled and records nothing; an invoice the step finds paid by any other payment is answered `held`, and the step does
 not act on it (nor does the function: it releases a bound claim only for the payment the invoice records). A barn
-invoice left paid with its bound claim still held (a release that failed) can be finished by a fresh eligible settle
-or by its payment event. The operator leaves a refunded or disputed charge held on recovery as well: the function's already-paid branch releases the claim, recorded `claim_released`. Where the step
-cannot tell what its call did, it says so, and a run again is safe (the reviews of the settle PR).
+invoice left paid with its bound claim still held can be finished by a fresh eligible settle or by its payment event.
+An eligible operator retry releases the claim through the already-paid branch and records `claim_released`. If the
+payment is refunded or disputed, the operator leaves the claim held. Where the step cannot tell what its call did,
+it says so (the reviews of the settle PR).
 
 Behind FINANCE_FEATURES=checkout_lookup for barn invoices and provider_checkout_lookup for provider invoices: each
 surface goes live on its own evidence (Q36 on #1714).
