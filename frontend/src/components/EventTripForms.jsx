@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { newOperationId } from "../lib/providerVisits";
 import { words } from "./EventSectionPage";
 
@@ -86,11 +86,17 @@ export function ObservationForm({ trip, horseName, write, close, correct }) {
   const [horse, setHorse] = useState(correct?.horse_id || "");
   const [at, setAt] = useState(correct?.at || "");
   const [note, setNote] = useState("");
+  const [missingReason, setMissingReason] = useState(false);
+  const reasonInput = useRef(null);
   const [retract, setRetract] = useState(false);
   const onHorse = ["loaded", "unloaded"].includes(kind);
   async function save(e) {
     e.preventDefault();
-    if (correct && !note.trim()) return;
+    if (correct && !note.trim()) {
+      setMissingReason(true);
+      reasonInput.current?.focus();
+      return;
+    }
     const body = { version: trip.version, kind, at, note: note.trim() || null, horse_id: onHorse ? horse : null };
     if (correct) Object.assign(body, { corrects_observation_id: correct.id, retract });
     if (await write("post", "/trips/" + encodeURIComponent(trip.id) + "/observations", body, "Observation saved.")) close();
@@ -101,7 +107,9 @@ export function ObservationForm({ trip, horseName, write, close, correct }) {
     {onHorse && <label>Observed horse<select required disabled={Boolean(correct)} value={horse} onChange={e => setHorse(e.target.value)}>
       <option value="">Choose horse</option>{trip.load.map(h => <option key={h.horse_id} value={h.horse_id}>{horseName(h.horse_id)}</option>)}</select></label>}
     <label>Observed at (barn time)<input type="datetime-local" required value={at} onChange={e => setAt(e.target.value)} /></label>
-    <label>{correct ? "Reason for correction" : "Observation note"}<textarea required={Boolean(correct)} maxLength={500} value={note} onChange={e => setNote(e.target.value)} /></label>
+    <label>{correct ? "Reason for correction" : "Observation note"}<textarea required={Boolean(correct)} maxLength={500}
+      ref={reasonInput} aria-invalid={missingReason} value={note} onChange={e => { setNote(e.target.value); setMissingReason(false); }} /></label>
+    {missingReason && <p role="alert">Enter a reason.</p>}
     {correct && <label><input type="checkbox" checked={retract} onChange={e => setRetract(e.target.checked)} /> Retract this observation</label>}
     <button className="btn-primary" type="submit">Save observation</button>{" "}<button type="button" onClick={close}>Cancel edit</button>
   </form>;

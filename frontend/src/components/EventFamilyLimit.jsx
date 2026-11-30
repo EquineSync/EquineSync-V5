@@ -9,7 +9,7 @@ function LimitForm({ riderId, budget, version, write, close }) {
   async function save(maximum) {
     const share = maximum !== null && budget?.share_with_trainer === true && !stopSharing;
     if (await write("put", "/budget", { rider_id: riderId, version: originalVersion, max_cents: maximum, share_with_trainer: share },
-      maximum === null ? "Family limit removed." : "Family limit saved.")) close();
+      maximum === null ? "Spending limit removed." : "Spending limit saved.")) close();
   }
   function submit(e) {
     e.preventDefault();
@@ -18,7 +18,7 @@ function LimitForm({ riderId, budget, version, write, close }) {
     save(cents);
   }
   return <form onSubmit={submit} className="space-y-2">
-    <label>Family limit in dollars<input type="text" inputMode="decimal" required value={amount}
+    <label>Spending limit in dollars<input type="text" inputMode="decimal" required value={amount}
       onChange={e => { setAmount(e.target.value); setError(""); }} /></label>
     {budget?.share_with_trainer && <label><input type="checkbox" checked={stopSharing} onChange={e => setStopSharing(e.target.checked)} /> Stop sharing with staff</label>}
     {error && <p role="alert">{error}</p>}
@@ -32,9 +32,9 @@ function LimitForm({ riderId, budget, version, write, close }) {
 
 export default function EventFamilyLimit({ riderId, name, budget, version, editing, setEditing, write }) {
   return <section className="mt-4 space-y-2">
-    <p>{budget ? "Family limit · " + eventMoney(budget.max_cents) : "No family limit is set."}</p>
-    <p>If {name} is a child, this limit is shared by {name}'s family and any guardian of {name} can see it and change it.</p>
-    {budget?.share_with_trainer && <p>This limit is currently shared with staff who have training-management access at this barn.</p>}
+    <p>{budget ? "Spending limit · " + eventMoney(budget.max_cents) : "No spending limit is set."}</p>
+    <p>If {name} is a child, every guardian who can sign {name} up for events shares this one limit and can see and change it. {name} does not see it.</p>
+    {budget?.share_with_trainer && <p>If you share it, trainers and managers at this barn, barn administrators, and people given training-management access here can see it.</p>}
     {editing === riderId ? <LimitForm {...{ riderId, budget, version, write }} close={() => setEditing(null)} />
       : <button type="button" className="btn-secondary" disabled={editing !== null} onClick={() => setEditing(riderId)}>
         Edit limit for {name}</button>}

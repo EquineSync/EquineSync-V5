@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Card } from "./Primitives";
 import EventStaffChoices from "./EventStaffChoices";
 import { ObservationForm, StablingForm, TripForm } from "./EventTripForms";
@@ -31,15 +31,21 @@ export function validTransport(data, event, tripRefusal) {
 function Trip({ trip, staff, horses, horseName, personName, manage, writable, write }) {
   const [panel, setPanel] = useState(null);
   const [reason, setReason] = useState("");
+  const [missingReason, setMissingReason] = useState(false);
+  const reasonInput = useRef(null);
   const [correct, setCorrect] = useState(null);
-  const close = () => { setPanel(null); setCorrect(null); setReason(""); };
+  const close = () => { setPanel(null); setCorrect(null); setReason(""); setMissingReason(false); };
   const suffix = "/trips/" + encodeURIComponent(trip.id);
   const status = manage ? trip.status : trip;
   const load = manage ? trip.load : trip.my_horses;
   const activeTrip = manage && !trip.cancelled;
   async function cancel(e) {
     e.preventDefault();
-    if (!reason.trim()) return;
+    if (!reason.trim()) {
+      setMissingReason(true);
+      reasonInput.current?.focus();
+      return;
+    }
     if (await write("post", suffix + "/cancel", { version: trip.version, reason: reason.trim() }, "Trip cancelled.")) close();
   }
   return <Card><h3 className="font-display text-xl">{trip.label}</h3>
@@ -77,7 +83,9 @@ function Trip({ trip, staff, horses, horseName, personName, manage, writable, wr
       </div>}
       {writable && panel === "edit" && <TripForm {...{ trip, horses, staff, write, close }} />}
       {panel === "observe" && <ObservationForm key={correct?.id || "new"} {...{ trip, horseName, write, close, correct }} />}
-      {panel === "cancel" && <form onSubmit={cancel}><label>Reason for cancellation<input required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></label>
+      {panel === "cancel" && <form onSubmit={cancel}><label>Reason for cancellation<input required maxLength={500}
+        ref={reasonInput} aria-invalid={missingReason} value={reason} onChange={e => { setReason(e.target.value); setMissingReason(false); }} /></label>
+        {missingReason && <p role="alert">Enter a reason.</p>}
         <button className="btn-primary" type="submit">Confirm cancellation</button>{" "}<button type="button" onClick={close}>Keep trip</button></form>}
     </div>}
   </Card>;
