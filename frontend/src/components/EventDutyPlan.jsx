@@ -78,10 +78,10 @@ export function Attendance({ data, event, roster = eventRiders(event.entries), w
       const person = roster.get(id);
       return <li key={id}>{person?.label || "Rider name unavailable"} · {words(a.scope)}{a.sections?.length > 0 && " · " + a.sections.map(k => sectionName(data.sections, k)).join(", ")}
       {a.fee_terms_version != null && " · Agreed terms version " + a.fee_terms_version}{" "}
-      {person?.name && <button className="underline" type="button" onClick={() => write("post", "/duties/attendance", { version: data.version, rider_id: id, scope: "withdrawn" },
+      {person && <button className="underline" type="button" onClick={() => write("post", "/duties/attendance", { version: data.version, rider_id: id, scope: "withdrawn" },
         "Attendance withdrawn.")}>Withdraw agreement for {person.label}</button>}</li>;
     })}</ul>}
-    {data.fee_terms && recorded.some(([id]) => roster.get(id)?.name) && <p>Staff cannot record this agreement again after withdrawal.</p>}
+    {data.fee_terms && recorded.some(([id]) => roster.has(id)) && <p>Staff cannot record this agreement again after withdrawal.</p>}
     {chooseAgain && <p role="status">The attendance rule changed; choose again.</p>}
     {!data.fee_terms && data.attendance_rule !== "none" && riders.length > 0 && <form onSubmit={save} className="space-y-2">
       <label>Rider attending<select required value={rider} onChange={e => { setRider(e.target.value); setChooseAgain(false); }}><option value="">Choose rider</option>
