@@ -40,7 +40,7 @@ def test_expanded_session_payment_reaches_the_shared_writer_as_its_verified_id(m
         intent_id = session["payment_intent"]
         session["payment_intent"] = {"id": intent_id, "object": "payment_intent"}
         original_session = deepcopy(session)
-        evidence = {"session": original_session, "intent": fake.intents[intent_id]}
+        evidence = {"session": original_session, "payment_intent": fake.intents[intent_id]}
         digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, default=str).encode()).hexdigest()
         real = getattr(hooks, name)
         proposed = []
