@@ -228,3 +228,36 @@ def test_provider_refusal_keeps_its_reason_and_marks_unread_after_state(monkeypa
         assert await provider._state(world.db, row) == initial and await provider._settle_rows(world.db) == []
 
     provider.run(check, monkeypatch)
+
+
+def test_unconfirmed_recovery_reports_the_payment_seen_before_releasing_its_claim(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = barn._Paid()
+        row, _ = await barn._setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await barn._bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        releases = []
+
+        async def release_unconfirmed(db_, invoice, obj, *, state):
+            releases.append(invoice["financial_command"]["id"])
+            raise RuntimeError("synthetic receipt acknowledgment unavailable")
+
+        sink = []
+        capture_audit(monkeypatch, sink)
+        with monkeypatch.context() as patch:
+            patch.setattr(invoice_financial_commands, "finish_webhook", release_unconfirmed)
+            barn._deliver_at(fake, patch, db, "during_the_session_read", barn._late(session, row, "card"), code=500)
+            result = await barn._settle(db, row)
+        assert result.status_code == 500 and len(releases) == 2 and releases[0] == releases[1], result.text
+        assert "its checkout claim could not be confirmed released" in result.text
+        assert "could not confirm whether it settled" not in result.text
+        [uncertain] = [event for event in sink if event["action"] == "admin.billing.invoice.checkout_settle"]
+        assert uncertain["outcome"] == "uncertain"
+        assert uncertain["metadata"]["before"] == {"status": "paid", "command_state": "provider_pending"}
+        assert await barn._settle_rows(db) == []
+        recovered = await barn._settle(db, row)
+        assert recovered.status_code == 200 and recovered.json()["verdict"] == "claim_released", recovered.text
+        [entry] = await barn._settle_rows(db)
+        assert entry["verdict"] == "claim_released" and entry["claim_released"] is True
+
+    asyncio.run(barn.scenario(check, monkeypatch))

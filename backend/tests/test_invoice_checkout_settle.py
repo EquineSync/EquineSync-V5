@@ -1252,6 +1252,7 @@ def test_an_invoice_that_cannot_be_read_again_is_answered_for_what_is_known(monk
         else:
             assert r.status_code == 500 and "could not read it again" in r.text and "wrote nothing" in r.text, r.text
             assert outcome["outcome"] == "uncertain" and outcome["metadata"]["verdict"] == "unknown"
+            assert outcome["metadata"].get("after") == {"status": "not_read", "command_state": "not_read"}
     asyncio.run(scenario(check, monkeypatch))
 
 
