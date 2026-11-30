@@ -120,3 +120,27 @@ test("an unavailable legacy link needs an explicit removal confirmation", async 
   fireEvent.click(removal);
   expect(api.put.mock.calls[0][1].student_profile_id).toBeNull();
 });
+
+test.each([401, 403])("later rider-page refusal %s hides previously loaded riders", async status => {
+  api.get.mockResolvedValueOnce({ data: { items: [rider], next_after: "local" } })
+    .mockRejectedValueOnce({ response: { status } });
+  render(app());
+  fireEvent.click(await screen.findByRole("button", { name: "More rider records" }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(screen.queryByText("Riley")).toBeNull();
+  expect(screen.queryByRole("button", { name: "More rider records" })).toBeNull();
+});
+
+test("later chooser refusal removes the loaded student names and draft controls", async () => {
+  api.get.mockResolvedValueOnce(page([rider]))
+    .mockResolvedValueOnce({ data: { items: [profile], next_after: "child-a" } })
+    .mockRejectedValueOnce({ response: { status: 403 } });
+  render(app());
+  fireEvent.click(await screen.findByRole("button", { name: "Link student profile" }));
+  fireEvent.click(await screen.findByRole("button", { name: "More profiles" }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  await act(async () => {});
+  expect(screen.queryByRole("option", { name: /^Avery Student/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save link" })).toBeNull();
+});

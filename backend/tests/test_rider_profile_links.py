@@ -232,3 +232,35 @@ def test_guardian_later_known_to_be_a_minor_uses_existing_guardian_policy(client
     ok(link(client, "child-a"))
     expected = {"guardian-both"} if enabled else {"guardian-a", "guardian-both"}
     assert set(notices(setup_links)) == expected
+
+
+def test_a_guardian_hold_effective_during_link_change_precedes_its_notice(client, setup_links, monkeypatch):
+    from core import rider_profile_links, safeguarding
+    from core.db import db as motor
+    audience = rider_profile_links._audience
+    opened = []
+    async def file_before_first_profile_fence(store, barn_id, profile_id):
+        if profile_id == "child-a" and not opened:
+            reporter = await motor.users.find_one({"id": "trainer_br"})
+            held = await safeguarding.create_report(motor, reporter, details="Synthetic protected report",
+                about_user_id="guardian-a", about_description=None, student_profile_id="child-a", anonymous=True, evidence_urls=[])
+            opened.append(held["id"])
+        return await audience(store, barn_id, profile_id)
+    monkeypatch.setattr(rider_profile_links, "_audience", file_before_first_profile_fence)
+    ok(link(client, "child-a"))
+    assert len(opened) == 1 and setup_links.safeguarding_reports.find_one({"id": opened[0]})["guardian_notice_exception"]
+    assert set(notices(setup_links)) == {"guardian-both"}
+
+
+def test_unkeyed_create_with_a_lost_confirmation_asks_to_check_the_official_record(client, setup_links, monkeypatch):
+    from core import quick_add_commands
+    from pymongo.errors import AutoReconnect
+    original = quick_add_commands.insert_record
+    async def unavailable(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise AutoReconnect("Synthetic unavailable write acknowledgement")
+    monkeypatch.setattr(quick_add_commands, "insert_record", unavailable)
+    created = client.post("/api/riders", headers=headers("manager_br"), json={
+        "full_name": "Ordinary rider", "age": 15, "student_profile_id": "child-b"})
+    assert created.status_code == 503
+    assert "check the rider records before creating another" in created.json()["detail"].lower()
