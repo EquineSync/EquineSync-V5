@@ -28,11 +28,11 @@ import routes.service_provider_payments as spp
 # Q33's sentence for a session paid at the bind, written out: the one for a session that may have been paid since
 # shares its words (CodeRabbit on #1714), and a constant imported from the module would follow any change to them
 # (mutant B09 survived that way).
-PAID_Q33 = (" If its payment event can no longer be resent, the invoice stays pending until the settle step for paid "
-            "sessions exists (FF-33-R001, Q33 on #1670).")
+PAID_Q33 = (" If its payment event can no longer be resent, settle the invoice from Stripe's record of the "
+            "payment with the checkout settle step (FF-33-R001, Q33 on #1670).")
 # And Q33's sentence for a session not paid at the bind, said as a possibility, written out for the same reason.
-IF_PAID_Q33 = (" If it has since been paid and its payment event can no longer be resent, the invoice stays pending "
-               "until the settle step for paid sessions exists (FF-33-R001, Q33 on #1670).")
+IF_PAID_Q33 = (" If Stripe now shows it as paid and its payment event can no longer be resent, settle the invoice "
+               "from Stripe's record of the payment with the checkout settle step (FF-33-R001, Q33 on #1670).")
 from audit_test_support import capture_audit
 from privileged_session_support import proven_verdict
 from routes.admin_billing_actions import build_router as build_admin_router
@@ -600,7 +600,7 @@ def test_a_paid_session_binds_on_stripes_own_record(monkeypatch, case, made):
             assert stored["payee_connect_account_id"] == ACCOUNT
             assert stored["checkout_lookup_bind"]["destination_basis"] == "stripe"
             assert body["action"]["destination_basis"] == "stripe"
-            # Until Q33's settle step exists, a paid bind says what happens if its payment event cannot be resent.
+            # Q33: a paid bind says what to do if its payment event cannot be resent: the checkout settle step.
             assert PAID_Q33 in body["next_step"]
             return
         assert (r.json()["verdict"], r.json()["bound"]) == ("mismatch", False)
@@ -1213,10 +1213,18 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
         # Q33 on #1670: a session not paid at the bind may since have been paid; where its resend limits are named,
         # the answer says what follows if its payment event can no longer be resent (CodeRabbit on f308073c).
         if (payment != "paid" and status != "expired" and shared.RESEND_LIMIT in text
-                and shared.SETTLE_IF_PAID not in text):
+                and shared.SETTLE_STEP_IF_PAID not in text):
             wrong.append((fn, case, "a session that may since have been paid is not told what follows past the limits"))
-        if shared.SETTLE_IF_PAID in text and (payment == "paid" or status == "expired"):
+        if shared.SETTLE_STEP_IF_PAID in text and (payment == "paid" or status == "expired"):
             wrong.append((fn, case, "a session paid, or expired, at the bind told what follows if it was since paid"))
+        # The review of the settle PR: never "settle it" and, unconditionally, "it stays held". What a return past the
+        # limits leaves is said as a condition (CodeRabbit on #1783).
+        if "checkout settle step" in text and "stays held" in text.replace(shared.RETURNED_PAST_LIMIT, ""):
+            wrong.append((fn, case, "tells the operator to settle the invoice and that it stays held"))
+        # CodeRabbit on #1783: a session not paid at the bind may be a bank transfer since returned, whose event past the
+        # limits leaves the invoice held; the settle step is never said without it.
+        if shared.SETTLE_STEP_IF_PAID in text and shared.RETURNED_PAST_LIMIT not in text:
+            wrong.append((fn, case, "a session that may be paid yet is not told what a return past the limits leaves"))
         asked = bool(resend_word.search(without_limit.lower()))
         if shared.RESEND_LIMIT in text and not asked:
             wrong.append((fn, case, "names the resend limits with no resend to make"))
@@ -1567,10 +1575,10 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
     run(check, monkeypatch)
 
 
-def test_a_lookup_again_after_binding_a_paid_session_says_it_stays_pending_without_its_event(monkeypatch):
+def test_a_lookup_again_after_binding_a_paid_session_names_the_settle_step(monkeypatch):
     """Q33 on #1670: an answer about a paid session says that, if its payment event can no longer be resent, the
-    invoice stays pending until the settle step exists. The answer to a lookup again (the first answer may have
-    been lost) says it too, and does not speak of the session as one still to be paid."""
+    checkout settle step settles the invoice from Stripe's record. The answer to a lookup again (the first answer
+    may have been lost) says it too, and does not speak of the session as one still to be paid."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
