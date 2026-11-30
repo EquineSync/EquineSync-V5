@@ -43,6 +43,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
@@ -321,3 +323,36 @@ def ledger_entry(*, action: str, settle_id: str, invoice: Dict[str, Any], sessio
 async def note_audit(db, settle_id: str, recorded: Optional[bool]) -> None:
     """Keep on the row whether the audit outcome row was stored (as the lookup does)."""
     await db.billing_actions.update_one({"settle_id": settle_id}, {"$set": {"audit_outcome_recorded": recorded}})
+
+
+@asynccontextmanager
+async def settlement_row(db, act, written, *, action, invoice, session_id, payment_intent_id, reason, user, now):
+    """Attempt one local billing-action row, including when an acknowledged payment's request is cancelled."""
+    from core import invoice_checkout_lookup as lookup
+
+    started = False
+    entry = None
+
+    async def record(*, verdict=SETTLED, claim_released=None):
+        nonlocal started, entry
+        row = ledger_entry(action=action, settle_id=act.action_id, invoice=invoice, session_id=session_id,
+                                  payment_intent_id=payment_intent_id, reason=reason, user=user, now=now,
+                                  verdict=verdict, claim_released=claim_released)
+        started = True  # A lost insert acknowledgment is not permission to insert again.
+        entry = await lookup.insert_row(db, row)
+        return entry
+
+    try:
+        yield record
+    except asyncio.CancelledError:
+        if written.get("wrote"):
+            confirmed_release = True if written.get("released") else None
+            if not started:
+                try:
+                    await record(claim_released=confirmed_release)
+                except (Exception, asyncio.CancelledError):
+                    logging.getLogger(__name__).exception("checkout settle %s: cancellation row insert unconfirmed", act.action_id)
+            act.note(verdict=SETTLED, payment_intent_id=payment_intent_id,
+                     billing_action_id=(entry or {}).get("id"), row_recorded=entry is not None,
+                     **({"claim_released": confirmed_release} if action == BARN_LEDGER_ACTION else {}))
+        raise  # required_action records its uncertain outcome and propagates the original cancellation.

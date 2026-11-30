@@ -63,7 +63,6 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Sequence
 
@@ -167,39 +166,6 @@ async def _held_state(collection, invoice_id: str, projection: Dict[str, int], s
         logger.exception("checkout settle %s: the invoice could not be read for its held answer", action_id)
         return {"status": "not_read", "settlement_status": "not_read"} if "settlement_status" in projection else {
             "status": "not_read", "command_state": "not_read"}
-
-
-@asynccontextmanager
-async def _settlement_row(db, act, written, *, action, invoice, session_id, payment_intent_id, reason, user, now):
-    """Attempt one local billing-action row, including when an acknowledged payment's request is cancelled."""
-    from core import checkout_settle as settle
-
-    started = False
-    entry = None
-
-    async def record(*, verdict=settle.SETTLED, claim_released=None):
-        nonlocal started, entry
-        row = settle.ledger_entry(action=action, settle_id=act.action_id, invoice=invoice, session_id=session_id,
-                                  payment_intent_id=payment_intent_id, reason=reason, user=user, now=now,
-                                  verdict=verdict, claim_released=claim_released)
-        started = True  # A lost insert acknowledgment is not permission to insert again.
-        entry = await lookup.insert_row(db, row)
-        return entry
-
-    try:
-        yield record
-    except asyncio.CancelledError:
-        if written.get("wrote"):
-            confirmed_release = True if written.get("released") else None
-            if not started:
-                try:
-                    await record(claim_released=confirmed_release)
-                except (Exception, asyncio.CancelledError):
-                    logger.exception("checkout settle %s: cancellation row insert unconfirmed", act.action_id)
-            act.note(verdict=settle.SETTLED, payment_intent_id=payment_intent_id,
-                     billing_action_id=(entry or {}).get("id"), row_recorded=entry is not None,
-                     **({"claim_released": confirmed_release} if action == settle.BARN_LEDGER_ACTION else {}))
-        raise  # required_action records its uncertain outcome and propagates the original cancellation.
 
 
 def _require_comp_authority(user: Dict[str, Any]) -> None:
@@ -2203,7 +2169,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             action=settle.BARN_AUDIT_ACTION, user=user, request=request, resource_type="invoice", resource_id=invoice_id,
             metadata={"command_id": command.get("id"), "lookup_id": bind["lookup_id"], "session_id": session_id,
                       "payment_intent_id": intent_ref, "differs": differs, "reason": body.reason, "before": before},
-        ) as act, _settlement_row(
+        ) as act, settle.settlement_row(
             db, act, written, action=settle.BARN_LEDGER_ACTION, invoice=invoice, session_id=session_id,
             payment_intent_id=intent_ref, reason=body.reason, user=user, now=now,
         ) as record_settlement:
@@ -2599,7 +2565,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"lookup_id": bind.get("lookup_id"), "destination_basis": bind.get("destination_basis"),
                       "session_id": session_id, "payment_intent_id": intent_ref, "differs": differs,
                       "reason": body.reason, "before": before},
-        ) as act, _settlement_row(
+        ) as act, settle.settlement_row(
             db, act, written, action=settle.PROVIDER_LEDGER_ACTION, invoice=invoice, session_id=session_id,
             payment_intent_id=intent_ref, reason=body.reason, user=user, now=now,
         ) as record_settlement:
