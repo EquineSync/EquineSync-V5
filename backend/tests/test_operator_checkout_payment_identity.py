@@ -326,3 +326,39 @@ def test_provider_operator_payment_write_retains_the_binding_and_payee_it_read(m
         assert await routes._state(db, row) == original and await routes._settle_rows(db) == []
 
     payment_case("provider", "card", monkeypatch, check)
+
+
+@pytest.mark.parametrize("operator", [True, False], ids=["operator", "event"])
+def test_provider_payment_retry_uses_the_supported_callers_write_limit(monkeypatch, operator):
+    async def check(db, row, session, fake, invoices, routes, hooks, name):
+        baseline = await routes._state(db, row)
+        previous_reads = len(fake.reads)
+        attempts = []
+        update = AsyncIOMotorCollection.update_one
+
+        async def conditional_reply(collection, selector, command, *args, **kwargs):
+            if collection.name == invoices.name and command.get("$set", {}).get("status") == "paid":
+                attempts.append(selector)
+                if operator or len(attempts) == 1:
+                    return SimpleNamespace(matched_count=0)
+            return await update(collection, selector, command, *args, **kwargs)
+
+        sink = []
+        capture_audit(monkeypatch, sink)
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", conditional_reply)
+        if operator:
+            result = await routes._settle(db, row)
+            assert len(attempts) == 1, len(attempts)
+            assert result.status_code == 409 and result.json()["detail"]["differs"] == ["invoice_changed_during_settlement"]
+            assert await routes._state(db, row) == baseline and await routes._settle_rows(db) == []
+            [event] = [entry for entry in sink if entry["action"].endswith("checkout_settle")]
+            assert event["outcome"] == "refused" and event["metadata"]["differs"] == ["invoice_changed_during_settlement"]
+            assert fake.reads[previous_reads:] == [("session", session["id"]), ("payment_intent", session["payment_intent"]),
+                                                   ("payment_intent", session["payment_intent"])]
+        else:
+            status, _, _ = await getattr(hooks, name)(db, row["id"], session, settled=True)
+            assert len(attempts) == 2 and status == hooks.ledger.STATUS_OK
+            assert (await routes._state(db, row))["settlement_status"] == "settled"
+            assert fake.reads[previous_reads:] == [("payment_intent", session["payment_intent"])]
+
+    payment_case("provider", "bank_transfer", monkeypatch, check)
