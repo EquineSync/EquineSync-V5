@@ -34,7 +34,7 @@ from test_designated_adult_payers import accept, invoice, scenario
 PAID_Q33 = (" If its payment event can no longer be resent, settle the invoice from Stripe's record of the "
             "payment with the checkout settle step (FF-33-R001, Q33 on #1670).")
 # And Q33's sentence for a session not paid at the bind, said as a possibility, written out for the same reason.
-IF_PAID_Q33 = (" If it has since been paid and its payment event can no longer be resent, settle the invoice "
+IF_PAID_Q33 = (" If Stripe now shows it as paid and its payment event can no longer be resent, settle the invoice "
                "from Stripe's record of the payment with the checkout settle step (FF-33-R001, Q33 on #1670).")
 
 LOOKUP = "/api/admin/billing/invoices/{}/checkout-lookup"
