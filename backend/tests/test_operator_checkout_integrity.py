@@ -179,6 +179,7 @@ def test_lost_release_acknowledgment_does_not_claim_a_known_release(monkeypatch,
         assert after["financial_command"] is None
         [event] = [event for event in sink if event["action"] == "admin.billing.invoice.checkout_settle"]
         assert event["outcome"] == "uncertain"
+        assert event["metadata"].get("verdict") != "settled_claim_unreleased"
         assert event["metadata"].get("before") == {"status": initial["status"], "command_state": "provider_pending"}
         if readable:
             assert event["metadata"]["after"] == {"status": after["status"], "command_state": None}
