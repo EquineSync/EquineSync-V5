@@ -1,0 +1,184 @@
+"""Operator settlement invariants. Only synthetic local invoice states and in-process payment records are used."""
+
+import asyncio
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorCollection
+
+from audit_test_support import capture_audit
+from core import invoice_financial_commands
+from routes import barn_invoice_payments, service_provider_payments
+import test_invoice_checkout_settle as barn
+import test_provider_checkout_settle as provider
+
+
+async def bound_barn(c, db, actors, actor, monkeypatch):
+    fake = barn._Paid()
+    invoice, _ = await barn._setup(c, actors, actor, monkeypatch, fake, db=db)
+    session = await barn._bound(c, db, invoice, fake, monkeypatch, rail="bank_transfer")
+    fake.pay(session)
+    return invoice, session
+
+
+@pytest.mark.parametrize("state", [
+    "eligible", "returned_at_write", "expired_at_write", "released_before_writer", "replacement_before_writer",
+])
+def test_operator_paid_write_selector_matches_only_the_original_eligible_claim(monkeypatch, state):
+    """Evaluate the proposed payment update as a read against a separate fixture. No proposed payment write is run."""
+    async def check(c, db, actors, actor):
+        row, session = await bound_barn(c, db, actors, actor, monkeypatch)
+        original, receipts = await barn._state(db, row)
+        reader = deepcopy(original)
+        if state == "released_before_writer":
+            reader["financial_command"] = None
+        elif state == "replacement_before_writer":
+            reader["financial_command"]["id"] = "fixture-replacement-checkout"
+        candidate = deepcopy(reader)
+        if state == "returned_at_write":
+            candidate["settlement_status"] = "returned"
+        elif state == "expired_at_write":
+            candidate["last_expired_checkout_session_id"] = session["id"]
+        await db.operator_selector_fixture.insert_one(candidate)
+        selected = []
+        writer = barn_invoice_payments.mark_invoice_paid
+        real_find = AsyncIOMotorCollection.find_one
+        real_update = AsyncIOMotorCollection.update_one
+
+        async def find_snapshot(collection, *args, **kwargs):
+            if collection.name == "invoices":
+                return deepcopy(reader)
+            return await real_find(collection, *args, **kwargs)
+
+        async def evaluate_selector(collection, selector, update, *args, **kwargs):
+            if collection.name == "invoices":
+                assert update["$set"]["status"] == "paid"
+                selected.append(await real_find(db.operator_selector_fixture, selector) is not None)
+                return SimpleNamespace(matched_count=0)
+            return await real_update(collection, selector, update, *args, **kwargs)
+
+        async def inspect_operator_write(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(AsyncIOMotorCollection, "find_one", find_snapshot)
+                patch.setattr(AsyncIOMotorCollection, "update_one", evaluate_selector)
+                return await writer(*args, **kwargs)
+
+        monkeypatch.setattr(barn_invoice_payments, "mark_invoice_paid", inspect_operator_write)
+        capture_audit(monkeypatch, [])
+        result = await barn._settle(db, row)
+        assert result.status_code == 409, result.text
+        assert any(selected) == (state == "eligible"), (state, selected)
+        assert await barn._state(db, row) == (original, receipts)
+        assert await barn._settle_rows(db) == []
+
+    asyncio.run(barn.scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("status", ["partially_refunded", "refunded"])
+def test_claim_only_release_records_the_observed_invoice_status(monkeypatch, status):
+    async def check(c, db, actors, actor):
+        row, _ = await bound_barn(c, db, actors, actor, monkeypatch)
+        await db.invoices.update_one({"id": row["id"]}, {"$set": {
+            "status": status, "stripe_payment_intent_id": barn.INTENT,
+        }})
+        before, _ = await barn._state(db, row)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        result = await barn._settle(db, row)
+        assert result.status_code == 200 and result.json()["verdict"] == "claim_released", result.text
+        after, _ = await barn._state(db, row)
+        assert after == {**before, "financial_command": None}
+        [entry] = await barn._settle_rows(db)
+        assert entry["claim_released"] is True and entry["verdict"] == "claim_released"
+        [audit] = [event["metadata"] for event in sink if event["action"] == "admin.billing.invoice.checkout_settle"]
+        assert audit["before"] == {"status": status, "command_state": "provider_pending"}
+        assert audit["after"] == {"status": status, "command_state": None}
+
+    asyncio.run(barn.scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("claim_only", [False, True], ids=["payment_written", "claim_only"])
+@pytest.mark.parametrize("readable", [True, False], ids=["read_back", "unread"])
+def test_lost_release_acknowledgment_does_not_claim_a_known_release(monkeypatch, claim_only, readable):
+    async def check(c, db, actors, actor):
+        row, _ = await bound_barn(c, db, actors, actor, monkeypatch)
+        if claim_only:
+            await db.invoices.update_one({"id": row["id"]}, {"$set": {
+                "status": "partially_refunded", "stripe_payment_intent_id": barn.INTENT,
+            }})
+        initial, _ = await barn._state(db, row)
+        finish = invoice_financial_commands.finish_webhook
+        find = AsyncIOMotorCollection.find_one
+        post_release = False
+
+        async def release_then_lose_reply(*args, **kwargs):
+            nonlocal post_release
+            assert await finish(*args, **kwargs) is True
+            post_release = True
+            raise RuntimeError("synthetic release acknowledgment lost")
+
+        async def read_after_release(collection, *args, **kwargs):
+            if post_release and not readable and collection.name == "invoices":
+                raise RuntimeError("synthetic invoice read unavailable")
+            return await find(collection, *args, **kwargs)
+
+        sink = []
+        capture_audit(monkeypatch, sink)
+        with monkeypatch.context() as patch:
+            patch.setattr(invoice_financial_commands, "finish_webhook", release_then_lose_reply)
+            patch.setattr(AsyncIOMotorCollection, "find_one", read_after_release)
+            result = await barn._settle(db, row)
+        assert result.status_code == 500 and post_release, result.text
+        after, _ = await barn._state(db, row)
+        assert after["financial_command"] is None
+        [event] = [event for event in sink if event["action"] == "admin.billing.invoice.checkout_settle"]
+        assert event["outcome"] == "uncertain"
+        assert event["metadata"]["before"] == {"status": initial["status"], "command_state": "provider_pending"}
+        if readable:
+            assert event["metadata"]["after"] == {"status": after["status"], "command_state": None}
+        else:
+            assert event["metadata"]["after"]["command_state"] == "not_read"
+        entries = await barn._settle_rows(db)
+        if claim_only:
+            assert entries == []
+        else:
+            [entry] = entries
+            assert entry["verdict"] == "settled" and "claim_released" not in entry
+
+    asyncio.run(barn.scenario(check, monkeypatch))
+
+
+def test_provider_refusal_keeps_its_reason_and_marks_unread_after_state(monkeypatch):
+    async def check(c, world):
+        row, session = await provider._bound(c, world, monkeypatch, "bank_transfer")
+        world.fake.pay(session)
+        initial = await provider._state(world.db, row)
+        code = "provider_invoice_destination_requires_reconciliation"
+        find = AsyncIOMotorCollection.find_one
+        refused = False
+
+        async def refuse(db, invoice_id, obj, **kwargs):
+            nonlocal refused
+            refused = True
+            return service_provider_payments.ledger.STATUS_FAILED, f"{code} {invoice_id}", invoice_id
+
+        async def fail_next_read(collection, *args, **kwargs):
+            if refused and collection.name == "provider_invoices":
+                raise RuntimeError("synthetic invoice read unavailable")
+            return await find(collection, *args, **kwargs)
+
+        sink = []
+        capture_audit(monkeypatch, sink)
+        with monkeypatch.context() as patch:
+            patch.setattr(service_provider_payments, "mark_provider_invoice_paid", refuse)
+            patch.setattr(AsyncIOMotorCollection, "find_one", fail_next_read)
+            result = await provider._settle(world.db, row)
+        assert result.status_code == 409 and result.json()["detail"]["differs"] == [code], result.text
+        [event] = [event for event in sink if event["action"] == provider.AUDIT]
+        assert event["outcome"] == "refused" and event["metadata"]["differs"] == [code]
+        assert event["metadata"]["before"] == {key: initial.get(key) for key in ("status", "settlement_status")}
+        assert event["metadata"]["after"] == {"status": "not_read", "settlement_status": "not_read"}
+        assert await provider._state(world.db, row) == initial and await provider._settle_rows(world.db) == []
+
+    provider.run(check, monkeypatch)
