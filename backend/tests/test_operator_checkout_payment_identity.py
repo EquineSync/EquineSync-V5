@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 from motor.motor_asyncio import AsyncIOMotorCollection
@@ -158,12 +159,20 @@ def test_original_barn_claim_is_not_released_without_the_verified_payment_id(mon
     pytest.param(None, {}, None, id="unreadable"),
     pytest.param(None, {"status": "processing"}, ["payment_intent_not_succeeded"], id="pending"),
     pytest.param({}, {"id": "different-fixture-payment"}, ["payment_intent_not_the_sessions"], id="different_id"),
-    pytest.param({}, {}, [], id="clean"),
+    pytest.param({}, {"metadata": {}}, ["payment_intent_names_another_invoice"], id="invoice_metadata"),
+    pytest.param({}, {"amount": 7}, ["amount"], id="amount"),
+    pytest.param({}, {"currency": "cad"}, ["currency"], id="currency"),
+    pytest.param({"amount_refunded": 1, "disputed": True},
+                 {"metadata": {}, "amount": 7, "currency": "cad", "transfer_data": {"destination": "other-account"}},
+                 ["payment_intent_names_another_invoice", "charge_refunded", "charge_disputed", "amount", "currency",
+                  "invoice_destination_requires_reconciliation"], id="all_differences"),
+    pytest.param({}, {"description": "final observation"}, [], id="clean"),
 ])
 def test_operator_uses_charge_on_the_existing_final_destination_read(monkeypatch, kind, latest, intent_changes, reasons):
     async def check(db, row, session, fake, collection, routes, hooks, name):
         intent_id = session["payment_intent"]
         first = await routes._state(db, row)
+        original_evidence = {"session": deepcopy(session), "payment_intent": deepcopy(fake.intents[intent_id])}
         sink = []
         capture_audit(monkeypatch, sink)
         reads = []
@@ -185,8 +194,13 @@ def test_operator_uses_charge_on_the_existing_final_destination_read(monkeypatch
         [event] = [e for e in sink if e["action"].endswith("checkout_settle")]
         if reasons == []:
             assert result.json()["verdict"] == "settled"
-            assert (await collection.find_one({"id": row["id"]}))["status"] == "paid"
+            stored = await collection.find_one({"id": row["id"]})
+            assert stored["status"] == "paid"
             assert len(await routes._settle_rows(db)) == 1
+            if kind == "barn":
+                assert original_evidence["payment_intent"] != fake.intents[intent_id]
+                raw = json.dumps(original_evidence, sort_keys=True, default=str).encode()
+                assert stored["payment_evidence"]["provider"]["raw_sha256"] == hashlib.sha256(raw).hexdigest()
         else:
             if reasons is None:
                 assert result.json()["detail"] == "Stripe could not be read; nothing was changed. Try again."
@@ -217,5 +231,66 @@ def test_ordinary_bound_event_keeps_its_single_destination_only_read(monkeypatch
         assert status == hooks.ledger.STATUS_OK
         assert reads == [(session["payment_intent"], None)]
         assert (await collection.find_one({"id": row["id"]}))["status"] == "paid"
+
+    payment_case(kind, "card", monkeypatch, check)
+
+
+@pytest.mark.parametrize("kind", ["barn", "provider"])
+@pytest.mark.parametrize("writer_sees", ["missing_marker", "other_session", "other_lookup"])
+def test_operator_fresh_payment_requires_its_original_binding_on_the_writer_read(monkeypatch, kind, writer_sees):
+    """A consistency check on local read projections. Observe proposed writes without executing one."""
+    async def check(db, row, session, fake, invoices, routes, hooks, name):
+        original = await routes._state(db, row)
+        reads_before = len(fake.reads)
+        proposed = []
+        writer = getattr(hooks, name)
+        read = AsyncIOMotorCollection.find_one
+        update = AsyncIOMotorCollection.update_one
+
+        async def read_binding(collection, *args, **kwargs):
+            state = await read(collection, *args, **kwargs)
+            if not state:
+                return state
+            if kind == "barn" and collection.name == invoice_financial_commands.COLLECTION:
+                marker, id_field = state, "bound_by_lookup"
+            elif kind == "provider" and collection.name == invoices.name:
+                marker, id_field = state.get("checkout_lookup_bind", {}), "lookup_id"
+            else:
+                return state
+            if writer_sees == "missing_marker":
+                if kind == "barn":
+                    marker.pop(id_field, None)
+                else:
+                    state.pop("checkout_lookup_bind", None)
+            elif writer_sees == "other_session":
+                marker["session_id"] = "cs_fixture_other"
+            else:
+                marker[id_field] = "lookup-fixture-other"
+            return state
+
+        async def observe_update(collection, selector, command, *args, **kwargs):
+            if collection.name == invoices.name:
+                proposed.append(command)
+                return SimpleNamespace(matched_count=0)
+            return await update(collection, selector, command, *args, **kwargs)
+
+        async def inspect(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(AsyncIOMotorCollection, "find_one", read_binding)
+                patch.setattr(AsyncIOMotorCollection, "update_one", observe_update)
+                return await writer(*args, **kwargs)
+
+        monkeypatch.setattr(hooks, name, inspect)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        result = await routes._settle(db, row)
+        assert proposed == []
+        assert result.status_code == 409, result.text
+        detail = result.json()["detail"]
+        assert detail["verdict"] == "held" and detail["differs"] == ["checkout_binding_not_confirmed"]
+        assert fake.reads[reads_before:] == [("session", session["id"]), ("payment_intent", session["payment_intent"])]
+        assert await routes._state(db, row) == original and await routes._settle_rows(db) == []
+        [event] = [e for e in sink if e["action"].endswith("checkout_settle")]
+        assert event["outcome"] == "refused" and event["metadata"]["differs"] == detail["differs"]
 
     payment_case(kind, "card", monkeypatch, check)
