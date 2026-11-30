@@ -23,7 +23,7 @@ def test_legacy_lookup_describes_the_current_payment_condition(rail):
     assert "returned" in message
 
 
-@pytest.mark.parametrize("state", ["released", "original_held", "replacement", "unread", "wrong_binding"])
+@pytest.mark.parametrize("state", ["released", "original_held", "replacement", "open", "missing", "unread", "wrong_binding"])
 def test_known_advanced_receipt_reports_only_observed_invoice_and_claim(monkeypatch, state):
     async def check(c, db, actors, actor):
         fake = barn._Paid()
@@ -51,6 +51,10 @@ def test_known_advanced_receipt_reports_only_observed_invoice_and_claim(monkeypa
                 return deepcopy(before)  # The invoice that this request observed on admission.
             if state == "unread":
                 raise RuntimeError("synthetic read unavailable")
+            if state == "missing":
+                return None
+            if state == "open":
+                return deepcopy(before)
             if state == "original_held":
                 return {**result, "financial_command": before["financial_command"]}
             if state == "replacement":
@@ -62,8 +66,10 @@ def test_known_advanced_receipt_reports_only_observed_invoice_and_claim(monkeypa
             response = await barn._settle(db, row)
         if state == "wrong_binding":
             assert response.status_code == 409 and "was not bound" in response.text and len(reads) == 1
-        elif state == "unread":
+        elif state in ("missing", "unread"):
             assert response.status_code == 500 and response.json()["detail"]["verdict"] == "unknown", response.text
+        elif state == "open":
+            assert response.status_code == 409 and "open" in response.text and "original checkout claim is still held" in response.text, response.text
         else:
             assert response.status_code == 409 and barn.INTENT in response.text, response.text
             expected = "original checkout claim is still held" if state == "original_held" else "original checkout claim is no longer held"
@@ -112,7 +118,7 @@ def test_retry_keeps_a_claim_held_when_the_recorded_payment_is_disputed_or_refun
 
 
 @pytest.mark.parametrize("rail", ["barn", "provider"])
-@pytest.mark.parametrize("where", ["after_payment", "before_payment", "insert_acknowledgment"])
+@pytest.mark.parametrize("where", ["after_payment", "before_payment", "insert_acknowledgment", "cancelled_row_unavailable"])
 def test_cancelled_settle_attempts_one_local_row_only_for_its_confirmed_payment(monkeypatch, rail, where):
     async def check(db, row, fake):
         module = barn if rail == "barn" else provider
@@ -140,13 +146,15 @@ def test_cancelled_settle_attempts_one_local_row_only_for_its_confirmed_payment(
             raise stopped
 
         async def cancel_read(collection, *args, **kwargs):
-            if after_payment and collection.name == "provider_invoices" and where == "after_payment":
+            if after_payment and collection.name == "provider_invoices" and where in {"after_payment", "cancelled_row_unavailable"}:
                 cancelled_reads.append(1)
                 raise stopped
             return await find(collection, *args, **kwargs)
 
         async def insert_once(db_, entry):
             insertions.append(entry["settle_id"])
+            if where == "cancelled_row_unavailable":
+                raise RuntimeError("synthetic billing action insert unavailable")
             stored = await insert(db_, entry)
             if where == "insert_acknowledgment":
                 raise stopped
@@ -154,28 +162,30 @@ def test_cancelled_settle_attempts_one_local_row_only_for_its_confirmed_payment(
 
         with monkeypatch.context() as patch:
             patch.setattr(hooks, writer_name, writer)
-            if rail == "barn" and where == "after_payment":
+            if rail == "barn" and where in {"after_payment", "cancelled_row_unavailable"}:
                 patch.setattr(commands, "finish_webhook", cancel_release)
             patch.setattr(AsyncIOMotorCollection, "find_one", cancel_read)
             patch.setattr(lookup, "insert_row", insert_once)
             with pytest.raises(asyncio.CancelledError) as thrown:
                 await module._settle(db, row)
         assert thrown.value is stopped
-        assert len(cancelled_reads) == int(rail == "provider" and where == "after_payment")
+        assert len(cancelled_reads) == int(rail == "provider" and where in {"after_payment", "cancelled_row_unavailable"})
         expected = int(where != "before_payment")
         assert len(insertions) == expected, insertions
         entries = await module._settle_rows(db)
-        assert len(entries) == expected
+        assert len(entries) == int(expected and where != "cancelled_row_unavailable")
         stored = await db["invoices" if rail == "barn" else "provider_invoices"].find_one({"id": row["id"]})
         assert stored["status"] == ("paid" if expected else "open")
         audit_action = "admin.billing.invoice.checkout_settle" if rail == "barn" else provider.AUDIT
         [event] = [item for item in sink if item["action"] == audit_action]
         assert event["outcome"] == "uncertain"
         if expected:
+            assert event["metadata"].get("row_recorded") is (where == "after_payment"), event["metadata"]
+        if entries:
             [entry] = entries
             assert entry["verdict"] == "settled" and entry["payment_intent_id"] == module.INTENT
             assert entry["settle_id"] == event["metadata"]["action_id"]
-            if rail == "barn" and where == "after_payment":
+            if rail == "barn" and where in {"after_payment", "cancelled_row_unavailable"}:
                 assert stored["financial_command"] and "claim_released" not in entry
         assert len([kind for kind, _ in fake.reads if kind == "payment_intent"]) == 1 + expected
 
