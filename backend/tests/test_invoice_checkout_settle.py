@@ -15,7 +15,7 @@ import pytest
 import stripe
 
 from audit_test_support import capture_audit
-from checkout_settle_charge_support import assert_charge_answer, charge, intent_response
+from checkout_settle_charge_support import OMITTED, assert_charge_answer, charge, intent_response
 from privileged_session_support import proven_verdict
 from test_designated_adult_payers import scenario
 from test_invoice_checkout_lookup import (BILLING_ADMIN, _Stripe, _admin, _checkout, _event, _hooks, _lookup,
@@ -1365,7 +1365,10 @@ def _check_latest_charge(monkeypatch, make_charge, differs):
         fake = _Paid()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         session = await _bound(c, db, row, fake, monkeypatch)
-        fake.pay(session, latest_charge=make_charge(session["amount_total"]))
+        latest = make_charge(session["amount_total"])
+        intent = fake.pay(session, latest_charge=latest)
+        if latest is OMITTED:
+            del intent["latest_charge"]
         held = await _state(db, row)
         assert held[0]["status"] == "open" and held[0]["financial_command"]["state"] == "provider_pending"
         response = await _settle(db, row)
@@ -1395,9 +1398,10 @@ def test_a_refunded_and_disputed_latest_charge_names_both_reasons(monkeypatch):
 
 
 @pytest.mark.parametrize("latest", [
-    pytest.param(None, id="missing"), pytest.param("ch_test", id="unexpanded"),
+    pytest.param(OMITTED, id="omitted"), pytest.param(None, id="missing"), pytest.param("ch_test", id="unexpanded"),
     pytest.param({}, id="empty"), pytest.param({"id": "ch_test", "object": "charge", "disputed": False}, id="no_amount"),
     pytest.param({"id": "ch_test", "object": "charge", "amount_refunded": 0}, id="no_dispute_status"),
+    pytest.param(charge(object="customer"), id="wrong_object"),
     pytest.param(charge(amount_refunded=-1), id="negative_amount"),
     pytest.param(charge(amount_refunded=False), id="boolean_amount"),
     pytest.param(charge(disputed=0), id="nonboolean_dispute_status"),

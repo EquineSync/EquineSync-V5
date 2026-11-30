@@ -1,6 +1,8 @@
 """Stripe's expanded-charge response and the Q38 operator answers, shared by both settle-route tests."""
 
 
+OMITTED = object()
+
 def charge(**fields):
     return {"id": "ch_test", "object": "charge", "amount_refunded": 0, "refunded": False, "disputed": False, **fields}
 

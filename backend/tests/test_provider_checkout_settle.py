@@ -16,7 +16,7 @@ import stripe
 
 import test_provider_checkout_lookup as lookup_tests
 from audit_test_support import capture_audit
-from checkout_settle_charge_support import assert_charge_answer, charge, intent_response
+from checkout_settle_charge_support import OMITTED, assert_charge_answer, charge, intent_response
 from privileged_session_support import proven_verdict
 from test_provider_checkout_lookup import (ACCOUNT, BILLING_ADMIN, WEBHOOK, _admin, _checkout, _event, _issue, _lookup,
                                            _lose_reply, _unstore_payee_account)
@@ -642,7 +642,10 @@ def _check_latest_charge(monkeypatch, make_charge, differs):
     async def check(c, world):
         db, fake = world.db, world.fake
         row, session = await _bound(c, world, monkeypatch)
-        fake.pay(session, latest_charge=make_charge(session["amount_total"]))
+        latest = make_charge(session["amount_total"])
+        intent = fake.pay(session, latest_charge=latest)
+        if latest is OMITTED:
+            del intent["latest_charge"]
         held = await _state(db, row)
         assert held["status"] == "open" and held["checkout_lookup_bind"]["session_id"] == session["id"]
         response = await _settle(db, row)
@@ -672,9 +675,10 @@ def test_a_refunded_and_disputed_latest_charge_names_both_reasons(monkeypatch):
 
 
 @pytest.mark.parametrize("latest", [
-    pytest.param(None, id="missing"), pytest.param("ch_test", id="unexpanded"),
+    pytest.param(OMITTED, id="omitted"), pytest.param(None, id="missing"), pytest.param("ch_test", id="unexpanded"),
     pytest.param({}, id="empty"), pytest.param({"id": "ch_test", "object": "charge", "disputed": False}, id="no_amount"),
     pytest.param({"id": "ch_test", "object": "charge", "amount_refunded": 0}, id="no_dispute_status"),
+    pytest.param(charge(object="customer"), id="wrong_object"),
     pytest.param(charge(amount_refunded=-1), id="negative_amount"),
     pytest.param(charge(amount_refunded=False), id="boolean_amount"),
     pytest.param(charge(disputed=0), id="nonboolean_dispute_status"),
