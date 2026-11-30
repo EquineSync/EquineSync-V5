@@ -312,3 +312,37 @@ def test_journal_keeps_processor_protection_and_records_how_payment_was_verified
             assert origin_evidence["event_id"] == "evt_late" and origin_evidence["event_type"] == "checkout.session.completed"
 
     asyncio.run(barn.scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("origin", ["operator", "webhook"])
+def test_confirmed_payment_attempts_its_financial_audit_once_across_release_recovery(monkeypatch, origin):
+    async def check(c, db, actors, actor):
+        fake = barn._Paid()
+        row, _ = await barn._setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await barn._bound(c, db, row, fake, monkeypatch)
+        fake.pay(session)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        with monkeypatch.context() as patch:
+            barn._fail_release_once(patch)
+            if origin == "operator":
+                first = await barn._settle(db, row)
+            else:
+                async with barn._hooks(db) as hook:
+                    first = await hook.post(barn.WEBHOOK, json=barn._late(session, row, "card"))
+        assert first.status_code == 500, first.text
+        paid, _ = await barn._state(db, row)
+        assert paid["status"] == "paid" and paid["financial_command"]["state"] == "provider_pending"
+        financial = [event for event in sink if event["action"] == "invoice.processor_settled"]
+        assert len(financial) == 1
+        assert financial[0]["resource_id"] == row["id"] and financial[0]["metadata"]["payment_intent_id"] == barn.INTENT
+        if origin == "operator":
+            [operator_audit] = [event for event in sink if event["action"] == "admin.billing.invoice.checkout_settle"]
+            assert operator_audit["outcome"] == "uncertain"
+        second = await barn._settle(db, row)
+        assert second.status_code == 200 and second.json()["verdict"] == "claim_released", second.text
+        assert [event for event in sink if event["action"] == "invoice.processor_settled"] == financial
+        done, _ = await barn._state(db, row)
+        assert done == {**paid, "financial_command": None}
+
+    asyncio.run(barn.scenario(check, monkeypatch))
