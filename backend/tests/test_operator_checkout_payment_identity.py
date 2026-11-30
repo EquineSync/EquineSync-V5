@@ -294,3 +294,35 @@ def test_operator_fresh_payment_requires_its_original_binding_on_the_writer_read
         assert event["outcome"] == "refused" and event["metadata"]["differs"] == detail["differs"]
 
     payment_case(kind, "card", monkeypatch, check)
+
+
+@pytest.mark.parametrize("snapshot", ["matching", "other_lookup", "other_payee"])
+def test_provider_operator_payment_write_retains_the_binding_and_payee_it_read(monkeypatch, snapshot):
+    """Evaluate the proposed selector on an independent local projection, without writing an invoice."""
+    async def check(db, row, session, fake, invoices, routes, hooks, name):
+        original = await routes._state(db, row)
+        projection = deepcopy(original)
+        if snapshot == "other_lookup":
+            projection["checkout_lookup_bind"]["lookup_id"] = "lookup-fixture-other"
+        elif snapshot == "other_payee":
+            projection["payee_connect_account_id"] = "acct_fixture_other"
+        await db.operator_provider_write_fixture.insert_one(projection)
+        selected = []
+        update = AsyncIOMotorCollection.update_one
+
+        async def check_selector(collection, selector, command, *args, **kwargs):
+            if collection.name == invoices.name:
+                assert command["$set"]["status"] == "paid"
+                selected.append(await db.operator_provider_write_fixture.find_one(selector) is not None)
+                return SimpleNamespace(matched_count=0)
+            return await update(collection, selector, command, *args, **kwargs)
+
+        capture_audit(monkeypatch, [])
+        with monkeypatch.context() as patch:
+            patch.setattr(AsyncIOMotorCollection, "update_one", check_selector)
+            result = await routes._settle(db, row)
+        assert result.status_code == 409, result.text
+        assert selected and all(value == (snapshot == "matching") for value in selected), selected
+        assert await routes._state(db, row) == original and await routes._settle_rows(db) == []
+
+    payment_case("provider", "card", monkeypatch, check)
