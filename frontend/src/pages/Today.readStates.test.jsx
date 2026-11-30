@@ -14,8 +14,13 @@ jest.mock('../hooks/usePrivateAttachments',()=>()=>({ready:true,busy:false,files
 jest.mock('../components/CareEditorStatus',()=>()=>null);
 jest.mock('../components/CareWatch',()=>()=>null);jest.mock('../components/PendingWrites',()=>()=>null);
 jest.mock('../components/SyncConflictsCard',()=>()=>null);
-// The card stands in for all four: it shows the zone Today gives it.
-jest.mock('../components/ScheduleConflictsCard',()=>(props)=>require('react').createElement('div',{'data-testid':'card-zone'},props.timezone||'no zone'));
+// The card stands in for all four: a mount starts its own read, and it displays Today's zone.
+const mockCardMount = jest.fn();
+jest.mock('../components/ScheduleConflictsCard', () => function ScheduleConflictsCard(props) {
+ const React = require('react');
+ React.useEffect(() => { mockCardMount(); }, []);
+ return React.createElement('div', {'data-testid': 'card-zone'}, props.timezone || 'no zone');
+});
 jest.mock('../components/OperationalResources',()=>()=>null);jest.mock('../components/today/SyncBadges',()=>({SyncHeaderBadge:()=>null,SyncDot:()=>null}));
 // The badge stands in for the list's as-of: it shows whether Today has a time to give it, and whether Today tells it a
 // read is out (the real badge is then disabled and spinning).
@@ -496,6 +501,29 @@ test.each(['404', 'server failure', 'unreadable'])('after a 401, a 404 paired wi
  expect(screen.getByTestId('today-tasks-read-signed-out')).toHaveTextContent('Sign in again to see this.');
  expect(screen.queryByTestId('today-tasks-read-refused')).toBeNull();
  expect(screen.queryByTestId('card-zone')).toBeNull();
+});
+
+test.each([[500, 404], [404, 500]])('after mixed refusal a %i then %i keeps the cards off until an explicit 403', async (first, last) => {
+ await signedOutToday();
+ const pending = holdTodayReads();
+ await nextRead(1);
+ await act(async () => { pending['/tasks/today'].reject({response: {status: 404}}); pending['/horses'].resolve({data: []}); });
+ expect(screen.getByTestId('today-tasks-read-refused')).toBeInTheDocument();
+ const mounts = mockCardMount.mock.calls.length;
+ await nextRead(2);
+ await act(async () => { pending['/tasks/today'].reject({response: {status: first}}); });
+ expect(mockCardMount).toHaveBeenCalledTimes(mounts);
+ expect(screen.queryByTestId('card-zone')).toBeNull();
+ await act(async () => { pending['/horses'].reject({response: {status: last}}); });
+ expect(mockCardMount).toHaveBeenCalledTimes(mounts);
+ expect(screen.getByTestId('today-tasks-read-refused')).toHaveTextContent("Today's tasks aren't available to you.");
+ expect(screen.queryByTestId('complete-btn-gate')).toBeNull();
+ await nextRead(3);
+ await act(async () => { pending['/tasks/today'].reject({response: {status: 404}}); });
+ expect(mockCardMount).toHaveBeenCalledTimes(mounts);
+ await act(async () => { pending['/horses'].reject({response: {status: 403}}); });
+ expect(mockCardMount).toHaveBeenCalledTimes(mounts + 1);
+ expect(screen.getByTestId('card-zone')).toBeInTheDocument();
 });
 
 test.each(['newer 401', 'newer answer', 'context lock'])('an older answer after its 404 does not replace %s', async next => {
