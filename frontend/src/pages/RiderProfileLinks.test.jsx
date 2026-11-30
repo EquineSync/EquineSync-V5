@@ -16,7 +16,7 @@ const rider = { id: "local", name: "Riley", profile: null, version: 0, last_chan
 const profile = { id: "child-a", name: "Avery Student" };
 const page = items => ({ data: { items, next_after: null } });
 const actor = role => useAuth.mockReturnValue({ user: { id: role, role, barn_id: "orchard" } });
-const app = () => <MemoryRouter initialEntries={["/rider-profile-links?rider=local"]}><RiderProfileLinks /></MemoryRouter>;
+const app = (route = "/rider-profile-links?rider=local") => <MemoryRouter initialEntries={[route]}><RiderProfileLinks /></MemoryRouter>;
 
 beforeEach(() => { jest.resetAllMocks(); actor("barn_manager"); });
 
@@ -88,7 +88,7 @@ test("same-name riders and profiles keep their record references across chooser 
     return page([first, linked ? { ...other, profile: b, version: 1 } : other]);
   });
   api.put.mockImplementation(async () => { linked = true; });
-  const { unmount } = render(app());
+  const { unmount } = render(app(path));
   await screen.findAllByRole("button", { name: "Link student profile" });
   const chosen = screen.queryByRole("region", { name: "Casey · Rider reference local-2" });
   expect(chosen).not.toBeNull();
@@ -101,7 +101,7 @@ test("same-name riders and profiles keep their record references across chooser 
   await screen.findByText("Profile link saved.");
   expect(api.put.mock.calls.map(([route, body]) => [route, body.student_profile_id])).toEqual([[path + "/local-2", "child-b"]]);
   unmount();
-  render(app());
+  render(app(path));
   const selected = await screen.findByRole("region", { name: "Casey · Rider reference local-2" });
   expect(within(selected).getByText("Student reference child-b")).toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "Casey · Rider reference local" })).getByText("No profile linked")).toBeInTheDocument();
@@ -124,7 +124,7 @@ test("an unavailable legacy link needs an explicit removal confirmation", async 
 test.each([401, 403])("later rider-page refusal %s hides previously loaded riders", async status => {
   api.get.mockResolvedValueOnce({ data: { items: [rider], next_after: "local" } })
     .mockRejectedValueOnce({ response: { status } });
-  render(app());
+  render(app(path));
   fireEvent.click(await screen.findByRole("button", { name: "More rider records" }));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   await act(async () => {});
