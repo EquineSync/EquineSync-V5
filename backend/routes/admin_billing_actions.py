@@ -94,7 +94,7 @@ from core import provider_practices as practices
 from core.dunning import run_dunning_tick
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core import privileged_session
-from core.permissions import has_platform_role
+from core.permissions import has_platform_role, platform_role
 from core.provider_access import PROVIDER_ROLES
 from core.provider_payments import (
     DEFAULT_TIER,
@@ -125,8 +125,9 @@ logger = logging.getLogger("equinesync.admin_billing")
 
 def _require_platform_billing_authority(user: Dict[str, Any],
                                         roles: Sequence[str] = _BILLING_PLATFORM_ROLES) -> None:
-    """``roles`` is the platform billing set unless a route H1 enforces passes the
-    APG-01 matrix's (``platform_authority.roles``, FF-42-R001)."""
+    """``roles`` is the platform billing set unless a route the switch decides (an
+    H1 read or an H3 action) passes the APG-01 matrix's (``platform_authority.roles``,
+    FF-42-R001)."""
     if not has_platform_role(user, *roles):
         raise HTTPException(
             403,
@@ -142,6 +143,17 @@ def _require_billing_read(user: Dict[str, Any], key: str) -> None:
     """A billing read H1 enforces (FF-42-R001): the platform billing set while
     ``IDENTITY_FEATURES=platform_role_matrix`` is off, the APG-01 matrix's roles
     (the billing section's, with the auditor) while it is on."""
+    _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
+
+
+def _require_billing_action(user: Dict[str, Any], key: str) -> None:
+    """A billing action H3 enforces (FF-42-R001): the platform billing set while
+    ``IDENTITY_FEATURES=platform_role_matrix`` is off, the APG-01 matrix's
+    ``execute`` set while it is on. That is the founder alone on the money
+    actions, the financial repairs, the policy changes and the batches, and SA BA
+    on the KYC review and reminders. A role the row records only as eligible for
+    a later D-04 delegation (BA on the money actions, PA BA on six repairs)
+    runs nothing."""
     _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
 
 
@@ -712,7 +724,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         retry). Every write of the result carries the owner token: an expired
         owner's result is dropped (409 ``operation_ownership_lost``).
         """
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/operations/{operation_id}/reconcile")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         row = await ops.load(db, operation_id)
         if not row:
@@ -858,7 +870,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         resend. This lists the connected account's payouts from Stripe and
         records each through the webhook's own recorder. Reads Stripe, never
         writes to it; no money moves. Needs Payouts read on the platform key."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/payouts/backfill")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
         if not resolved:
@@ -885,7 +897,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         or payment intent re-read from Stripe and rewritten through its
         webhook handler, bypassing the event dedupe. Reads Stripe, never
         writes to it; no money moves; no flag."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/resync")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         from routes.subscriptions_webhook_handlers import RESYNC_KINDS, resync_from_stripe
         kind = (body.kind or "").strip().lower()
@@ -937,7 +949,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         Stripe's resend of an already-processed event is answered as
         handled, so a row a past handler mapped wrongly never heals on its
         own). Reads Stripe, never writes to it; no money moves; no flag."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/subscriptions/{subscription_id}/resync")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         _refuse_store_managed(await _load_subscription(subscription_id), "resync")
         from routes.subscriptions_webhook_handlers import resync_subscription_from_stripe
@@ -951,7 +963,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/subscriptions/{subscription_id}/refund")
     async def refund_subscription(subscription_id: str, body: RefundBody,
                                   request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/subscriptions/{subscription_id}/refund")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         _refuse_store_managed(await _load_subscription(subscription_id), "refund")
 
@@ -1059,7 +1071,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/subscriptions/{subscription_id}/void")
     async def void_subscription(subscription_id: str, body: VoidBody,
                                 request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/subscriptions/{subscription_id}/void")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         sub = await _load_subscription(subscription_id)
         _refuse_store_managed(sub, "void")
@@ -1108,7 +1120,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/subscriptions/{subscription_id}/credit")
     async def credit_subscription(subscription_id: str, body: CreditBody,
                                   request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/subscriptions/{subscription_id}/credit")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         sub = await _load_subscription(subscription_id)
         _refuse_store_managed(sub, "credit")
@@ -1201,7 +1213,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/provider-invoices/{invoice_id}/void")
     async def admin_void_provider_invoice(invoice_id: str, body: VoidBody,
                                           request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/void")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         invoice = await _load_provider_invoice(invoice_id)
         async with ops.operation(
@@ -1243,7 +1255,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/provider-invoices/{invoice_id}/refund")
     async def admin_refund_provider_invoice(invoice_id: str, body: RefundBody,
                                             request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/refund")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         invoice = await _load_provider_invoice(invoice_id)
         # R-420-D05: the operation is resolved before the mutable balance checks,
@@ -1381,7 +1393,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # automatic loop.
     @router.post("/admin/billing/dunning/tick")
     async def dunning_tick(request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/dunning/tick")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         # P01-E (D-08, F-06-1): the tick can charge a reinstatement fee and stage
         # customer mail. Intent before the pass; the outcome carries its stats.
@@ -1496,7 +1508,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "performed_by_platform_role": user.get("platform_role"),
             "created_at": now,
         }
-        await db.billing_actions.insert_one(entry)
+        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
         await audit.record(
             action="admin.billing.fee_tier.assign",
             user=user,
@@ -1519,7 +1531,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.put("/admin/billing/providers/{user_id}/fee-tier")
     async def assign_provider_fee_tier(user_id: str, body: FeeTierBody,
                                        request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "PUT /api/admin/billing/providers/{user_id}/fee-tier")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_fee_tier_target(user_id)
         return await _assign_fee_tier(
@@ -1558,7 +1570,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.put("/admin/billing/practices/{practice_id}/fee-tier")
     async def assign_practice_fee_tier(practice_id: str, body: FeeTierBody,
                                        request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "PUT /api/admin/billing/practices/{practice_id}/fee-tier")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_practice_fee_tier_target(practice_id)
         result = await _assign_fee_tier(
@@ -1692,7 +1704,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # the first-payout summary the tripwire reads.
             "payouts": await payouts.list_payouts(db, row.get("stripe_connect_account_id")),
             "payout_summary": await payouts.payout_summary(db, row.get("stripe_connect_account_id")),
-            "resync_enabled": finance_features.enabled(finance_features.CONNECT_RESYNC),
+            # The billing page offers "Read this account again from Stripe" on this flag, so it is true only while
+            # the resync is on and the reader passes the resync's own gate (FF-42-R001 H3): with
+            # IDENTITY_FEATURES=platform_role_matrix off, every reader of this detail; with it on, the founder.
+            "resync_enabled": finance_features.enabled(finance_features.CONNECT_RESYNC) and platform_role(user) in
+            platform_authority.roles("POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
+                                     _BILLING_PLATFORM_ROLES),
         }
         if kind == "practice":
             memberships = await db.provider_practice_memberships.find(
@@ -1709,7 +1726,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/review")
     async def review_kyc_account(kind: str, account_id: str, body: KycReviewBody, request: Request,
                                  user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review")  # FF-42-R001 H3
         target = await _load_kyc_target(kind, account_id)
         row = target["row"]
         now = _now_iso()
@@ -1722,7 +1739,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
             "created_at": now,
         }
-        await db.provider_kyc_reviews.insert_one(review)
+        await db.provider_kyc_reviews.insert_one(dict(review))  # #1734: a copy, as the ledger row below
         entry = {
             "id": f"billing_action_{uuid.uuid4().hex[:12]}",
             "action": "kyc.review", "tier": "platform",
@@ -1732,7 +1749,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
             "created_at": now,
         }
-        await db.billing_actions.insert_one(entry)
+        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
         await db[target["collection"]].update_one(
             {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
         await audit.record(
@@ -1747,7 +1764,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
                                    user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await _load_kyc_target(kind, account_id)
         row = target["row"]
@@ -1786,7 +1803,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
             "created_at": kyc.iso(now_dt),
         }
-        await db.billing_actions.insert_one(entry)
+        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
         await audit.record(
             action=f"admin.billing.kyc.override.{body.action}", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
@@ -1808,7 +1825,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         otherwise stays stale. Reads Stripe, never writes to it; no money moves.
         A webhook that lands while Stripe is being read wins: nothing is written.
         Behind FINANCE_FEATURES=connect_resync."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the other resyncs
         if not finance_features.enabled(finance_features.CONNECT_RESYNC):
             raise HTTPException(404, "Not found")
@@ -1858,7 +1875,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
             "created_at": kyc.iso(now_dt),
         }
-        await db.billing_actions.insert_one(entry)
+        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
         await audit.record(
             action="admin.billing.kyc.resync", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=acct, outcome="success", status_code=200,
@@ -1879,7 +1896,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         a list not read to its end, a changed quote, or a session Stripe expired
         more than 30 days ago.
         Behind FINANCE_FEATURES=checkout_lookup."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
         if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
             raise HTTPException(404, "Not found")
@@ -1914,7 +1931,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, half)
         details = receipt.get("details") or {}
         gte, lte = lookup.window(command["started_at"])
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        try:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except ValueError:  # no key configured: answered, never an unhandled error
+            raise HTTPException(503, lookup.STRIPE_NOT_CONFIGURED)
         try:
             sessions, complete = await asyncio.to_thread(lookup.list_sessions, client, gte=gte, lte=lte)
         except stripe.StripeError as exc:
@@ -1974,6 +1994,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     # The session's status and expiry go on the bind's row: a lookup again is answered from it
                     # and names when an expired session's 30 days to resend end.
                     bound_row = {**row, "session_status": session.get("status"),
+                                 "session_payment_status": session.get("payment_status"),
                                  "session_expires_at": session.get("expires_at")}
                     entry = await lookup.bind_and_record(db, invoice, session_id=candidate, record=record,
                                                          row=bound_row, now_iso=now)
@@ -2022,6 +2043,183 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "action": entry,
         }
 
+    @router.post("/admin/billing/provider-invoices/{invoice_id}/checkout-lookup")
+    async def look_up_lost_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
+                                                     user=Depends(get_current_user)):
+        """FF-33-R001 PR 3: the checkout lookup for a provider invoice whose Stripe reply was lost (rules in
+        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own payment
+        webhooks finish it (an expiry does not release a provider invoice yet, FF-33-R001 PR 4). Reads Stripe,
+        never writes to it; no money moves. Every answer but a bind leaves the invoice held. Behind its own switch,
+        FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's checkout_lookup does not open it.
+        Its gate is H3's, born matching its matrix row: the billing set while IDENTITY_FEATURES=platform_role_matrix
+        is off, the founder alone while it is on (PA BA eligible only under a D-04 delegation, so they run nothing)."""
+        _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup")  # FF-42-R001 H3
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the resyncs
+        if not finance_features.enabled(finance_features.PROVIDER_CHECKOUT_LOOKUP):
+            raise HTTPException(404, "Not found")
+        from core import provider_checkout_lookup as plookup
+        from core import provider_payee
+        from core.billing_projection import project_provider_invoice
+        from routes.service_provider_payments import provider_checkout_record
+        invoice = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        refused = plookup.refusal(invoice)
+        if refused:
+            earlier = await plookup.earlier_bind(db, invoice)
+            if earlier is None:
+                raise HTTPException(409, refused)
+            # An earlier lookup bound this checkout and its answer may have been lost: answer again from
+            # its row, with the deliveries to resend. Stripe is not read and nothing is written.
+            try:
+                resend = await lookup.events_to_resend(db, earlier["session_id"], before=lookup.now_iso(),
+                                                       collection=plookup.EVENTS)
+            except Exception:
+                logger.exception("provider checkout lookup: the webhook record could not be read for %s", invoice_id)
+                resend = None
+            raise HTTPException(409, plookup.already_bound(earlier, resend))
+        effect = invoice["financial_effect"]
+        young = lookup.too_recent(effect["started_at"], datetime.now(timezone.utc))
+        if young:
+            raise HTTPException(409, young)
+        gte, lte = lookup.window(effect["started_at"])
+        try:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except ValueError:  # no key configured: answered, never an unhandled error
+            raise HTTPException(503, lookup.STRIPE_NOT_CONFIGURED)
+        try:
+            sessions, complete = await asyncio.to_thread(lookup.list_sessions, client, gte=gte, lte=lte)
+        except stripe.StripeError as exc:
+            logger.warning("provider checkout lookup: Stripe could not be read (%s)", type(exc).__name__)
+            raise HTTPException(502, "Stripe could not be read; nothing was changed. Try again.")
+        ours = plookup.candidates(sessions, invoice_id=invoice_id, gte=gte, lte=lte,
+                                  elsewhere=plookup.recorded_elsewhere(invoice))
+        listed = [plookup.shown(s, None) for s in ours]  # compared below only when it is the one
+        verdict = lookup.NOT_FOUND if not ours else (lookup.AMBIGUOUS if len(ours) > 1 else lookup.BOUND)
+        session = ours[0] if verdict == lookup.BOUND else None
+        if not complete:
+            verdict, session = lookup.INCOMPLETE, None
+        try:
+            too_old = verdict == lookup.BOUND and lookup.expired_past_resend(session, now=datetime.now(timezone.utc))
+        except lookup.UnreadableExpiry:
+            raise HTTPException(502, lookup.UNREADABLE_EXPIRY)
+        if too_old:
+            verdict, session = lookup.EXPIRED_PAST_RESEND, None  # Q32: left held, for the release
+        record, projection, basis = None, None, None
+        if verdict == lookup.BOUND:
+            projection = project_provider_invoice({**invoice, "financial_effect": None})
+            if not projection.get("collectable") or not projection.get("quote"):
+                verdict, session, projection = lookup.QUOTE_CHANGED, None, plookup.no_quote(projection, invoice)
+            else:
+                rail = plookup.rail_of(session)
+                charge = plookup.charge_on(projection, rail)
+                payee_row, payee_kind = await provider_payee.load_payee_row(db, invoice)
+                account = (payee_row or {}).get("stripe_connect_account_id")
+                intent_ref = session.get("payment_intent")
+                intent_id = intent_ref.get("id") if isinstance(intent_ref, dict) else intent_ref
+                intent = None
+                if intent_id:  # a session that has a PaymentIntent shows where its money went
+                    try:
+                        intent = await asyncio.to_thread(plookup.read_intent, client, intent_id)
+                    except stripe.StripeError as exc:
+                        logger.warning("provider checkout lookup: the PaymentIntent could not be read (%s)",
+                                       type(exc).__name__)
+                        raise HTTPException(502, "Stripe could not show this session's payment; nothing was changed. "
+                                                 "Try again.")
+                # Where its money goes (Q34 on #1670): Stripe's record, the session's own metadata, or an inference
+                # from stored facts.
+                moved, recorded, basis = plookup.destination(
+                    session, account=account, stored_account=invoice.get("payee_connect_account_id"), intent=intent,
+                    account_since=await plookup.account_since(db, invoice, payee_kind),
+                    claimed_at=effect["started_at"])
+                found = plookup.differs(session, charge=charge, intent=intent) + moved
+                listed = [plookup.shown(session, found)]
+                if found:
+                    verdict, session, basis = lookup.MISMATCH, None, None
+                else:
+                    record = provider_checkout_record(
+                        session_id=session["id"], pricing=projection["quote"], charge=charge, rail=rail,
+                        payee_kind=payee_kind, connect_account_id=recorded,
+                        payer=plookup.checkout_payer(session, effect))
+        now = lookup.now_iso()
+        candidate = session["id"] if record is not None else None
+        before = {"claim_state": effect.get("state"), "session_id": None}
+        sessions_seen = [s["id"] for s in listed]
+        bound, resend, entry, refused_detail = False, [], None, None
+        # Stripe has been read; from here the lookup is audited fail-closed: a durable intent row before
+        # anything is written, and an outcome row after ("uncertain" if its transaction cannot be confirmed).
+        async with audit.required_action(
+            action=plookup.AUDIT_ACTION, user=user, request=request, resource_type="provider_invoice",
+            resource_id=invoice_id,
+            metadata={"claim_id": effect["id"], "verdict": verdict, "session_id": candidate,
+                      "sessions_seen": sessions_seen, "window": {"gte": gte, "lte": lte},
+                      "reason": body.reason, "before": before},
+        ) as act:
+            row = {**lookup.ledger_entry(
+                lookup_id=act.action_id, invoice=invoice, command_id=effect["id"], verdict=verdict,
+                session_id=candidate, sessions_seen=sessions_seen, window={"gte": gte, "lte": lte},
+                reason=body.reason, user=user, now=now), "action": plookup.LEDGER_ACTION}
+            act.effect_started()  # every branch below writes
+            if record is None:
+                try:
+                    entry = await plookup.record_unbound(db, invoice, row)
+                except Exception:
+                    logger.exception("provider checkout lookup %s: its record could not be confirmed", act.action_id)
+                    raise HTTPException(500, lookup.UNRECORDED)
+            else:
+                try:
+                    # The session's status and expiry go on the bind's row: a lookup again is answered from it.
+                    # How its destination is known goes on the row and the invoice (Q34 on #1670, point 3).
+                    bound_row = {**row, "session_status": session.get("status"),
+                                 "session_payment_status": session.get("payment_status"),
+                                 "session_expires_at": session.get("expires_at"), "destination_basis": basis}
+                    entry = await plookup.bind_and_record(db, invoice, session_id=candidate, record=record,
+                                                          row=bound_row, now_iso=now, basis=basis)
+                except Exception:
+                    logger.exception("provider checkout lookup %s: the bind's transaction could not be confirmed",
+                                     act.action_id)
+                    raise HTTPException(500, lookup.UNCONFIRMED)
+            if entry is None:
+                refused_detail = ("This invoice changed while Stripe was being read; nothing was bound. "
+                                  "Open it again to see the latest.")
+                entry = await lookup.insert_row(db, {**row, "verdict": lookup.CHANGED_DURING_READ, "session_id": None})
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(verdict=lookup.CHANGED_DURING_READ, session_id=None, billing_action_id=entry["id"],
+                         before=before, after=before)
+            elif record is None:
+                act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
+            else:
+                bound = True
+                try:
+                    resend = await lookup.events_to_resend(db, candidate, before=lookup.now_iso(),
+                                                           collection=plookup.EVENTS)
+                except Exception:
+                    logger.exception("provider checkout lookup %s: the webhook record could not be read",
+                                     act.action_id)
+                    resend = None
+                act.note(verdict=verdict, session_id=candidate, billing_action_id=entry["id"], before=before,
+                         after={"claim_state": "completed", "session_id": candidate})
+        if refused_detail is not None:
+            raise HTTPException(409, refused_detail)
+        summary = act.summary()
+        try:
+            await lookup.note_audit(db, act.action_id, summary["audit_outcome_recorded"], action=plookup.LEDGER_ACTION)
+            entry, status_stored = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}, True
+        except Exception:
+            logger.exception("provider checkout lookup %s: the audit outcome status was not stored on its row",
+                             act.action_id)
+            status_stored = False
+        return {
+            "audit": summary, "audit_status_stored": status_stored,
+            "verdict": verdict, "bound": bound, "invoice_id": invoice_id, "command_id": effect["id"],
+            "sessions": listed,
+            "bound_session": plookup.shown(session, []) if bound else None,
+            "events_to_resend": resend,
+            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc), basis=basis) if bound
+                          else plookup.next_step(verdict, projection)),
+            "action": entry,
+        }
+
     @router.post("/admin/billing/barn-credit/applications/{entry_id}/give-back")
     async def give_back_abandoned_barn_credit(entry_id: str, body: BarnCreditGiveBackBody, request: Request,
                                               user=Depends(get_current_user)):
@@ -2029,7 +2227,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         9 Nov): its journal entry was never written nor given back, and only the maker's same request could do
         either. Refused while the maker still has a current account with billing authority at the invoice's
         barn, naming them. Never by the payer. Behind FINANCE_FEATURES=barn_credit."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): it restores money owed to a payer
         from core import barn_credit_ledger as credit
         if not credit.enabled():
@@ -2067,7 +2265,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def run_kyc_reminders(request: Request, user=Depends(get_current_user)):
         """Manual deadline-reminder pass (architecture §3.4). In-app always;
         email only under PROVIDER_KYC_EXTERNAL_NOTIFICATIONS_ENABLED."""
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "POST /api/admin/billing/kyc/reminders/run")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         # P01-E (D-08): messaging. Intent before the pass; outcome carries the stats.
         async with audit.required_action(
@@ -2162,7 +2360,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.put("/admin/billing/barns/{barn_id}/platform-fee")
     async def assign_barn_platform_fee(barn_id: str, body: BarnPlatformFeeBody,
                                        request: Request, user=Depends(get_current_user)):
-        _require_platform_billing_authority(user)
+        _require_billing_action(user, "PUT /api/admin/billing/barns/{barn_id}/platform-fee")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         barn = await _load_barn_for_fee(barn_id)
         assignment = barn_fee.normalize_barn_fee_policy_assignment(
@@ -2220,7 +2418,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "performed_by_platform_role": user.get("platform_role"),
             "created_at": now,
         }
-        await db.billing_actions.insert_one(entry)
+        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
         await audit.record(
             action="admin.billing.barn_platform_fee.assign",
             user=user,

@@ -56,7 +56,7 @@ from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
 from core.leasee_grants import asks_from_an_owner_record, is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
-from core import audit, barn_grants, barn_scope
+from core import audit, barn_grants, barn_scope, service_request_fence
 from core import minor_block_notice as block_notice
 from core import provider_messaging as pm
 from core.provider_messaging import compose_message
@@ -94,6 +94,30 @@ def _on_local_day(value: Any, local_day: date, zone) -> bool:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=zone)
     return moment.astimezone(zone).date() == local_day
+
+
+def _day_window(local_day: date) -> Dict[str, Any]:
+    """The lesson starts a read of one barn-local day takes at all (FF-01-R003), before _on_local_day decides each:
+    those written from two days before the day to three after, as a dashed date and as ISO's basic form's compact
+    date. One clause for the staff list of a day's lessons and the dashboard's lessons tile, so the two read the same
+    starts. Both are string ranges, so a row with no start, or one not text, is never read."""
+    first, last = local_day - timedelta(days=2), local_day + timedelta(days=3)
+    window = {"$gte": first.isoformat(), "$lt": last.isoformat()}
+    basic = {"$type": "string", "$gte": first.isoformat().replace("-", ""),
+             "$lt": last.isoformat().replace("-", "")}
+    return {"$or": [{"start_time": window}, {"start_time": basic}]}
+
+
+# FD-27 (FF-01-R003, lead 23 Nov 2026): a lesson names its horse, a substitute and the horse actually ridden.
+LESSON_HORSE_FIELDS = ("horse_id", "substitute_horse_id", "actual_horse_id")
+
+
+def lesson_horse_fence(fenced) -> Dict[str, Any]:
+    """The clause that leaves out a lesson naming, in any of its horse fields, a horse in ``fenced`` (the reader's
+    core.horse_scope.fenced_horse_ids): top-level keys, one per field, and none for everyone the fence doesn't reach,
+    so their query is unchanged. One clause for the staff list of lessons and the dashboard's lessons tile (lead,
+    #1700, 28 Nov 23:37Z), so the two can't drift."""
+    return {field: {"$nin": list(fenced)} for field in LESSON_HORSE_FIELDS} if fenced else {}
 
 
 # A day is written YYYY-MM-DD and nothing else (date.fromisoformat would also take 20261123 and a week date).
@@ -716,34 +740,27 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if _is_trainer(user):
             ids = await _trainer_ids_for(user)  # own, plus the trainers they cover
             q = barn_filter(user, {"$or": [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]})
-        # FD-27 (FF-01-R003, lead 23 Nov 2026): a lesson names its horse, a substitute and the horse actually ridden;
-        # none may be a horse whose owner removed this reader (as the barn board, routes/dashboard.py). Top-level keys,
-        # one per field, so the query is unchanged for everyone the fence does not reach.
-        from core.horse_scope import fence_clause
-        fence = await fence_clause(db, user, "horse_id")
-        if fence:
-            fenced = fence["horse_id"]["$nin"]
-            q = {**q, **{field: {"$nin": fenced} for field in ("horse_id", "substitute_horse_id", "actual_horse_id")}}
+        # FD-27 (FF-01-R003, lead 23 Nov 2026): none of a lesson's horses may be one whose owner removed this reader
+        # (as the barn board, routes/dashboard.py): lesson_horse_fence, the clause the dashboard's lessons tile uses.
+        q = {**q, **lesson_horse_fence(await fenced_horse_ids(db, user))}
         # FF-01-R003 (lead, 23 Nov 2026): an optional barn-local day. A coarse start_time window by the written date,
         # then the exact local day: without it the list is the newest 500, which can miss today. Offsets run from -12:00
         # to +14:00, so an aware start's written date can be two days from the barn's: the window is [day-2, day+3), as a
         # dashed date and, for ISO's basic form (which LessonIn also takes), as the same days' compact dates. Both are
-        # string ranges, so a row with no start, or one not text, is never read.
+        # string ranges, so a row with no start, or one not text, is never read. _day_window builds it, for this list
+        # and for the dashboard's lessons tile (routes/dashboard.py) alike.
         local_day = zone = None
         if day is not None:
             try:
                 if not _DAY.fullmatch(day):
                     raise ValueError(day)
                 local_day = date.fromisoformat(day)
-                first, last = local_day - timedelta(days=2), local_day + timedelta(days=3)
-                window = {"$gte": first.isoformat(), "$lt": last.isoformat()}
-                basic = {"$type": "string", "$gte": first.isoformat().replace("-", ""),
-                         "$lt": last.isoformat().replace("-", "")}
+                window = _day_window(local_day)
             except (ValueError, OverflowError):
                 raise HTTPException(422, "day must be a date, YYYY-MM-DD")
             from core import barn_clock
             zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
-            q = {"$and": [q, {"$or": [{"start_time": window}, {"start_time": basic}]}]}
+            q = {"$and": [q, window]}
         if local_day is None:
             rows = await list_collection("lessons", q, sort_field="start_time")
         else:
@@ -1190,6 +1207,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         async with refusal_writes_nothing():  # its checks, then one transaction that a refusal aborts
             doc = await _prepare_lesson(body, request, user)
             overlaps, _ = await _insert_lesson_fenced(user, doc)
+        # The insert has committed. A direct booking is the one way to make a lesson that kept no record of who made
+        # it; an approved request, a group join and a calendar import keep their own. So management can read it where
+        # it reads the rest of the audit trail.
+        await audit.record(action="lesson.created", user=user, request=request, resource_type="lesson",
+                           resource_id=doc["id"], outcome="success", status_code=200,
+                           metadata={"rider_id": doc.get("rider_id"), "trainer_id": doc.get("trainer_id")})
         from core import lesson_notices
         await lesson_notices.deliver_safely(db, doc["id"], doc.get("barn_id"))
         # A trainer's own booking is deliberate (lead ruling 3 Nov): overlaps are reported for a warning, not refused,
@@ -1199,7 +1222,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def _prepare_lesson(body: LessonIn, request: Request, user) -> Dict[str, Any]:
         """create_lesson's checks: the rider and horse records, safety stops, the trainer, and the guardian gate.
         Returns the lesson to insert; nothing is written here."""
+        # #1736: the lesson's own tie to a student profile is barn management's to write, to a current profile in this
+        # barn. First, so a writer who may not tie is refused before any other check reads anything.
+        from core import student_profile_ties
+        tie = await student_profile_ties.check(db, user, body.student_profile_id, record="lesson")
         doc = body.model_dump()
+        doc["student_profile_id"] = tie   # as checked: without surrounding spaces, or None
         # Best-effort name resolution so list views render without an extra
         # lookup hop. Missing references are tolerated (operationally a
         # rider record may be added later, after the lesson is sketched in).
@@ -1230,11 +1258,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import lesson_leases
         await lesson_leases.check(db, rider=rider, horse_id=body.horse_id, start_time=body.start_time)  # C68
         await _stamp_trainer_identity(db, user, doc)
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
+        # Who made this lesson: the signed-in person whose act builds the row. Every lesson is built here (a direct
+        # booking, an approved request, a group join, a calendar import), so every new lesson keeps its maker. The
+        # trainer above is who teaches it, which is not always who made it (founder SC-3t, 28 Nov 2026).
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by_user_id": user.get("id")})
         stamp_barn(user, doc)
         students = await _students_for_subjects(
             user=user,
-            student_profile_id=body.student_profile_id,
+            student_profile_id=tie,
             rider=rider,
         )
         guard_scope = _guarded_scope_reference(
@@ -2831,7 +2862,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # Audit finding 15: the roles that approve a request see the barn's
         # list; everyone else sees the ones they raised.
         extra = {} if barn_scope.is_barn_lead(user) else {"requested_by": user.get("id")}
-        return await list_collection("service_requests", barn_filter(user, extra), sort_field="created_at")
+        # FD-27 (lead, #1700, 29 Nov 00:37Z): a request names a horse. A reader whom its owner removed sees no request
+        # on it but their own, and that one only as they sent it, by the rule the editor sources share
+        # (core/service_request_fence). For everyone the fence doesn't reach the query is unchanged.
+        extra, fenced = await service_request_fence.reader_scope(db, user, extra)
+        rows = await list_collection("service_requests", barn_filter(user, extra), sort_field="created_at")
+        return service_request_fence.as_the_reader_may_see(rows, fenced)
 
     @router.post("/service-requests")
     async def create_sr(body: ServiceRequestIn, request: Request, user=Depends(get_current_user)):

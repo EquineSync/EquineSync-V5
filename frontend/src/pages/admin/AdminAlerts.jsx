@@ -18,6 +18,8 @@ const ALERT_LABEL = {
   denied_admin_access_pattern: "Denied admin access spike",
   rider_health_purge_failed: "Rider health purge failed (deleted account)",
   deleted_owner_payment: "A deleted account's plan needs support",
+  paid_barn_still_restricted: "A barn that has paid is still restricted",
+  reinstatement_fee_not_assessed: "A reinstatement fee could not be added in Stripe. The debt cannot be settled until it is, or until the fee is marked paid",
   // "Completed checkout", not "paid": a Checkout that starts a trial charges nothing (lead's review of #1477).
   paid_checkout_not_confirmed: "A person completed checkout and their plan is not confirmed. Resend the checkout event from Stripe",
   // A barn plan that was not moved to the barn its buyer created, one label for each reason (core/barn_plan.py).
@@ -140,6 +142,12 @@ export default function AdminAlerts() {
                       <span className="text-equinesync-graphite">
                         {a.facility_name || a.facility_id || a.actor_email || "—"}
                       </span>
+                      {/* A debt left on a person's own account restricts the barn they created: both are named. */}
+                      {a.debt_account_id && (
+                        <span className="text-equinesync-graphite/55 text-[11.5px]">
+                          debt filed on {a.debt_account_id}
+                        </span>
+                      )}
                       {new Set(rows.map((r) => r.severity)).size > 1 && <UserStatusBadge value={a.severity || "info"} />}
                       <span className="text-equinesync-graphite/55 text-[11.5px]">
                         {a.count} item{a.count === 1 ? "" : "s"} · oldest {formatTs(a.oldest_at)}
