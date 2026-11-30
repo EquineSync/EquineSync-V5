@@ -146,3 +146,22 @@ test("a later answer that cannot be read shows no hold on a page that cannot say
   await waitFor(() => expect(enqueueComplete).toHaveBeenCalledTimes(1));
   expect(toast.error).not.toHaveBeenCalled();
 });
+
+// FF-01-R006 (R006-1c-4), the lead's choice B (29 Nov 2026): "the four engine pages keep main's behaviour for a failed
+// later read (old hold kept)." Main's behaviour, pinned: Today's separate flag never drops or changes a hold here.
+test.each([[500], [403]])("a later read that fails (%s) keeps the hold on a page that cannot say so, as on main", async (status) => {
+  let calls = 0;
+  mine = () => (++calls === 1 ? urgent(true)() : Promise.reject({ response: { status } }));
+  await rehab();
+  expect(await screen.findByTestId("task-instruction-review-comet")).toHaveTextContent("Urgent");
+  // The page reads the reviews again, and that read fails.
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await waitFor(() => expect(reads()).toBe(2));
+  // Let the failure land before asserting.
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByTestId("task-instruction-review-comet")).toHaveTextContent("Urgent");
+  fireEvent.click(screen.getByTestId("rehab-complete-walk"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    "Care instructions for Comet changed urgently. Review the change before marking this task done."));
+  expect(enqueueComplete).not.toHaveBeenCalled();
+});

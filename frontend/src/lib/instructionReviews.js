@@ -90,7 +90,7 @@ export function useMyInstructionReviews(enabled = true) {
     const mine = ++seq.current;
     // FF-01-R006 (R006-1b), the lead (23 Nov 2026): until a read answers, the check has not run (`unchecked`), which
     // Today says, with Try again (`retrying` while one is on its way). It never reads as "nothing to review".
-    setState((previous) => (previous.unchecked ? { ...previous, retrying: true } : previous));
+    setState((previous) => (previous.unchecked || previous.failedSinceAnswer ? { ...previous, retrying: true } : previous));
     api.get(MINE)
       .then((r) => {
         if (mine !== seq.current) return;
@@ -105,7 +105,10 @@ export function useMyInstructionReviews(enabled = true) {
         if (mine !== seq.current) return;
         if (e?.response?.status === 404) setState(NONE);
         // Any other failure keeps what was last read, as on main; a Try again that was out is over.
-        else setState((previous) => (previous.answered ? { ...previous, retrying: false } : { ...NONE, unchecked: true }));
+        // FF-01-R006 (R006-1c-4), the lead's choice B (29 Nov 2026): after an answer it also sets `failedSinceAnswer`,
+        // which only a page that says the check could not run reads (see useInstructionReviewHold). The next answer
+        // clears it.
+        else setState((previous) => (previous.answered ? { ...previous, failedSinceAnswer: true, retrying: false } : { ...NONE, unchecked: true }));
       })
       .finally(() => { if (mine === seq.current) inFlight.current = false; });
   }, []);
@@ -143,6 +146,10 @@ const NO_HOLDS = {};
 export function useInstructionReviewHold(enabled = true, { saysUnchecked = false } = {}) {
   const reviews = useMyInstructionReviews(enabled);
   const byHorse = reviews.unchecked && !saysUnchecked ? NO_HOLDS : reviews.byHorse;
+  // FF-01-R006 (R006-1c-4), the lead's choice B (29 Nov 2026): "a failed later read must never lift a hold a person
+  // could see before". A page that says the check could not run (Today) reads a later failed read as unchecked: the
+  // old hold stands there with Try again. On a page that cannot say it, it changes nothing: the hold above never reads it.
+  const unchecked = saysUnchecked ? reviews.unchecked || reviews.failedSinceAnswer : reviews.unchecked;
   const isHeld = useCallback((task, outcome = "done") =>
     HOLD_OUTCOMES.includes(outcome) && urgentHeldHorses(task, byHorse).length > 0, [byHorse]);
   const message = useCallback((tasks, horses = {}) => {
@@ -150,7 +157,7 @@ export function useInstructionReviewHold(enabled = true, { saysUnchecked = false
       .map((id) => horses[id]?.name || byHorse[id]?.horseName || "a horse"))].join(", ");
     return `Care instructions for ${names} changed urgently. Review the change before marking ${tasks.length > 1 ? "those tasks" : "this task"} done.`;
   }, [byHorse]);
-  return { ...reviews, byHorse, isHeld, message };
+  return { ...reviews, unchecked, byHorse, isHeld, message };
 }
 
 // The task ids of queue items that failed since the last snapshot (``seen`` is the previous snapshot's failed ids,
