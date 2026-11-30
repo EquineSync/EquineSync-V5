@@ -224,14 +224,14 @@ def test_directory_never_pairs_an_old_link_with_a_newer_version(client, setup_li
 
 
 @pytest.mark.parametrize("enabled", [True, False], ids=["guardian-safeguard-on", "historic-switch-off"])
-def test_guardian_later_known_to_be_a_minor_uses_existing_guardian_policy(client, setup_links, monkeypatch, enabled):
+def test_existing_guardian_later_known_to_be_a_minor_still_receives_ward_notices(client, setup_links, monkeypatch, enabled):
     monkeypatch.setenv("HLC_FEATURES", "guardian_never_minor" if enabled else "")
     setup_links.student_profiles.insert_one({"id": "teen-guardian", "barn_id": BARN,
         "linked_user_id": "guardian-a", "minor_status": "minor_13_to_17"})
     add_guardian(setup_links, "their-own-guardian", "teen-guardian")
     ok(link(client, "child-a"))
-    expected = {"guardian-both"} if enabled else {"guardian-a", "guardian-both"}
-    assert set(notices(setup_links)) == expected
+    # #1248 preserves ward notices for an existing guardian, including when the switch is on.
+    assert set(notices(setup_links)) == {"guardian-a", "guardian-both"}
 
 
 def test_a_guardian_hold_effective_during_link_change_precedes_its_notice(client, setup_links, monkeypatch):
