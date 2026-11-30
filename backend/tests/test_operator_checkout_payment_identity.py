@@ -1,0 +1,148 @@
+"""Operator payment identity with ordinary read-only provider doubles and disposable invoice fixtures."""
+import asyncio
+import hashlib
+import json
+from copy import deepcopy
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorCollection
+
+from audit_test_support import capture_audit
+from core import invoice_financial_commands
+from routes import barn_invoice_payments, service_provider_payments
+import test_invoice_checkout_settle as barn
+import test_provider_checkout_settle as provider
+
+
+def payment_case(kind, rail, monkeypatch, check):
+    """Give the same assertions the normal bound barn or provider checkout."""
+    if kind == "barn":
+        async def run_barn(c, db, actors, actor):
+            fake = barn._Paid()
+            row, _ = await barn._setup(c, actors, actor, monkeypatch, fake, db=db)
+            session = await barn._bound(c, db, row, fake, monkeypatch, rail)
+            fake.pay(session)
+            await check(db, row, session, fake, db.invoices, barn, barn_invoice_payments, "mark_invoice_paid")
+        asyncio.run(barn.scenario(run_barn, monkeypatch))
+    else:
+        async def run_provider(c, world):
+            row, session = await provider._bound(c, world, monkeypatch, rail)
+            world.fake.pay(session)
+            await check(world.db, row, session, world.fake, world.db.provider_invoices, provider,
+                        service_provider_payments, "mark_provider_invoice_paid")
+        provider.run(run_provider, monkeypatch)
+
+
+@pytest.mark.parametrize("kind", ["barn", "provider"])
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+def test_expanded_session_payment_reaches_the_shared_writer_as_its_verified_id(monkeypatch, kind, rail):
+    async def check(db, row, session, fake, collection, routes, hooks, name):
+        intent_id = session["payment_intent"]
+        session["payment_intent"] = {"id": intent_id, "object": "payment_intent"}
+        original_session = deepcopy(session)
+        evidence = {"session": original_session, "intent": fake.intents[intent_id]}
+        digest = hashlib.sha256(json.dumps(evidence, sort_keys=True, default=str).encode()).hexdigest()
+        real = getattr(hooks, name)
+        proposed = []
+
+        async def observe(db_, invoice_id, obj, **kwargs):
+            proposed.append(obj["payment_intent"])
+            return await real(db_, invoice_id, obj, **kwargs)
+
+        monkeypatch.setattr(hooks, name, observe)
+        capture_audit(monkeypatch, [])
+        result = await routes._settle(db, row)
+        assert proposed == [intent_id]
+        assert result.status_code == 200 and result.json()["verdict"] == "settled", result.text
+        after = await collection.find_one({"id": row["id"]})
+        assert after["status"] == "paid" and after["stripe_payment_intent_id"] == intent_id
+        if kind == "barn":
+            assert after["payment_evidence"]["provider"]["raw_sha256"] == digest
+        assert session == original_session
+        [entry] = await routes._settle_rows(db)
+        assert entry["payment_intent_id"] == intent_id
+
+    payment_case(kind, rail, monkeypatch, check)
+
+
+@pytest.mark.parametrize("kind,rail", [("barn", "bank_transfer"), ("provider", "card")])
+@pytest.mark.parametrize("stage", ["before_writer", "after_refusal"])
+def test_paid_invoice_without_a_stored_payment_id_has_unknown_identity(monkeypatch, kind, rail, stage):
+    """Compare separate read-only snapshots without making a payment or modifying the recorded invoice."""
+    async def check(db, row, session, fake, collection, routes, hooks, name):
+        find = AsyncIOMotorCollection.find_one
+        initial = await collection.find_one({"id": row["id"]})
+        attempted = []
+        refusal = "invoice_state_requires_reconciliation"
+
+        async def observed_read(coll, query, *args, **kwargs):
+            value = await find(coll, query, *args, **kwargs)
+            if not value or coll.name != collection.name or query != {"id": row["id"]}:
+                return value
+            current_projection = args and args[0].get("status") == 1 and "stripe_payment_intent_id" in args[0]
+            if (stage == "before_writer" and current_projection) or (stage == "after_refusal" and attempted):
+                return {**value, "status": "paid", "stripe_payment_intent_id": None}
+            return value
+
+        async def observe_refusal(db_, invoice_id, obj, **kwargs):
+            attempted.append(invoice_id)
+            return hooks.ledger.STATUS_FAILED, f"{refusal} {invoice_id}", invoice_id
+
+        sink = []
+        capture_audit(monkeypatch, sink)
+        with monkeypatch.context() as patch:
+            patch.setattr(AsyncIOMotorCollection, "find_one", observed_read)
+            patch.setattr(hooks, name, observe_refusal)
+            result = await routes._settle(db, row)
+        assert result.status_code == 409, result.text
+        detail = result.json()["detail"]
+        assert detail["verdict"] == "held" and detail["differs"] == ["invoice_payment_intent_unknown"]
+        assert "no PaymentIntent" in detail["next_step"] and "another payment" not in detail["next_step"]
+        [event] = [event for event in sink if event["action"].endswith(".checkout_settle")]
+        assert event["outcome"] == "refused" and event["metadata"]["differs"] == detail["differs"]
+        assert event["metadata"]["after"]["status"] == "paid"
+        if stage == "after_refusal":
+            assert attempted == [row["id"]] and event["metadata"].get("refusal") == refusal
+        else:
+            assert attempted == []
+        assert await collection.find_one({"id": row["id"]}) == initial and await routes._settle_rows(db) == []
+
+    payment_case(kind, rail, monkeypatch, check)
+
+
+@pytest.mark.parametrize("stored", [None, "pi_fixture_other"], ids=["missing", "different"])
+def test_original_barn_claim_is_not_released_without_the_verified_payment_id(monkeypatch, stored):
+    async def check(db, row, session, fake, collection, routes, hooks, name):
+        original, receipts = await barn._state(db, row)
+        paid = {**original, "status": "paid", "stripe_payment_intent_id": stored}
+        find = AsyncIOMotorCollection.find_one
+        writer = getattr(hooks, name)
+        releases = []
+
+        async def read_paid_row(coll, *args, **kwargs):
+            return deepcopy(paid) if coll.name == "invoices" else await find(coll, *args, **kwargs)
+
+        async def binding_unconfirmed(*args):
+            return False
+
+        async def observe_release(db_, invoice, obj, *, state):
+            releases.append(invoice["financial_command"]["id"])
+            return False
+
+        async def inspect_recovery(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(AsyncIOMotorCollection, "find_one", read_paid_row)
+                patch.setattr(hooks, "_bound_by_lookup", binding_unconfirmed)
+                patch.setattr(invoice_financial_commands, "finish_webhook", observe_release)
+                return await writer(*args, **kwargs)
+
+        monkeypatch.setattr(hooks, name, inspect_recovery)
+        capture_audit(monkeypatch, [])
+        result = await barn._settle(db, row)
+        assert result.status_code == 409, result.text
+        assert releases == []
+        expected = "invoice_payment_intent_unknown" if stored is None else "invoice_paid_by_another_payment_intent"
+        assert result.json()["detail"]["differs"] == [expected]
+        assert await barn._state(db, row) == (original, receipts) and await barn._settle_rows(db) == []
+
+    payment_case("barn", "card", monkeypatch, check)
