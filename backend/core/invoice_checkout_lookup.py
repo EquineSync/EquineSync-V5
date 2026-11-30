@@ -453,7 +453,7 @@ UNREAD_RESEND = ("resend this session's events from Stripe, including any it sho
                  "is answered as a duplicate.")
 
 # Q33 for a session not paid at the bind, which may have been paid since (CodeRabbit on #1714): said as a possibility.
-SETTLE_STEP_IF_PAID = (" If it has since been paid and its payment event can no longer be resent, settle the invoice "
+SETTLE_STEP_IF_PAID = (" If Stripe now shows it as paid and its payment event can no longer be resent, settle the invoice "
                        "from Stripe's record of the payment with the checkout settle step (FF-33-R001, Q33 on #1670).")
 
 UNCONFIRMED = ("The lookup could not confirm whether it recorded the session; nothing is recorded unless all of its "

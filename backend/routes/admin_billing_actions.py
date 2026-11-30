@@ -63,6 +63,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Sequence
 
@@ -166,6 +167,39 @@ async def _held_state(collection, invoice_id: str, projection: Dict[str, int], s
         logger.exception("checkout settle %s: the invoice could not be read for its held answer", action_id)
         return {"status": "not_read", "settlement_status": "not_read"} if "settlement_status" in projection else {
             "status": "not_read", "command_state": "not_read"}
+
+
+@asynccontextmanager
+async def _settlement_row(db, act, written, *, action, invoice, session_id, payment_intent_id, reason, user, now):
+    """Attempt one local billing-action row, including when an acknowledged payment's request is cancelled."""
+    from core import checkout_settle as settle
+
+    started = False
+    entry = None
+
+    async def record(*, verdict=settle.SETTLED, claim_released=None):
+        nonlocal started, entry
+        row = settle.ledger_entry(action=action, settle_id=act.action_id, invoice=invoice, session_id=session_id,
+                                  payment_intent_id=payment_intent_id, reason=reason, user=user, now=now,
+                                  verdict=verdict, claim_released=claim_released)
+        started = True  # A lost insert acknowledgment is not permission to insert again.
+        entry = await lookup.insert_row(db, row)
+        return entry
+
+    try:
+        yield record
+    except asyncio.CancelledError:
+        if written.get("wrote"):
+            confirmed_release = True if written.get("released") else None
+            if not started:
+                try:
+                    await record(claim_released=confirmed_release)
+                except (Exception, asyncio.CancelledError):
+                    logger.exception("checkout settle %s: cancellation row insert unconfirmed", act.action_id)
+            act.note(verdict=settle.SETTLED, payment_intent_id=payment_intent_id,
+                     billing_action_id=(entry or {}).get("id"), row_recorded=entry is not None,
+                     **({"claim_released": confirmed_release} if action == settle.BARN_LEDGER_ACTION else {}))
+        raise  # required_action records its uncertain outcome and propagates the original cancellation.
 
 
 def _require_comp_authority(user: Dict[str, Any]) -> None:
@@ -2108,10 +2142,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if bind is not None and (invoice.get("last_expired_checkout_session_id") == bind["session_id"]
                                  or invoice.get("settlement_status") == "returned"):
             raise HTTPException(409, settle.RELEASING + lookup.RESEND_LIMIT + lookup.STAYS_HELD)
-        receipt_states = {"provider_pending", "settled"} if finishing else {"provider_pending"}
         if (bind is None or invoice.get("stripe_checkout_session_id") != bind["session_id"] or not receipt
-                or receipt.get("state") not in receipt_states or receipt.get("session_id") != bind["session_id"]
-                or receipt.get("bound_by_lookup") != bind["lookup_id"]):
+                or receipt.get("session_id") != bind["session_id"] or receipt.get("bound_by_lookup") != bind["lookup_id"]):
+            raise HTTPException(409, settle.NOT_BOUND)
+        if receipt.get("state") == "settled" and not finishing:
+            if receipt.get("invoice_id") != invoice_id:
+                raise HTTPException(409, settle.NOT_BOUND)
+            # The matching receipt advanced after admission. Report the current local state; this request
+            # cannot authorize a new payment or attribute the change to a particular writer.
+            try:
+                latest = await db.invoices.find_one({"id": invoice_id}, {
+                    "_id": 0, "status": 1, "financial_command": 1, "stripe_payment_intent_id": 1})
+            except Exception:
+                logger.exception("invoice checkout settle: advanced receipt invoice %s could not be read", invoice_id)
+                latest = None
+            if not latest or not latest.get("status"):
+                raise HTTPException(500, {"verdict": settle.UNKNOWN, "next_step":
+                    "The lookup receipt has advanced. The invoice and original claim could not be confirmed. "
+                    "Check the invoice before retrying. This run changed nothing."})
+            if latest["status"] in paid_statuses:
+                observed = settle.already(latest.get("stripe_payment_intent_id"))
+            else:
+                observed = (f"The lookup receipt has advanced. The invoice currently shows {latest['status']}. "
+                            "This run changed nothing.")
+            original_held = (latest.get("financial_command") or {}).get("id") == command["id"]
+            claim = (" The original checkout claim is still held." + settle.RETRY_PAYMENT_CONDITION
+                     if original_held else " The original checkout claim is no longer held.")
+            raise HTTPException(409, observed + claim)
+        if receipt.get("state") not in {"provider_pending", "settled"}:
             raise HTTPException(409, settle.NOT_BOUND)
         details, session_id = receipt.get("details") or {}, bind["session_id"]
         try:
@@ -2140,11 +2198,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         read_back = {"_id": 0, "status": 1, "financial_command": 1, "stripe_payment_intent_id": 1}
         # Stripe has been read; from here the settle is audited fail-closed: a durable intent row before the webhook's
         # function can write, and an outcome row after ("uncertain" if its write cannot be confirmed).
+        written: Dict[str, Any] = {}
         async with audit.required_action(
             action=settle.BARN_AUDIT_ACTION, user=user, request=request, resource_type="invoice", resource_id=invoice_id,
             metadata={"command_id": command.get("id"), "lookup_id": bind["lookup_id"], "session_id": session_id,
                       "payment_intent_id": intent_ref, "differs": differs, "reason": body.reason, "before": before},
-        ) as act:
+        ) as act, _settlement_row(
+            db, act, written, action=settle.BARN_LEDGER_ACTION, invoice=invoice, session_id=session_id,
+            payment_intent_id=intent_ref, reason=body.reason, user=user, now=now,
+        ) as record_settlement:
             current = (await db.invoices.find_one({"id": invoice_id}, read_back) or {}) if not differs else {}
             if differs:  # held on Stripe's record: the note and words say the invoice as now (CodeRabbit)
                 held_after = await _held_state(db.invoices, invoice_id, read_back, settle.barn_state, act.action_id)
@@ -2161,7 +2223,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
             elif not differs:
                 act.effect_started()  # the webhook's function writes the invoice, its receipt and its fee
-                written: Dict[str, Any] = {}
                 status = summary = None
                 try:
                     status, summary, _ = await barn_hooks.mark_invoice_paid(
@@ -2218,10 +2279,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     # settle PR).
                     release_unconfirmed = wrote and not released and failed
                     try:
-                        entry = await lookup.insert_row(db, settle.ledger_entry(
-                            action=settle.BARN_LEDGER_ACTION, settle_id=act.action_id, invoice=invoice,
-                            session_id=session_id, payment_intent_id=intent_ref, reason=body.reason, user=user,
-                            now=now, verdict=verdict, claim_released=release_attribution))
+                        entry = await record_settlement(verdict=verdict, claim_released=release_attribution)
                     except Exception:
                         logger.exception("invoice checkout settle %s: its row could not be written", act.action_id)
                         entry = None
@@ -2534,13 +2592,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         before = {"status": invoice.get("status"), "settlement_status": invoice.get("settlement_status")}
         now = lookup.now_iso()
         entry, refused_detail, held_after, stripe_failed = None, None, before, False
+        written: Dict[str, Any] = {}
         async with audit.required_action(
             action=settle.PROVIDER_AUDIT_ACTION, user=user, request=request, resource_type="provider_invoice",
             resource_id=invoice_id,
             metadata={"lookup_id": bind.get("lookup_id"), "destination_basis": bind.get("destination_basis"),
                       "session_id": session_id, "payment_intent_id": intent_ref, "differs": differs,
                       "reason": body.reason, "before": before},
-        ) as act:
+        ) as act, _settlement_row(
+            db, act, written, action=settle.PROVIDER_LEDGER_ACTION, invoice=invoice, session_id=session_id,
+            payment_intent_id=intent_ref, reason=body.reason, user=user, now=now,
+        ) as record_settlement:
             current = ((await db.provider_invoices.find_one(
                 {"id": invoice_id}, {"_id": 0, "status": 1, "settlement_status": 1, "stripe_payment_intent_id": 1})
                         or {}) if not differs else {})
@@ -2562,7 +2624,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 act.note(verdict=settle.ALREADY_SETTLED, payment_intent_id=intent_ref)
             elif not differs:
                 act.effect_started()  # the webhook's function writes the invoice
-                written: Dict[str, Any] = {}
                 try:
                     status, summary, _ = await provider_hooks.mark_provider_invoice_paid(
                         db, invoice_id, {**session, "payment_intent": intent_ref},
@@ -2616,10 +2677,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                   {"status": "not_read", "settlement_status": "not_read"})
                 else:
                     try:
-                        entry = await lookup.insert_row(db, settle.ledger_entry(
-                            action=settle.PROVIDER_LEDGER_ACTION, settle_id=act.action_id, invoice=invoice,
-                            session_id=session_id, payment_intent_id=intent_ref, reason=body.reason, user=user,
-                            now=now))
+                        entry = await record_settlement()
                     except Exception:  # the settle stands; its answer says the row is missing (the fifth review)
                         logger.exception("provider checkout settle %s: its row could not be written", act.action_id)
                         entry = None

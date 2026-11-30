@@ -31,8 +31,8 @@ of the checkout's claim), and the step records exactly that, never what it infer
 another settle paid the invoice with this session's PaymentIntent while this one ran, the step says it was already
 settled and records nothing; an invoice the step finds paid by any other payment is answered `held`, and the step does
 not act on it (nor does the function: it releases a bound claim only for the payment the invoice records). A barn
-invoice left paid with its bound claim still held (a release that failed) is finished by running the step again, or by
-its payment event: the function's already-paid branch releases the claim, recorded `claim_released`. Where the step
+invoice left paid with its bound claim still held (a release that failed) can be finished by a fresh eligible settle
+or by its payment event. The operator leaves a refunded or disputed charge held on recovery as well: the function's already-paid branch releases the claim, recorded `claim_released`. Where the step
 cannot tell what its call did, it says so, and a run again is safe (the reviews of the settle PR).
 
 Behind FINANCE_FEATURES=checkout_lookup for barn invoices and provider_checkout_lookup for provider invoices: each
@@ -73,8 +73,9 @@ NOT_BOUND = ("This invoice's checkout was not bound by the checkout lookup, so t
              "ordinary checkout is settled by its own payment events. Nothing was read or changed.")
 ALREADY_DURING_READ = ("This invoice was already settled while the settle step ran, by its payment event or another "
                        "settle; this one recorded nothing.")
+RETRY_PAYMENT_CONDITION = " If the payment is refunded or disputed, the settle step leaves the claim held."
 ALREADY_DURING_READ_BARN = (ALREADY_DURING_READ + " If the invoice still shows this checkout's claim held, run the settle "
-                            "step again: it releases the claim.")
+                            "step again to check the payment." + RETRY_PAYMENT_CONDITION)
 # A run again that found nothing to release: its claim was released meanwhile (the fifth review of the settle PR).
 ALREADY_RELEASED_BARN = ("This invoice was already settled, and its checkout claim was released while the settle step "
                          "ran, by its payment event or another run of the step; this one recorded nothing.")
@@ -90,11 +91,13 @@ RELEASING = ("The checkout the lookup bound for this invoice was ended by its ow
 # An invoice whose read-back failed (the eleventh review): its state after the call is not known.
 NOT_READ = {"status": "not_read", "command_state": "not_read"}
 CLAIM_UNRELEASED = ("The invoice was settled from Stripe's record of its payment, but its checkout claim could not be "
-                    "confirmed released. The original checkout claim is still held. Run the settle step again to release it.")
+                    "confirmed released. The original checkout claim is still held. Run the settle step again to check the payment."
+                    + RETRY_PAYMENT_CONDITION)
 CLAIM_NO_LONGER_HELD = ("The payment was recorded and the original checkout claim is no longer held. This run could "
                         "not confirm which action released it. No further release is needed for this checkout.")
 CLAIM_RELEASE_UNREAD = ("The payment was recorded, but this run could not confirm the checkout claim's current status. "
-                        "Check the invoice. Run the settle step again only if the original checkout claim is still held.")
+                        "Check the invoice. Run the settle step again only if the original checkout claim is still held."
+                        + RETRY_PAYMENT_CONDITION)
 CLAIM_RELEASED_STEP = ("The invoice was already paid from Stripe's record of its payment, and its checkout claim was "
                        "still held; the claim is now released. Nothing else changed.")
 STRIPE_NOT_CONFIGURED = ("Stripe is not configured on this server, so nothing was read; the invoice was not changed.")
@@ -104,7 +107,7 @@ UNCONFIRMED = ("The settle step could not confirm whether it settled the invoice
                "was settled; if not, run the settle step again, which settles it only once.")
 # A barn invoice's settle writes it paid and then releases its checkout claim; a run again is safe in every state.
 UNCONFIRMED_BARN = ("The settle step could not confirm whether it settled the invoice. Run it again: it settles the "
-                    "invoice only once, and if this run's write landed, it finishes releasing the checkout's claim.")
+                    "invoice only once and checks whether the original checkout claim can be released." + RETRY_PAYMENT_CONDITION)
 # The function answered the invoice already paid, so this run wrote nothing, and the invoice could not be read again to
 # see which payment paid it (the seventh and eighth reviews).
 PAID_UNREAD = ("The invoice is already paid, but the settle step could not read it again to see whether this "
