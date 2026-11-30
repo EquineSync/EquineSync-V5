@@ -47,6 +47,6 @@ test.each([
   render(<MemoryRouter><Lessons /></MemoryRouter>);
   await screen.findByText(rider.name, { selector: "div" });
   await act(async () => settle(available));
-  if (offered) expect(screen.queryByRole("link", { name: /rider profile/i })).toHaveAttribute("href", "/rider-profiles/r1");
+  if (offered) expect(screen.queryByRole("link", { name: /rider profile/i })?.getAttribute("href")).toBe("/rider-profiles/r1");
   else expect(screen.queryByRole("link", { name: /rider profile/i })).not.toBeInTheDocument();
 });

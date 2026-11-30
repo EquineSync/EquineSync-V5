@@ -78,7 +78,7 @@ test.each(["barn_owner", "admin", "barn_manager", "trainer"])("FF-16-R001 %s can
   show(role, "/rider-profiles");
   await act(async () => {});
   const link = screen.queryByRole("link", { name: "Casey Rider" });
-  expect(link).toHaveAttribute("href", "/rider-profiles/r1");
+  expect(link?.getAttribute("href")).toBe("/rider-profiles/r1");
   fireEvent.click(link);
   await screen.findByRole("heading", { name: "Casey Rider" });
   expect(screen.queryByText("Barn staff")).toBeInTheDocument();
@@ -106,7 +106,7 @@ test.each([[0, "0 lessons"], [1, "1 lesson"], [2, "2 lessons"]])(
     replies[root + "/profile"] = { ...profile, lessons: { ...profile.lessons, recent } };
     show();
     await screen.findByRole("heading", { name: "Casey Rider" });
-    expect(screen.queryByText(count + " in the last 90 days · 2 upcoming")).toBeInTheDocument();
+    expect(screen.queryByText(count + " in the last 90 days · 2 upcoming")).not.toBeNull();
   });
 
 test("FF-16-R001 switch off or refused profile never falls through to history", async () => {
@@ -176,8 +176,8 @@ test.each([["guardian", "parent"], ["staff", "trainer"]])(
     replies[root + "/history"] = { ...history, pieces: [], gaps: ["Event results are not switched on here."] };
     show(role);
     await act(async () => {});
-    expect(screen.queryByText("Event results are not switched on here.")).toBeInTheDocument();
-    expect(screen.queryByText("No recorded history is shown here for this rider.")).toBeInTheDocument();
+    expect(screen.queryByText("Event results are not switched on here.")).not.toBeNull();
+    expect(screen.queryByText("No recorded history is shown here for this rider.")).not.toBeNull();
     expect(screen.queryByText("No recorded history for this rider.")).not.toBeInTheDocument();
   });
 
@@ -311,7 +311,7 @@ test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_
     expect(screen.queryByText(/2010-02-03/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Guardians" })).not.toBeInTheDocument();
     expect(screen.queryByText("Sam Guardian")).not.toBeInTheDocument();
-    expect(screen.queryByText("Age band not known")).toBeInTheDocument();
+    expect(screen.queryByText("Age band not known")).not.toBeNull();
   });
 
 test.each([["trainer", "staff"], ["parent", "guardian"]])(
@@ -319,7 +319,7 @@ test.each([["trainer", "staff"], ["parent", "guardian"]])(
     replies[root + "/profile"] = { ...profile, relationship, rider: { ...profile.rider, age_band: "unknown" } };
     show(role);
     await screen.findByRole("heading", { name: "Casey Rider" });
-    expect(screen.queryByText("Age band not known")).toBeInTheDocument();
+    expect(screen.queryByText("Age band not known")).not.toBeNull();
     expect(screen.queryByText("Age not recorded")).not.toBeInTheDocument();
   });
 
