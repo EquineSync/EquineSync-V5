@@ -16,6 +16,7 @@ import stripe
 
 import test_provider_checkout_lookup as lookup_tests
 from audit_test_support import capture_audit
+from checkout_settle_charge_support import assert_charge_answer, charge, intent_response
 from privileged_session_support import proven_verdict
 from test_provider_checkout_lookup import (ACCOUNT, BILLING_ADMIN, WEBHOOK, _admin, _checkout, _event, _issue, _lookup,
                                            _lose_reply, _unstore_payee_account)
@@ -53,7 +54,7 @@ class _Paid(lookup_tests._Stripe):
     def pay(self, session, intent_id=INTENT, **intent):
         super().pay(session, intent_id)
         metadata = dict(self.asked[session["id"]]["payment_intent_data"].get("metadata") or {})
-        self.intents[intent_id] = {**self.intents[intent_id], "metadata": metadata, **intent}
+        self.intents[intent_id] = {**self.intents[intent_id], "metadata": metadata, "latest_charge": charge(), **intent}
         return self.intents[intent_id]
 
     def _session(self, session_id, params=None, options=None):
@@ -77,7 +78,7 @@ class _Paid(lookup_tests._Stripe):
             meanwhile()
         if intent_id not in self.intents:  # as Stripe answers an unknown id
             raise stripe.InvalidRequestError(f"No such payment_intent: '{intent_id}'", "id")
-        return dict(self.intents[intent_id])
+        return intent_response(self.intents[intent_id], params)
 
 
 def run(check, monkeypatch, **kwargs):
@@ -635,6 +636,51 @@ def test_nothing_is_settled_unless_stripe_shows_the_bound_session_paid_as_claime
         assert (outcome["outcome"], outcome["metadata"]["verdict"], outcome["metadata"]["differs"]) == (
             "refused", "held", differs)
     run(check, monkeypatch)
+
+
+def _check_latest_charge(monkeypatch, make_charge, differs):
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row, session = await _bound(c, world, monkeypatch)
+        fake.pay(session, latest_charge=make_charge(session["amount_total"]))
+        held = await _state(db, row)
+        assert held["status"] == "open" and held["checkout_lookup_bind"]["session_id"] == session["id"]
+        response = await _settle(db, row)
+        assert_charge_answer(response, differs)
+        assert await _state(db, row) == held
+        assert await _settle_rows(db) == []
+        assert fake.reads == [("session", session["id"]), ("payment_intent", INTENT)]
+        assert len(fake.created) == 1
+    run(check, monkeypatch)
+
+
+def test_a_partially_refunded_latest_charge_keeps_the_claim_held(monkeypatch):
+    _check_latest_charge(monkeypatch, lambda amount: charge(amount_refunded=1), ["charge_refunded"])
+
+
+def test_a_fully_refunded_latest_charge_keeps_the_claim_held(monkeypatch):
+    _check_latest_charge(monkeypatch, lambda amount: charge(amount_refunded=amount, refunded=True), ["charge_refunded"])
+
+
+def test_a_disputed_latest_charge_keeps_the_claim_held(monkeypatch):
+    _check_latest_charge(monkeypatch, lambda amount: charge(disputed=True), ["charge_disputed"])
+
+
+def test_a_refunded_and_disputed_latest_charge_names_both_reasons(monkeypatch):
+    _check_latest_charge(monkeypatch, lambda amount: charge(amount_refunded=1, disputed=True),
+                         ["charge_refunded", "charge_disputed"])
+
+
+@pytest.mark.parametrize("latest", [
+    pytest.param(None, id="missing"), pytest.param("ch_test", id="unexpanded"),
+    pytest.param({}, id="empty"), pytest.param({"id": "ch_test", "object": "charge", "disputed": False}, id="no_amount"),
+    pytest.param({"id": "ch_test", "object": "charge", "amount_refunded": 0}, id="no_dispute_status"),
+    pytest.param(charge(amount_refunded=-1), id="negative_amount"),
+    pytest.param(charge(amount_refunded=False), id="boolean_amount"),
+    pytest.param(charge(disputed=0), id="nonboolean_dispute_status"),
+])
+def test_a_missing_or_unreadable_latest_charge_leaves_the_claim_unchanged(monkeypatch, latest):
+    _check_latest_charge(monkeypatch, lambda amount: latest, None)
 
 
 def test_the_webhooks_own_destination_check_holds_a_payment_to_another_account(monkeypatch):

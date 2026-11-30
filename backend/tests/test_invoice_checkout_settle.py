@@ -15,6 +15,7 @@ import pytest
 import stripe
 
 from audit_test_support import capture_audit
+from checkout_settle_charge_support import assert_charge_answer, charge, intent_response
 from privileged_session_support import proven_verdict
 from test_designated_adult_payers import scenario
 from test_invoice_checkout_lookup import (BILLING_ADMIN, _Stripe, _admin, _checkout, _event, _hooks, _lookup,
@@ -58,7 +59,7 @@ class _Paid(_Stripe):
         session.update(status="complete", payment_status="paid", payment_intent=intent_id)
         self.intents[intent_id] = {"id": intent_id, "object": "payment_intent", "status": "succeeded",
                                    "amount": session["amount_total"], "currency": "usd",
-                                   "application_fee_amount": asked["application_fee_amount"],
+                                   "application_fee_amount": asked["application_fee_amount"], "latest_charge": charge(),
                                    "transfer_data": dict(asked["transfer_data"]), "metadata": dict(asked["metadata"]),
                                    **intent}
         return self.intents[intent_id]
@@ -84,7 +85,7 @@ class _Paid(_Stripe):
             meanwhile()
         if intent_id not in self.intents:  # as Stripe answers an unknown id
             raise stripe.InvalidRequestError(f"No such payment_intent: '{intent_id}'", "id")
-        return dict(self.intents[intent_id])
+        return intent_response(self.intents[intent_id], params)
 
 
 async def _bound(c, db, row, fake, monkeypatch, rail="card", *, paid=False):
@@ -1357,6 +1358,52 @@ def test_nothing_is_settled_unless_stripe_shows_the_bound_session_paid_as_claime
         assert (outcome["outcome"], outcome["metadata"]["verdict"], outcome["metadata"]["differs"]) == (
             "refused", "held", differs)
     asyncio.run(scenario(check, monkeypatch))
+
+
+def _check_latest_charge(monkeypatch, make_charge, differs):
+    async def check(c, db, actors, actor):
+        fake = _Paid()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        session = await _bound(c, db, row, fake, monkeypatch)
+        fake.pay(session, latest_charge=make_charge(session["amount_total"]))
+        held = await _state(db, row)
+        assert held[0]["status"] == "open" and held[0]["financial_command"]["state"] == "provider_pending"
+        response = await _settle(db, row)
+        assert_charge_answer(response, differs)
+        assert await _state(db, row) == held
+        assert await _settle_rows(db) == []
+        assert fake.reads == [("session", session["id"]), ("payment_intent", INTENT)]
+        assert len(fake.created) == 1
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_partially_refunded_latest_charge_keeps_the_claim_held(monkeypatch):
+    _check_latest_charge(monkeypatch, lambda amount: charge(amount_refunded=1), ["charge_refunded"])
+
+
+def test_a_fully_refunded_latest_charge_keeps_the_claim_held(monkeypatch):
+    _check_latest_charge(monkeypatch, lambda amount: charge(amount_refunded=amount, refunded=True), ["charge_refunded"])
+
+
+def test_a_disputed_latest_charge_keeps_the_claim_held(monkeypatch):
+    _check_latest_charge(monkeypatch, lambda amount: charge(disputed=True), ["charge_disputed"])
+
+
+def test_a_refunded_and_disputed_latest_charge_names_both_reasons(monkeypatch):
+    _check_latest_charge(monkeypatch, lambda amount: charge(amount_refunded=1, disputed=True),
+                         ["charge_refunded", "charge_disputed"])
+
+
+@pytest.mark.parametrize("latest", [
+    pytest.param(None, id="missing"), pytest.param("ch_test", id="unexpanded"),
+    pytest.param({}, id="empty"), pytest.param({"id": "ch_test", "object": "charge", "disputed": False}, id="no_amount"),
+    pytest.param({"id": "ch_test", "object": "charge", "amount_refunded": 0}, id="no_dispute_status"),
+    pytest.param(charge(amount_refunded=-1), id="negative_amount"),
+    pytest.param(charge(amount_refunded=False), id="boolean_amount"),
+    pytest.param(charge(disputed=0), id="nonboolean_dispute_status"),
+])
+def test_a_missing_or_unreadable_latest_charge_leaves_the_claim_unchanged(monkeypatch, latest):
+    _check_latest_charge(monkeypatch, lambda amount: latest, None)
 
 
 def test_the_webhooks_own_destination_check_holds_a_payment_to_another_account(monkeypatch):
