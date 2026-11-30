@@ -2163,7 +2163,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 try:
                     status, summary, _ = await barn_hooks.mark_invoice_paid(
                         db, invoice_id, session, settled=details.get("payment_rail") == psf.RAIL_BANK_TRANSFER,
-                        event_evidence=settle.evidence(session, intent, now=now), outcome=written)
+                        event_evidence=settle.evidence(session, intent, now=now), outcome=written, operator_claim=command)
                     failed = False
                 except stripe.StripeError as exc:
                     # Its only Stripe read is its destination check (Q37), before any write: nothing was written (the
@@ -2178,6 +2178,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # (`released`). Nothing is inferred from the invoice, which another writer may change meanwhile (the
                 # fourth review of the settle PR).
                 wrote, released = bool(written.get("wrote")), bool(written.get("released"))
+                release_before = written.get("release_before")
+                release_attribution = released
+                after = {"status": "paid", "command_state": None}
+                if release_before is not None and (failed or not wrote or not released):
+                    # The release changes only the claim. Read the actual status for claim-only recovery.
+                    # Seeing the claim gone after a lost reply does not establish who released it.
+                    try:
+                        observed = await db.invoices.find_one({"id": invoice_id}, read_back)
+                    except Exception:
+                        logger.exception("invoice checkout settle %s: release state could not be read", act.action_id)
+                        observed = None
+                    after = settle.barn_state(observed) if observed else settle.NOT_READ
+                    if failed:
+                        still_original = observed and (observed.get("financial_command") or {}).get("id") == command["id"]
+                        release_attribution = False if still_original else None
                 if stripe_failed:
                     act.outcome_override, act.status_override = "refused", 502
                     act.note(verdict=settle.STRIPE_FAILED, payment_intent_id=intent_ref)
@@ -2187,26 +2202,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     # errors), and a release that moved nothing without an error found no claim of this checkout's left
                     # to release (its event's already-paid branch got there first) (the sixth and eighth reviews of the
                     # settle PR).
-                    claim_left = wrote and not released and failed
+                    release_unconfirmed = wrote and not released and failed
                     try:
                         entry = await lookup.insert_row(db, settle.ledger_entry(
                             action=settle.BARN_LEDGER_ACTION, settle_id=act.action_id, invoice=invoice,
                             session_id=session_id, payment_intent_id=intent_ref, reason=body.reason, user=user,
-                            now=now, verdict=verdict, claim_released=released))
+                            now=now, verdict=verdict, claim_released=release_attribution))
                     except Exception:
                         logger.exception("invoice checkout settle %s: its row could not be written", act.action_id)
                         entry = None
-                    act.note(verdict=settle.SETTLED_CLAIM_UNRELEASED if claim_left else verdict,
+                    act.note(verdict=(settle.SETTLED_CLAIM_UNRELEASED
+                                      if release_unconfirmed and release_attribution is False else verdict),
                              payment_intent_id=intent_ref, billing_action_id=(entry or {}).get("id"),
                              row_recorded=entry is not None,
-                             before=before if wrote else {"status": "paid", "command_state": command.get("state")},
-                             after={"status": "paid", "command_state": command.get("state") if claim_left else None})
-                    if claim_left:  # paid by this call, its claim still held: a run again releases it
+                             before=before if wrote else release_before, after=after, claim_released=release_attribution)
+                    if release_unconfirmed:
                         raise HTTPException(500, settle.CLAIM_UNRELEASED + (settle.row_unrecorded(act.action_id)
                                                                             if entry is None else ""))
                 elif failed:
                     # Nothing this call did is known. A run again is safe in every state: it settles only once, and
                     # releases a claim left held.
+                    if release_before is not None:
+                        act.note(before=release_before, after=after, claim_released=release_attribution)
                     act.note(verdict=settle.UNKNOWN, payment_intent_id=intent_ref)
                     raise HTTPException(500, settle.CLAIM_UNRELEASED if finishing else settle.UNCONFIRMED_BARN)
                 else:
@@ -2561,8 +2578,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     # Paid by another payment, named as such, or the function's refusal; noted as last read (the
                     # eighth review).
                     differs = ([settle.ANOTHER_PAYMENT] if paid_after else [settle.refusal_code(summary)])
-                    if after:
-                        held_after = {k: after.get(k) for k in ("status", "settlement_status")}
+                    held_after = ({k: after.get(k) for k in ("status", "settlement_status")} if after else
+                                  {"status": "not_read", "settlement_status": "not_read"})
                 else:
                     try:
                         entry = await lookup.insert_row(db, settle.ledger_entry(

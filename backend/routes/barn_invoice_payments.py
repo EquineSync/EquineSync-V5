@@ -46,6 +46,7 @@ from fastapi import APIRouter, HTTPException, Request
 from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core import connect_webhook_ledger as ledger
 from core import financial_evidence as fe
+from core import checkout_settle
 from core import invoice_financial_commands as financial_commands
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
@@ -99,14 +100,29 @@ async def _bound_by_lookup(db, invoice: Dict[str, Any], obj: Dict[str, Any]) -> 
     return bool(receipt and receipt.get("bound_by_lookup") and receipt.get("session_id") == obj.get("id"))
 
 
+def _operator_claim_eligible(invoice, claim, session_id):
+    """The lookup's original checkout still owns this invoice and has no recorded return or expiry."""
+    return (invoice.get("financial_command") == claim and claim.get("state") == "provider_pending"
+            and invoice.get("settlement_status") != "returned"
+            and invoice.get("last_expired_checkout_session_id") != session_id)
+
+
+async def _finish_paid_claim(db, invoice, session, outcome):
+    if outcome is not None:
+        outcome["release_before"] = checkout_settle.barn_state(invoice)
+    released = await financial_commands.finish_webhook(db, invoice, session, state="settled")
+    if released and outcome is not None:
+        outcome["released"] = True
+
+
 async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False, event_evidence=None,
-                            outcome: Optional[Dict[str, Any]] = None):
+                            outcome: Optional[Dict[str, Any]] = None, operator_claim: Optional[Dict[str, Any]] = None):
     """Settle a barn invoice from its paid Checkout Session `obj`, as the payment webhook does. The one settle path:
     the webhook calls it for each paid event, and the checkout settle step (FF-33-R001, Q33 on #1670) calls it with a
     session read fresh from Stripe. Returns (ledger status, summary, invoice id); a second call changes nothing.
     `outcome`, when given, gets `wrote` True once this call's own write lands, and `released` True once this call's own
     release of the checkout's claim lands: the settle step records what this call did, never what it infers from the
-    invoice (the webhook passes none)."""
+    invoice. Only the operator supplies its originally authorized checkout claim."""
     existing = await db.invoices.find_one(
         {"id": invoice_id}, {"_id": 0},
     )
@@ -130,7 +146,12 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
                      PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"),
                      "absent" if existing.get("amount_charged_cents") is None else "present")
         return ledger.STATUS_FAILED, f"invoice_payment_evidence_mismatch {invoice_id}", invoice_id
-    if existing.get("status") in {"paid", "refunded", "partially_refunded"}:
+    already_paid = existing.get("status") in {"paid", "refunded", "partially_refunded"}
+    if operator_claim is not None and not _operator_claim_eligible(existing, operator_claim, obj["id"]):
+        if already_paid and not existing.get("financial_command"):
+            return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
+        return ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
+    if already_paid:
         if (existing.get("financial_command") and existing.get("stripe_payment_intent_id") != obj.get("payment_intent")
                 and await _bound_by_lookup(db, existing, obj)):
             # FF-33-R001 (the eighth review of the settle PR): a claim the checkout lookup bound is released only for
@@ -141,9 +162,7 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
                          PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"),
                          existing.get("stripe_payment_intent_id"))
             return ledger.STATUS_FAILED, f"invoice_paid_by_another_payment_intent {invoice_id}", invoice_id
-        released = await financial_commands.finish_webhook(db, existing, obj, state="settled")
-        if outcome is not None and released:
-            outcome["released"] = True
+        await _finish_paid_claim(db, existing, obj, outcome)
         return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
     if existing.get("status") not in {"open", "overdue"}:
         return ledger.STATUS_FAILED, f"invoice_not_collectable {invoice_id}", invoice_id
@@ -201,7 +220,12 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
     if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:
         update["settlement_status"] = "settled"
         update["settled_at"] = paid_at
-    changed = await db.invoices.update_one(financial_commands.webhook_scope(existing), {"$set": update})
+    scope = financial_commands.webhook_scope(existing)
+    if operator_claim is not None:
+        # webhook_scope compares the entire claim as read above. A return or expiry may be recorded
+        # without changing that claim until its event finishes releasing it.
+        scope.update(settlement_status={"$ne": "returned"}, last_expired_checkout_session_id={"$ne": obj["id"]})
+    changed = await db.invoices.update_one(scope, {"$set": update})
     if changed.matched_count != 1:
         if bound_session:
             # A lookup-bound settle waits for Stripe between its read and its write (Q37's check), so a settle of the
@@ -209,20 +233,17 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
             # paid by this PaymentIntent is answered as already paid (the second review of the settle PR).
             again = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
             if ((again or {}).get("status") == "paid"
-                    and (again or {}).get("stripe_payment_intent_id") == obj.get("payment_intent")):
+                    and again.get("stripe_payment_intent_id") == obj.get("payment_intent")):
                 # As the already-paid branch above: the claim is released here too, so a release the other writer
                 # could not finish is finished by this event (the third review of the settle PR), from the invoice as
                 # it is now, so a release already made is left as it is (the fourth review).
-                released = await financial_commands.finish_webhook(db, again, obj, state="settled")
-                if outcome is not None and released:
-                    outcome["released"] = True
+                if operator_claim is None or _operator_claim_eligible(again, operator_claim, obj["id"]):
+                    await _finish_paid_claim(db, again, obj, outcome)
                 return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
         return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
     if outcome is not None:
         outcome["wrote"] = True
-    released = await financial_commands.finish_webhook(db, existing, obj, state="settled")
-    if outcome is not None and released:
-        outcome["released"] = True
+    await _finish_paid_claim(db, existing, obj, outcome)
     await fe.record_audit(db, existing, action="invoice.processor_settled", metadata=terminal['links'])
     return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
 
