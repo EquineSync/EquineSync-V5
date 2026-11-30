@@ -192,7 +192,8 @@ def test_cancelled_settle_attempts_one_local_row_only_for_its_confirmed_payment(
             assert entry["settle_id"] == event["metadata"]["action_id"]
             if rail == "barn" and cancel_after_payment:
                 assert stored["financial_command"] and "claim_released" not in entry
-        assert len([kind for kind, _ in fake.reads if kind == "payment_intent"]) == 1 + expected
+        assert fake.reads == ([("session", stored["stripe_checkout_session_id"])]
+                              + [("payment_intent", module.INTENT)] * (1 + expected))
 
     if rail == "barn":
         async def run(c, db, actors, actor):
