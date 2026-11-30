@@ -63,11 +63,12 @@ test("FF-17-R011 a human-sourced actual result shows its review and requires del
   fireEvent.click(start);
   expect(api.post).not.toHaveBeenCalled();
   const preview = within(screen.getByRole("region", { name: "Publication preview" }));
-  expect(preview.queryByText("The rider and authorized family will see the saved result, feedback and next steps for Casey · Raven · Jumping.")).not.toBeNull();
+  expect(preview.queryByText("The rider and authorized family can see the saved result, feedback and next steps for Casey · Raven · Jumping.")).not.toBeNull();
   expect(preview.queryByText("Signed sheet")).not.toBeNull();
   expect(preview.queryByText("Steady round")).not.toBeNull();
   expect(preview.queryByText("Practice corners")).not.toBeNull();
   expect(preview.queryByText("Published information cannot be unpublished.")).not.toBeNull();
+  expect(preview.queryByRole("heading", { name: "Review what the rider and authorized family can see" })).not.toBeNull();
   const button = preview.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" });
   fireEvent.click(button); fireEvent.click(button);
   expect(button).toBeDisabled();
@@ -79,7 +80,7 @@ test("FF-17-R011 a human-sourced actual result shows its review and requires del
   const saved = { ...results, results: [{ ...result, version: 3, published: { at: "2026-12-02T18:00:00Z", record_version: 2, public: { result: result.result, review: result.review } }, published_is_current: true }] };
   answers[base + "/results"] = saved;
   await act(async () => finish({ data: saved }));
-  await waitFor(() => expect(screen.queryByText("Published the result, feedback and next steps to the rider and authorized family.")).toHaveFocus());
+  await waitFor(() => expect(document.activeElement?.textContent).toBe("Published. The rider and authorized family can see the result, feedback and next steps."));
   expect(api.post.mock.calls.map(call => call[0])).toEqual([base + "/entries/en1/publish-result"]);
   expect(api.put).not.toHaveBeenCalled();
   expect(api.patch).not.toHaveBeenCalled();
@@ -137,7 +138,8 @@ test("FF-17-R009 staff record fee-free whole-event attendance, and cannot accept
   await waitFor(() => expect(screen.queryByText("Attendance recorded.")).toHaveFocus());
   expect(screen.queryByRole("button", { name: "Record attendance" })).toBeNull();
   expect(screen.queryByLabelText("Rider attending")).toBeNull();
-  expect(screen.queryByText("The rider’s family must accept the work-fee terms. Families cannot accept them on the web yet.")).not.toBeNull();
+  expect(screen.queryByText("The rider or their family accepts the work-fee terms.", { exact: false })).not.toBeNull();
+  expect(screen.queryByText("Families cannot accept them on the web yet.", { exact: false })).not.toBeNull();
   expect(api.post.mock.calls[0][1]).not.toHaveProperty("fee_terms_version");
 });
 
@@ -197,7 +199,7 @@ test("FF-17-R009 staff assign a return item to an agreed rider and record what h
   expect(api.post).toHaveBeenCalledTimes(2);
 });
 
-test.each([["duties", "No duties are assigned to your riders."], ["results", "No published results are available."]])(
+test.each([["duties", "No duties are assigned to you or your riders."], ["results", "No published results are available."]])(
   "FF-17 %s distinguishes loading, failed read, retry and a confirmed empty family view", async (section, empty) => {
     let reject;
     answers[base + "/" + section] = () => new Promise((_yes, no) => { reject = no; });
@@ -318,11 +320,11 @@ test("FF-17-R011 a failed publication can be explicitly retried with the same re
   const publish = screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" });
   fireEvent.click(publish);
   await waitFor(() => expect(document.activeElement?.textContent).toBe("Publication is unconfirmed. The rider and authorized family may already be able to see this version."));
-  expect(screen.queryByText("Published the result, feedback and next steps to the rider and authorized family.")).toBeNull();
+  expect(screen.queryByText("Published. The rider and authorized family can see the result, feedback and next steps.")).toBeNull();
   expect(screen.queryByRole("button", { name: "Cancel publication" })).toBeNull();
   const retry = await screen.findByRole("button", { name: "Retry this publication" });
   fireEvent.click(retry);
-  await waitFor(() => expect(screen.queryByText("Published the result, feedback and next steps to the rider and authorized family.")).toHaveFocus());
+  await waitFor(() => expect(document.activeElement?.textContent).toBe("Published. The rider and authorized family can see the result, feedback and next steps."));
   expect(api.post.mock.calls.map(call => call[1].request_id)).toEqual([api.post.mock.calls[0][1].request_id, api.post.mock.calls[0][1].request_id]);
 });
 
@@ -380,6 +382,8 @@ test("FF-17-R009 staff withdraw existing attendance with fees without accepting 
   expect(screen.queryByText("This plan does not require attendance agreements.")).not.toBeNull();
   expect(screen.queryByText("No attendance agreement")).toBeNull();
   expect(screen.queryByText(/Work-fee terms · Agreed work · Version 4/)).not.toBeNull();
+  expect(screen.queryAllByText(/accepts? the work-fee terms|families cannot accept them/i)).toHaveLength(0);
+  expect(screen.queryByText("Staff cannot record this agreement again after withdrawal.")).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Record attendance" })).toBeNull();
   await submitOnce("Withdraw agreement for Casey", api.post, { ...duties, version: 6 }, "Attendance withdrawn.");
   expect(api.post.mock.calls[0].slice(0,2)).toEqual([base + "/duties/attendance", {
@@ -536,14 +540,16 @@ test("FF-17-R011 two matching names identify the exact rider and entry in each p
   answers[base + "/results"] = { ...results, results: rows };
   open("results");
   await screen.findAllByText("Signed sheet");
-  for (const [index, row] of rows.entries()) {
-    const name = "Casey · Raven · Jumping · Rider " + row.rider_id + " · Entry " + row.entry_id;
+  const names = ["Casey (rider 1 of 2) · Raven · Jumping", "Casey (rider 2 of 2) · Raven · Jumping"];
+  expect(screen.getAllByText("Signed sheet").map(sheet => sheet.closest('[role="region"]').getAttribute("aria-label"))).toEqual(names);
+  for (const [index, name] of names.entries()) {
     const card = screen.queryByRole("region", { name });
     expect(card).not.toBeNull();
     fireEvent.click(within(card).getByRole("button", { name: "Publish result, feedback and next steps to rider and authorized family…" }));
     const preview = within(card).getByRole("region", { name: "Publication preview" });
-    expect(within(preview).queryByText("The rider and authorized family will see the saved result, feedback and next steps for " + name + ".")).not.toBeNull();
-    expect(preview.textContent).not.toContain("Entry " + rows[1 - index].entry_id);
+    expect(within(preview).queryByText("The rider and authorized family can see the saved result, feedback and next steps for " + name + ".")).not.toBeNull();
+    expect(preview.textContent).not.toContain(names[1 - index]);
+    expect(card.textContent).not.toMatch(/\b(?:r1|r2|en1|en2)\b/);
     fireEvent.click(within(preview).getByRole("button", { name: "Cancel publication" }));
   }
   expect(api.post).not.toHaveBeenCalled();
@@ -563,7 +569,7 @@ test.each([false, true])("FF-17-R011 a committed publication with a lost respons
   fireEvent.click(screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" }));
   await act(async () => {});
   expect(api.get.mock.calls.filter(([url]) => url === base + "/results")).toHaveLength(2);
-  expect(document.activeElement?.textContent).toBe("Published the result, feedback and next steps to the rider and authorized family.");
+  expect(document.activeElement?.textContent).toBe("Published. The rider and authorized family can see the result, feedback and next steps.");
   expect(screen.queryByText(laterDraft ? "Changes since publication" : "Published")).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Cancel publication" })).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -587,7 +593,7 @@ test("FF-17-R011 an unreadable reconciliation keeps publication unconfirmed unti
     published: { at: "2026-12-02T18:00:00Z", record_version: 2, public: { result: result.result, review: result.review } } }] };
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await act(async () => {});
-  expect(document.activeElement?.textContent).toBe("Published the result, feedback and next steps to the rider and authorized family.");
+  expect(document.activeElement?.textContent).toBe("Published. The rider and authorized family can see the result, feedback and next steps.");
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
@@ -604,7 +610,7 @@ test.each([2, 3])("FF-17-R011 a different frozen snapshot at version %s cannot c
   fireEvent.click(screen.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" }));
   await act(async () => {});
   expect(document.activeElement?.textContent).toBe("This result changed. Publication of the version you submitted could not be verified. Review the current result.");
-  expect(screen.queryByText("Published the result, feedback and next steps to the rider and authorized family.")).toBeNull();
+  expect(screen.queryByText("Published. The rider and authorized family can see the result, feedback and next steps.")).toBeNull();
   expect(screen.queryByRole("button", { name: "Retry this publication" })).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
@@ -686,7 +692,7 @@ test.each([false, true])("FF-17-R011 a result-only frozen copy with both review 
   expect(preview.queryAllByRole("heading", { name: /Feedback|Next steps/ })).toHaveLength(0);
   fireEvent.click(preview.getByRole("button", { name: "Confirm publishing result to rider and authorized family" }));
   await act(async () => {});
-  expect(document.activeElement?.textContent).toBe("Published the result to the rider and authorized family.");
+  expect(document.activeElement?.textContent).toBe("Published. The rider and authorized family can see the result.");
   expect(screen.queryByText("Published")).not.toBeNull();
   expect(api.get.mock.calls.filter(([url]) => url === base + "/results")).toHaveLength(lost ? 2 : 1);
   expect(api.post).toHaveBeenCalledTimes(1);

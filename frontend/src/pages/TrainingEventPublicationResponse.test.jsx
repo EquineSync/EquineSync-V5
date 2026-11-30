@@ -15,7 +15,7 @@ const saved = { entry_id: entry.id, rider_id: entry.rider_id, rider_name: entry.
   result: { outcome: "completed", source: { kind: "show_office_results", reference: "Signed result" }, placing: 1 },
   review: { feedback: "Balanced round", next_steps: null }, published: null, published_is_current: false };
 const event = { id: "spring-show", title: "Spring show", status: "closed", can_manage: true, entries: [entry] };
-const success = "Published the result and feedback to the rider and authorized family.";
+const success = "Published. The rider and authorized family can see the result and feedback.";
 const uncertain = "Publication is unconfirmed. The rider and authorized family may already be able to see this version.";
 const scope = { _expectedUser: mockUser.id, _expectedBarn: mockUser.barn_id };
 const envelope = row => ({ event_id: event.id, results: [row] });
