@@ -462,20 +462,23 @@ test.each([
 ])('after a 401, a readable %s and a 404 show the refusal without cards (answer first: %s)', async (path, answerFirst) => {
  await signedOutToday();
  const pending = holdTodayReads();
- await nextRead(1);
- const other = path === '/tasks/today' ? '/horses' : '/tasks/today';
- const accept = () => pending[path].resolve(path === '/tasks/today' ? answer : {data: []});
- const refuse = () => pending[other].reject({response: {status: 404}});
- await act(async () => { (answerFirst ? accept : refuse)(); });
- expect(screen.getByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
- await act(async () => { (answerFirst ? refuse : accept)(); });
- expect(screen.queryByTestId('today-tasks-read-refused')?.textContent ?? '').toContain("Today's tasks aren't available to you.");
- expect(screen.queryByTestId('today-tasks-read-signed-out')).toBeNull();
- expect(screen.queryByTestId('complete-btn-gate')).toBeNull();
- expect(screen.queryByTestId('card-zone')).toBeNull();
- expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+ for (const reload of [1, 2]) {
+  await nextRead(reload);
+  const other = path === '/tasks/today' ? '/horses' : '/tasks/today';
+  const accept = () => pending[path].resolve(path === '/tasks/today' ? answer : {data: []});
+  const refuse = () => pending[other].reject({response: {status: 404}});
+  await act(async () => { (answerFirst ? accept : refuse)(); });
+  expect(screen.queryByTestId('card-zone')).toBeNull();
+  if (reload === 1) expect(screen.getByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+  await act(async () => { (answerFirst ? refuse : accept)(); });
+  expect(screen.queryByTestId('today-tasks-read-refused')?.textContent ?? '').toContain("Today's tasks aren't available to you.");
+  expect(screen.queryByTestId('today-tasks-read-signed-out')).toBeNull();
+  expect(screen.queryByTestId('complete-btn-gate')).toBeNull();
+  expect(screen.queryByTestId('card-zone')).toBeNull();
+  expect(screen.getByTestId('filter-chip-all')).toHaveTextContent('All: Unavailable');
+ }
 
- await nextRead(2);
+ await nextRead(3);
  await act(async () => { pending['/tasks/today'].resolve(answer); pending['/horses'].resolve({data: []}); });
  expect(screen.getByTestId('complete-btn-gate')).toBeInTheDocument();
  expect(screen.getByTestId('card-zone')).toHaveTextContent('America/Denver');
