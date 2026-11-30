@@ -138,9 +138,14 @@ test("later chooser refusal removes the loaded student names and draft controls"
     .mockRejectedValueOnce({ response: { status: 403 } });
   render(app());
   fireEvent.click(await screen.findByRole("button", { name: "Link student profile" }));
+  await screen.findByRole("option", { name: /^Avery Student/ });
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: profile.id } });
+  expect(screen.getByRole("button", { name: "Save link" }).disabled).toBe(false);
   fireEvent.click(await screen.findByRole("button", { name: "More profiles" }));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
   await act(async () => {});
   expect(screen.queryByRole("option", { name: /^Avery Student/ })).toBeNull();
+  expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.queryByRole("button", { name: "Save link" })).toBeNull();
+  expect(api.put).not.toHaveBeenCalled();
 });
