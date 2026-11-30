@@ -166,7 +166,6 @@ def test_legacy_link_has_no_guessed_maker_and_staff_view_has_no_financial_or_fam
 
 
 def test_a_notice_failure_rolls_back_the_tie_and_retry_completes_once(client, setup_links, monkeypatch):
-    original = in_app_notices.update_one
     async def fail(*args, **kwargs):
         from pymongo.errors import OperationFailure
         raise OperationFailure("synthetic unavailable notice collection")
@@ -191,3 +190,34 @@ def test_creating_an_already_linked_rider_records_maker_and_notices(client, setu
         assert ok(client.post("/api/riders", headers=hdr, json=body))["id"] == new["id"]
     assert setup_links.notifications.count_documents({"event_type": KIND}) == 2
     assert row(client, "trainer_br", new["id"])["last_change"]["by"] == "Name manager_br"
+
+
+def test_quick_add_recovers_notices_from_the_official_record_after_acknowledgement_loss(client, setup_links):
+    hdr = {**headers("manager_br"), "X-Editor-Request-ID": "linked-rider-lost-ack"}
+    body = {"full_name": "Quick Rider", "age": 15, "student_profile_id": "child-b"}
+    created = ok(client.post("/api/riders", headers=hdr, json=body))
+    receipts = setup_links.quick_add_command_receipts
+    receipts.update_one({"request_id": "linked-rider-lost-ack"}, {"$set": {"state": "pending"}, "$unset": {"result": ""}})
+    ok(client.post("/api/riders", headers=hdr, json=body))
+    receipt = receipts.find_one({"request_id": "linked-rider-lost-ack"})
+    assert receipt["reconciled_from_domain_proof"] is True and receipt["result"] == {"id": created["id"]}
+    assert setup_links.riders.count_documents({"full_name": "Quick Rider"}) == 1
+    assert setup_links.notifications.count_documents({"event_type": KIND}) == 2
+    assert row(client, rider=created["id"])["last_change"]["by"] == "Name manager_br"
+
+
+def test_directory_never_pairs_an_old_link_with_a_newer_version(client, setup_links, monkeypatch):
+    from core import rider_profile_links
+    from core.db import db as motor
+    ok(link(client, "child-a"))
+    original = rider_profile_links._page
+    async def concurrent(*args, **kwargs):
+        rows = await original(*args, **kwargs)
+        actor = await motor.users.find_one({"id": "manager_br"})
+        await rider_profile_links.write(motor, actor, "riley", "child-b", expected=1, request_id="racing-directory")
+        return rows
+    with monkeypatch.context() as patch:
+        patch.setattr(rider_profile_links, "_page", concurrent)
+        shown = row(client)
+    assert (shown["profile"]["id"], shown["version"]) == ("child-a", 1)
+    assert row(client)["version"] == 2
