@@ -1,24 +1,32 @@
-// Use the event's authorized order for ordinals, before filtering a control's choices.
+export const cleanName = name => typeof name === "string" ? name.trim().replace(/\s+/g, " ") : "";
+const labelKey = label => cleanName(label).toLowerCase();
+
+// Reserve even the last literal in the authorized order before naming the first duplicate.
 export function distinguishLabels(choices, noun) {
   const counts = new Map();
   const seen = new Map();
   for (const { label } of choices) {
-    const key = label.toLowerCase();
+    const key = labelKey(label);
     counts.set(key, (counts.get(key) || 0) + 1);
   }
+  const reserved = new Set(counts.keys());
   return choices.map(choice => {
-    const key = choice.label.toLowerCase();
+    const key = labelKey(choice.label);
     const total = counts.get(key);
     if (total === 1) return choice;
     const index = (seen.get(key) || 0) + 1;
     seen.set(key, index);
     const position = index + " of " + total;
-    const label = noun === "rider" && key === "rider" ? "Rider " + position : choice.label + " (" + noun + " " + position + ")";
+    const ordinal = noun === "rider" && key === "rider" ? "Rider " + position : choice.label + " (" + noun + " " + position + ")";
+    const preferred = choice.context ? choice.label + " · " + choice.context : ordinal;
+    let label = preferred;
+    for (let suffix = 2; reserved.has(labelKey(label)); suffix += 1) {
+      label = preferred + " (" + suffix + ")";
+    }
+    reserved.add(labelKey(label));
     return { ...choice, label };
   });
 }
-
-export const cleanName = name => typeof name === "string" ? name.trim().replace(/\s+/g, " ") : "";
 
 export function eventRiders(entries = []) {
   const people = new Map();

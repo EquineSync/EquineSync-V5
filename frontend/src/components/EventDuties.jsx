@@ -3,7 +3,7 @@ import { Card } from "./Primitives";
 import EventStaffChoices from "./EventStaffChoices";
 import { words } from "./EventSectionPage";
 import { Attendance, attendanceLabel, DutyPlan, sectionName } from "./EventDutyPlan";
-import { eventRiders } from "../lib/eventRiderLabels";
+import { distinguishLabels, eventRiders } from "../lib/eventRiderLabels";
 
 import { isRecord, isText, isTextList } from "../hooks/useWidgetRead";
 
@@ -70,11 +70,11 @@ function Outcome({ data, item, write, close }) {
   </form>;
 }
 
-function DutyItem({ data, item, event, section, riders, staff, write }) {
+function DutyItem({ data, item, event, section, riders, staff, familyRider, outcomeLabel = item.label, write }) {
   const [editing, edit] = useState("");
   const manage = event.can_manage;
   const subject = manage ? riders.find(r => r.id === item.assignee?.rider_id)?.label || staff.find(s => s.id === item.assignee?.user_id)?.full_name :
-    event.my_entries?.find(e => e.rider_id === item.rider_id)?.rider_name;
+    familyRider;
   const matches = manage ? 0 : data.sections.filter(s => s.title === item.section).length;
   const close = () => edit("");
   return <li className="py-3 border-b border-equine-hairline">
@@ -85,7 +85,7 @@ function DutyItem({ data, item, event, section, riders, staff, write }) {
     {editing === "assign" ? <Assignment {...{ data, section, item, riders, staff, write, close }} /> :
       editing === "outcome" ? <Outcome {...{ data, item, write, close }} /> : <div className="flex flex-wrap gap-3">
         {manage && section.enabled && event.status !== "cancelled" && item.status === "open" && <button type="button" className="btn-secondary" onClick={() => edit("assign")}>Assign {item.label}</button>}
-        {(manage ? Boolean(item.assignee) : item.status === "open") && <button type="button" className="btn-secondary" onClick={() => edit("outcome")}>Record outcome for {item.label}</button>}
+        {(manage ? Boolean(item.assignee) : item.status === "open") && <button type="button" className="btn-secondary" onClick={() => edit("outcome")}>Record outcome for {outcomeLabel}</button>}
       </div>}
   </li>;
 }
@@ -93,8 +93,11 @@ function DutyItem({ data, item, event, section, riders, staff, write }) {
 function Duties({ data, event, write, staff = [] }) {
   const [editing, edit] = useState(false);
   const manage = event.can_manage;
-  const roster = manage ? eventRiders(event.entries) : new Map();
+  const roster = eventRiders(manage ? event.entries : event.my_entries);
   const riders = Array.from(roster.values()).filter(person => person.placed);
+  const familyDuties = manage ? [] : distinguishLabels(data.my_duties.map(item => ({
+    item, label: item.label, context: roster.get(item.rider_id)?.label,
+  })), "duty");
   return <>
     <Card><h2 className="font-display text-xl">Attendance</h2><p>{attendanceLabel(data.attendance_rule)}</p>
       {manage ? <>
@@ -102,7 +105,7 @@ function Duties({ data, event, write, staff = [] }) {
           {data.attendance_rule !== "none" && <p>The rider or their family accepts the work-fee terms. Families cannot accept them on the web yet.</p>}</>}
         <Attendance {...{ data, event, roster, write }} />
       </> : <ul>{Object.entries(data.my_agreements).map(([id, a]) => <li key={id}>
-        {event.my_entries?.find(r => r.rider_id === id)?.rider_name || "Rider"} · {words(a.scope)}
+        {roster.get(id)?.label || "Rider"} · {words(a.scope)}
         {a.sections?.length > 0 && " · " + a.sections.map(key => sectionName(data.sections, key)).join(", ")}</li>)}</ul>}
     </Card>
     {manage && event.status !== "cancelled" && <Card>{editing ? <DutyPlan {...{ data, write }} close={() => edit(false)} /> :
@@ -110,7 +113,8 @@ function Duties({ data, event, write, staff = [] }) {
     {!manage && data.my_duties.length === 0 && <p>No duties are assigned to you or your riders.</p>}
     {data.sections.length === 0 && manage && <p>No duty sections are planned.</p>}
     {!manage && data.my_duties.length > 0 && <Card><h2 className="font-display text-xl">Your duties</h2>
-      <ul>{data.my_duties.map(item => <DutyItem key={item.id} {...{ data, item, event, staff, write }} />)}</ul></Card>}
+      <ul>{familyDuties.map(({ item, label, context }) => <DutyItem key={item.id} familyRider={context}
+        outcomeLabel={label} {...{ data, item, event, write }} />)}</ul></Card>}
     {data.sections.map(section => <Card key={section.key}>
       <h2 className="font-display text-xl">{sectionName(data.sections, section.key)}</h2>
       {manage && !section.enabled && <p>Omitted</p>}
