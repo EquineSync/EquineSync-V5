@@ -2111,11 +2111,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if (bind is None or invoice.get("stripe_checkout_session_id") != bind["session_id"] or not receipt
                 or receipt.get("session_id") != bind["session_id"] or receipt.get("bound_by_lookup") != bind["lookup_id"]):
             raise HTTPException(409, settle.NOT_BOUND)
-        if receipt.get("state") == "settled" and not finishing:
+        receipt_state = receipt.get("state")
+        ended = receipt_state in {"expired", "returned"}
+        if ended or (receipt_state == "settled" and not finishing):
             if receipt.get("invoice_id") != invoice_id:
                 raise HTTPException(409, settle.NOT_BOUND)
-            # The matching receipt advanced after admission. Report the current local state; this request
-            # cannot authorize a new payment or attribute the change to a particular writer.
+            # A terminal receipt can advance after admission. This path only reports the observed state.
+            receipt_note = f"The receipt for the original checkout now records {receipt_state}. "
             try:
                 latest = await db.invoices.find_one({"id": invoice_id}, {
                     "_id": 0, "status": 1, "financial_command": 1, "stripe_payment_intent_id": 1})
@@ -2123,19 +2125,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 logger.exception("invoice checkout settle: advanced receipt invoice %s could not be read", invoice_id)
                 latest = None
             if not latest or not latest.get("status"):
-                raise HTTPException(500, {"verdict": settle.UNKNOWN, "next_step":
-                    "The lookup receipt has advanced. The invoice and original claim could not be confirmed. "
-                    "Check the invoice before retrying. This run changed nothing."})
+                raise HTTPException(500, {"verdict": settle.UNKNOWN, "next_step": receipt_note + (
+                    "The invoice and original claim could not be confirmed. Check the invoice. This run changed nothing.")})
             if latest["status"] in paid_statuses:
                 observed = settle.already(latest.get("stripe_payment_intent_id"))
             else:
-                observed = (f"The lookup receipt has advanced. The invoice currently shows {latest['status']}. "
-                            "This run changed nothing.")
-            original_held = (latest.get("financial_command") or {}).get("id") == command["id"]
-            claim = (" The original checkout claim is still held." + settle.RETRY_PAYMENT_CONDITION
-                     if original_held else " The original checkout claim is no longer held.")
-            raise HTTPException(409, observed + claim)
-        if receipt.get("state") not in {"provider_pending", "settled"}:
+                observed = f"The invoice currently shows {latest['status']}. This run changed nothing."
+            if (latest.get("financial_command") or {}).get("id") != command["id"]:
+                claim = " The original checkout claim is no longer held."
+            elif ended:
+                claim = (" The original checkout claim is still held. Its event can finish releasing it. "
+                         "If automatic retries have stopped, resend that event while it is eligible."
+                         + lookup.RESEND_LIMIT + lookup.STAYS_HELD)
+            else:
+                claim = " The original checkout claim is still held." + settle.RETRY_PAYMENT_CONDITION
+            raise HTTPException(409, receipt_note + observed + claim)
+        if receipt_state not in {"provider_pending", "settled"}:
             raise HTTPException(409, settle.NOT_BOUND)
         details, session_id = receipt.get("details") or {}, bind["session_id"]
         try:
