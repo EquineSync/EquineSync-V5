@@ -13,7 +13,7 @@ jest.mock("../lib/api", () => ({
 
 const path = "/rider-profile-links";
 const rider = { id: "local", name: "Riley", profile: null, version: 0, last_change: null };
-const profile = { id: "child-a", name: /^Avery Student/ };
+const profile = { id: "child-a", name: "Avery Student" };
 const page = items => ({ data: { items, next_after: null } });
 const actor = role => useAuth.mockReturnValue({ user: { id: role, role, barn_id: "orchard" } });
 const app = () => <MemoryRouter initialEntries={["/rider-profile-links?rider=local"]}><RiderProfileLinks /></MemoryRouter>;
