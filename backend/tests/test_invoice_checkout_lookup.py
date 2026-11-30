@@ -796,51 +796,57 @@ def test_a_late_reply_after_the_hold_waits_for_the_negative_answer_and_then_land
         invoice = {"id": row["id"]}
         collection = type(db.invoices)
         update_one = collection.update_one
-        reply_submitted = asyncio.Event()
-        reply = None
+        hold_or_done = asyncio.Event()
+        release_hold = asyncio.Event()
+        late_reply = {"$set": {"stripe_checkout_session_id": "cs_late"}}
 
-        async def send_reply():
-            # Motor submits the independent write before returning this future.
-            write = update_one(db.invoices, invoice, {"$set": {"stripe_checkout_session_id": "cs_late"}})
-            reply_submitted.set()
-            return await write
-
-        async def submit_reply_at_hold(coll, *args, **kwargs):
-            nonlocal reply
+        async def pause_at_hold(coll, *args, **kwargs):
             result = await update_one(coll, *args, **kwargs)
             update = args[1] if len(args) > 1 else kwargs.get("update", {})
-            if coll.name == "invoices" and "checkout_lookup_hold" in update.get("$set", {}):
-                # Only the answer's transaction may see its temporary hold.
-                outside = await db.invoices.find_one(invoice)
+            hold = update.get("$set", {}).get("checkout_lookup_hold")
+            if coll.name == "invoices" and hold is not None:
+                inside = await coll.find_one(invoice, session=kwargs.get("session"))
+                outside = await coll.find_one(invoice)
+                assert inside.get("checkout_lookup_hold") == hold, "the answer must hold this invoice"
                 assert "checkout_lookup_hold" not in outside, "the negative answer exposed its uncommitted hold"
-                if reply is None:
-                    reply = asyncio.create_task(send_reply())
-                    await reply_submitted.wait()
+                hold_or_done.set()
+                await release_hold.wait()
             return result
 
-        # The stream records Mongo's commit order even if both Python tasks resume much later.
-        committed = [{"$match": {"$or": [
-            {"ns.coll": "billing_actions", "operationType": "insert", "fullDocument.invoice_id": row["id"]},
-            {"ns.coll": "invoices", "operationType": "update",
-             "updateDescription.updatedFields.stripe_checkout_session_id": "cs_late"},
-        ]}}]
-        capture_audit(monkeypatch, [])
-        async with db.watch(committed) as changes:
-            with monkeypatch.context() as patch:
-                patch.setattr(collection, "update_one", submit_reply_at_hold)
-                try:
-                    r = await _lookup(db, row)
-                finally:
-                    if reply is not None:
-                        await reply
-            assert reply is not None, "the negative answer never held the invoice"
+        async def run():
+            lookup = asyncio.create_task(_lookup(db, row))
+            # If the lookup fails or never takes the hold, propagate its outcome without stranding the test.
+            lookup.add_done_callback(lambda _: hold_or_done.set())
+            try:
+                await hold_or_done.wait()
+                if lookup.done():
+                    lookup.result()
+                    raise AssertionError("the negative answer never held the invoice")
+
+                # A competing transaction reports WriteConflict from MongoDB instead of waiting indefinitely
+                # as an ordinary update would. Keep the answer paused until we have that server response.
+                async with await db.client.start_session() as contender:
+                    with pytest.raises(pymongo.errors.OperationFailure) as refused:
+                        async with contender.start_transaction():
+                            await update_one(db.invoices, invoice, late_reply, session=contender)
+                    assert refused.value.code == 112 and refused.value.has_error_label("TransientTransactionError")
+            finally:
+                release_hold.set()
+                r = await lookup
+
             assert r.status_code == 200 and r.json()["verdict"] == "not_found", r.text
+            entry = await db.billing_actions.find_one({"invoice_id": row["id"]})
+            assert entry["verdict"] == "not_found" and entry["session_id"] is None
+            # Only now, after the committed negative answer, retry the identical reply as a normal write.
+            result = await update_one(db.invoices, invoice, late_reply)
+            assert result.modified_count == 1
             stored = await db.invoices.find_one(invoice)
             assert stored["stripe_checkout_session_id"] == "cs_late" and "checkout_lookup_hold" not in stored
-            first = await asyncio.wait_for(changes.next(), timeout=30)
-            second = await asyncio.wait_for(changes.next(), timeout=30)
-            assert first["ns"]["coll"] == "billing_actions" and first["fullDocument"]["verdict"] == "not_found"
-            assert second["ns"]["coll"] == "invoices", "the late reply must commit after the negative answer"
+
+        capture_audit(monkeypatch, [])
+        with monkeypatch.context() as patch:
+            patch.setattr(collection, "update_one", pause_at_hold)
+            await asyncio.wait_for(run(), timeout=30)  # a hung operation is an error, never proof of a hold
     asyncio.run(scenario(check, monkeypatch))
 
 
