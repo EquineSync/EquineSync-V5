@@ -1506,7 +1506,7 @@ def test_what_must_match_is_never_taken_as_matching_when_missing():
     session in another currency, are differences, never matches."""
     from core import checkout_settle as settle
     session = {"id": "cs_1", "payment_status": "paid", "payment_intent": "pi_1", "amount_total": 1000, "currency": "usd"}
-    intent = {"id": "pi_1", "status": "succeeded", "amount": 1000, "currency": "usd",
+    intent = {"id": "pi_1", "status": "succeeded", "amount": 1000, "currency": "usd", "latest_charge": charge(),
               "metadata": {"equinesync_invoice_id": "inv_1"}, "transfer_data": {"destination": "acct_1"}}
     claim = {"session_id": "cs_1", "invoice_id": "inv_1", "invoice_key": "equinesync_invoice_id",
              "amount_cents": 1000, "currency": "usd", "destination": "acct_1"}

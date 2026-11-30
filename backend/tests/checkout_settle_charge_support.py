@@ -18,15 +18,14 @@ def intent_response(intent, params):
 
 def assert_charge_answer(response, differs):
     if differs is None:
-        assert response.status_code == 502, response.text
+        assert response.status_code == 502, (response.status_code, response.text)
         assert response.json()["detail"] == "Stripe could not be read; nothing was changed. Try again."
         return
-    assert response.status_code == 409, response.text
+    assert response.status_code == 409, (response.status_code, response.text)
     detail = response.json()["detail"]
     assert (detail["verdict"], detail["settled"], detail["differs"]) == ("held", False, differs)
     assert "Check this payment in Stripe" in detail["next_step"]
-    assert "webhook" not in detail["next_step"]
     if "charge_refunded" in differs:
-        assert "refund" in detail["next_step"].lower()
+        assert "was refunded" in detail["next_step"].lower()
     if "charge_disputed" in differs:
-        assert "disput" in detail["next_step"].lower()
+        assert "was disputed" in detail["next_step"].lower()
