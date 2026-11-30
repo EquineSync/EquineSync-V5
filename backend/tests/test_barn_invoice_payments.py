@@ -1117,7 +1117,8 @@ def test_a_catalogue_price_change_applies_forward_to_the_recurring_run(monkeypat
     assert (again["generated_count"], len(db.invoices.rows)) == (0, 1)
 
 
-def test_a_retired_catalogue_item_leaves_the_recurring_line_as_stored():
+def test_a_retired_catalogue_item_leaves_the_recurring_line_as_stored(monkeypatch):
+    monkeypatch.setenv("RESEND_API_KEY", "")
     db = _FakeDB()
     db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1", "minor_status": "adult"})
     staff, _ = _billing_client(_admin(), db)
