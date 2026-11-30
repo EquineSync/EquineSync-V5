@@ -1,4 +1,5 @@
-import React, { useLayoutEffect, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
+import { eventRiders } from "../lib/eventRiderLabels";
 import { newOperationId } from "../lib/providerVisits";
 import { words } from "./EventSectionPage";
 
@@ -10,8 +11,6 @@ export function sectionName(sections, key) {
   const matches = sections.filter(s => s.title === section.title);
   return matches.length > 1 ? `${section.title} (section ${matches.indexOf(section) + 1} of ${matches.length})` : section.title;
 }
-export const placedRiders = event => [...new Map((event.entries || []).filter(e => e.state === "entered" || e.state === "waitlisted")
-  .map(e => [e.rider_id, { id: e.rider_id, name: e.rider_name || "Rider name unavailable" }])).values()];
 
 export function DutyPlan({ data, write, close }) {
   const [version] = useState(data.version);
@@ -47,20 +46,25 @@ export function DutyPlan({ data, write, close }) {
   </form>;
 }
 
-export function Attendance({ data, event, write }) {
+export function Attendance({ data, event, roster = eventRiders(event.entries), write }) {
   const [rider, setRider] = useState("");
   const [scope, setScope] = useState("whole_event");
   const [sections, setSections] = useState([]);
+  const previousRule = useRef(data.attendance_rule);
+  const [chooseAgain, setChooseAgain] = useState(false);
   useLayoutEffect(() => {
-    if (data.attendance_rule !== "sections") {
+    if (previousRule.current !== data.attendance_rule) {
+      previousRule.current = data.attendance_rule;
+      setRider("");
       setScope("whole_event");
       setSections([]);
-    } else {
+      setChooseAgain(true);
+    } else if (data.attendance_rule === "sections") {
       const enabled = new Set(data.sections.filter(s => s.enabled).map(s => s.key));
       setSections(previous => previous.every(key => enabled.has(key)) ? previous : previous.filter(key => enabled.has(key)));
     }
   }, [data.attendance_rule, data.sections]);
-  const riders = placedRiders(event);
+  const riders = Array.from(roster.values()).filter(person => person.placed);
   const recorded = Object.entries(data.agreements || {});
   async function save(e) {
     e.preventDefault();
@@ -71,15 +75,17 @@ export function Attendance({ data, event, write }) {
   }
   return <>
     {recorded.length === 0 ? <p>No attendance agreements are recorded.</p> : <ul>{recorded.map(([id, a]) => {
-      const name = event.entries?.find(entry => entry.rider_id === id && entry.rider_name)?.rider_name;
-      return <li key={id}>{name || "Rider name unavailable"} · {words(a.scope)}{a.sections?.length > 0 && " · " + a.sections.map(k => sectionName(data.sections, k)).join(", ")}
+      const person = roster.get(id);
+      return <li key={id}>{person?.label || "Rider name unavailable"} · {words(a.scope)}{a.sections?.length > 0 && " · " + a.sections.map(k => sectionName(data.sections, k)).join(", ")}
       {a.fee_terms_version != null && " · Agreed terms version " + a.fee_terms_version}{" "}
-      {name && <button className="underline" type="button" onClick={() => write("post", "/duties/attendance", { version: data.version, rider_id: id, scope: "withdrawn" },
-        "Attendance withdrawn.")}>Withdraw agreement for {name}</button>}</li>;
+      {person?.name && <button className="underline" type="button" onClick={() => write("post", "/duties/attendance", { version: data.version, rider_id: id, scope: "withdrawn" },
+        "Attendance withdrawn.")}>Withdraw agreement for {person.label}</button>}</li>;
     })}</ul>}
+    {data.fee_terms && recorded.some(([id]) => roster.get(id)?.name) && <p>Staff cannot record this agreement again after withdrawal.</p>}
+    {chooseAgain && <p role="status">The attendance rule changed; choose again.</p>}
     {!data.fee_terms && data.attendance_rule !== "none" && riders.length > 0 && <form onSubmit={save} className="space-y-2">
-      <label>Rider attending<select required value={rider} onChange={e => setRider(e.target.value)}><option value="">Choose rider</option>
-        {riders.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
+      <label>Rider attending<select required value={rider} onChange={e => { setRider(e.target.value); setChooseAgain(false); }}><option value="">Choose rider</option>
+        {riders.map(r => <option key={r.id} value={r.id}>{r.label}</option>)}</select></label>
       <label>Agreed attendance<select value={scope} onChange={e => setScope(e.target.value)}><option value="whole_event">Whole event</option>
         {data.attendance_rule === "sections" && <option value="sections">Selected sections</option>}</select></label>
       {scope === "sections" && data.sections.filter(s => s.enabled).map(s => <label key={s.key}><input type="checkbox" checked={sections.includes(s.key)}

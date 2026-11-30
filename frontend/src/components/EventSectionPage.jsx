@@ -16,6 +16,7 @@ const available = answer => typeof answer?.available === "boolean" ? answer : nu
 const versionConflicts = new Set(["trip_changed", "duties_changed", "result_changed", "itinerary_changed",
   "stabling_changed", "estimate_changed", "fee_terms_changed"]);
 const validationMessages = new Map([
+  ["placing cannot be greater than class_size.", "The placing cannot be greater than the class size."],
   ["source.reference is required.", "Enter the source reference."],
   ["outcome must be completed, eliminated, retired or did_not_start.", "Choose the recorded result outcome."],
   ["Record loading for a horse on this trip.", "Choose a horse on this trip before recording loading."],

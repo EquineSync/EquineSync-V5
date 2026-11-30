@@ -1,6 +1,7 @@
 import React, { useId, useLayoutEffect, useRef, useState } from "react";
 import { Card, StatusPill } from "./Primitives";
 import { words } from "./EventSectionPage";
+import { cleanName, distinguishLabels, eventRiders } from "../lib/eventRiderLabels";
 
 const measures = { placing: ["Placing", 1, 10000, "1"], class_size: ["Class size", 1, 10000, "1"],
   score: ["Score", 0, 100000, "any"], time_seconds: ["Time (seconds)", 0, 86400, "any"], faults: ["Faults", 0, 1000, "any"] };
@@ -94,10 +95,32 @@ function publicationContents(review) {
   return "result";
 }
 
-const resultName = row => [row.rider_name?.trim() || "Rider", row.horse_name, row.division]
-  .filter(Boolean).map(part => part.trim().replace(/\s+/g, " ")).join(" · ");
+const resultName = (row, riderName = cleanName(row.rider_name) || "Rider") =>
+  [riderName, cleanName(row.horse_name), cleanName(row.division)].filter(Boolean).join(" · ");
 
-function Record({ row, entry, entryDivision, manage, write, duplicateName, anyEdit, previewEntry, setOpenPanels }) {
+function staffResultLabels(event, results) {
+  const entries = event.entries || [];
+  const riders = eventRiders(entries);
+  const divisions = new Map((Array.isArray(event.divisions) ? event.divisions : []).map(d => [d?.id, d?.name]));
+  // Keep the event roster order even as entries gain a recorded result.
+  const subjects = new Map(entries.map(entry => [entry.id, { ...entry, division: divisions.get(entry.division_id) }]));
+  for (const row of results) subjects.set(row.entry_id, row);
+  const nameCounts = new Map();
+  const choices = Array.from(subjects, ([id, subject]) => {
+    const base = resultName(subject).toLowerCase();
+    nameCounts.set(base, (nameCounts.get(base) || 0) + 1);
+    const person = riders.get(subject.rider_id);
+    const ownName = cleanName(subject.rider_name);
+    // An ordinal can distinguish two placeholders; a roster name cannot fill a redacted result.
+    const label = person && ownName.toLowerCase() === person.name.toLowerCase()
+      ? resultName(subject, person.label) : resultName(subject);
+    return { id, base, label };
+  });
+  return new Map(distinguishLabels(choices, "entry").map(({ id, base, label }) =>
+    [id, { name: label, duplicateName: nameCounts.get(base) > 1 }]));
+}
+
+function Record({ row, entry, name, manage, write, duplicateName, anyEdit, previewEntry, setOpenPanels }) {
   const headingId = useId();
   const namedRider = row?.rider_name?.trim();
   const identifiable = namedRider && namedRider.toLowerCase() !== "rider" &&
@@ -126,9 +149,6 @@ function Record({ row, entry, entryDivision, manage, write, duplicateName, anyEd
       startButton.current?.focus();
     }
   }, [confirming, changedPreview]);
-  const baseName = row ? resultName(row) : resultName({ ...entry, division: entryDivision });
-  const name = row && manage && duplicateName && identifiable
-    ? baseName + " · Rider " + row.rider_id + " · Entry " + row.entry_id : baseName;
   const result = row?.result;
   const status = !manage ? "Published" : row?.published ? (row.published_is_current ? "Published" : "Changes since publication") : row?.review ? "Reviewed" : "Recorded";
   const close = () => setEditing("");
@@ -144,15 +164,15 @@ function Record({ row, entry, entryDivision, manage, write, duplicateName, anyEd
     </>;
   async function publish() {
     if (await write("post", "/entries/" + encodeURIComponent(row.entry_id) + "/publish-result",
-      { version: publicationVersion }, "Published the " + contents + " to the rider and authorized family.", true, verifyPublication(row))) setPublicationVersion(null);
+      { version: publicationVersion }, "Published. The rider and authorized family can see the " + contents + ".", true, verifyPublication(row))) setPublicationVersion(null);
   }
   return <Card role="region" aria-label={name}>
     <h2 className="font-display text-xl" id={headingId}>{name}</h2>
     {result && <StatusPill>{status}</StatusPill>}
     {changedPreview && <p role="status" tabIndex={-1} ref={staleNotice}>The saved result changed. Review the current version before publishing.</p>}
     {confirming ? <section aria-label="Publication preview" className="space-y-3">
-      <h3 className="font-semibold" tabIndex={-1} ref={previewHeading}>Review what the rider and authorized family will see</h3>
-      <p>The rider and authorized family will see the saved {contents} for {name}.</p>
+      <h3 className="font-semibold" tabIndex={-1} ref={previewHeading}>Review what the rider and authorized family can see</h3>
+      <p>The rider and authorized family can see the saved {contents} for {name}.</p>
       {savedContent}
       <p>Published information cannot be unpublished.</p>
       <div className="flex flex-wrap gap-3">
@@ -174,11 +194,7 @@ export default function EventResults({ event, data, write }) {
   const anyEdit = openPanels.some(panel => panel.kind === "edit");
   const previewEntry = openPanels.find(panel => panel.kind === "publish")?.entryId;
   const panelControls = { anyEdit, previewEntry, setOpenPanels };
-  const names = new Map();
-  for (const row of data.results) {
-    const name = resultName(row).toLowerCase();
-    names.set(name, (names.get(name) || 0) + 1);
-  }
+  const labels = event.can_manage ? staffResultLabels(event, data.results) : null;
   const entries = event.can_manage && event.status !== "cancelled" ? (event.entries || []).filter(e => e.state === "entered") : [];
   return <>
     {event.discipline && <p>Discipline · {event.discipline}</p>}
@@ -186,8 +202,10 @@ export default function EventResults({ event, data, write }) {
     {anyEdit && <p>Save or cancel the open edits before publishing a result.</p>}
     {previewEntry != null && <p>Confirm or cancel the open publication before editing another result.</p>}
     {data.results.length === 0 && <p>{event.can_manage ? "No actual results recorded." : "No published results are available."}</p>}
-    {data.results.map(row => <Record key={row.entry_id} row={row} {...panelControls} duplicateName={names.get(resultName(row).toLowerCase()) > 1} entry={entries.find(e => e.id === row.entry_id)} manage={event.can_manage} write={write} />)}
+    {data.results.map(row => <Record key={row.entry_id} row={row} {...panelControls}
+      {...(labels ? labels.get(row.entry_id) : { name: resultName(row) })}
+      entry={entries.find(e => e.id === row.entry_id)} manage={event.can_manage} write={write} />)}
     {entries.filter(e => !data.results.some(r => r.entry_id === e.id)).map(entry => <Record key={entry.id} entry={entry} {...panelControls}
-      entryDivision={event.divisions?.find(d => d.id === entry.division_id)?.name} manage write={write} />)}
+      {...labels.get(entry.id)} manage write={write} />)}
   </>;
 }
