@@ -1402,6 +1402,7 @@ def test_a_refunded_and_disputed_latest_charge_names_both_reasons(monkeypatch):
     pytest.param({}, id="empty"), pytest.param({"id": "ch_test", "object": "charge", "disputed": False}, id="no_amount"),
     pytest.param({"id": "ch_test", "object": "charge", "amount_refunded": 0}, id="no_dispute_status"),
     pytest.param(charge(object="customer"), id="wrong_object"),
+    pytest.param(charge(refunded=True, amount_refunded=0), id="inconsistent_full_refund"),
     pytest.param(charge(amount_refunded=-1), id="negative_amount"),
     pytest.param(charge(amount_refunded=False), id="boolean_amount"),
     pytest.param(charge(disputed=0), id="nonboolean_dispute_status"),
