@@ -18,3 +18,8 @@ test.each([["manager", MANAGER_NAVIGATION], ["trainer", TRAINER_NAVIGATION]])(
   "%s does not gain the financial rider editor", (_, nav) => {
     expect(links(nav)).not.toContain("/riders");
   });
+
+test("the management cross-check pairs the canonical reference with the first recorded, nonblank profile name", () => {
+  const { profileLabel } = require("../lib/studentProfileLabel");
+  expect(profileLabel({ id: "former", display_name: "  ", full_name: "  Legacy Alex  " })).toBe("Legacy Alex · Student reference former");
+});

@@ -309,3 +309,18 @@ def test_a_no_leads_report_retries_its_fence_and_official_report_proof_together(
     assert reports[0]["access_command_proofs"]["held-test-command"]["result"]["id"] == reports[0]["id"]
     assert setup_links.student_guardian_admission_fences.count_documents({}) == 1
     assert setup_links.notifications.count_documents({"event_type": "safeguarding.report_opened"}) == 0
+
+
+@pytest.mark.parametrize("current,legacy,shown", [
+    (None, "Legacy Alex", "Legacy Alex"), ("   ", "  Legacy Alex  ", "Legacy Alex"),
+    ("  Current Alex  ", "Earlier Alex", "Current Alex"), ("   ", "   ", "Name not recorded")])
+def test_old_and_current_profile_names_agree_in_the_picker_and_on_the_record(client, setup_links, current, legacy, shown):
+    profile = {"id": "old-format", "barn_id": BARN, "full_name": legacy, "notes": "Do not project"}
+    if current is not None:
+        profile["display_name"] = current
+    setup_links.student_profiles.insert_one(profile)
+    setup_links.riders.update_one({"id": "riley"}, {"$set": {"student_profile_id": "old-format"}})
+    choices = ok(client.get(PATH + "/students", headers=headers("manager_br")))["items"]
+    option = next(p for p in choices if p["id"] == "old-format")
+    assert option == {"id": "old-format", "name": shown}
+    assert row(client, "trainer_br")["profile"] == option
