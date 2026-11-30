@@ -89,6 +89,10 @@ export default function Today() {
   const [loading, setLoading] = useState(true);
   // FF-01-R006 (R006-1b): the task read that did not answer: "failed" or "refused" (lib/readFailure), else null.
   const [readFailed, setReadFailed] = useState(null);
+  // FF-01-R006 (R006-1c-4): the read failure shown, as it is set, so a read's later failure can tell what its first one
+  // replaced. Every change of `readFailed` goes through `showFailure`.
+  const failureShown = useRef(null);
+  const showFailure = useCallback((kind) => { failureShown.current = kind; setReadFailed(kind); }, []);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   // Optimistic overlay: { [task_id]: 'completed' | 'skipped' }
   const [optimistic, setOptimistic] = useState({});
@@ -97,7 +101,10 @@ export default function Today() {
   const submissions = useRef(new Set());
   const feedReviews = useRef(new Map());
   const [,setFeedReviewVersion] = useState(0);
-  const scope = useOperationalContext(() => { setData(null); setReadFailed(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); feedReviews.current.clear(); });
+  // FF-01-R006 (R006-1c-4): the lock also ends the spinner and the sync time, as the engine task pages' lock ends their
+  // loading. The page is sealed from then on: if the read that was out comes back, it is out of scope and shows nothing,
+  // so it can never end them.
+  const scope = useOperationalContext(() => { setData(null); showFailure(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
@@ -122,9 +129,15 @@ export default function Today() {
   const readSeq = useRef(0);
   const shownSeq = useRef(0);
   const saidSeq = useRef(0);
+  // FF-01-R006 (R006-1c-4), the lead (28 Nov 2026): "C1: the 60-second poll skips while a read is out, Today only."
+  // Whether the newest read started is still out, the read the spinner waits for, and how many ticks have skipped it.
+  const newestOut = useRef(false);
+  const ticksSkipped = useRef(0);
   const reload = useCallback(async () => {
     const scoped = capture(); if (!scoped()) return;
     const mine = ++readSeq.current;
+    newestOut.current = true;
+    ticksSkipped.current = 0;
     setLoading(true);
     // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date. A refused one removes
     // them, and so does a 401, which means the sign-in has ended.
@@ -144,7 +157,8 @@ export default function Today() {
       // a 403, which it gives only after the sign-in check. A failed read says nothing about the sign-in, and nor
       // does a 404, which a route that is not there gives before that check.
       const accepted = error?.response?.status === 403;
-      setReadFailed((previous) => (previous === "signedOut" && !accepted ? previous : kind));
+      const previous = failureShown.current;
+      showFailure(previous === "signedOut" && !accepted ? previous : kind);
     };
     const reads = [];
     try {
@@ -164,21 +178,28 @@ export default function Today() {
       setData(day);
       setHorses(map);
       // A newer read that failed still stands: these tasks are shown, marked as possibly out of date.
-      setReadFailed(newest ? null : "failed");
+      showFailure(newest ? null : "failed");
       setLastSyncedAt(new Date());
     } catch (e) {
       console.error(e);
       said(e);
       // The other read's failure still wins when it arrives later and ends more: a refusal over a failed read, and an
       // ended sign-in over either. So such a read always removes what it may not show, in the words true of it.
+      // FF-01-R006 (R006-1c-4), the lead's choice B on C4 (29 Nov 2026): "A 403 shows the server accepted the session,
+      // so "Sign in again" beside it is false; the refusal wins in both orders, as the 24 Nov rule reads, and a lone 404
+      // still says nothing about the session." So a later 403 is heard too while the sign-in line shows.
       const first = FINALITY[readFailure(e)];
       if (first < FINALITY.signedOut) {
-        reads.forEach((read) => read.catch((later) => { if (FINALITY[readFailure(later)] > first) said(later); }));
+        reads.forEach((read) => read.catch((later) => {
+          const lifts = later?.response?.status === 403 && failureShown.current === "signedOut";
+          if (FINALITY[readFailure(later)] > first || lifts) said(later);
+        }));
       }
     } finally {
+      if (mine === readSeq.current) newestOut.current = false;
       if (scoped() && mine === readSeq.current) setLoading(false);   // the newest read started is back
     }
-  }, [capture, requestConfig]);
+  }, [capture, requestConfig, showFailure]);
 
   useEffect(() => { reload(); }, [reload]);
 
@@ -190,8 +211,16 @@ export default function Today() {
   const listOut = Boolean(data) && undrawn === data;
 
   // Periodic light refresh — no jank.
+  // FF-01-R006 (R006-1c-4): the timer skips a tick while the newest read is out, so a server slower than the poll is not
+  // asked again before it answers, and the spinner ends with that answer. The lead's choice A on C1 (29 Nov 2026): "The
+  // skip exists to stop overlapping reads, not to stop refresh, so a hung read must not freeze Today: skip at most two
+  // ticks while the newest read is out, read again on the third." Only the timer waits: anything else that calls
+  // `reload`, a synced write among them, reads as before.
   useEffect(() => {
-    const id = setInterval(reload, 60_000);
+    const id = setInterval(() => {
+      if (newestOut.current && ticksSkipped.current < 2) { ticksSkipped.current += 1; return; }
+      reload();
+    }, 60_000);
     return () => clearInterval(id);
   }, [reload]);
 
