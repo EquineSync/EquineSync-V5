@@ -328,7 +328,7 @@ async def note_audit(db, settle_id: str, recorded: Optional[bool]) -> None:
 
 @asynccontextmanager
 async def settlement_row(db, act, written, *, action, invoice, session_id, payment_intent_id, reason, user, now):
-    """Attempt one local billing-action row, including when an acknowledged payment's request is cancelled."""
+    """Attempt one local billing-action row, including on cancellation after a confirmed payment or barn claim release."""
     from core import invoice_checkout_lookup as lookup
 
     started = False
@@ -346,14 +346,16 @@ async def settlement_row(db, act, written, *, action, invoice, session_id, payme
     try:
         yield record
     except asyncio.CancelledError:
-        if written.get("wrote"):
-            confirmed_release = True if written.get("released") else None
+        wrote_payment = written.get("wrote")
+        confirmed_release = True if action == BARN_LEDGER_ACTION and written.get("released") else None
+        if wrote_payment or confirmed_release:
+            verdict = SETTLED if wrote_payment else CLAIM_RELEASED
             if not started:
                 try:
-                    await record(claim_released=confirmed_release)
+                    await record(verdict=verdict, claim_released=confirmed_release)
                 except (Exception, asyncio.CancelledError):
                     logging.getLogger(__name__).exception("checkout settle %s: cancellation row insert unconfirmed", act.action_id)
-            act.note(verdict=SETTLED, payment_intent_id=payment_intent_id,
+            act.note(verdict=verdict, payment_intent_id=payment_intent_id,
                      billing_action_id=(entry or {}).get("id"), row_recorded=entry is not None,
                      **({"claim_released": confirmed_release} if action == BARN_LEDGER_ACTION else {}))
         raise  # required_action records its uncertain outcome and propagates the original cancellation.
