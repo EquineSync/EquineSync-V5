@@ -23,7 +23,7 @@ def test_legacy_lookup_describes_the_current_payment_condition(rail):
     assert "returned" in message
 
 
-@pytest.mark.parametrize("state", ["released", "original_held", "replacement", "open", "missing", "unread", "wrong_binding"])
+@pytest.mark.parametrize("state", ["released", "original_held", "replacement", "open", "missing", "unread", "wrong_binding", "wrong_invoice"])
 def test_known_advanced_receipt_reports_only_observed_invoice_and_claim(monkeypatch, state):
     async def check(c, db, actors, actor):
         fake = barn._Paid()
@@ -42,8 +42,11 @@ def test_known_advanced_receipt_reports_only_observed_invoice_and_claim(monkeypa
 
         async def observe(collection, *args, **kwargs):
             result = await find(collection, *args, **kwargs)
-            if collection.name == commands.COLLECTION and state == "wrong_binding":
-                return {**result, "bound_by_lookup": "lk_different"}
+            if collection.name == commands.COLLECTION:
+                if state == "wrong_binding":
+                    return {**result, "bound_by_lookup": "lk_different"}
+                if state == "wrong_invoice":
+                    return {**result, "invoice_id": "different-fixture-invoice"}
             if collection.name != "invoices":
                 return result
             reads.append(1)
@@ -64,12 +67,13 @@ def test_known_advanced_receipt_reports_only_observed_invoice_and_claim(monkeypa
         with monkeypatch.context() as patch:
             patch.setattr(AsyncIOMotorCollection, "find_one", observe)
             response = await barn._settle(db, row)
-        if state == "wrong_binding":
+        if state in {"wrong_binding", "wrong_invoice"}:
             assert response.status_code == 409 and "was not bound" in response.text and len(reads) == 1
         elif state in ("missing", "unread"):
             assert response.status_code == 500 and response.json()["detail"]["verdict"] == "unknown", response.text
         elif state == "open":
-            assert response.status_code == 409 and "open" in response.text and "original checkout claim is still held" in response.text, response.text
+            assert response.status_code == 409 and "open" in response.text, response.text
+            assert "original checkout claim is still held" in response.text
         else:
             assert response.status_code == 409 and barn.INTENT in response.text, response.text
             expected = "original checkout claim is still held" if state == "original_held" else "original checkout claim is no longer held"
@@ -127,6 +131,7 @@ def test_cancelled_settle_attempts_one_local_row_only_for_its_confirmed_payment(
         write_payment = getattr(hooks, writer_name)
         insert = lookup.insert_row
         find = AsyncIOMotorCollection.find_one
+        cancel_after_payment = where in {"after_payment", "cancelled_row_unavailable"}
         stopped = asyncio.CancelledError("synthetic request cancelled")
         insertions = []
         after_payment = False
@@ -146,7 +151,7 @@ def test_cancelled_settle_attempts_one_local_row_only_for_its_confirmed_payment(
             raise stopped
 
         async def cancel_read(collection, *args, **kwargs):
-            if after_payment and collection.name == "provider_invoices" and where in {"after_payment", "cancelled_row_unavailable"}:
+            if after_payment and collection.name == "provider_invoices" and cancel_after_payment:
                 cancelled_reads.append(1)
                 raise stopped
             return await find(collection, *args, **kwargs)
@@ -162,14 +167,14 @@ def test_cancelled_settle_attempts_one_local_row_only_for_its_confirmed_payment(
 
         with monkeypatch.context() as patch:
             patch.setattr(hooks, writer_name, writer)
-            if rail == "barn" and where in {"after_payment", "cancelled_row_unavailable"}:
+            if rail == "barn" and cancel_after_payment:
                 patch.setattr(commands, "finish_webhook", cancel_release)
             patch.setattr(AsyncIOMotorCollection, "find_one", cancel_read)
             patch.setattr(lookup, "insert_row", insert_once)
             with pytest.raises(asyncio.CancelledError) as thrown:
                 await module._settle(db, row)
         assert thrown.value is stopped
-        assert len(cancelled_reads) == int(rail == "provider" and where in {"after_payment", "cancelled_row_unavailable"})
+        assert len(cancelled_reads) == int(rail == "provider" and cancel_after_payment)
         expected = int(where != "before_payment")
         assert len(insertions) == expected, insertions
         entries = await module._settle_rows(db)
@@ -185,7 +190,7 @@ def test_cancelled_settle_attempts_one_local_row_only_for_its_confirmed_payment(
             [entry] = entries
             assert entry["verdict"] == "settled" and entry["payment_intent_id"] == module.INTENT
             assert entry["settle_id"] == event["metadata"]["action_id"]
-            if rail == "barn" and where in {"after_payment", "cancelled_row_unavailable"}:
+            if rail == "barn" and cancel_after_payment:
                 assert stored["financial_command"] and "claim_released" not in entry
         assert len([kind for kind, _ in fake.reads if kind == "payment_intent"]) == 1 + expected
 
