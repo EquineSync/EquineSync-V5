@@ -174,6 +174,8 @@ def _charge_differences(charge: Any) -> List[str]:
     disputed = charge.get("disputed")
     if refunded is None or refunded < 0 or not isinstance(disputed, bool):
         raise UnreadableCharge
+    if charge.get("refunded") is True and refunded == 0:
+        raise UnreadableCharge
     found = []
     if refunded > 0:
         found.append("charge_refunded")
