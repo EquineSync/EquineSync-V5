@@ -149,14 +149,18 @@ def test_original_barn_claim_is_not_released_without_the_verified_payment_id(mon
 
 
 @pytest.mark.parametrize("kind", ["barn", "provider"])
-@pytest.mark.parametrize("latest,reasons", [
-    pytest.param({"amount_refunded": 1}, ["charge_refunded"], id="refund"),
-    pytest.param({"disputed": True}, ["charge_disputed"], id="dispute"),
-    pytest.param({"amount_refunded": 1, "disputed": True}, ["charge_refunded", "charge_disputed"], id="both"),
-    pytest.param(None, None, id="unreadable"),
-    pytest.param({}, [], id="clean"),
+@pytest.mark.parametrize("latest,intent_changes,reasons", [
+    pytest.param({"amount_refunded": 1}, {}, ["charge_refunded"], id="refund"),
+    pytest.param({"disputed": True}, {}, ["charge_disputed"], id="dispute"),
+    pytest.param({"amount_refunded": 1, "disputed": True}, {}, ["charge_refunded", "charge_disputed"], id="both"),
+    pytest.param({"amount_refunded": 1}, {"transfer_data": {"destination": "other-account"}},
+                 ["charge_refunded", "invoice_destination_requires_reconciliation"], id="refund_and_destination"),
+    pytest.param(None, {}, None, id="unreadable"),
+    pytest.param(None, {"status": "processing"}, ["payment_intent_not_succeeded"], id="pending"),
+    pytest.param({}, {"id": "different-fixture-payment"}, ["payment_intent_not_the_sessions"], id="different_id"),
+    pytest.param({}, {}, [], id="clean"),
 ])
-def test_operator_uses_charge_on_the_existing_final_destination_read(monkeypatch, kind, latest, reasons):
+def test_operator_uses_charge_on_the_existing_final_destination_read(monkeypatch, kind, latest, intent_changes, reasons):
     async def check(db, row, session, fake, collection, routes, hooks, name):
         intent_id = session["payment_intent"]
         first = await routes._state(db, row)
@@ -168,6 +172,7 @@ def test_operator_uses_charge_on_the_existing_final_destination_read(monkeypatch
         def next_record(intent, params=None, options=None):
             reads.append((intent, params))
             if len(reads) == 2:
+                fake.intents[intent].update(intent_changes)
                 fake.intents[intent]["latest_charge"] = None if latest is None else barn.charge(**latest)
             return retrieve(intent, params, options)
 
