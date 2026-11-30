@@ -446,9 +446,16 @@ def app_client(app):
     later tests reuse a closed handle. Per-test data isolation still comes from
     the function-scoped ``isolated_app_database`` fixture below.
     """
+    from contextlib import ExitStack
+
     from fastapi.testclient import TestClient
 
-    with TestClient(app) as test_client:
+    with ExitStack() as lifespan:
+        # Starting the assembled app provisions the development catalog. An empty
+        # key seeds its local plans without a request to the real Stripe API.
+        with pytest.MonkeyPatch.context() as startup:
+            startup.setenv("STRIPE_API_KEY", "")
+            test_client = lifespan.enter_context(TestClient(app))
         yield test_client
 
 
