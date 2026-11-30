@@ -1,6 +1,4 @@
 """The platform may record a provider invoice void only when its own local effect is proven."""
-from unittest.mock import AsyncMock
-
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -150,18 +148,18 @@ def test_reconciliation_credits_only_an_attributed_local_void(run_void, monkeypa
             })
         before = await db.provider_invoices.find_one({"id": INVOICE})
         update = AsyncIOMotorCollection.update_one
-        invoice_updates = AsyncMock(wraps=update)
+        invoice_updates = []
 
         async def track_writes(collection, *args, **kwargs):
             if collection.name == "provider_invoices":
-                return await invoice_updates(collection, *args, **kwargs)
+                invoice_updates.append(args[0])
             return await update(collection, *args, **kwargs)
 
         monkeypatch.setattr(AsyncIOMotorCollection, "update_one", track_writes)
         response = await client.post(OPERATION + "/reconcile")
         assert response.status_code == 200, response.text
         assert response.json()["reconciled"] == outcome
-        assert invoice_updates.await_count == 0
+        assert invoice_updates == []
         assert await db.provider_invoices.find_one({"id": INVOICE}) == before
         operation = (await client.get(OPERATION)).json()
         success = outcome == "succeeded"
@@ -173,5 +171,47 @@ def test_reconciliation_credits_only_an_attributed_local_void(run_void, monkeypa
             assert operation["provider_ref"]["attributed_by"] == "local_state"
             assert (await client.post(OPERATION + "/reconcile")).json()["reconciled"] == "already_succeeded"
             assert await db.provider_billing_actions.count_documents({"operation_id": OP}) == 1
+
+    run_void(check)
+
+
+@pytest.mark.parametrize("exists", [True, False], ids=["changed", "missing"])
+def test_refusal_does_not_claim_an_unacknowledged_operation_state(run_void, monkeypatch, exists):
+    async def check(db, client):
+        if exists:
+            await db.provider_invoices.insert_one({"id": INVOICE, "status": "open"})
+        read = AsyncIOMotorCollection.find_one
+        update = AsyncIOMotorCollection.update_one
+        attempted = []
+        terminal_saves = []
+
+        async def admission(collection, *args, **kwargs):
+            if collection.name == "provider_invoices" and not attempted:
+                return {"id": INVOICE, "status": "open"}
+            return await read(collection, *args, **kwargs)
+
+        async def fenced(collection, selector, change, *args, **kwargs):
+            if collection.name == "provider_invoices":
+                attempted.append(selector)
+                return UpdateResult({"n": 0, "nModified": 0}, acknowledged=True)
+            if collection.name == operations.COLLECTION and change.get("$set", {}).get("state") == operations.STATE_NOT_EFFECTED:
+                terminal_saves.append(selector)
+                return UpdateResult({"n": 0, "nModified": 0}, acknowledged=True)
+            return await update(collection, selector, change, *args, **kwargs)
+
+        before = await db.provider_invoices.find_one({"id": INVOICE})
+        with monkeypatch.context() as fixture:
+            fixture.setattr(AsyncIOMotorCollection, "find_one", admission)
+            fixture.setattr(AsyncIOMotorCollection, "update_one", fenced)
+            response = await client.post(VOID, json=BODY)
+        assert len(attempted) == 1 and len(terminal_saves) == 1
+        assert response.status_code == (409 if exists else 404), response.text
+        result = response.json()
+        assert result["ok"] is False and result["audit_outcome"] == "refused"
+        operation = (await client.get(OPERATION)).json()
+        assert operation["state"] == "intent" and operation["receipt"] is None
+        assert await db.provider_billing_actions.count_documents({}) == 0
+        assert await db.provider_invoices.find_one({"id": INVOICE}) == before
+        assert "state" not in result
 
     run_void(check)
