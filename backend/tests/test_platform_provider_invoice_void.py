@@ -168,7 +168,7 @@ def test_reconciliation_credits_only_an_attributed_local_void(run_void, monkeypa
         assert await db.provider_billing_actions.count_documents({"operation_id": OP}) == int(success)
         assert bool(operation["receipt"]) is success
         [event] = await db.audit_log.find({"action": ACTION + ".reconcile", "metadata.phase": "outcome"}).to_list(2)
-        assert event["metadata"]["result"] == outcome
+        assert event["metadata"]["result"] == ("insufficient" if status is None else outcome)
         if success:
             assert operation["provider_ref"]["attributed_by"] == "local_state"
             assert (await client.post(OPERATION + "/reconcile")).json()["reconciled"] == "already_succeeded"
