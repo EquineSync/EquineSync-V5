@@ -88,9 +88,9 @@ RELEASED = ("The checkout the lookup bound for this invoice is no longer its ope
 # Ended by its own events, whose release of the claim has not finished (the whole-PR and eleventh reviews): the event's
 # retry finishes it, and no other checkout can start until it does.
 RELEASING = ("The checkout the lookup bound for this invoice was ended by its own events (an expiry, or a returned "
-             "bank transfer), and their release of its claim has not finished: Stripe retries the event, which "
-             "finishes it. If automatic retries have stopped, resend that event while it is eligible. The settle step "
-             "does not apply. Nothing was read or changed.")
+             "bank transfer), and their release of its claim has not finished. The original checkout claim is still "
+             "held. Stripe retries the event to finish releasing the claim. If automatic retries have stopped, resend "
+             "that event while it is eligible. The settle step does not apply.")
 # An invoice whose read-back failed (the eleventh review): its state after the call is not known.
 NOT_READ = {"status": "not_read", "command_state": "not_read"}
 CLAIM_UNRELEASED = ("The invoice was settled from Stripe's record of its payment, but its checkout claim could not be "

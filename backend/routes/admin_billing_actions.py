@@ -2099,20 +2099,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if bind is None and await db.billing_actions.find_one(
                 {"action": lookup.LEDGER_ACTION, "invoice_id": invoice_id, "verdict": lookup.BOUND}, {"_id": 1}):
             raise HTTPException(409, settle.RELEASED)  # bound once, then released by its own expiry or return
-        # The claim's release writes its receipt settled and then releases the invoice; a run again that finishes a
-        # release which stopped between the two finds the receipt settled (the third review of the settle PR).
-        # A bound attempt whose own expiry or returned transfer applied, and whose claim release has not finished yet
-        # (the event's retry finishes it), is its events' to release, not "never bound" (the whole-PR and eleventh
-        # reviews). Each writes the invoice before its release, so the invoice shows it: an expiry names the session it
-        # expired, and a return marks the settlement returned (the bind wrote this attempt's own settlement status).
-        if bind is not None and (invoice.get("last_expired_checkout_session_id") == bind["session_id"]
-                                 or invoice.get("settlement_status") == "returned"):
-            raise HTTPException(409, settle.RELEASING + lookup.RESEND_LIMIT + lookup.STAYS_HELD)
-        if (bind is None or invoice.get("stripe_checkout_session_id") != bind["session_id"] or not receipt
-                or receipt.get("session_id") != bind["session_id"] or receipt.get("bound_by_lookup") != bind["lookup_id"]):
+        if bind is None:
             raise HTTPException(409, settle.NOT_BOUND)
-        receipt_state = receipt.get("state")
+        active_session = invoice.get("stripe_checkout_session_id") == bind["session_id"]
+        expired_session = invoice.get("last_expired_checkout_session_id") == bind["session_id"]
+        matching_receipt = (receipt is not None and receipt.get("session_id") == bind["session_id"]
+                            and receipt.get("bound_by_lookup") == bind["lookup_id"])
+        receipt_state = (receipt or {}).get("state")
         ended = receipt_state in {"expired", "returned"}
+        # An expiry clears the active session and records its ID on the invoice before releasing the claim.
+        # Only its own matching terminal receipt can use that marker for the local report below.
+        own_expiry = receipt_state == "expired" and expired_session
+        if (expired_session or invoice.get("settlement_status") == "returned") and not (
+                matching_receipt and (own_expiry or (active_session and receipt_state == "returned"))):
+            raise HTTPException(409, settle.RELEASING + lookup.RESEND_LIMIT + lookup.STAYS_HELD)
+        if not matching_receipt or not (active_session or own_expiry):
+            raise HTTPException(409, settle.NOT_BOUND)
         if ended or (receipt_state == "settled" and not finishing):
             if receipt.get("invoice_id") != invoice_id:
                 raise HTTPException(409, settle.NOT_BOUND)
@@ -2134,9 +2136,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if (latest.get("financial_command") or {}).get("id") != command["id"]:
                 claim = " The original checkout claim is no longer held."
             elif ended:
-                claim = (" The original checkout claim is still held. Its event can finish releasing it. "
-                         "If automatic retries have stopped, resend that event while it is eligible."
-                         + lookup.RESEND_LIMIT + lookup.STAYS_HELD)
+                claim = " " + settle.RELEASING + lookup.RESEND_LIMIT + lookup.STAYS_HELD
             else:
                 claim = " The original checkout claim is still held." + settle.RETRY_PAYMENT_CONDITION
             raise HTTPException(409, receipt_note + observed + claim)
