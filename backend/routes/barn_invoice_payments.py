@@ -151,8 +151,7 @@ async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled
                          "invoice=%s checkout_session=%s payment_intent=%s recorded=%s",
                          PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"),
                          existing.get("stripe_payment_intent_id"))
-            refusal = (checkout_settle.unmatched_payment(existing) if operator_claim is not None
-                       else checkout_settle.ANOTHER_PAYMENT)
+            refusal = checkout_settle.unmatched_payment(existing)
             return ledger.STATUS_FAILED, f"{refusal} {invoice_id}", invoice_id
         await _finish_paid_claim(db, existing, obj, outcome)
         return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
