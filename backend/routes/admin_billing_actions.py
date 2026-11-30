@@ -107,6 +107,7 @@ from core.provider_payments import (
 from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled
 
 _LIVE_KEY_MODES = {"restricted_live", "secret_live"}
+_VOIDABLE_PROVIDER_INVOICE_STATUSES = ("draft", "open", "overdue")
 
 # FD-OPS-024 says "EquineSync administrators" — the platform tier, not the
 # barn-scoped `role` field. `support_admin`/`read_only_auditor` are
@@ -486,13 +487,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         return bool(getattr(result, "matched_count", 1))
 
-    async def _apply_provider_void_locally(operation_id: str, invoice_id: str, user: Dict[str, Any], reason: str) -> bool:
+    async def _provider_void_recorded(invoice_id: str, operation_id: str) -> Optional[bool]:
+        """Only this operation's atomic marker proves its void. None means the invoice is absent."""
+        invoice = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0, "void_operations": 1})
+        if invoice is None:
+            return None
+        return bool((invoice.get("void_operations") or {}).get(operation_id))
+
+    async def _apply_provider_void_locally(operation_id: str, invoice_id: str, user: Dict[str, Any],
+                                           reason: str) -> Optional[bool]:
         result = await db.provider_invoices.update_one(
-            {"id": invoice_id, f"void_operations.{operation_id}": {"$exists": False}},
+            {"id": invoice_id, "status": {"$in": _VOIDABLE_PROVIDER_INVOICE_STATUSES},
+             f"void_operations.{operation_id}": {"$exists": False}},
             {"$set": {"status": "void", "voided_at": _now_iso(), "voided_by": user.get("id"), "void_reason": reason,
                       f"void_operations.{operation_id}": {"at": _now_iso()}}},
         )
-        return bool(getattr(result, "matched_count", 1))
+        if result.matched_count:
+            return True
+        return await _provider_void_recorded(invoice_id, operation_id)
 
     async def _apply_provider_refund_locally(operation_id: str, invoice_id: str, amount_cents: int) -> str:
         now = _now_iso()
@@ -639,11 +651,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ref = row.get("provider_ref") or {}
         try:
             if action == "admin.billing.provider_invoice.void":
-                inv = await db.provider_invoices.find_one({"id": ctx.get("invoice_id")}, {"_id": 0, "status": 1, "void_operations": 1})
-                if inv is None:
-                    return {"kind": "insufficient", "reason": "missing_context" if not ctx.get("invoice_id") else "invoice_not_found"}
-                if (inv.get("void_operations") or {}).get(marker) or inv.get("status") == "void":
-                    return {"kind": "effected", "provider_ref": {"kind": "provider_invoice", "id": ctx.get("invoice_id"), "attributed_by": "local_state"}}
+                invoice_id = ctx.get("invoice_id")
+                if not invoice_id:
+                    return {"kind": "insufficient", "reason": "missing_context"}
+                recorded = await _provider_void_recorded(invoice_id, marker)
+                if recorded is None:
+                    return {"kind": "insufficient", "reason": "invoice_not_found"}
+                if recorded:
+                    return {"kind": "effected", "provider_ref": {"kind": "provider_invoice", "id": invoice_id, "attributed_by": "local_state"}}
                 return {"kind": "not_effected"}
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
             if action in ("admin.billing.refund", "admin.billing.provider_invoice.refund"):
@@ -701,14 +716,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"kind": "insufficient", "reason": "unsupported_action"}
 
     async def _complete_locally(row: Dict[str, Any], user: Dict[str, Any]) -> None:
-        """Idempotent by the per-operation markers: nothing here can apply twice."""
+        """Complete remaining effects. A provider void's atomic marker already proves its local write."""
         action, ctx, marker = row["action"], row.get("context") or {}, row["_id"]
         if action == "admin.billing.refund":
             await _apply_refund_locally(marker, ctx["stripe_payment_intent_id"], int(ctx["amount_cents"]))
         elif action == "admin.billing.void":
             await _apply_void_locally(marker, ctx["stripe_subscription_id"], "canceled", user, ctx.get("reason") or "")
-        elif action == "admin.billing.provider_invoice.void":
-            await _apply_provider_void_locally(marker, ctx["invoice_id"], user, ctx.get("reason") or "")
         elif action == "admin.billing.provider_invoice.refund":
             await _apply_provider_refund_locally(marker, ctx["invoice_id"], int(ctx["amount_cents"]))
 
@@ -1248,8 +1261,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 resp = {"ok": True, "noop": True, "status": "void", **op.summary()}
                 op.set_receipt(resp)
                 return resp
-            if invoice.get("status") in ("paid", "refunded"):
+            if invoice.get("status") in ("paid", "partially_refunded", "refunded"):
                 raise HTTPException(409, "A paid invoice cannot be voided; issue a refund instead.")
+            if invoice.get("status") not in _VOIDABLE_PROVIDER_INVOICE_STATUSES:
+                raise HTTPException(409, "This invoice cannot be voided in its current state.")
             await op.pin_context(invoice_id=invoice_id, reason=body.reason)
             async with audit.required_action(
                 action="admin.billing.provider_invoice.void", user=user, request=request,
@@ -1259,17 +1274,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # R-420-02: the local write can commit even when its acknowledgement is lost
                 act.effect_started()
                 op.effect_started()
-                await _apply_provider_void_locally(op.id, invoice_id, user, body.reason)
-                entry = await _ensure_provider_ledger(
-                    op.id, action="void", user=user, request=request, invoice_id=invoice_id,
-                    metadata={"reason": body.reason, "performed_by_platform_role": user.get("platform_role"),
-                              "audit_action_id": act.action_id},
-                )
-                ledger_id = entry.get("id") if isinstance(entry, dict) else None
-                act.note(ledger_entry_id=ledger_id)
-                await op.set_ledger_entry(ledger_id)
-            resp = ops.scrub_receipt({"ok": True, "status": "void", "action": entry, **act.summary(), **op.summary()})
+                recorded = await _apply_provider_void_locally(op.id, invoice_id, user, body.reason)
+                if recorded:
+                    entry = await _ensure_provider_ledger(
+                        op.id, action="void", user=user, request=request, invoice_id=invoice_id,
+                        metadata={"reason": body.reason, "performed_by_platform_role": user.get("platform_role"),
+                                  "audit_action_id": act.action_id},
+                    )
+                    ledger_id = entry.get("id") if isinstance(entry, dict) else None
+                    act.note(ledger_entry_id=ledger_id)
+                    await op.set_ledger_entry(ledger_id)
+                else:
+                    refusal_status = 404 if recorded is None else 409
+                    act.outcome_override = "refused"
+                    act.status_override = refusal_status
+                    op.defer(ops.STATE_NOT_EFFECTED, cause="invoice_not_found" if recorded is None else "invoice_changed")
             await op.set_audit_summary(act.summary())
+            if not recorded:
+                detail = "Invoice not found" if recorded is None else "This operation did not void the invoice. Refresh it before retrying."
+                return JSONResponse(status_code=refusal_status,
+                                    content={"ok": False, "detail": detail, "state": ops.STATE_NOT_EFFECTED,
+                                             **act.summary(), **op.summary()})
+            resp = ops.scrub_receipt({"ok": True, "status": "void", "action": entry, **act.summary(), **op.summary()})
             op.set_receipt(resp)
         return resp
 
