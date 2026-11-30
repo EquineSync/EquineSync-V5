@@ -83,7 +83,7 @@ test("FF-17-R006 the adult sees the server’s estimate, shared inputs and party
   expect(screen.queryByText(/Base amount · \$10\.00.*Parties: 3/)).not.toBeNull();
   expect(screen.queryByText(estimates.label)).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Edit estimate" })).toBeNull();
-  expect(screen.queryByText("Family limit · $576.13")).not.toBeNull();
+  expect(screen.queryByText("Spending limit · $576.13")).not.toBeNull();
 });
 
 test("FF-17-R007 personal duties, approvals and ride time are separate from the shared itinerary", async () => {
@@ -471,7 +471,7 @@ test.each([["source.reference is required.", "Enter the source reference."],
   expect(screen.queryByText(detail)).toBeNull();
 });
 
-test("FF-17-R006 the child's limit explains that any guardian can see and change it; both guardians read and edit the same rider key", async () => {
+test("FF-17-R006 guardians who can sign Casey up for events read and edit the same child's spending limit", async () => {
   let current = { ...estimates, items: undefined, my_budgets: {} };
   answers[base + "/estimate"] = () => current;
   const writes = [];
@@ -483,26 +483,26 @@ test("FF-17-R006 the child's limit explains that any guardian can see and change
   });
   const first = open("costs", false, { id: "guardian-a" });
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText("If Casey is a child, this limit is shared by Casey's family and any guardian of Casey can see it and change it.")).not.toBeNull();
+  expect(screen.queryByText("If Casey is a child, every guardian who can sign Casey up for events shares this one limit and can see and change it. Casey does not see it.")).not.toBeNull();
   const edit = async amount => {
     const button = screen.queryByRole("button", { name: "Edit limit for Casey" });
     expect(button).not.toBeNull();
     fireEvent.click(button);
-    fireEvent.change(screen.getByLabelText("Family limit in dollars"), { target: { value: amount } });
+    fireEvent.change(screen.getByLabelText("Spending limit in dollars"), { target: { value: amount } });
     fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
-    await waitFor(() => expect(screen.queryByText("Family limit saved.")).not.toBeNull());
+    await waitFor(() => expect(screen.queryByText("Spending limit saved.")).not.toBeNull());
   };
   await edit("300");
   first.unmount();
   const second = open("costs", false, { id: "guardian-b" });
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText("If Casey is a child, this limit is shared by Casey's family and any guardian of Casey can see it and change it.")).not.toBeNull();
-  expect(screen.queryByText("Family limit · $300.00")).not.toBeNull();
+  expect(screen.queryByText("If Casey is a child, every guardian who can sign Casey up for events shares this one limit and can see and change it. Casey does not see it.")).not.toBeNull();
+  expect(screen.queryByText("Spending limit · $300.00")).not.toBeNull();
   await edit("325.29");
   second.unmount();
   open("costs", false, { id: "guardian-a" });
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText("Family limit · $325.29")).not.toBeNull();
+  expect(screen.queryByText("Spending limit · $325.29")).not.toBeNull();
   expect(writes).toEqual([["guardian-a", base + "/budget", "r1", 3, 30000, false],
     ["guardian-b", base + "/budget", "r1", 4, 32529, false]]);
 });
@@ -516,11 +516,11 @@ test.each([false, true])("FF-17-R006 a currently shared family limit preserves i
   const edit = screen.queryByRole("button", { name: "Edit limit for Casey" });
   expect(edit).not.toBeNull();
   fireEvent.click(edit);
-  expect(screen.queryByLabelText("Family limit in dollars")?.value).toBe("1.00");
+  expect(screen.queryByLabelText("Spending limit in dollars")?.value).toBe("1.00");
   const revoke = screen.queryByRole("checkbox", { name: "Stop sharing with staff" });
   expect(revoke).not.toBeNull();
   if (stop) fireEvent.click(revoke);
-  fireEvent.change(screen.getByLabelText("Family limit in dollars"), { target: { value: "0" } });
+  fireEvent.change(screen.getByLabelText("Spending limit in dollars"), { target: { value: "0" } });
   fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   expect(api.put.mock.calls[0].slice(0,2)).toEqual([base + "/budget", { rider_id: "r1",
@@ -533,14 +533,15 @@ test("FF-17-R006 the proposed sharing audience is withheld for a private limit; 
   api.put.mockResolvedValue({ data: { ...saved, my_budgets: {} } });
   open("costs", false);
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText("Family limit · $0.00")).not.toBeNull();
+  expect(screen.queryByText("Spending limit · $0.00")).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Edit limit for Casey" }));
   expect(screen.queryAllByRole("checkbox", { name: /shar/i })).toHaveLength(0);
-  expect(screen.queryByText("If you share it, the event's trainer and the barn's management can see it.")).toBeNull();
+  expect(screen.queryByText("If you share it, trainers and managers at this barn, barn administrators, and people given training-management access here can see it.")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Remove limit" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   expect(api.put.mock.calls[0].slice(0,2)).toEqual([base + "/budget", { rider_id: "r1",
     version: 3, max_cents: null, share_with_trainer: false, request_id: expect.any(String) }]);
+  await waitFor(() => expect(screen.queryByText("Spending limit removed.")).not.toBeNull());
 });
 
 test("FF-17-R006 a family may set only a server-returned eligible party's limit, irrespective of the event roster", async () => {
@@ -580,7 +581,7 @@ test("FF-17-R006 an existing eligible limit remains accessible without a current
   answers[base + "/estimate"] = { ...estimates, parties: {}, my_budgets: { r1: { max_cents: 10000000, share_with_trainer: false } } };
   open("costs", false);
   await screen.findByText(estimates.label);
-  expect(screen.queryByText("Family limit · $100000.00")).not.toBeNull();
+  expect(screen.queryByText("Spending limit · $100,000.00")).not.toBeNull();
   expect(screen.queryByRole("button", { name: "Edit limit for Casey" })).not.toBeNull();
 });
 test("FF-17-R006 an unreadable sharing setting withholds edits until the family can reread the limit", async () => {
@@ -640,7 +641,8 @@ test.each(["trip_departed", "trip_cancelled", "event_cancelled"])("FF-17-R004 a 
 test("FF-17-R006 an adult viewing their own limit sees a child-only rule without an assertion about their own guardians", async () => {
   open("costs", false, { id: "adult-self", role: "rider", minor_status: "adult" });
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText("If Casey is a child, this limit is shared by Casey's family and any guardian of Casey can see it and change it.")).not.toBeNull();
+  expect(screen.queryByText("If Casey is a child, every guardian who can sign Casey up for events shares this one limit and can see and change it. Casey does not see it.")).not.toBeNull();
+  expect(screen.queryByText("No spending limit is set.")).not.toBeNull();
   expect(screen.queryByText("This limit is shared by Casey's family. Any guardian of Casey can see it and change it.")).toBeNull();
   expect(screen.queryByRole("button", { name: "Edit limit for Casey" })).not.toBeNull();
   expect(api.get.mock.calls.map(([url]) => url)).toEqual(["/training-events/capabilities", base, base + "/estimate"]);

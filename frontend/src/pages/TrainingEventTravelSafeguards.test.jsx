@@ -37,10 +37,10 @@ function open(section, staff) {
 
 beforeEach(() => jest.clearAllMocks());
 
-test("FF-17-R006 the current shared limit names the staff who have training-management access at this barn", async () => {
+test("FF-17-R006 the existing share names the barn trainers, managers, administrators and people given training-management access", async () => {
   open("costs", false);
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText("This limit is currently shared with staff who have training-management access at this barn.")).not.toBeNull();
+  expect(screen.queryByText("If you share it, trainers and managers at this barn, barn administrators, and people given training-management access here can see it.")).not.toBeNull();
 });
 
 test("FF-17-R007 server can_consent true still offers no location consent action", async () => {
@@ -53,7 +53,7 @@ test("FF-17-R007 server can_consent true still offers no location consent action
   expect(consent.queryAllByRole("switch")).toHaveLength(0);
 });
 
-test("FF-17-R004 a whitespace-only trip cancellation reason makes no request and keeps the required reason field", async () => {
+test("FF-17-R004 a whitespace-only trip cancellation reason shows a focused validation message without sending a write", async () => {
   open("transport", true);
   fireEvent.click(await screen.findByRole("button", { name: "Cancel Return trailer" }));
   const reason = screen.getByLabelText("Reason for cancellation");
@@ -63,10 +63,15 @@ test("FF-17-R004 a whitespace-only trip cancellation reason makes no request and
   expect(api.post).not.toHaveBeenCalled();
   expect(screen.queryByLabelText("Reason for cancellation")?.value).toBe("   ");
   expect(reason.required).toBe(true);
+  const alert = screen.queryByRole("alert");
+  expect(alert?.textContent).toBe("Enter a reason.");
+  expect([reason, alert]).toContain(document.activeElement);
+  fireEvent.change(reason, { target: { value: "New reason" } });
+  expect(screen.queryByText("Enter a reason.")).toBeNull();
   expect(screen.queryByText("Trip cancelled.")).toBeNull();
 });
 
-test("FF-17-R004 a whitespace-only observation correction reason makes no request and keeps the required reason field", async () => {
+test("FF-17-R004 a whitespace-only observation correction reason shows a focused validation message without sending a write", async () => {
   open("transport", true);
   fireEvent.click(await screen.findByRole("button", { name: "Correct loaded at 2026-12-01 08:05" }));
   const reason = screen.getByLabelText("Reason for correction");
@@ -76,6 +81,11 @@ test("FF-17-R004 a whitespace-only observation correction reason makes no reques
   expect(api.post).not.toHaveBeenCalled();
   expect(screen.queryByLabelText("Reason for correction")?.value).toBe("   ");
   expect(reason.required).toBe(true);
+  const alert = screen.queryByRole("alert");
+  expect(alert?.textContent).toBe("Enter a reason.");
+  expect([reason, alert]).toContain(document.activeElement);
+  fireEvent.change(reason, { target: { value: "New reason" } });
+  expect(screen.queryByText("Enter a reason.")).toBeNull();
   expect(screen.queryByText("Observation saved.")).toBeNull();
 });
 
@@ -87,4 +97,17 @@ test("FF-17-R006 a single decimal digit in a dollar estimate sends 1.5 dollars a
   await act(async () => {});
   expect(api.put.mock.calls[0]?.[0]).toBe(base + "/estimate");
   expect(api.put.mock.calls[0]?.[1].items[0].amount_cents).toBe(150);
+});
+
+test("FF-17-R006 a grouped dollar estimate submits exact cents through the edit form", async () => {
+  open("costs", true);
+  fireEvent.click(await screen.findByRole("button", { name: "Edit estimate" }));
+  const amount = screen.getByLabelText("Amount in dollars");
+  fireEvent.change(amount, { target: { value: "1,23.4" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save estimate" }));
+  expect(api.put).not.toHaveBeenCalled();
+  fireEvent.change(amount, { target: { value: "$1,234.56" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save estimate" }));
+  await act(async () => {});
+  expect(api.put.mock.calls.map(([path, body]) => [path, body.items[0].amount_cents])).toEqual([[base + "/estimate", 123456]]);
 });
