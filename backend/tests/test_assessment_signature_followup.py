@@ -1,4 +1,5 @@
 """Ordinary trigger recovery for synthetic signed corrections."""
+from datetime import datetime, timezone
 from functools import partial
 
 import pytest
@@ -56,20 +57,70 @@ def test_newer_signature_retires_unstarted_ordinary_delivery(client, family):
     assert (notice["event_id"], notice["user_id"]) == (latest["id"], GUARDIAN)
     assert signing_recipients(family, latest) == {GUARDIAN} and signing_recipients(family, older) == set()
     assert releases(family, latest["id"]) == releases(family, older["id"]) == []
+    appoint(client, OTHER)
+    assert correction(client, row) == older
+    staff_read(client)
+    assert inbox(family, older, latest) == [notice] and held(family, older) is None and held(family, latest) is None
+    assert not family.rider_assessments.count_documents({
+        "id": {"$in": [older["id"], latest["id"]]}, "notice_work": {"$exists": True}})
 
 
-@pytest.mark.parametrize("trigger", ["public-replay", "staff-after-supersession", "staff-after-clearance"])
+def test_staff_read_finishes_first_callback_after_its_inbox_insert_rolls_back(client, family, monkeypatch):
+    row = original(client)
+    restrict_link(client)
+    signed, notify = sign_version(client, family, row)
+    assert signed["guardian_link_lapsed"]
+    with deferred_eligibility_hook():
+        lift_link(client)
+    read_receipts = ra._confirmed_recipients
+    observed = []
+
+    async def interrupted_refresh(store, rider, signed_id):
+        recipients = await read_receipts(store, rider, signed_id)
+        if signed_id == signed["id"]:
+            observed.append((store.session.in_transaction, recipients))
+            if recipients:
+                raise RuntimeError("Synthetic receipt refresh interrupted after insert")
+        return recipients
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ra, "_confirmed_recipients", interrupted_refresh)
+        assert client.portal.call(partial(notify, fresh=True))["failed"] == ["*"]
+    assert observed == [(True, []), (True, [GUARDIAN])]
+    assert held(family, signed) is None and inbox(family, signed) == []
+    assert signing_recipients(family, signed) == set()
+    staff_read(client)
+    receipt, = inbox(family, signed)
+    assert (receipt["user_id"], receipt["occurred_at"]) == (GUARDIAN, signed["signed_at"])
+    for _ in range(2):
+        assert correction(client, row) == signed
+        staff_read(client)
+        assert signing_recipients(family, signed) == {GUARDIAN} and inbox(family, signed) == [receipt]
+        assert held(family, signed) is None and releases(family, signed["id"]) == []
+        assert "notice_work" not in family.rider_assessments.find_one({"id": signed["id"]})
+
+
+@pytest.mark.parametrize("trigger", ["public-replay", "staff-after-supersession", "staff-after-clearance", "parked"])
 def test_uncertain_case_skip_is_accounted_once_for_the_observed_version(client, family, monkeypatch, trigger):
     row = original(client)
     case = file_report(client)["id"]
+    if trigger == "parked":
+        restrict_link(client)
     signed, notify = sign_version(client, family, row)
+    if trigger == "parked":
+        client.portal.call(partial(notify, fresh=False))
+        assert held(family, signed)["released_at"] is None
 
     async def unavailable(*args):
         raise RuntimeError("Synthetic protected report lookup unavailable")
 
     with monkeypatch.context() as patch:
         patch.setattr(safeguarding, "notice_cases", unavailable)
-        assert client.portal.call(partial(notify, fresh=True))["uncertain"]
+        result = client.portal.call(partial(notify, fresh=True))
+        if trigger == "parked":
+            assert result["failed"] == ["*"]
+        else:
+            assert result["uncertain"]
     action = "safeguarding.guardian_notice_held"
     source = {"id": signed["id"]}
     assert not family.rider_assessments.find_one(source).get("notice_skips_recorded")
@@ -86,11 +137,46 @@ def test_uncertain_case_skip_is_accounted_once_for_the_observed_version(client, 
         later, _ = sign_version(client, family, signed, key="synthetic-next", rating="secure")
         staff_read(client)
         assert inbox(family, later) == []
+    elif trigger == "parked":
+        staff_read(client)
+        assert held(family, signed)["released_at"] is None
     else:
         assert correction(client, row) == signed
     entry, = releases(family, case, action)
     assert entry["metadata"] == {"held": 1} and entry["actor_user_id"] is None
     assert family.rider_assessments.find_one(source)["notice_skips_recorded"]
+    staff_read(client)
+    assert releases(family, case, action) == [entry] and inbox(family, signed) == []
+    assert releases(family, signed["id"], "rider_assessment.guardian_notice_skipped") == []
+
+
+def test_staff_route_accounts_only_observed_skips_using_the_later_case_and_check_time(client, family, monkeypatch):
+    row = original(client)
+
+    async def unavailable(*args):
+        raise RuntimeError("Synthetic case lookup unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(safeguarding, "notice_cases", unavailable)
+        signed = correction(client, row)
+    key = {"id": signed["id"]}
+    assert family.rider_assessments.find_one(key)["notice_skip_candidates"] == [GUARDIAN]
+    assert "notice_skip_candidates" not in signed and inbox(family, signed) == []
+    case = file_report(client)["id"]  # This case did not exist at signature time.
+    with deferred_eligibility_hook():
+        appoint(client, OTHER)
+    family.users.update_one({"id": OTHER}, {"$set": {"account_status": "suspended"}})
+    action = "safeguarding.guardian_notice_held"
+    assert releases(family, case, action) == []
+    before = datetime.now(timezone.utc)
+    staff_read(client)
+    after = datetime.now(timezone.utc)
+    entry, = releases(family, case, action)
+    assert datetime.fromisoformat(signed["signed_at"]) <= before <= datetime.fromisoformat(entry["ts"]) <= after
+    assert entry["resource_type"] == "safeguarding_report" and entry["metadata"] == {"held": 1}
+    assert all(entry[field] is None for field in ("actor_user_id", "actor_role", "actor_email", "ip", "user_agent"))
+    source = family.rider_assessments.find_one(key)
+    assert source["notice_skips_recorded"] and {"notice_skip_candidates", "notice_work"}.isdisjoint(source)
     staff_read(client)
     assert releases(family, case, action) == [entry] and inbox(family, signed) == []
     assert releases(family, signed["id"], "rider_assessment.guardian_notice_skipped") == []
@@ -111,10 +197,10 @@ def test_moved_rider_reloads_original_receipt_checkpoint(client, family, bound):
     reassign(client, target, 0)
     for _ in range(2):
         staff_read(client)
-        assert correction(client, row) == signed
         checkpoint = held(family, signed)["release_receipt_checkpoint"]
         assert checkpoint == {"assessment_id": signed["id"], "version": signed["version"], "guardians": [GUARDIAN],
                               "student_profile_id": "s_minor" if bound else None}
+        assert correction(client, row) == signed
         private = releases(family, case, CASE_RELEASE)
         assert [r["metadata"] for r in private] == ([{"outcome": "sent", "guardians": 1}] if bound else [])
         counts = list(family.rider_assessment_unattributed_receipt_counts.find({"_id.assessment_id": signed["id"]}))
@@ -146,3 +232,35 @@ def test_eligibility_trigger_visits_every_page_of_open_rider_work(client, family
         assert receipt["user_id"] == OTHER and held(family, version)["released_at"]
         release, = releases(family, version["id"])
         assert release["metadata"]["guardians"] == [OTHER]
+
+
+def test_eligibility_selector_visits_101_waiting_lineages_in_one_rider_scope(client, family, monkeypatch):
+    """Exercise the real page size and selector only. The two-page route test exercises delivery."""
+    from test_assessment_saved_receipt_bookkeeping import waiting_second_version
+
+    version = waiting_second_version(client, family)
+    template = held(family, version)
+    assert template["state"] == ra.WAITING_NO_GUARDIAN
+    rows = []
+
+    def add_lineage(label, **scope):
+        lineage = f"synthetic-selector-{label}"
+        rows.append({**template, **scope, "_id": lineage, "id": lineage, "assessment_id": f"{lineage}-v2"})
+        return lineage
+
+    expected = [template["_id"]] + [add_lineage(f"{i:03}") for i in range(100)]
+    add_lineage("different-rider", rider_id="r_unlinked")
+    add_lineage("different-barn", barn_id="barn_ra_other")
+    family.rider_assessment_held_notices.insert_many(rows)
+    visited = []
+
+    async def select_only(db, query, rider, actor, request, *, include_waiting):
+        assert include_waiting
+        visited.append(query["_id"])
+        return 0  # Earlier rows remain waiting and continue matching the selector.
+
+    monkeypatch.setattr(ra, "_ordinary_release", select_only)
+    appoint(client, OTHER)
+    assert visited == sorted(expected)
+    assert family.rider_assessment_held_notices.count_documents({
+        "_id": {"$in": expected}, "state": ra.WAITING_NO_GUARDIAN, "released_at": None}) == 101
