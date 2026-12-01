@@ -72,9 +72,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                          "version": view["version"],
                                          # C34: management corrected a minor whose guardian link had lapsed
                                          "guardian_link_lapsed": bool(view.get("guardian_link_lapsed"))}, _db=db)
-        if not signed and view.get("guardian_link_lapsed"):
-            await ra.replay_held_correction(db, user, view, request=request)
-            return view
         await ra.notify_guardians(db, user, view, fresh=signed, request=request)
         if not view.get("guardian_link_lapsed"):
             await ra.release_held_notices_for_rider(db, user, view["rider_id"], request=request)

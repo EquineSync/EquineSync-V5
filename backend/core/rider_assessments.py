@@ -576,9 +576,12 @@ async def notify_guardians(db, user, signed: Dict[str, Any], *, fresh: bool, req
       the skip audited once, on the call that signed.
     * One notice per signed version and guardian, keyed on _id, so a replay or a retry tells no one twice.
       A write that fails is logged and audited; it is made good only if the client retries the request.
+    * A parked correction uses the lineage release transaction, which reports the released lineage.
     * Nothing here raises: the signature stands whatever happens to the notice."""
     from core import audit
     try:
+        if (signed.get("version") or 1) > 1:
+            return await _notice_transaction(db, _correction_notice, user, signed, fresh=fresh, request=request)
         return await _notify(db, user, signed, fresh=fresh, request=request)
     except Exception:
         logger.warning("Assessment guardian notice recipients could not be confirmed")
@@ -595,7 +598,7 @@ def _restricts_communication(link: Dict[str, Any]) -> bool:
     return AUTHORITY_SCOPE_COMMUNICATION in scopes or WORKFLOW_MESSAGING in workflows
 
 
-async def guardian_audience(db, rider: Dict[str, Any], *, assessment=False) -> Dict[str, Any]:
+async def guardian_audience(db, rider: Dict[str, Any], *, assessment=False, lock_sources=False) -> Dict[str, Any]:
     """Which of a minor rider's guardians may be told about them, by the student profile (C47, HLF-115, C48).
 
     ``{"reasons": {guardian: None (tell) or why not}, "cases": {guardian: case id}, "uncertain": bool,
@@ -610,10 +613,19 @@ async def guardian_audience(db, rider: Dict[str, Any], *, assessment=False) -> D
     try:
         from core.safeguarding import notice_cases
         withheld, cases = await notice_cases(db, rider.get("student_profile_id"))   # one read decides both
-    except Exception:  # fail closed: no guardian is told while it cannot be known who is withheld
+    except Exception as error:  # fail closed: no guardian is told while it cannot be known who is withheld
+        if lock_sources and isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError"):
+            raise
         logger.warning("Protected-report holds could not be read for guardian notices")
         withheld, cases, uncertain = set(), {}, True
-    return await _audience_from_snapshot(db, rider, snapshot, withheld, cases, uncertain, assessment=assessment)
+    audience = await _audience_from_snapshot(db, rider, snapshot, withheld, cases, uncertain,
+                                             assessment=assessment, lock_sources=lock_sources)
+    if lock_sources:
+        for link, _ in snapshot:
+            uid = link.get("guardian_user_id")
+            if uid and audience["reasons"][str(uid)] is None:
+                await _lock_recheck_source(db, "guardian_links", link)
+    return audience
 
 
 async def _audience_from_snapshot(db, rider, snapshot, withheld, cases, uncertain, *, assessment=False, lock_sources=False):
@@ -738,17 +750,18 @@ def _failed_notice_audit(actor, request, rider, signed_id, uid, cases):
             "outcome": "failed", "metadata": {"guardian_user_id": uid}}
 
 
-async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None) -> Dict[str, List[str]]:
+async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None, rider=None) -> Dict[str, List[str]]:
     from core import audit
     from core.tenancy import barn_filter
     pa = _pa()
-    rider = await db.riders.find_one(barn_filter(user, {"id": signed["rider_id"]}), {"_id": 0}) or {}
+    if rider is None:
+        rider = await db.riders.find_one(barn_filter(user, {"id": signed["rider_id"]}), {"_id": 0})
     out: Dict[str, List[str]] = {"notified": [], "skipped": [], "failed": []}
     if not rider or not await pa._is_minor(db, user, rider):  # an early exit: an adult's profile has no guardian links here
         return out
     corrected = (signed.get("version") or 1) > 1
     now = _te()._now()
-    audience = await guardian_audience(db, rider, assessment=True)
+    audience = await guardian_audience(db, rider, assessment=True, lock_sources=corrected)
     verified, cases = audience["verified"], audience["cases"]  # the hold decision uses this same read
     if audience["uncertain"]:
         out["uncertain"] = ["guardian_notice_exceptions"]
@@ -775,7 +788,9 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
                 out["notified"].append(guardian)
             else:
                 out["skipped"].append(guardian)
-        except Exception:
+        except Exception as error:
+            if corrected and isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError"):
+                raise
             logger.warning("Assessment guardian inbox write could not be confirmed")
             out["failed"].append(guardian)
             await audit.record(**_failed_notice_audit(user, request, rider, signed["id"], guardian, cases), _db=db)
@@ -796,7 +811,7 @@ async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
     """One held notice per record (lineage): a later held correction replaces it, so release tells once. Only a
     higher version replaces it, so a replayed older request never brings back an earlier version."""
     lineage, version = signed.get("lineage_id") or signed["id"], signed.get("version") or 1
-    await _indexes(db)
+    # correct() initialized the indexes before this notice transaction.
     try:
         result = await db[HELD_NOTICES].update_one(
             {"_id": lineage, "version": {"$lt": version}},
@@ -883,33 +898,64 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *,
     return released
 
 
-async def _ordinary_release(db, query, rider, actor, request):
+async def _notice_transaction(db, operation, *args, **kwargs):
     from core.student_contact_authority import Store
 
-    async def release(session):
-        return await _release_lineage(Store(db, session), query, rider.get("student_profile_id"), actor, request,
-                                      ordinary=True)
+    async def apply(session):
+        return await operation(Store(db, session), *args, **kwargs)
 
+    async with await db.client.start_session() as session:
+        return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                              write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+
+
+async def _ordinary_release(db, query, rider, actor, request):
     try:
-        async with await db.client.start_session() as session:
-            return await session.with_transaction(release, read_concern=ReadConcern("snapshot"),
-                                                  write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        return await _notice_transaction(db, _release_lineage, query, rider.get("student_profile_id"), actor, request,
+                                         ordinary=True)
     except Exception:
         logger.warning("Held assessment notice release could not be confirmed")
         return None
 
 
-async def replay_held_correction(db, user, signed, request=None):
-    """Retry the signed, lapsed-link version through its lineage even if its original park was interrupted."""
-    try:
-        rider = await db.riders.find_one({"id": signed["rider_id"], "barn_id": user["barn_id"]})
-        if rider:
-            await _hold(db, signed, rider)
-            query = {"_id": signed["lineage_id"], "assessment_id": signed["id"], "barn_id": user["barn_id"],
-                     "rider_id": rider["id"], "released_at": None}
-            await _ordinary_release(db, query, rider, user, request)
-    except Exception:
-        logger.warning("Held correction retry could not be confirmed")
+async def _correction_notice(store, user, signed, *, fresh, request):
+    """Park, release or send from one snapshot, contending with other deliveries even before a held row exists."""
+    from core.safeguarding import advance_admission_fence
+    from core.tenancy import barn_filter
+
+    result = {"notified": [], "skipped": [], "failed": []}
+    rider = await store.riders.find_one(barn_filter(user, {"id": signed["rider_id"]}))
+    if not rider:
+        return result
+    barn, sid = rider["barn_id"], rider.get("student_profile_id")
+    query = {"_id": signed.get("lineage_id") or signed["id"], "barn_id": barn, "rider_id": rider["id"]}
+    held = await store[HELD_NOTICES].find_one(query)
+    if held and held["assessment_id"] == signed["id"]:
+        if held.get("released_at"):
+            return result
+    else:
+        if held and (held.get("version") or 1) >= signed["version"]:
+            return result
+        # _release_lineage takes these fences for a parked version. Take them here
+        # before either sending normally or creating its first park in this snapshot.
+        if sid:
+            await advance_admission_fence(store.db, barn, sid, session=store.session)
+            profile = await store.student_profiles.find_one({"id": sid, "barn_id": barn})
+            if profile:
+                await _lock_recheck_source(store, "student_profiles", profile)
+        await _lock_recheck_source(store, "riders", rider)
+        if fresh or not signed.get("guardian_link_lapsed"):
+            return await _notify(store, user, signed, rider=rider, fresh=fresh, request=request)
+        # A signed lapsed-link correction can outlive its first attempt to park.
+        await _hold(store, signed, rider)
+
+    released = await _release_lineage(store, {**query, "assessment_id": signed["id"], "released_at": None},
+                                      sid, {**user, "barn_id": barn}, request, ordinary=True)
+    if released is None:
+        result["failed"] = ["*"]
+    elif released:
+        result["released"] = [query["_id"]]
+    return result
 
 
 async def release_held_notices_for_rider(db, user, rider_id: str, request=None) -> int:
@@ -1006,12 +1052,13 @@ async def _release_case_parties(store, rider, subjects, people):
     if not subjects:
         return subjects
     parties = dict(subjects)
+    matching_case = {"barn_id": rider["barn_id"], "student_profile_id": rider["student_profile_id"],
+                     "about_user_id": {"$in": list(subjects)}}
     for uid in sorted(uid for uid in set(people) if uid and uid not in subjects):
         report = await store.safeguarding_reports.find_one(
-            {"barn_id": rider["barn_id"], "student_profile_id": rider["student_profile_id"],
-             "guardian_notice_exception": True, "reported_by_user_id": uid},
+            {**matching_case, "reported_by_user_id": uid},
             {"about_user_id": 1}, sort=[("created_at", 1), ("id", 1)])
-        if report and report.get("about_user_id") in subjects:
+        if report:
             parties[uid] = subjects[report["about_user_id"]]
     return parties
 

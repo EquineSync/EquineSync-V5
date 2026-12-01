@@ -1008,7 +1008,9 @@ def build_router(
         )
         await audit.record(action="student_guardian.link_restriction_lifted", user=user, request=request, resource_type="guardian_link",
                            resource_id=link_id, outcome="success", metadata=audit_safe_guardian_minor_metadata(gate), _db=db)
-        await _release_held_assessment_notices(db, user, barn_id, student_id, request)
+        from core.care_editor_commands import postcommit_assessment_sources
+        with postcommit_assessment_sources():
+            await _release_held_assessment_notices(db, user, barn_id, student_id, request)
         return {"ok": True, "link": await db.guardian_links.find_one({"id": link_id}, {"_id": 0}), "lesson_ready_decision": gate.get("decision")}
 
     @router.post("/{student_id}/guardian-links/{link_id}/revoke")
