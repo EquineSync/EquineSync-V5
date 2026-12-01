@@ -14,9 +14,10 @@ jest.mock("sonner", () => ({ toast: { error: jest.fn() } }));
 
 const day = "2030-01-09";
 const earlier = "2030-01-06";
-const openRow = { id: "work1", version: 3, horse_id: "h1", trainer_user_id: "tr1", date: earlier,
-  slot: 2, planned_category: "ride", state: "open", carried_from_earlier_day: true };
-const completed = { ...openRow, state: "completed", version: 4, suggested_update: earlier + ": lunge 15 min, hand walk.",
+const workRow = { id: "work1", version: 3, horse_id: "h1", trainer_user_id: "tr1", date: earlier,
+  slot: 2, planned_category: "ride" };
+const openRow = { ...workRow, state: "open", carried_from_earlier_day: true };
+const completed = { ...workRow, state: "completed", version: 4, suggested_update: earlier + ": lunge 15 min, hand walk.",
   completion: { performer_user_id: "tr2", segments: [{ category: "lunge", measured_minutes: 15 }, { category: "hand_walk", measured_minutes: null }],
     notes: null, notes_pending: true, brief_update: null } };
 const coach = { role: "trainer", id: "tr1", barn_id: "barn1", full_name: "Avery" };
@@ -164,7 +165,7 @@ test.each([
 ])("R003 %s identifies the horse and its open and settled enrollments", async (_case, truncated, otherHorses) => {
   const first = { ...openRow, date: day, carried_from_earlier_day: false,
     enrollment_id: "enrollment-flatwork", program_id: "program-flatwork" };
-  const settled = { ...completed, id: "work2", date: day, carried_from_earlier_day: false,
+  const settled = { ...completed, id: "work2", date: day,
     enrollment_id: "enrollment-groundwork", program_id: "program-groundwork",
     suggested_update: day + ": lunge 15 min, hand walk." };
   setup(date => ok({ ...empty, date, open: date === day ? [first] : [],
