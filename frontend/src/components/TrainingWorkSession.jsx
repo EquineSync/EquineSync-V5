@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { readFailure } from "../lib/readFailure";
-import { isRow } from "../hooks/useWidgetRead";
 import { useRequestIds } from "../lib/riderAssessments";
 import { workCategories, activityName } from "../lib/trainingWork";
+import { useWorkOptions, OptionPages } from "./TrainingWorkOptions";
 import { StatusPill } from "./Primitives";
 
 const emptySegment = () => ({ category: "", minutes: "" });
@@ -20,7 +20,11 @@ function matchesActualWork(actual, expected) {
     });
 }
 
-function CompletionForm({ roster, retryRoster, busy, save }) {
+const performerRow = row => typeof row.full_name === "string";
+
+function CompletionForm({ row, requestConfig, onUnavailable, busy, save }) {
+  const roster = useWorkOptions(`/training-work/${encodeURIComponent(row.id)}/performer-options`,
+    requestConfig, performerRow, onUnavailable);
   const [performer, setPerformer] = useState("");
   const [segments, setSegments] = useState([emptySegment()]);
   const [notes, setNotes] = useState("");
@@ -30,22 +34,22 @@ function CompletionForm({ roster, retryRoster, busy, save }) {
   }
   function submit(event) {
     event.preventDefault();
-    if (!performer || segments.some(segment => !segment.category)) return;
+    const person = roster.rows.find(option => option.id === performer);
+    if (!person || roster.status === "loading" || segments.some(segment => !segment.category)) return;
     save("complete", { performer_user_id: performer, segments: segments.map(({ category, minutes }) => ({
       category, ...(minutes ? { measured_minutes: Number(minutes) } : {}),
-    })), ...(notes.trim() ? { notes: notes.trim() } : {}) }, "Completion saved.");
+    })), ...(notes.trim() ? { notes: notes.trim() } : {}) }, "Completion saved.", person.full_name);
   }
-  if (roster.status === "loading") return <p role="status">Loading performers…</p>;
-  if (roster.status === "failed") return <p role="alert">Performers could not be loaded.{" "}
-    <button className={button} onClick={retryRoster}>Try again</button></p>;
-  if (!roster.people.length) return <p>No performers are available to select.</p>;
+  if (roster.code === 409) return <p role="status">Completion is unavailable. Return to the queue to review this session.</p>;
+  if (roster.status === "ready" && !roster.rows.length) return <p>No performers are available to select.</p>;
   return <form onSubmit={submit}>
-    <fieldset disabled={busy} className="grid gap-3 mt-3">
+    <OptionPages read={roster} noun="Performers" disabled={busy} />
+    {roster.rows.length > 0 && <fieldset disabled={busy} className="grid gap-3 mt-3">
       <legend className="font-medium">Actual work</legend>
       <label className="grid gap-1">Actual performer
         <select className={input} required value={performer} onChange={e => setPerformer(e.target.value)}>
           <option value="">Choose who did the work</option>
-          {roster.people.map(person => <option key={person.id} value={person.id}>{person.full_name || person.id}</option>)}
+          {roster.rows.map(person => <option key={person.id} value={person.id}>{person.full_name || person.id}</option>)}
         </select>
       </label>
       {segments.map((segment, i) => <div key={i} className="flex flex-wrap items-end gap-3">
@@ -66,8 +70,8 @@ function CompletionForm({ roster, retryRoster, busy, save }) {
       <label className="grid gap-1">Session notes (optional)
         <textarea className={input} maxLength={4000} value={notes} onChange={e => setNotes(e.target.value)} />
       </label>
-      <button className="btn-primary justify-self-start" disabled={!performer || segments.some(segment => !segment.category)}>Save completion</button>
-    </fieldset>
+      <button className="btn-primary justify-self-start" disabled={roster.status === "loading" || !performer || segments.some(segment => !segment.category)}>Save completion</button>
+    </fieldset>}
   </form>;
 }
 
@@ -114,8 +118,7 @@ function AfterCompletion({ row, busy, save, performerName }) {
 
 export default function TrainingWorkSession({ row, user, requestConfig, horseName, onUpdate, onUnavailable, onClose, onBusyChange }) {
   const [busy, setBusy] = useState(false);
-  const [roster, setRoster] = useState({ status: "loading" });
-  const [attempt, setAttempt] = useState(0);
+  const [performerName, setPerformerName] = useState("");
   const [outcome, setOutcome] = useState(null);
   const [changed, setChanged] = useState(false);
   const { idFor, reset } = useRequestIds();
@@ -130,23 +133,24 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
   }, []);
   useEffect(() => { if (outcome) message.current?.focus(); }, [outcome]);
 
+  const recordedId = row.completion?.performer_user_id;
   useEffect(() => {
+    // A settled row can be reopened after its performer has left. The existing directory
+    // may supply their display name; the attribution itself comes from the saved work.
+    if (row.state !== "completed" || !recordedId || performerName) return;
     let live = true;
-    setRoster({ status: "loading" });
     const endpoint = user.role === "trainer" ? "/trainer/directory" : "/staff-portal/staff-directory";
     api.get(endpoint, requestConfig).then(({ data }) => {
-      if (!Array.isArray(data?.items) || !data.items.every(isRow)) throw new Error();
-      if (live) setRoster({ status: "ready", people: data.items });
+      const person = Array.isArray(data?.items) && data.items.find(item => item?.id === recordedId);
+      if (live && typeof person?.full_name === "string") setPerformerName(person.full_name);
     }).catch(error => {
-      if (!live) return;
       const kind = readFailure(error);
-      if (kind === "failed") setRoster({ status: kind });
-      else onUnavailable(kind);
+      if (live && kind !== "failed") onUnavailable(kind);
     });
     return () => { live = false; };
-  }, [user.role, requestConfig, attempt, onUnavailable]);
+  }, [row.state, recordedId, performerName, user.role, requestConfig, onUnavailable]);
 
-  async function save(action, fields, success) {
+  async function save(action, fields, success, selectedName) {
     if (inFlight.current || changed) return;
     inFlight.current = true;
     setBusy(true);
@@ -170,6 +174,7 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
       if (action === "complete" && (actual.notes_pending !== !fields.notes ||
           (actual.notes ?? null) !== (fields.notes ?? null))) throw new Error();
       reset();
+      if (action === "complete") setPerformerName(selectedName);
       onUpdate(data);
       if (action === "brief-update" && actual.brief_update.stale === true) {
         setOutcome({ ok: false, text: "The earlier brief decision is out of date." });
@@ -199,8 +204,8 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
     <p>Planned activity · {activityName(row.planned_category)}</p>
     {outcome && <p ref={message} tabIndex={-1} role={outcome.ok ? "status" : "alert"}>{outcome.text}</p>}
     {!changed && (row.state === "open"
-      ? <CompletionForm roster={roster} retryRoster={() => setAttempt(n => n + 1)} busy={busy} save={save} />
+      ? <CompletionForm {...{ row, requestConfig, onUnavailable, busy, save }} />
       : <AfterCompletion row={row} busy={busy} save={save} performerName={
-        roster.people?.find(person => person.id === row.completion.performer_user_id)?.full_name || row.completion.performer_user_id} />)}
+        performerName || row.completion.performer_user_id} />)}
   </section>;
 }

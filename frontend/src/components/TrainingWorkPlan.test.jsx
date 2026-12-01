@@ -7,17 +7,13 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 const today = "2024-06-10";
 const user = { id: "trainer-one", role: "trainer", barn_id: "barn" };
 const requestConfig = { _expectedUser: user.id, _expectedBarn: "barn" };
-const horses = [{ id: "apple", name: "Apple" }, { id: "pear", name: "Pear" }];
+const path = "/training-work/planning-options";
 const accepted = {
-  id: "enr-one", horse_id: "apple", trainer_user_id: user.id, state: "accepted",
-  terms: { name: "Groundwork program" }, effective_from: "2024-06-01", effective_to: "2024-06-27",
+  id: "enr-one", horse_id: "apple", horse_name: "Apple", label: "Groundwork program",
+  effective_from: "2024-06-01", effective_to: "2024-06-27",
 };
-const enrollments = [
-  accepted,
-  { ...accepted, id: "enr-two", trainer_user_id: "another", terms: { name: "Another trainer's program" } },
-  { ...accepted, id: "proposed", state: "proposed", terms: { name: "Waiting for agreement" } },
-  { ...accepted, id: "ended", state: "ended", terms: { name: "Ended program" } },
-];
+const pear = { ...accepted, id: "enr-pear", horse_id: "pear", horse_name: "Pear", label: "Pear's program" };
+const page = (items, next_cursor = null) => ({ data: { items, next_cursor } });
 const item = { id: "session", enrollment_id: "enr-one", horse_id: "apple", date: today, slot: 1, planned_category: "ride", state: "open" };
 const fail = (status) => ({ response: { status, data: { detail: "Sensitive detail" } } });
 const deferred = () => {
@@ -43,22 +39,17 @@ const saveButton = () => screen.getByRole("button", { name: "Plan work" });
 
 beforeEach(() => {
   jest.resetAllMocks();
-  api.get.mockImplementation((path) => {
-    if (path === "/horses") return Promise.resolve({ data: horses });
-    if (path === "/horses/apple/training-enrollments") return Promise.resolve({ data: { horse_id: "apple", items: enrollments } });
-    throw new Error(`Unexpected path ${path}`);
-  });
+  api.get.mockResolvedValue(page([accepted]));
   api.post.mockResolvedValue({ data: { items: [item], created_dates: [today] } });
 });
 
 test("the trainer can add day-assigned work only to their accepted enrollment", async () => {
   setup();
   await open();
-  expect(api.get).toHaveBeenCalledWith("/horses", requestConfig);
-  expect(api.get).toHaveBeenCalledWith("/horses/apple/training-enrollments", requestConfig);
+  expect(api.get.mock.calls).toEqual([[path, requestConfig]]);
   expect(screen.queryByRole("option", { name: "Another trainer's program" })).toBeNull();
   expect(screen.queryByRole("option", { name: "Waiting for agreement" })).toBeNull();
-  expect(screen.queryByRole("option", { name: "Ended program" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "Ended proposed program" })).toBeNull();
   const day = screen.getByLabelText("Work date");
   expect(day).toHaveValue(today);
   expect(day).toHaveAttribute("min", accepted.effective_from);
@@ -66,6 +57,7 @@ test("the trainer can add day-assigned work only to their accepted enrollment", 
 });
 
 test.each(["admin", "barn_manager"])("%s can plan work in another trainer's accepted enrollment", async (role) => {
+  api.get.mockResolvedValueOnce(page([accepted, { ...accepted, id: "enr-two", label: "Another trainer's program" }]));
   setup({ user: { ...user, role } });
   await choose("Horse", "apple");
   expect(await screen.findByRole("option", { name: "Another trainer's program" })).toBeInTheDocument();
@@ -126,53 +118,57 @@ test("an uncertain save reuses its request ID on retry and a changed plan uses a
   await screen.findByRole("status");
 });
 
-test("horse and enrollment reads distinguish loading and a successful empty result", async () => {
+test("the scoped read distinguishes loading from a successful empty planning list", async () => {
   const delay = deferred();
-  api.get.mockReturnValueOnce(delay.promise).mockResolvedValueOnce({ data: { horse_id: "apple", items: [] } });
+  api.get.mockReturnValueOnce(delay.promise);
   setup();
-  expect(screen.getByText(/loading horses/i)).toBeInTheDocument();
-  await act(async () => delay.resolve({ data: horses }));
-  await choose("Horse", "apple");
-  expect(await screen.findByText("No accepted enrollments are available to plan work for this horse.")).toBeInTheDocument();
+  expect(screen.getByText(/loading planning options/i)).toBeInTheDocument();
+  await act(async () => delay.resolve(page([])));
+  expect(await screen.findByText("No horses are available to plan work.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Plan work" })).toBeNull();
 });
 
-test("a failed horse read offers Try again and an empty successful read names horses", async () => {
-  api.get.mockRejectedValueOnce(fail(503)).mockResolvedValueOnce({ data: [] });
+test("a failed first page offers Try again and an empty successful read names horses", async () => {
+  api.get.mockRejectedValueOnce(fail(503)).mockResolvedValueOnce(page([]));
   setup();
-  expect(await screen.findByText("Horses could not be loaded.")).toBeInTheDocument();
+  expect(await screen.findByText("Planning options could not be loaded.")).toBeInTheDocument();
   expect(screen.queryByText(/No horses/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText("No horses are available to plan work.")).toBeInTheDocument();
 });
 
-test("a failed enrollment read offers Try again and never displays an empty list", async () => {
-  api.get.mockResolvedValueOnce({ data: horses }).mockRejectedValueOnce(fail(503));
+test("a failed enrollment continuation retries the same page and retains the selected horse", async () => {
+  const more = { ...accepted, id: "later", label: "Earlier program" };
+  api.get.mockResolvedValueOnce(page([accepted], "next")).mockRejectedValueOnce(fail(503)).mockResolvedValueOnce(page([more]));
   setup();
   await choose("Horse", "apple");
-  expect(await screen.findByText("Enrollments could not be loaded.")).toBeInTheDocument();
-  expect(screen.queryByText(/No accepted enrollments/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /load more/i }));
+  expect(await screen.findByText("Planning options could not be loaded.")).toBeInTheDocument();
+  expect(screen.queryByText(/No horses/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(await screen.findByRole("option", { name: "Groundwork program" })).toBeInTheDocument();
+  expect(await screen.findByRole("option", { name: more.label })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: accepted.label })).toBeInTheDocument();
+  expect(api.get.mock.calls.slice(1)).toEqual(Array(2).fill([path, { ...requestConfig, params: { cursor: "next" } }]));
 });
 
-test("switching horses discards a late response from the previous horse", async () => {
-  const first = deferred(), second = deferred();
-  api.get.mockResolvedValueOnce({ data: horses }).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+test("switching horses keeps a late page for the previous horse out of the selected enrollment list", async () => {
+  const later = deferred();
+  api.get.mockResolvedValueOnce(page([accepted, pear], "next")).mockReturnValueOnce(later.promise);
   setup();
   await choose("Horse", "apple");
-  expect(screen.getByText(/loading enrollments/i)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /load more/i }));
   await choose("Horse", "pear");
-  await act(async () => second.resolve({ data: { horse_id: "pear", items: [] } }));
-  await act(async () => first.resolve({ data: { horse_id: "apple", items: [accepted] } }));
-  expect(screen.queryByRole("option", { name: "Groundwork program" })).toBeNull();
-  expect(screen.getByText(/No accepted enrollments/)).toBeInTheDocument();
+  await act(async () => later.resolve(page([{ ...accepted, id: "later", label: "Older Apple program" }])));
+  expect(screen.queryByRole("option", { name: accepted.label })).toBeNull();
+  expect(screen.queryByRole("option", { name: "Older Apple program" })).toBeNull();
+  expect(screen.getByRole("option", { name: pear.label })).toBeInTheDocument();
 });
 
 test.each([[401, "signedOut"], [403, "refused"], [404, "refused"]])("an enrollment read answered %s clears the planner, including when programs are switched off", async (status, kind) => {
-  api.get.mockResolvedValueOnce({ data: horses }).mockRejectedValueOnce(fail(status));
+  api.get.mockResolvedValueOnce(page([accepted], "next")).mockRejectedValueOnce(fail(status));
   const { onUnavailable } = setup();
   await choose("Horse", "apple");
+  fireEvent.click(screen.getByRole("button", { name: /load more/i }));
   if (status === 401) await screen.findByRole("link", { name: "Sign in again" });
   else await screen.findByText("Work planning is unavailable.");
   expect(screen.queryByText("Apple")).toBeNull();
@@ -195,13 +191,14 @@ test.each([[401, "signedOut"], [403, "refused"], [404, "refused"]])("a write ans
   expect(onUnavailable).toHaveBeenCalledWith(kind);
 });
 
-test("an enrollment response for a different horse cannot open its planning form", async () => {
-  api.get.mockResolvedValueOnce({ data: horses })
-    .mockResolvedValueOnce({ data: { horse_id: "pear", items: enrollments } });
+test("an enrollment returned for a different horse cannot open its planning form on the chosen horse", async () => {
+  api.get.mockResolvedValueOnce(page([accepted, pear]));
   setup();
   await choose("Horse", "apple");
-  expect(await screen.findByText("Enrollments could not be loaded.")).toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: pear.label })).toBeNull();
+  await choose("Enrollment", pear.id);
   expect(screen.queryByRole("button", { name: "Plan work" })).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("an incomplete receipt never confirms planning and an uncertain plan may be retried", async () => {

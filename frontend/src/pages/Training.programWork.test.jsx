@@ -33,6 +33,9 @@ function setup(queue = () => ok(empty), programs = () => ok({ items: [] }), user
     if (url === "/training/loggable-horses") return ok({ date: day, restricted: false, horse_ids: null });
     if (url === "/training-work/queue") return queue(config.params.date);
     if (url === "/horses") return ok([{ id: "h1", name: "Comet" }]);
+    if (url === "/training-work/work1/performer-options") return ok({
+      items: [{ id: "tr1", full_name: "Avery" }, { id: "tr2", full_name: "Robin" }], next_cursor: null,
+    });
     if (url === "/trainer/directory") return ok({ items: [{ id: "tr1", full_name: "Avery" }, { id: "tr2", full_name: "Robin" }] });
     return ok([]);
   });
@@ -243,17 +246,16 @@ test("R003 a malformed work item offers a retry instead of rendering a partial q
   expect(screen.queryByRole("button", { name: /Record completion/ })).toBeNull();
 });
 
-test("R003 the planner opens from the queue and reads the selected horse's enrollments", async () => {
+test("R003 the planner opens from the queue and only offers horses with returned planning options", async () => {
   setup();
   const otherRead = api.get.getMockImplementation();
-  api.get.mockImplementation((url, config) => url === "/horses/h1/training-enrollments"
-    ? ok({ horse_id: "h1", items: [] }) : otherRead(url, config));
+  api.get.mockImplementation((url, config) => url === "/training-work/planning-options"
+    ? ok({ items: [], next_cursor: null }) : otherRead(url, config));
   await openQueue();
   click("Plan day-assigned work");
-  await screen.findByRole("option", { name: "Comet" });
-  change("Horse", "h1");
-  expect(await screen.findByText("No accepted enrollments are available to plan work for this horse.")).toBeVisible();
-  expect(api.get).toHaveBeenCalledWith("/horses/h1/training-enrollments", bound);
+  expect(await screen.findByText("No horses are available to plan work.")).toBeVisible();
+  expect(screen.queryByRole("option", { name: "Comet" })).toBeNull();
+  expect(api.get).toHaveBeenCalledWith("/training-work/planning-options", bound);
 });
 
 test("R003 a response from a previous barn cannot expose the earlier queue or a write control", async () => {

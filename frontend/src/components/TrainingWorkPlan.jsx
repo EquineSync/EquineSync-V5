@@ -1,33 +1,19 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { workCategories } from "../lib/trainingWork";
 import { readFailure } from "../lib/readFailure";
 import { useRequestIds } from "../lib/riderAssessments";
-import useWidgetRead, { isRow } from "../hooks/useWidgetRead";
+import { isRow } from "../hooks/useWidgetRead";
+import { OptionPages, useWorkOptions } from "./TrainingWorkOptions";
 import SignInAgain from "./SignInAgain";
 
 const controlClass = "block border rounded px-2 py-1 min-h-[44px] w-full";
-const horsesFrom = (data) => Array.isArray(data) && data.every(isRow) ? data : null;
+const isoDay = /^\d{4}-\d{2}-\d{2}$/;
+const planningRow = row => typeof row.horse_id === "string" && row.horse_id &&
+  typeof row.horse_name === "string" && typeof row.label === "string" && isoDay.test(row.effective_from) &&
+  (row.effective_to === null || isoDay.test(row.effective_to));
 
-function ReadState({ read, retry, noun, unavailable }) {
-  const { status } = read;
-  useEffect(() => {
-    if (status === "signedOut" || status === "refused") unavailable(status);
-  }, [status, unavailable]);
-  if (status === "loading") return <p role="status">Loading {noun.toLowerCase()}…</p>;
-  if (status === "failed") return <div>
-    <p role="status">{noun} could not be loaded.</p>
-    <button type="button" className="btn-utility" onClick={retry} disabled={read.retrying}>Try again</button>
-  </div>;
-  return null;
-}
-
-function PlanEnrollment({ user, horseId, today, requestConfig, onSaved, unavailable, busy, setBusy }) {
-  const pick = useCallback(data => (
-    data?.horse_id === horseId && Array.isArray(data.items) && data.items.every(row => isRow(row) && row.horse_id === horseId)
-      ? data.items : null
-  ), [horseId]);
-  const [read, retry] = useWidgetRead(`/horses/${encodeURIComponent(horseId)}/training-enrollments`, pick, requestConfig);
+function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unavailable, busy, loadingPage, setBusy }) {
   const [enrollmentId, setEnrollmentId] = useState("");
   const [day, setDay] = useState(today);
   const [slot, setSlot] = useState("1");
@@ -43,15 +29,12 @@ function PlanEnrollment({ user, horseId, today, requestConfig, onSaved, unavaila
   }, []);
   useEffect(() => { if (notice) outcome.current?.focus(); }, [notice]);
 
-  if (read.status !== "answered") return <ReadState read={read} retry={retry} noun="Enrollments" unavailable={unavailable} />;
-  const eligible = read.rows.filter(row => row.state === "accepted" &&
-    (user.role !== "trainer" || row.trainer_user_id === user.id));
-  if (!eligible.length) return <p role="status">No accepted enrollments are available to plan work for this horse.</p>;
+  const showPeriods = new Set(eligible.map(row => row.label)).size < eligible.length;
   const enrollment = eligible.find(row => row.id === enrollmentId);
 
   async function submit(event) {
     event.preventDefault();
-    if (gate.current || !enrollment || !day || !category) return;
+    if (loadingPage || busy || gate.current || !enrollment || !day || !category) return;
     gate.current = true;
     setBusy(true);
     setNotice(null);
@@ -91,7 +74,9 @@ function PlanEnrollment({ user, horseId, today, requestConfig, onSaved, unavaila
       <label className="block">Enrollment
         <select className={controlClass} required value={enrollmentId} onChange={e => setEnrollmentId(e.target.value)}>
           <option value="">Choose an enrollment</option>
-          {eligible.map(row => <option key={row.id} value={row.id}>{row.terms?.name || row.id}</option>)}
+          {eligible.map(row => <option key={row.id} value={row.id}>
+            {row.label}{showPeriods && ` · ${row.effective_from} – ${row.effective_to || "ongoing"} · ${row.id}`}
+          </option>)}
         </select>
       </label>
       {enrollment && <>
@@ -110,7 +95,7 @@ function PlanEnrollment({ user, horseId, today, requestConfig, onSaved, unavaila
             {Object.entries(workCategories).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
-        <button type="submit" className="btn-primary" disabled={!day || !category || busy}>
+        <button type="submit" className="btn-primary" disabled={!day || !category || busy || loadingPage}>
           {busy ? "Planning…" : "Plan work"}
         </button>
       </>}
@@ -119,8 +104,7 @@ function PlanEnrollment({ user, horseId, today, requestConfig, onSaved, unavaila
   </form>;
 }
 
-function PlanHorses({ user, requestConfig, today, onSaved, onUnavailable, onBusyChange }) {
-  const [read, retry] = useWidgetRead("/horses", horsesFrom, requestConfig);
+function PlanHorses({ requestConfig, today, onSaved, onUnavailable, onBusyChange }) {
   const [horseId, setHorseId] = useState("");
   const [busy, setBusy] = useState(false);
   const changeBusy = value => {
@@ -128,6 +112,8 @@ function PlanHorses({ user, requestConfig, today, onSaved, onUnavailable, onBusy
     onBusyChange?.(value);
   };
   const [terminal, setTerminal] = useState(null);
+  const read = useWorkOptions("/training-work/planning-options", requestConfig, planningRow, setTerminal);
+  const horses = new Map(read.rows.map(row => [row.horse_id, row.horse_name]));
   const terminalOutcome = useRef(null);
   useEffect(() => {
     if (terminal) {
@@ -138,17 +124,20 @@ function PlanHorses({ user, requestConfig, today, onSaved, onUnavailable, onBusy
   if (terminal) return <div ref={terminalOutcome} tabIndex={-1}>
     {terminal === "signedOut" ? <SignInAgain testid="work-plan" /> : <p role="status">Work planning is unavailable.</p>}
   </div>;
-  if (read.status !== "answered") return <ReadState read={read} retry={retry} noun="Horses" unavailable={setTerminal} />;
-  if (!read.rows.length) return <p role="status">No horses are available to plan work.</p>;
+  if (read.status === "ready" && !horses.size) return <p role="status">No horses are available to plan work.</p>;
   return <section aria-label="Plan day-assigned work" className="space-y-3">
-    <label className="block">Horse
-      <select className={controlClass} value={horseId} onChange={e => setHorseId(e.target.value)} disabled={busy}>
-        <option value="">Choose a horse</option>
-        {read.rows.map(horse => <option key={horse.id} value={horse.id}>{horse.name || horse.id}</option>)}
-      </select>
-    </label>
-    {horseId && <PlanEnrollment key={horseId} {...{ user, horseId, today, requestConfig, onSaved, busy }} setBusy={changeBusy}
-      unavailable={setTerminal} />}
+    <OptionPages read={read} noun="Planning options" disabled={busy} />
+    {horses.size > 0 && <>
+      <label className="block">Horse
+        <select className={controlClass} value={horseId} onChange={e => setHorseId(e.target.value)} disabled={busy}>
+          <option value="">Choose a horse</option>
+          {Array.from(horses, ([id, name]) => <option key={id} value={id}>{name || id}</option>)}
+        </select>
+      </label>
+      {horseId && <PlanEnrollment key={horseId} eligible={read.rows.filter(row => row.horse_id === horseId)}
+        {...{ horseId, today, requestConfig, onSaved, busy }} loadingPage={read.status === "loading"} setBusy={changeBusy}
+        unavailable={setTerminal} />}
+    </>}
   </section>;
 }
 

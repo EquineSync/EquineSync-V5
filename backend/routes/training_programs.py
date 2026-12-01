@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from core import audit, handover_notices, training_features
 from core import training_program_work as work
@@ -152,6 +152,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if view["created_dates"]:  # a replay, or a day already planned, writes no new audit row
             await _audit("training_work.planned", user, request, "training_enrollment", enrollment_id, {"dates": view["created_dates"]})
         return view
+
+    @router.get("/training-work/planning-options")
+    async def planning_options(cursor: str = "", limit: int = Query(50, ge=1, le=200), user=Depends(get_current_user)):
+        _on()
+        return await work.planning_options(db, user, cursor, limit)
+
+    @router.get("/training-work/{work_id}/performer-options")
+    async def performer_options(work_id: str, cursor: str = "", limit: int = Query(50, ge=1, le=200),
+                                user=Depends(get_current_user)):
+        _on()
+        return await work.performer_options(db, user, work_id, cursor, limit)
 
     @router.get("/training-work/queue")
     async def work_queue(date: str, user=Depends(get_current_user)):
