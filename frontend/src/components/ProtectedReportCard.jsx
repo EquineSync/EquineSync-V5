@@ -134,27 +134,31 @@ function ProtectedReportCloseForm({ report, onSaved, onClose }) {
   </div>;
 }
 
+function restoredNoticeMessage(result, report) {
+  switch (result?.guardian_notice_scope) {
+    case "rider_link":
+      return "Another report still withholds rider profile link notices.";
+    case "all":
+      return "Another report still keeps this guardian off the student's messages and notices.";
+    case "none":
+      return report.guardian_notice_scope === "rider_link" ? "Rider profile link notices are restored for this guardian."
+        : "The guardian is back on the student's messages and notices";
+    default:
+      return result?.guardian_withheld === true
+        ? "Restored on this report. Another report still keeps this guardian off some notices. Check the current safeguarding list."
+        : "Restored on this report. Check the current safeguarding list for any remaining holds.";
+  }
+}
+
 function ProtectedReportRestore({ report, onSaved }) {
   const [confirming, setConfirming] = useState(false);
-  const editor = useCareEditor({ name: "access_report_close", subjectId: report.id, form: {}, setForm: () => {}, label: "Let the guardian back in", onSuccess: onSaved });
-  const restore = async () => {
-    if (editor.disabled) return;
-    const done = await editor.execute("restore", {});
-    if (!done) return;
-    const result = done.data?.result ?? done.data ?? {};
-    const remaining = result.guardian_notice_scope;
-    if (remaining === "rider_link") {
-      toast.success("Another report still withholds rider profile link notices.");
-    } else if (remaining === "all" || result.guardian_withheld === true) {
-      toast.success("Another report still keeps this guardian off the student's messages and notices.");
-    } else if (remaining === "none" || result.guardian_withheld === false) {
-      toast.success(report.guardian_notice_scope === "rider_link"
-        ? "Rider profile link notices are restored for this guardian."
-        : "The guardian is back on the student's messages and notices");
-    } else {
-      toast.success("Restored on this report. Check the current safeguarding list for any remaining holds.");
-    }
-  };
+  const editor = useCareEditor({ name: "access_report_close", subjectId: report.id, form: {}, setForm: () => {},
+    label: "Let the guardian back in", onSuccess: receipt => {
+      // A confirmed save or receipt check can remove this row when the list reloads.
+      toast.success(restoredNoticeMessage(receipt?.result ?? receipt, report));
+      return onSaved();
+    } });
+  const restore = () => { if (!editor.disabled) return editor.execute("restore", {}); };
   return <div className="mt-2 flex flex-wrap gap-2 items-center"><CareEditorStatus editor={editor} />
     {!confirming
       ? <button type="button" onClick={() => setConfirming(true)} data-testid={`protected-report-restore-${report.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Let the guardian back in</button>
