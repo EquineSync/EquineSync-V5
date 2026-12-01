@@ -53,9 +53,9 @@ export function OptionPages({ read, noun, disabled }) {
   if (read.status === "loading") return <p role="status">Loading {noun.toLowerCase()}…</p>;
   if (read.status === "failed") return <div>
     <p role="alert">{noun} could not be loaded.</p>
-    <button type="button" className="btn-utility" disabled={disabled} onClick={read.loadPage}>Try again</button>
+    <button type="button" className="btn-secondary" disabled={disabled} onClick={read.loadPage}>Try again</button>
   </div>;
-  if (read.status === "ready" && read.next) return <button type="button" className="btn-utility"
+  if (read.status === "ready" && read.next) return <button type="button" className="btn-secondary"
     disabled={disabled} onClick={read.loadPage}>Load more {noun.toLowerCase()}</button>;
   return null;
 }
