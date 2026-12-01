@@ -13,7 +13,7 @@ const planningRow = row => typeof row.horse_id === "string" && row.horse_id &&
   typeof row.horse_name === "string" && typeof row.label === "string" && isoDay.test(row.effective_from) &&
   (row.effective_to === null || isoDay.test(row.effective_to));
 
-function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unavailable, busy, loadingPage, partial, setBusy }) {
+function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unavailable, busy, queueReady, loadingPage, partial, setBusy }) {
   const [enrollmentId, setEnrollmentId] = useState("");
   const [day, setDay] = useState(today);
   const [slot, setSlot] = useState("1");
@@ -31,10 +31,11 @@ function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unav
 
   const showPeriods = partial || new Set(eligible.map(row => row.label)).size < eligible.length;
   const enrollment = eligible.find(row => row.id === enrollmentId);
+  const canSubmit = queueReady && !loadingPage && !busy && enrollment && day && category;
 
   async function submit(event) {
     event.preventDefault();
-    if (loadingPage || busy || gate.current || !enrollment || !day || !category) return;
+    if (!canSubmit || gate.current) return;
     gate.current = true;
     setBusy(true);
     setNotice(null);
@@ -69,7 +70,7 @@ function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unav
     }
   }
 
-  return <form onSubmit={submit} className="space-y-3" onChange={() => setNotice(null)}>
+  return <form onSubmit={submit} className="space-y-3" onChange={() => { if (queueReady) setNotice(null); }}>
     <fieldset className="space-y-3" disabled={busy}>
       <label className="block">Enrollment
         <select className={controlClass} required value={enrollmentId} onChange={e => setEnrollmentId(e.target.value)}>
@@ -95,7 +96,7 @@ function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unav
             {Object.entries(workCategories).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
-        <button type="submit" className="btn-primary" disabled={!day || !category || busy || loadingPage}>
+        <button type="submit" className="btn-primary" disabled={!canSubmit}>
           {busy ? "Planning…" : "Plan work"}
         </button>
       </>}
@@ -104,7 +105,7 @@ function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unav
   </form>;
 }
 
-function PlanHorses({ requestConfig, today, onSaved, onUnavailable, onBusyChange }) {
+function PlanHorses({ requestConfig, today, queueReady = true, onSaved, onUnavailable, onBusyChange }) {
   const [horseId, setHorseId] = useState("");
   const [busy, setBusy] = useState(false);
   const changeBusy = value => {
@@ -130,14 +131,14 @@ function PlanHorses({ requestConfig, today, onSaved, onUnavailable, onBusyChange
     <OptionPages read={read} noun="Planning options" disabled={busy} />
     {horses.size > 0 && <>
       <label className="block">Horse
-        <select className={controlClass} value={horseId} onChange={e => setHorseId(e.target.value)} disabled={busy}>
+        <select className={controlClass} value={horseId} onChange={e => setHorseId(e.target.value)} disabled={busy || !queueReady}>
           <option value="">Choose a horse</option>
           {Array.from(horses, ([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
       </label>
       {horseId && <PlanEnrollment key={horseId} eligible={read.rows.filter(row => row.horse_id === horseId)}
-        {...{ horseId, today, requestConfig, onSaved, busy, partial }} loadingPage={read.status === "loading"} setBusy={changeBusy}
-        unavailable={setTerminal} />}
+        {...{ horseId, today, requestConfig, onSaved, busy, partial, queueReady }}
+        loadingPage={read.status === "loading"} setBusy={changeBusy} unavailable={setTerminal} />}
     </>}
   </section>;
 }

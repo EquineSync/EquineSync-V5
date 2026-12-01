@@ -25,20 +25,20 @@ function validWork(row) {
     (row.state !== "completed" || (Array.isArray(row.completion?.segments) && row.completion.segments.every(segment => typeof segment?.category === "string")));
 }
 
-// The action already names the horse, date, slot and outcome. Distinct
-// enrollments can still share all four.
+// A horse, date and slot can refer to different enrollments across outcomes.
 function workContexts(rows) {
   const groups = new Map();
   for (const row of rows) {
-    const key = JSON.stringify([row.horse_id, row.date, row.slot, row.state]);
+    if (!row.enrollment_id) continue;
+    const key = JSON.stringify([row.horse_id, row.date, row.slot]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
   const contexts = new Map();
   for (const group of groups.values()) {
-    if (group.length < 2) continue;
+    if (new Set(group.map(row => row.enrollment_id)).size < 2) continue;
     for (const row of group) {
-      if (row.enrollment_id) contexts.set(row.id, `Enrollment ${row.enrollment_id}`);
+      contexts.set(row.id, `Enrollment ${row.enrollment_id}`);
     }
   }
   return contexts;
@@ -130,12 +130,15 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     setRead({ status: "workRefused" });
   }, [onUnavailable]);
 
+  function refreshQueue() {
+    setRead({ status: "loading" });
+    setRetry(n => n + 1);
+  }
   function returnToQueue(targetDay) {
     returning.current = true;
-    setRead({ status: "loading" });
     setSelected(null);
     if (targetDay) setDay(targetDay);
-    setRetry(n => n + 1);
+    refreshQueue();
   }
   function chooseDay(next) {
     generation.current++;
@@ -159,11 +162,9 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     setPlanning(false);
   }
   const data = read.data;
-  const directoryNames = new Map(horses.map(horse => [horse.id, horse.name]));
   const queueRows = data ? [...data.open, ...data.outside_enrollment, ...data.settled_for_this_day] : [];
-  const visibleWork = selected ? [...queueRows, selected.row] : queueRows;
-  const contexts = workContexts(data ? [...data.open, ...data.settled_for_this_day.filter(row => row.state !== "exception")] : []);
-  const horseLabels = workChoiceLabels(visibleWork.map(row => [row.horse_id, directoryNames.get(row.horse_id)]), "horse");
+  const contexts = workContexts(queueRows);
+  const horseLabels = workChoiceLabels(horses.map(horse => [horse.id, horse.name]), "horse", data?.truncated === true);
   const horseName = id => horseLabels.get(id) || id;
   return <Card hover={false} className="mb-5" data-sentry-block>
     <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">Training work</h2>
@@ -177,7 +178,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
       </label>}
       {read.status === "loading" && <p role="status">Loading training work…</p>}
       {read.status === "failed" && <p role="alert">Training work could not be loaded.{" "}
-        <button className={actionClass} onClick={() => setRetry(n => n + 1)}>Try again</button></p>}
+        <button className={actionClass} onClick={refreshQueue}>Try again</button></p>}
       {read.status === "workRefused" && <>
         <p role="status">This work is unavailable.</p>
         <button type="button" className={actionClass} onClick={() => returnToQueue(day || today)}>Reload work queue</button>
@@ -200,7 +201,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
       </>}
     </fieldset>
     {planning && <TrainingWorkPlan user={user} requestConfig={requestConfig} today={day || today}
-      onSaved={() => setRetry(n => n + 1)} onUnavailable={onUnavailable} onBusyChange={onBusyChange} />}
+      queueReady={read.status === "ready"} onSaved={refreshQueue} onUnavailable={onUnavailable} onBusyChange={onBusyChange} />}
   </Card>;
 }
 
