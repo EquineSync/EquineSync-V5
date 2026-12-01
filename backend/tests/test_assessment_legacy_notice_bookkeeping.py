@@ -294,3 +294,78 @@ def test_release_completes_the_actual_version_using_ordinary_signing_receipts(cl
     assert held(family, later)["completed_notice"] == {"assessment_id": later["id"], "version": later["version"]}
     receipt, = inbox(family, later)
     assert receipt["user_id"] == GUARDIAN
+
+
+@pytest.mark.parametrize("fresh_first", [True, False], ids=["fresh-callback", "first-delivery-on-replay"])
+def test_lapsed_at_signing_replays_an_ordinary_delivery_after_reinstatement(client, family, fresh_first):
+    row = original(client)
+    restrict_link(client)
+    signed, notify = sign_version(client, family, row)
+    assert signed["guardian_link_lapsed"] and held(family, signed) is None
+    lift_link(client)
+    assert inbox(family, signed) == []
+    if fresh_first:
+        assert client.portal.call(partial(notify, fresh=True))["notified"] == [GUARDIAN]
+    else:
+        assert correction(client, row) == signed
+    first, = inbox(family, signed)
+    assert first["user_id"] == GUARDIAN and held(family, signed) is None
+    for _ in range(2):
+        assert correction(client, row) == signed
+        assert inbox(family, signed) == [first] and held(family, signed) is None
+        assert releases(family, signed["id"]) == []
+
+    # A second verified parent is eligible on an ordinary replay of this same version.
+    other = "stranger_ra"
+    appoint(client, other)
+    for _ in range(2):
+        assert correction(client, row) == signed
+        receipts = inbox(family, signed)
+        assert first in receipts and sorted(r["user_id"] for r in receipts) == [GUARDIAN, other]
+        assert held(family, signed) is None and releases(family, signed["id"]) == []
+
+    # Parking is genuine once both links actually lapse. The existing parked accounting is idempotent.
+    restrict_link(client)
+    link = family.guardian_links.find_one({"student_profile_id": "s_minor", "guardian_user_id": other})
+    ok(client.post(f"/api/student-profiles/s_minor/guardian-links/{link['id']}/restrict",
+                   headers=fixtures.fh(MANAGER), json={"restricted_scopes": ["COMMUNICATION"],
+                                                       "reason": "Synthetic temporary restriction"}))
+    for _ in range(2):
+        assert correction(client, row) == signed and held(family, signed)["released_at"] is None
+        entry, = releases(family, signed["id"])
+        assert entry["metadata"] == {"rider_id": row["rider_id"], "outcome": "sent", "guardians": [GUARDIAN, other]}
+        assert inbox(family, signed) == receipts
+
+
+def test_interrupted_lapsed_signature_parks_on_retry_and_releases_once(client, family):
+    row = original(client)
+    restrict_link(client)
+    signed, _ = sign_version(client, family, row)
+    assert signed["guardian_link_lapsed"] and held(family, signed) is None
+    assert correction(client, row) == signed
+    assert held(family, signed)["released_at"] is None and inbox(family, signed) == []
+    lift_link(client)
+    receipt, = inbox(family, signed)
+    assert receipt["user_id"] == GUARDIAN
+    for _ in range(2):
+        assert correction(client, row) == signed and inbox(family, signed) == [receipt]
+        assert held(family, signed)["outcome"] == "sent"
+        entry, = releases(family, signed["id"])
+        assert entry["metadata"]["guardians"] == [GUARDIAN]
+
+
+def test_unparked_callback_without_an_available_inbox_remains_recoverable(client, family):
+    row = original(client)
+    restrict_link(client)
+    signed, notify = sign_version(client, family, row)
+    lift_link(client)
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "suspended"}})
+    result = client.portal.call(partial(notify, fresh=True))
+    assert result["skipped"] == [GUARDIAN] and result["notified"] == []
+    assert held(family, signed) is None and inbox(family, signed) == []
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "active"}})
+    for _ in range(2):
+        assert correction(client, row) == signed
+        receipt, = inbox(family, signed)
+        assert receipt["user_id"] == GUARDIAN and held(family, signed) is None
+        assert releases(family, signed["id"]) == []
