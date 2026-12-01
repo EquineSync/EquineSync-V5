@@ -8,7 +8,7 @@ import SignInAgain from "./SignInAgain";
 import TrainingWorkPlan from "./TrainingWorkPlan";
 import TrainingWorkSession from "./TrainingWorkSession";
 import { isRow } from "../hooks/useWidgetRead";
-import { activityName } from "../lib/trainingWork";
+import { activityName, workChoiceLabels } from "../lib/trainingWork";
 
 function Unavailable({ kind, focus = false }) {
   const ref = useRef(null);
@@ -59,7 +59,6 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
   const generation = useRef(0);
   const heading = useRef(null);
   const returning = useRef(false);
-  const horseName = id => horses.find(h => h.id === id)?.name || id;
   useEffect(() => {
     const current = ++generation.current;
     let live = true;
@@ -126,6 +125,11 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     setPlanning(false);
   }
   const data = read.data;
+  const directoryNames = new Map(horses.map(horse => [horse.id, horse.name]));
+  const queueRows = data ? [...data.open, ...data.outside_enrollment, ...data.settled_for_this_day] : [];
+  const visibleWork = selected ? [...queueRows, selected] : queueRows;
+  const horseLabels = workChoiceLabels(visibleWork.map(row => [row.horse_id, directoryNames.get(row.horse_id)]), "horse");
+  const horseName = id => horseLabels.get(id) || id;
   return <Card hover={false} className="mb-5" data-sentry-block>
     <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">Training work</h2>
     <fieldset disabled={busy}>

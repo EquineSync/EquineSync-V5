@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { readFailure } from "../lib/readFailure";
 import { useRequestIds } from "../lib/riderAssessments";
-import { workCategories, activityName } from "../lib/trainingWork";
+import { workCategories, activityName, workChoiceLabels } from "../lib/trainingWork";
 import { useWorkOptions, OptionPages } from "./TrainingWorkOptions";
 import { StatusPill } from "./Primitives";
 
@@ -42,6 +42,7 @@ function CompletionForm({ row, requestConfig, onUnavailable, busy, save }) {
   }
   if (roster.code === 409) return <p role="status">Completion is unavailable. Return to the queue to review this session.</p>;
   if (roster.status === "ready" && !roster.rows.length) return <p>No performers are available to select.</p>;
+  const people = workChoiceLabels(roster.rows.map(person => [person.id, person.full_name]), "performer");
   return <form onSubmit={submit}>
     <OptionPages read={roster} noun="Performers" disabled={busy} />
     {roster.rows.length > 0 && <fieldset disabled={busy} className="grid gap-3 mt-3">
@@ -49,7 +50,7 @@ function CompletionForm({ row, requestConfig, onUnavailable, busy, save }) {
       <label className="grid gap-1">Actual performer
         <select className={input} required value={performer} onChange={e => setPerformer(e.target.value)}>
           <option value="">Choose who did the work</option>
-          {roster.rows.map(person => <option key={person.id} value={person.id}>{person.full_name || person.id}</option>)}
+          {Array.from(people, ([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
       </label>
       {segments.map((segment, i) => <div key={i} className="flex flex-wrap items-end gap-3">

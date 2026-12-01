@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { workCategories } from "../lib/trainingWork";
+import { workCategories, workChoiceLabels } from "../lib/trainingWork";
 import { readFailure } from "../lib/readFailure";
 import { useRequestIds } from "../lib/riderAssessments";
 import { isRow } from "../hooks/useWidgetRead";
@@ -113,7 +113,7 @@ function PlanHorses({ requestConfig, today, onSaved, onUnavailable, onBusyChange
   };
   const [terminal, setTerminal] = useState(null);
   const read = useWorkOptions("/training-work/planning-options", requestConfig, planningRow, setTerminal);
-  const horses = new Map(read.rows.map(row => [row.horse_id, row.horse_name]));
+  const horses = workChoiceLabels(read.rows.map(row => [row.horse_id, row.horse_name]), "horse");
   const terminalOutcome = useRef(null);
   useEffect(() => {
     if (terminal) {
@@ -131,7 +131,7 @@ function PlanHorses({ requestConfig, today, onSaved, onUnavailable, onBusyChange
       <label className="block">Horse
         <select className={controlClass} value={horseId} onChange={e => setHorseId(e.target.value)} disabled={busy}>
           <option value="">Choose a horse</option>
-          {Array.from(horses, ([id, name]) => <option key={id} value={id}>{name || id}</option>)}
+          {Array.from(horses, ([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
       </label>
       {horseId && <PlanEnrollment key={horseId} eligible={read.rows.filter(row => row.horse_id === horseId)}

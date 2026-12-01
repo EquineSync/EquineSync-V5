@@ -1,5 +1,6 @@
 """Programs-gated planning and performer options through the real app and MongoDB."""
 from datetime import datetime, timedelta, timezone
+from time import monotonic, sleep
 
 # Import the existing route fixture and its module-local date refresh hook.
 from test_training_program_work import BARN, D, TERMS, _dates_now, act, enrollment, h, ok, plan  # noqa: F401
@@ -57,6 +58,22 @@ def pages(client, path, headers, *, limit=100):
     raise AssertionError("The scoped options must reach a final page.")
 
 
+def assert_owner_capability_denial(db, audit_count):
+    # The centralized capability gate schedules this write on the app event loop.
+    expected = {
+        "action": "permission.denied", "actor_user_id": "owner_pw", "barn_id": BARN,
+        "resource_type": "capability", "resource_id": "training:write",
+        "outcome": "denied", "status_code": 403, "metadata.capability": "training:write",
+    }
+    deadline = monotonic() + 5
+    count = db.audit_log.count_documents(expected)
+    while count == 0 and monotonic() < deadline:
+        sleep(0.05)
+        count = db.audit_log.count_documents(expected)
+    assert count == 1, "The owner refusal must emit exactly one training:write capability denial."
+    assert db.audit_log.count_documents({}) == audit_count + 1
+
+
 def test_planning_options_follow_the_command_actor_and_accepted_source_state(client, enrollment, isolated_app_database):
     db = isolated_app_database
     ended = end(client, enrollment, D(5), "end-accepted")
@@ -82,9 +99,10 @@ def test_planning_options_follow_the_command_actor_and_accepted_source_state(cli
     }
     assert pages(client, PLANNING, h("trainer_2")) == [planning_row(other, "other-trainer")]
     assert pages(client, PLANNING, h("other_bm")) == []
-    assert client.get(PLANNING, headers=h("owner_pw")).status_code == 403
     assert merged["id"] not in {row["id"] for row in options}
     assert db.audit_log.count_documents({}) == audit_count
+    assert client.get(PLANNING, headers=h("owner_pw")).status_code == 403
+    assert_owner_capability_denial(db, audit_count)
     assert db.training_program_work.count_documents({}) == 0
     assert db.training_program_work_requests.count_documents({}) == 0
 
@@ -145,11 +163,13 @@ def test_performer_options_use_current_membership_and_complete_rechecks_it(clien
     assert {"id": "guest", "full_name": "Visiting Groom"} in options
     assert all(row.keys() == {"id", "full_name"} for row in options)
     assert pages(client, path, h("manager_pw")) == options
-    assert client.get(path, headers=h("trainer_2")).status_code == 403
-    assert client.get(path, headers=h("owner_pw")).status_code == 403
-    assert client.get(path, headers=h("other_bm")).status_code == 404
-    assert db.training_program_work.find_one({"id": item["id"]}) == stored_work
     assert db.audit_log.count_documents({}) == audit_count
+    assert client.get(path, headers=h("trainer_2")).status_code == 403
+    assert client.get(path, headers=h("other_bm")).status_code == 404
+    assert db.audit_log.count_documents({}) == audit_count
+    assert client.get(path, headers=h("owner_pw")).status_code == 403
+    assert_owner_capability_denial(db, audit_count)
+    assert db.training_program_work.find_one({"id": item["id"]}) == stored_work
 
     db.account_memberships.update_one({"id": "guest-membership"}, {"$set": {"membership_status": "ended"}})
     assert "guest" not in {p["id"] for p in pages(client, path, h())}
