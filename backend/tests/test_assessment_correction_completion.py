@@ -29,6 +29,13 @@ def releases(store, resource, action="rider_assessment.guardian_notice_released"
     return list(store.audit_log.find({"resource_id": resource, "action": action}))
 
 
+def pre_upgrade_receipt_source(store, signed):
+    """Model the saved version from before ordinary inbox writers recorded recipient provenance."""
+    key = {"id": signed["id"], "barn_id": BARN, "rider_id": signed["rider_id"], "version": signed["version"]}
+    store.rider_assessments.update_one(key, {"$unset": {"ordinary_notice_recipients": ""}})
+    assert "ordinary_notice_recipients" not in store.rider_assessments.find_one(key)
+
+
 def test_parked_correction_replay_uses_its_stored_lineage(client, family):
     row = original(client)
     family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "suspended"}})
@@ -124,6 +131,9 @@ def test_parked_version_accounts_for_existing_receipt_without_new_recipients(cli
     inbox = {"event_id": fixed["id"], "event_type": "rider_assessment.corrected"}
     receipt, = list(family.notifications.find(inbox))
     assert receipt["user_id"] == GUARDIAN
+    pre_upgrade_receipt_source(family, fixed)
+    # An ordinary replay confirms availability of this historical receipt without claiming its authorship.
+    assert correction(client, row) == fixed and held(family, fixed) is None
 
     restrict_link(client)
     assert correction(client, row)["id"] == fixed["id"]

@@ -27,8 +27,9 @@ def pre_upgrade_version(store, signed):
     # A synthetic compatibility snapshot of the old storage shape, with the real version and signed instant.
     key = {"id": signed["id"], "lineage_id": signed["lineage_id"], "version": signed["version"],
            "barn_id": BARN, "rider_id": signed["rider_id"]}
-    store.rider_assessments.update_one(key, {"$unset": {"notice_student_profile_id": ""}})
-    assert "notice_student_profile_id" not in store.rider_assessments.find_one(key)
+    absent = {"notice_student_profile_id": "", "ordinary_notice_recipients": ""}
+    store.rider_assessments.update_one(key, {"$unset": absent})
+    assert absent.keys().isdisjoint(store.rider_assessments.find_one(key))
 
 
 def sign_version(client, store, previous, key="synthetic-correction", rating="developing"):
@@ -315,6 +316,12 @@ def test_lapsed_at_signing_replays_an_ordinary_delivery_after_reinstatement(clie
         assert inbox(family, signed) == [first] and held(family, signed) is None
         assert releases(family, signed["id"]) == []
 
+    # The confirmed receipt survives a temporary account suspension while the link still stands.
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "suspended"}})
+    assert correction(client, row) == signed and inbox(family, signed) == [first]
+    assert held(family, signed) is None and releases(family, signed["id"]) == []
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "active"}})
+
     # A second verified parent is eligible on an ordinary replay of this same version.
     other = "stranger_ra"
     appoint(client, other)
@@ -324,7 +331,7 @@ def test_lapsed_at_signing_replays_an_ordinary_delivery_after_reinstatement(clie
         assert first in receipts and sorted(r["user_id"] for r in receipts) == [GUARDIAN, other]
         assert held(family, signed) is None and releases(family, signed["id"]) == []
 
-    # Parking is genuine once both links actually lapse. The existing parked accounting is idempotent.
+    # A later genuine park preserves the two ordinary signing receipts.
     restrict_link(client)
     link = family.guardian_links.find_one({"student_profile_id": "s_minor", "guardian_user_id": other})
     ok(client.post(f"/api/student-profiles/s_minor/guardian-links/{link['id']}/restrict",
@@ -332,9 +339,63 @@ def test_lapsed_at_signing_replays_an_ordinary_delivery_after_reinstatement(clie
                                                        "reason": "Synthetic temporary restriction"}))
     for _ in range(2):
         assert correction(client, row) == signed and held(family, signed)["released_at"] is None
-        entry, = releases(family, signed["id"])
-        assert entry["metadata"] == {"rider_id": row["rider_id"], "outcome": "sent", "guardians": [GUARDIAN, other]}
+        assert releases(family, signed["id"]) == []
         assert inbox(family, signed) == receipts
+    lift_link(client)
+    assert held(family, signed)["completed_notice"] == {"assessment_id": signed["id"], "version": signed["version"]}
+    assert correction(client, row) == signed
+    assert releases(family, signed["id"]) == [] and inbox(family, signed) == receipts
+
+
+@pytest.mark.parametrize("pending", [GUARDIAN, "stranger_ra"], ids=["private-release", "ordinary-release"])
+def test_later_park_credits_only_the_previously_untold_guardian(client, family, pending):
+    row = original(client)
+    case = file_report(client)["id"]
+    ok(close(client, case, "withdrawn"))
+    other = "stranger_ra"
+    appoint(client, other)
+    told = other if pending == GUARDIAN else GUARDIAN
+    base = "/api/student-profiles/s_minor/guardian-links"
+    links = {uid: family.guardian_links.find_one({"student_profile_id": "s_minor", "guardian_user_id": uid})["id"]
+             for uid in (GUARDIAN, other)}
+
+    def restrict(uid):
+        ok(client.post(f"{base}/{links[uid]}/restrict", headers=fixtures.fh(MANAGER),
+                       json={"restricted_scopes": ["COMMUNICATION"], "reason": "Synthetic temporary restriction"}))
+
+    restrict(pending)
+    signed = correction(client, row)
+    assert not signed.get("guardian_link_lapsed") and held(family, signed) is None
+    first, = inbox(family, signed)
+    assert first["user_id"] == told
+    assert correction(client, row) == signed and inbox(family, signed) == [first]
+    restrict(told)
+    for _ in range(2):
+        assert correction(client, row) == signed
+        assert held(family, signed)["released_at"] is None and inbox(family, signed) == [first]
+        assert releases(family, signed["id"]) == releases(family, case, "safeguarding.guardian_notice_released") == []
+
+    ok(client.post(f"{base}/{links[pending]}/restrict/lift", headers=fixtures.fh(MANAGER),
+                   json={"reason": "Synthetic restriction resolved"}))
+    receipts = inbox(family, signed)
+    assert first in receipts and sorted(r["user_id"] for r in receipts) == [GUARDIAN, other]
+    for _ in range(2):
+        ok(client.get("/api/riders/r_minor/assessments", headers=fixtures.fh(MANAGER)))
+        assert correction(client, row) == signed and inbox(family, signed) == receipts
+        assert held(family, signed)["completed_notice"] == {"assessment_id": signed["id"], "version": signed["version"]}
+        source = family.rider_assessments.find_one({"id": signed["id"]})
+        assert source["ordinary_notice_recipients"] == [told]
+        assert all("ordinary_notice_recipients" not in item for item in [signed, *receipts])
+        private = releases(family, case, "safeguarding.guardian_notice_released")
+        public = releases(family, signed["id"])
+        if pending == GUARDIAN:
+            entry, = private
+            assert entry["actor_user_id"] is None and entry["metadata"] == {"outcome": "sent", "guardians": 1}
+            assert public == []
+        else:
+            entry, = public
+            assert entry["metadata"] == {"rider_id": row["rider_id"], "outcome": "sent", "guardians": [other]}
+            assert private == []
 
 
 def test_interrupted_lapsed_signature_parks_on_retry_and_releases_once(client, family):
@@ -354,7 +415,8 @@ def test_interrupted_lapsed_signature_parks_on_retry_and_releases_once(client, f
         assert entry["metadata"]["guardians"] == [GUARDIAN]
 
 
-def test_unparked_callback_without_an_available_inbox_remains_recoverable(client, family):
+@pytest.mark.parametrize("retry_while_suspended", [False, True], ids=["inbox-restored", "waiting-for-restoration"])
+def test_unparked_callback_without_an_available_inbox_remains_recoverable(client, family, retry_while_suspended):
     row = original(client)
     restrict_link(client)
     signed, notify = sign_version(client, family, row)
@@ -363,9 +425,19 @@ def test_unparked_callback_without_an_available_inbox_remains_recoverable(client
     result = client.portal.call(partial(notify, fresh=True))
     assert result["skipped"] == [GUARDIAN] and result["notified"] == []
     assert held(family, signed) is None and inbox(family, signed) == []
+    if retry_while_suspended:
+        assert correction(client, row) == signed
+        pending = held(family, signed)
+        assert pending["released_at"] is None and pending["state"] == assessments.WAITING_NO_GUARDIAN
+        assert releases(family, signed["id"]) == [] and inbox(family, signed) == []
     family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "active"}})
     for _ in range(2):
         assert correction(client, row) == signed
         receipt, = inbox(family, signed)
-        assert receipt["user_id"] == GUARDIAN and held(family, signed) is None
-        assert releases(family, signed["id"]) == []
+        assert receipt["user_id"] == GUARDIAN
+        if retry_while_suspended:
+            assert held(family, signed)["outcome"] == "sent"
+            release, = releases(family, signed["id"])
+            assert release["metadata"]["guardians"] == [GUARDIAN]
+        else:
+            assert held(family, signed) is None and releases(family, signed["id"]) == []

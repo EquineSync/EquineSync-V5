@@ -4,7 +4,7 @@ from functools import partial
 import pytest
 
 from core import audit, in_app_notices, rider_assessments as assessments
-from test_assessment_correction_completion import GUARDIAN, MANAGER, correction, held, original, releases
+from test_assessment_correction_completion import GUARDIAN, MANAGER, correction, held, original, pre_upgrade_receipt_source, releases
 import test_rider_assessment_family as fixtures
 from test_rider_assessments import BARN, correct, ok, rate
 from test_safeguarding_decision_recovery import close, file_report, restrict_link
@@ -17,8 +17,9 @@ CASE_RELEASE = "safeguarding.guardian_notice_released"
 
 
 def saved_open_lineage(store, signed, receipt):
-    """An existing open hold first created under the current schema, still naming this exact version."""
+    """Saved open hold with a null predecessor marker, predating ordinary writer provenance."""
     assert receipt["event_id"] == signed["id"]
+    pre_upgrade_receipt_source(store, signed)
     lineage = signed["lineage_id"]
     store.rider_assessment_held_notices.insert_one({
         "_id": lineage, "id": lineage, "barn_id": BARN, "rider_id": signed["rider_id"],
@@ -191,6 +192,10 @@ def test_corrected_notice_uses_whole_case_system_audit(client, family, monkeypat
     assert other["metadata"]["guardian_user_id"] == nonparty and other["actor_user_id"] is None
     signed, = releases(family, fixed["id"], "rider_assessment.corrected")
     assert signed["actor_user_id"] == MANAGER
+    # Both the skip and the partial write failure preserve the one successful ordinary delivery.
+    receipt, = inbox(family, fixed)
+    assert receipt["user_id"] == GUARDIAN
+    assert family.rider_assessments.find_one({"id": fixed["id"]})["ordinary_notice_recipients"] == [GUARDIAN]
 
 
 def waiting_second_version(client, family):
