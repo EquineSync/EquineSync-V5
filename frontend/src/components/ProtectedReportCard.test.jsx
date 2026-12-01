@@ -97,3 +97,35 @@ test("C48: a lead's own report shows no close button", async () => {
   expect(await screen.findByTestId("protected-report-own-r9")).toHaveTextContent("another safeguarding lead closes it");
   expect(screen.queryByTestId("protected-report-close-r9")).not.toBeInTheDocument();
 });
+
+
+test("a lead sees when the open and closed cases withhold only rider profile link notices", async () => {
+  useAuth.mockReturnValue({ user: { id: "lead", role: "barn_manager" } });
+  const partial = { guardian_notice_exception: false, guardian_withheld: true, guardian_notice_scope: "rider_link" };
+  mockLoads({ is_lead: true, mine: [], reports: [{ ...partial, id: "open-later", status: "open" }],
+    withholding: [{ ...partial, id: "closed-later", outcome: "substantiated", guardian_name: "Pat", student_name: "Tina" }] });
+  render(<ProtectedReportCard />);
+  expect((await screen.findByTestId("protected-report-open-later")).textContent).toContain("rider profile link notices withheld");
+  const closed = screen.getByTestId("protected-report-withheld-closed-later").textContent;
+  expect(closed).toContain("Pat does not receive rider profile link notices about Tina");
+  expect(closed).not.toContain("gets no messages");
+});
+
+test.each([
+  ["rider_link", "none", "Rider profile link notices are restored for this guardian."],
+  ["all", "rider_link", "Another report still withholds rider profile link notices."],
+  ["rider_link", "all", "Another report still keeps this guardian off the student's messages and notices."],
+  ["rider_link", null, "Restored on this report. Check the current safeguarding list for any remaining holds."],
+])("a %s case restored with %s remaining uses the confirmed notice scope", async (scope, remaining, words) => {
+  const { toast } = require("sonner");
+  toast.success.mockClear();
+  useAuth.mockReturnValue({ user: { id: "lead", role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [], withholding: [
+    { id: "r-later", outcome: "substantiated", guardian_notice_scope: scope, guardian_name: "Pat", student_name: "Tina" }] });
+  const result = remaining === null ? { ok: true } : { guardian_notice_scope: remaining, guardian_withheld: remaining !== "none" };
+  mockAccessExecute.mockResolvedValue({ data: { state: "completed", result } });
+  render(<ProtectedReportCard />);
+  fireEvent.click(await screen.findByTestId("protected-report-restore-r-later"));
+  fireEvent.click(screen.getByTestId("protected-report-restore-confirm-r-later"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(words));
+});

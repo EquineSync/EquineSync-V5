@@ -141,3 +141,60 @@ def test_initially_unflagged_report_committing_before_the_notice_is_rechecked(cl
             finish_report.set()
         ok(change.result(timeout=12))
     assert set(notices(setup_links)) == OTHER
+
+
+def restore_with_editor(client, case, key):
+    from core.recovery_care_editors import SOURCE_VERSION
+
+    adapter = "care_editor_access_report_close"
+    source = ok(client.get("/api/editor-sources/" + adapter, headers=headers("manager_br"), params={"subject_id": case}))
+    path = f"/api/editor-commands/{adapter}/restore"
+    body = {"request_id": key, "context": {"subject_id": case, "record_id": None, "source_version": SOURCE_VERSION},
+            "base_version": source["source_version"], "data": {}}
+    command = ok(client.post(path, headers=headers("manager_br"), json=body))
+    assert command["state"] == "completed"
+    receipt = ok(client.get(f"{path}/{key}", headers=headers("manager_br")))
+    assert receipt["result"] == command["result"]
+    assert "Synthetic protected report" not in str(receipt)
+    return command["result"]
+
+
+@pytest.mark.parametrize("first_scope", ["rider_link", "all"])
+def test_lead_sees_each_scope_and_editor_receipts_report_remaining_holds(client, setup_links, first_scope):
+    later = file_report(client)["id"]
+    appoint(client)
+    full = file_report(client)["id"]
+    ids = {"rider_link": later, "all": full}
+    views = ok(client.get(REPORTS, headers=headers("manager_br")))["reports"]
+    assert {r["id"]: r.get("guardian_notice_scope") for r in views} == {later: "rider_link", full: "all"}
+    own = ok(client.get(REPORTS, headers=headers("trainer_br")))["mine"]
+    assert all("guardian_notice_scope" not in r and "guardian_withheld" not in r for r in own)
+    for case in (later, full):
+        close_case(client, case, "substantiated")
+    held = ok(client.get(REPORTS, headers=headers("manager_br")))["withholding"]
+    assert {r["id"]: r.get("guardian_notice_scope") for r in held} == {later: "rider_link", full: "all"}
+    other_scope = "all" if first_scope == "rider_link" else "rider_link"
+    first = restore_with_editor(client, ids[first_scope], "restore-first-case")
+    assert (first.get("guardian_notice_scope"), first.get("guardian_withheld")) == (other_scope, True)
+    last = restore_with_editor(client, ids[other_scope], "restore-last-case")
+    assert (last.get("guardian_notice_scope"), last.get("guardian_withheld")) == ("none", False)
+
+
+@pytest.mark.parametrize("at_filing", [False, True])
+def test_only_full_restore_rechecks_parked_assessment_notices(client, setup_links, monkeypatch, at_filing):
+    from routes import safeguarding
+
+    if at_filing:
+        appoint(client)
+    case = file_report(client)["id"]
+    if not at_filing:
+        appoint(client)
+    close_case(client, case, "referred_externally")
+    rechecked = []
+
+    async def observe(db, user, report_id, request):
+        rechecked.append(report_id)
+
+    monkeypatch.setattr(safeguarding, "_release_held_assessment_notices", observe)
+    ok(restore(client, case))
+    assert rechecked == ([case] if at_filing else [])
