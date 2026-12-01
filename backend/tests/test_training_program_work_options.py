@@ -60,7 +60,8 @@ def pages(client, path, headers, *, limit=100):
 
 def assert_owner_capability_denial(client, db, path):
     new_event = {"id": {"$nin": db.audit_log.distinct("id")}}
-    assert client.get(path, headers=h("owner_pw")).status_code == 403
+    response = client.get(path, headers=h("owner_pw"))
+    assert response.status_code == 403
     # The centralized capability gate schedules this write on the app event loop.
     expected = {
         **new_event, "action": "permission.denied", "actor_user_id": "owner_pw", "barn_id": BARN,
@@ -74,6 +75,7 @@ def assert_owner_capability_denial(client, db, path):
         count = db.audit_log.count_documents(expected)
     assert count == 1, "The owner refusal must emit exactly one training:write capability denial."
     assert db.audit_log.count_documents(new_event) == 1
+    return response
 
 
 def test_planning_options_follow_the_command_actor_and_accepted_source_state(client, enrollment, isolated_app_database):
@@ -167,7 +169,7 @@ def test_performer_options_use_current_membership_and_complete_rechecks_it(clien
     assert all(row.keys() == {"id", "full_name"} for row in options)
     assert pages(client, path, h("manager_pw")) == options
     assert db.audit_log.count_documents({}) == audit_count
-    assert client.get(path, headers=h("trainer_2")).status_code == 403
+    assert client.get(path, headers=h("trainer_2")).status_code == 404
     assert client.get(path, headers=h("other_bm")).status_code == 404
     assert db.audit_log.count_documents({}) == audit_count
     assert_owner_capability_denial(client, db, path)
@@ -219,17 +221,41 @@ def test_performer_options_preserve_work_state_date_and_period_checks(client, en
     assert client.get(performer_path(due), headers=h()).status_code == 404
 
 
-def test_categorically_ineligible_performer_reader_gets_same_refusal_for_existing_and_missing_work(client, enrollment):
+def test_categorically_ineligible_performer_reader_gets_same_refusal_for_existing_and_missing_work(
+    client, enrollment, isolated_app_database,
+):
     [item] = ok(plan(client, enrollment, date=D(0)))["items"]
     existing = performer_path(item)
     missing = performer_path({"id": "unknown-work"})
     assert pages(client, existing, h())
     missing_for_trainer = client.get(missing, headers=h())
     assert (missing_for_trainer.status_code, missing_for_trainer.json()) == (404, {"detail": "Work not found"})
-    refused = client.get(existing, headers=h("owner_pw"))
-    unknown = client.get(missing, headers=h("owner_pw"))
-    assert refused.status_code == 403
+    refused = assert_owner_capability_denial(client, isolated_app_database, existing)
+    unknown = assert_owner_capability_denial(client, isolated_app_database, missing)
     assert (unknown.status_code, unknown.json()) == (403, refused.json())
+
+
+def test_performer_options_resolve_only_the_actors_visible_work(client, enrollment):
+    [item] = ok(plan(client, enrollment, date=D(0)))["items"]
+    path = performer_path(item)
+    missing = performer_path({"id": "unknown-work"})
+    own = pages(client, path, h())
+    assert own and pages(client, path, h("manager_pw")) == own
+
+    # The queue and picker expose the same assigned work set for a trainer.
+    queue = ok(client.get("/api/training-work/queue", headers=h("trainer_2"), params={"date": D(0)}))
+    assert queue["open"] == []
+    unknown = client.get(missing, headers=h("trainer_2"))
+    assert (unknown.status_code, unknown.json()) == (404, {"detail": "Work not found"})
+    hidden = client.get(path, headers=h("trainer_2"))
+    assert (hidden.status_code, hidden.json()) == (404, unknown.json())
+    foreign = client.get(path, headers=h("other_bm"))
+    assert (foreign.status_code, foreign.json()) == (404, unknown.json())
+
+    # Existing command refusals keep their own semantics.
+    result = act(client, item, "complete", "other-trainer-complete", actor="trainer_2",
+                 performer_user_id="groom_pw", segments=[{"category": "ride"}])
+    assert result.status_code == 403
 
 
 def test_performer_pages_continue_through_ineligible_candidates_using_current_home_and_guest_roles(

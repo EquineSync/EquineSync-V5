@@ -59,11 +59,13 @@ function correct(row, field, value) {
   };
 }
 
-function mount(readRow, directory = [performer, replacement]) {
+function mount(readRow, { reviewDay = today, role = trainer.role, directory = [performer, replacement] } = {}) {
   api.get.mockImplementation(async (url, config) => {
     if (url === "/training-programs") return { data: { items: [] } };
-    if (url === "/training/loggable-horses") return { data: { date: today, restricted: false, horse_ids: null } };
-    if (url === "/trainer/directory") return { data: { items: directory } };
+    if (url === "/training/loggable-horses") return { data: { date: reviewDay, restricted: false, horse_ids: null } };
+    if (["/trainer/directory", "/staff-portal/staff-directory"].includes(url)) {
+      return { data: { items: directory } };
+    }
     if (url === `/training-work/${open.id}/performer-options`) {
       return { data: { items: [performer, replacement], next_cursor: null } };
     }
@@ -78,7 +80,7 @@ function mount(readRow, directory = [performer, replacement]) {
     }
     throw new Error(`Unexpected GET ${url}`);
   });
-  render(<TrainingWorkQueue {...{ user: trainer, requestConfig: scope }} horses={[{ id: open.horse_id, name: "Comet" }]} />);
+  render(<TrainingWorkQueue user={{ ...trainer, role }} requestConfig={scope} horses={[{ id: open.horse_id, name: "Comet" }]} />);
 }
 
 const queueCalls = () => api.get.mock.calls.filter(([path]) => path === queuePath);
@@ -235,15 +237,66 @@ test("R005 a work conflict leaves the queue return as the way to reread and rese
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("R004 a reopened completion identifies the recorded performer when two directory names match", async () => {
-  mount(() => completed, [performer, { ...replacement, full_name: performer.full_name }]);
-  await click("Training work");
-  await selectWork("Review session");
-  expect(session().queryByText(/^Recorded performer.*\bgroom-a\b/)).toBeVisible();
-  expect(session().queryByText(/^Recorded performer.*\bgroom-b\b/)).not.toBeInTheDocument();
-  expect(api.post).not.toHaveBeenCalled();
-  expect(api.put).not.toHaveBeenCalled();
-});
+test.each(["trainer", "barn_manager", "admin"])(
+  "R004 a %s reopens the saved performer ID without reading a bulk directory", async role => {
+    mount(() => completed, { role, directory: [performer, { ...replacement, full_name: performer.full_name }] });
+    await click("Training work");
+    await selectWork("Review session");
+    expect(api.get.mock.calls.filter(([path]) =>
+      ["/trainer/directory", "/staff-portal/staff-directory"].includes(path))).toEqual([]);
+    expect(session().getByText(`Recorded performer · ${performer.id}`)).toBeVisible();
+    expect(session().queryByText(/^Recorded performer.*\bgroom-b\b/)).not.toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(api.put).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["write conflict", "advanced replay", "confirmed save"])(
+  "R004 a Wednesday review of Monday's carried work returns to the appropriate queue after a %s", async outcome => {
+    const wednesday = "2026-11-25";
+    const settled = { ...completed, completion: { ...completed.completion, recorded_at: wednesday + "T13:00:00Z" } };
+    const withCurrentNotes = withNotes(settled, correction);
+    const current = { ...withCurrentNotes, completion: { ...withCurrentNotes.completion, notes_added_at: wednesday + "T14:00:00Z" } };
+    let serverRow = open;
+    mount(() => serverRow, { reviewDay: wednesday });
+    api.post.mockImplementationOnce(async () => {
+      serverRow = outcome === "confirmed save" ? settled : current;
+      if (outcome === "confirmed save") return { data: settled };
+      if (outcome === "write conflict") {
+        throw { response: { status: 409, data: { detail: {
+          code: "work_changed", message: "This work changed. Review it again.", current,
+        } } } };
+      }
+      throw new Error("Connection closed after the save committed");
+    }).mockResolvedValueOnce({ data: current });
+
+    await click("Training work");
+    expect(screen.getByLabelText("Review day")).toHaveValue(wednesday);
+    await enterCompletion();
+    await click("Save completion");
+    if (outcome === "advanced replay") {
+      expect(screen.getByText(uncertain)).toBeVisible();
+      await click("Save completion");
+      expect(api.post.mock.calls[1]).toEqual(api.post.mock.calls[0]);
+    }
+    if (outcome === "confirmed save") expect(screen.getByText("Completion saved.")).toHaveFocus();
+    else expect(screen.getByText(/session changed|review (?:the )?current (?:session|work|record)/i)).toHaveFocus();
+
+    await click(/return to (?:the )?queue|review (?:work|session) (?:on|for)/i);
+    const targetDay = outcome === "confirmed save" ? wednesday : today;
+    expect(queueCalls()).toEqual([wednesday, targetDay].map(date => [queuePath, { ...scope, params: { date } }]));
+    expect(screen.getByLabelText("Review day")).toHaveValue(targetDay);
+    if (outcome !== "confirmed save") {
+      await selectWork("Review session");
+      expect(session().getByText(correction)).toBeVisible();
+      expect(session().getByText(`Recorded performer · ${performer.id}`)).toBeVisible();
+    } else {
+      expect(screen.getByText("No outcomes recorded for this day.")).toBeVisible();
+    }
+    expect(api.post).toHaveBeenCalledTimes(outcome === "advanced replay" ? 2 : 1);
+    expect(api.put).not.toHaveBeenCalled();
+  },
+);
 
 test("R003 a future review date sends no queue request and keeps the current work draft", async () => {
   const future = "2026-11-24";

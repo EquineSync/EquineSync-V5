@@ -444,7 +444,8 @@ test("R005 an accepted brief receipt with different wording cannot confirm the c
 
 test.each([["user", { ...coach, id: "other-trainer" }], ["barn", { ...coach, barn_id: "barn2" }]])(
   "R003 a same-role %s switch clears the selected session and repeats the programs probe", async (_dimension, nextUser) => {
-    const session = { ...completed, completion: { ...completed.completion, notes_pending: false, notes: "Previous session notes." } };
+    const session = { ...completed, date: day, suggested_update: day + ": lunge 15 min, hand walk.",
+      completion: { ...completed.completion, notes_pending: false, notes: "Previous session notes." } };
     let answer;
     const programs = jest.fn().mockImplementationOnce(() => ok({ items: [] }))
       .mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
@@ -468,13 +469,13 @@ test.each([["user", { ...coach, id: "other-trainer" }], ["barn", { ...coach, bar
 
 test("R005 a notes receipt that changes only the performer cannot replace the recorded attribution", async () => {
   await seeCompleted();
-  expect(await screen.findByText("Recorded performer · Robin")).toBeVisible();
+  expect(screen.queryByText("Recorded performer · tr2")).toBeVisible();
   change("Session notes", "Kept a steady tempo.");
   api.put.mockResolvedValue({ data: { ...completed, version: 5, completion: { ...completed.completion,
     performer_user_id: "tr1", notes_pending: false, notes: "Kept a steady tempo." } } });
   await act(async () => click("Save notes"));
   expect(screen.queryByText("The save could not be confirmed. Try again.")).toBeInTheDocument();
-  expect(screen.getByText("Recorded performer · Robin")).toBeVisible();
+  expect(screen.getByText("Recorded performer · tr2")).toBeVisible();
   expect(screen.getByDisplayValue("Kept a steady tempo.")).toBeVisible();
   expect(screen.queryByText("Session notes saved.")).toBeNull();
 });
