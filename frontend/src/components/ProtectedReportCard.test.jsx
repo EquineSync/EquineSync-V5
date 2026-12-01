@@ -21,7 +21,7 @@ import ProtectedReportCard from "./ProtectedReportCard";
 
 function mockLoads(reports) {
   api.get.mockImplementation((url) => {
-    if (url === "/safeguarding/reports") return Promise.resolve({ data: reports });
+    if (url === "/safeguarding/reports") return Promise.resolve({ data: { ...reports } });
     if (url === "/student-profiles") return Promise.resolve({ data: [{ id: "s1", full_name: "Tina Teen" }] });
     if (url === "/student-profiles/s1/guardian-links") return Promise.resolve({ data: { links: [{ id: "l1", status: "active", guardian_user_id: "p1", guardian_name: "Pat Parent" }] } });
     return Promise.resolve({ data: [] });
