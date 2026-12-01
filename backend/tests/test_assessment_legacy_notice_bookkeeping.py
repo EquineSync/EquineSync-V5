@@ -204,3 +204,92 @@ def test_official_correction_insert_and_newest_release_use_the_rider_fence(clien
                     ratings=rate(3, "secure"))
     assert stale.status_code == 409 and stale.json()["detail"]["code"] == "assessment_changed"
     assert inserts == [(2, True), (3, True)] and notices == [(third["id"], True)]
+
+
+def test_unmarked_exact_target_releases_after_return_to_the_same_student(client, family):
+    from test_assessment_notice_origins import reassign
+
+    row = original(client)
+    case = file_report(client)["id"]
+    ok(close(client, case, "withdrawn"))
+    signed = correction(client, row)
+    first, = inbox(family, signed)
+    assert first["user_id"] == GUARDIAN
+    pre_upgrade_version(family, signed)
+    saved_open_lineage(family, signed, first)
+    parked = held(family, signed)
+
+    other_student = "synthetic-other-student"
+    family.student_profiles.insert_one({"id": other_student, "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    assert reassign(client, other_student, 0)["version"] == 1
+    source = family.rider_assessments.find_one({"id": signed["id"]})
+    rider_key = {"id": row["rider_id"], "barn_id": BARN}
+    away = family.riders.find_one(rider_key)
+    assert client.portal.call(partial(assessments._notice_student, app_store, away, source, parked,
+                                      for_delivery=True)) is None
+    appoint(client, "stranger_ra")  # A verified guardian of the recorded target student.
+    assert reassign(client, "s_minor", 1)["version"] == 2
+    current = family.riders.find_one(rider_key)
+    assert client.portal.call(assessments._notice_student, app_store, current, source, parked) is None
+    for _ in range(2):
+        ok(client.get("/api/riders/r_minor/assessments", headers=fixtures.fh(MANAGER)))
+        assert held(family, signed)["outcome"] == "sent"
+        receipts = inbox(family, signed)
+        assert first in receipts and sorted(r["user_id"] for r in receipts) == [GUARDIAN, "stranger_ra"]
+        private, = list(family.rider_assessment_unattributed_receipt_counts.find({"_id.assessment_id": signed["id"]}))
+        assert private["guardians"] == 1 and releases(family, case, "safeguarding.guardian_notice_released") == []
+        actual, = releases(family, signed["id"])
+        assert actual["metadata"] == {"rider_id": row["rider_id"], "outcome": "sent", "guardians": ["stranger_ra"]}
+
+
+def test_release_completes_the_actual_version_using_ordinary_signing_receipts(client, family):
+    from test_assessment_saved_receipt_bookkeeping import next_correction, waiting_second_version
+
+    second = waiting_second_version(client, family)
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "active"}})
+    middle = next_correction(client, second, "synthetic-intermediate", "secure")
+    latest, fresh_callback = sign_version(client, family, middle, key="synthetic-latest")
+
+    def replay_latest():
+        return ok(correct(client, middle, "synthetic-latest", user=MANAGER, reason="Synthetic rating review",
+                          ratings=rate(3, "developing")))
+
+    assert replay_latest() == latest
+    before = inbox(family, second, middle, latest)
+    assert {(r["event_id"], r["user_id"]) for r in before} == {(v["id"], GUARDIAN) for v in (middle, latest)}
+    assert len(before) == 2 and held(family, second)["released_at"] is None
+    restrict_link(client)
+    lift_link(client)
+    closed = held(family, second)
+    assert closed["outcome"] == "superseded" and closed["released_at"]
+    assert closed["completed_notice"] == {"assessment_id": latest["id"], "version": latest["version"]}
+    assert not closed.get("release_receipt_checkpoint") and releases(family, latest["id"]) == []
+
+    restrict_link(client)
+    for _ in range(2):
+        assert replay_latest() == latest
+        assert next_correction(client, second, "synthetic-intermediate", "secure") == middle
+        assert held(family, second) == closed
+        assert releases(family, middle["id"]) == releases(family, latest["id"]) == []
+    # A new eligible guardian can read the assessment. An already settled notice stays settled.
+    appoint(client, "stranger_ra")
+    assert replay_latest() == latest
+    client.portal.call(partial(fresh_callback, fresh=True))
+    assert held(family, second) == closed and inbox(family, second, middle, latest) == before
+    assert releases(family, latest["id"], "rider_assessment.guardian_notice_skipped") == []
+
+    link = family.guardian_links.find_one({"student_profile_id": "s_minor", "guardian_user_id": "stranger_ra"})
+    ok(client.post(f"/api/student-profiles/s_minor/guardian-links/{link['id']}/restrict", headers=fixtures.fh(MANAGER),
+                   json={"restricted_scopes": ["COMMUNICATION"], "reason": "Synthetic notice review"}))
+    for fresh in (True, False, True):
+        client.portal.call(partial(fresh_callback, fresh=fresh))
+        skipped, = releases(family, latest["id"], "rider_assessment.guardian_notice_skipped")
+        assert skipped["metadata"]["guardian_user_id"] == "stranger_ra"
+        assert held(family, second) == closed and inbox(family, second, middle, latest) == before
+    later = next_correction(client, latest, "synthetic-follow-up-work", "secure")
+    pending = held(family, later)
+    assert pending["released_at"] is None and "completed_notice" not in pending
+    lift_link(client)
+    assert held(family, later)["completed_notice"] == {"assessment_id": later["id"], "version": later["version"]}
+    receipt, = inbox(family, later)
+    assert receipt["user_id"] == GUARDIAN

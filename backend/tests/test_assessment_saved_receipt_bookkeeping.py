@@ -73,6 +73,7 @@ def test_saved_receipt_and_current_inbox_availability_are_accounted_separately(c
         assert correction(client, row)["id"] == fixed["id"]
         parked = held(family, fixed)
         assert parked["released_at"] is None and parked["state"] == assessments.WAITING_NO_GUARDIAN
+        assert "completed_notice" not in parked
         assert inbox(family, fixed) == [receipt]
         private, = releases(family, case, CASE_RELEASE)
         assert private["metadata"] == {"outcome": "sent", "guardians": 1}
@@ -245,6 +246,7 @@ def test_adulthood_preserves_an_actual_superseding_release(client, family, monke
     receipt, = inbox(family, second, third)
     assert (receipt["event_id"], receipt["user_id"]) == (third["id"], GUARDIAN)
     assert held(family, second)["released_at"] is None
+    assert "completed_notice" not in held(family, second)
     actual, = releases(family, third["id"])
     assert actual["metadata"] == {"rider_id": "r_minor", "outcome": "superseded", "guardians": [GUARDIAN]}
 
@@ -255,6 +257,7 @@ def test_adulthood_preserves_an_actual_superseding_release(client, family, monke
         assert client.portal.call(assessments.release_held_notices_for_guardian, app_store, actor, GUARDIAN) == expected
         ok(client.get("/api/riders/r_minor/assessments", headers=fixtures.fh(MANAGER)))
         assert held(family, second)["outcome"] == "rider_adult"
+        assert "completed_notice" not in held(family, second)
         assert releases(family, third["id"]) == [actual] and inbox(family, second, third) == [receipt]
         closure, = releases(family, second["id"])
         assert closure["metadata"] == {"rider_id": "r_minor", "outcome": "rider_adult", "guardians": []}
