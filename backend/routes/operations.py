@@ -2540,18 +2540,38 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
 
+        original = None
+        visibility = "owner_visible" if body.owner_visible else "internal"
+
+        def has_requested_choice(row):
+            return row.get("owner_visible") is body.owner_visible and row.get("visibility") == visibility
+
+        def material_session(row):
+            # An ordinary publication can change these fields, including the row's general edit time.
+            publication_fields = {"owner_visible", "visibility", "updated_at", "owner_shared_at",
+                                  "owner_shared_by_user_id", "owner_unshared_at", "owner_unshared_by_user_id"}
+            return {key: value for key, value in row.items() if key not in publication_fields}
+
         async def apply(session):
-            # A concurrent writer may make Motor replay this callback in a fresh snapshot.
+            nonlocal original
             scope = await _session_scope(user, training_id)
             existing = await db.training.find_one(scope, {"_id": 0}, session=session)
             if not existing:
                 raise HTTPException(404, "Training session not found")
             if existing.get("cancelled") or existing.get("status") == "cancelled":
                 raise HTTPException(409, "Cancelled training sessions cannot be shared with the owner")
-            stored_choice = existing.get("owner_visible")
-            visibility = "owner_visible" if body.owner_visible else "internal"
-            if stored_choice is body.owner_visible and existing.get("visibility") == visibility:
+            settled = has_requested_choice(existing)
+            if original is None:
+                original = existing
+            elif original != existing:
+                # Retry a changed revision only to return a choice settled by another writer
+                # for the very same work. A substitution can retain the primary horse and trainer.
+                newly_settled = settled and not has_requested_choice(original)
+                if not newly_settled or material_session(original) != material_session(existing):
+                    raise HTTPException(409, "This session changed. Review the current record before another action.")
+            if settled:
                 return clean(existing)
+            stored_choice = existing.get("owner_visible")
             publication_changed = (stored_choice is True) != body.owner_visible
             now = _iso(_now_utc())
             updates: Dict[str, Any] = {
