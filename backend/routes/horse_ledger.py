@@ -3031,7 +3031,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"_id": 0},
         ).sort("start_time", 1).to_list(6)
         owner_training = await db.training.find(
-            _owner_visible_work_filter(horse, {"horse_id": horse_id}),
+            {"barn_id": horse["barn_id"], "horse_id": horse_id,
+             # Mongo also matches arrays containing True. Only a scalar share counts toward the six sessions.
+             "owner_visible": {"$in": [True], "$not": {"$type": "array"}}},
             {"_id": 0},
         ).sort("date", -1).to_list(6)
         owner_plans = await db.training_plans.find(

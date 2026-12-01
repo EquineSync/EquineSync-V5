@@ -2533,38 +2533,39 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.post("/training/{training_id}/share", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def share_training_with_owner(training_id: str, body: TrainingShareIn, user=Depends(get_current_user)):
         """FD-2026-09-18-02 (F-2): publish a trainer-authored session to the
-        owner's ledger, or withdraw it. A trainer may share only their own
-        sessions; barn admins and managers may share any session in the barn.
-        The owner-summary reads ``owner_visible`` / ``visibility``; nothing
-        else about the record changes and internal notes stay internal."""
+        owner's ledger, or withdraw it. The explicit Boolean controls owner
+        reads. Correcting its companion visibility text preserves the history
+        of the actual share or withdrawal."""
         scope = await _session_scope(user, training_id)
         existing = await db.training.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Training session not found")
         if existing.get("cancelled") or existing.get("status") == "cancelled":
             raise HTTPException(409, "Cancelled training sessions cannot be shared with the owner")
-        if bool(existing.get("owner_visible")) == body.owner_visible:
+        stored_choice = existing.get("owner_visible")
+        visibility = "owner_visible" if body.owner_visible else "internal"
+        if stored_choice is body.owner_visible and existing.get("visibility") == visibility:
             return clean(existing)
+        publication_changed = (stored_choice is True) != body.owner_visible
         now = _iso(_now_utc())
         updates: Dict[str, Any] = {
             "owner_visible": body.owner_visible,
-            "visibility": "owner_visible" if body.owner_visible else "internal",
+            "visibility": visibility,
             "updated_at": now,
         }
-        if body.owner_visible:
-            updates["owner_shared_at"] = now
-            updates["owner_shared_by_user_id"] = user["id"]
-        else:
-            updates["owner_unshared_at"] = now
-            updates["owner_unshared_by_user_id"] = user["id"]
+        if publication_changed:
+            stamp = "owner_shared" if body.owner_visible else "owner_unshared"
+            updates[f"{stamp}_at"] = now
+            updates[f"{stamp}_by_user_id"] = user["id"]
         changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
-        await _record_lesson_training_event(
-            "training", training_id,
-            "training.shared_with_owner" if body.owner_visible else "training.unshared_from_owner",
-            user, {"owner_visible": body.owner_visible},
-        )
+        if publication_changed:
+            await _record_lesson_training_event(
+                "training", training_id,
+                "training.shared_with_owner" if body.owner_visible else "training.unshared_from_owner",
+                user, {"owner_visible": body.owner_visible},
+            )
         return clean(await db.training.find_one(scope, {"_id": 0}))
 
     @router.post("/training/{training_id}/substitute", dependencies=[Depends(require_capability("training:write", get_current_user))])
