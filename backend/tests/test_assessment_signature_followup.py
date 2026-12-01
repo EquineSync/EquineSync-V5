@@ -60,8 +60,8 @@ def test_newer_signature_retires_unstarted_ordinary_delivery(client, family):
 
 @pytest.mark.parametrize("trigger", ["public-replay", "staff-after-supersession"])
 def test_uncertain_case_skip_is_accounted_once_for_the_observed_version(client, family, monkeypatch, trigger):
-    case = file_report(client)["id"]
     row = original(client)
+    case = file_report(client)["id"]
     signed, notify = sign_version(client, family, row)
 
     async def unavailable(*args):
