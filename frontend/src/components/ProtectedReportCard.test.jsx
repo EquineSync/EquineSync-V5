@@ -129,3 +129,19 @@ test.each([
   fireEvent.click(screen.getByTestId("protected-report-restore-confirm-r-later"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(words));
 });
+
+test.each([
+  [true, "Restored on this report. Another report still keeps this guardian off some notices. Check the current safeguarding list."],
+  [false, "Restored on this report. Check the current safeguarding list for any remaining holds."],
+])("a historical restore receipt with guardian_withheld=%s leaves the scope to the current list", async (still, words) => {
+  const { toast } = require("sonner");
+  toast.success.mockClear();
+  useAuth.mockReturnValue({ user: { id: "lead", role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [], withholding: [
+    { id: "old", outcome: "substantiated", guardian_name: "Pat", student_name: "Tina", guardian_withheld: true }] });
+  mockAccessExecute.mockResolvedValue({ data: { result: { guardian_withheld: still } } });
+  render(<ProtectedReportCard />);
+  fireEvent.click(await screen.findByTestId("protected-report-restore-old"));
+  fireEvent.click(screen.getByTestId("protected-report-restore-confirm-old"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(words));
+});
