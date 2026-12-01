@@ -1,5 +1,4 @@
 """Positive synthetic upgrade and completed-release bookkeeping."""
-from datetime import datetime, timedelta, timezone
 from functools import partial
 
 import pytest
@@ -8,8 +7,8 @@ from core import rider_assessments as assessments
 from core.db import db as app_store
 import test_rider_assessment_family as fixtures
 from test_assessment_correction_completion import GUARDIAN, MANAGER, correction, held, original, releases
-from test_assessment_saved_receipt_bookkeeping import inbox
-from test_rider_assessments import BARN, ok, rate, record
+from test_assessment_saved_receipt_bookkeeping import inbox, saved_open_lineage
+from test_rider_assessments import BARN, correct, ok, rate, record
 from test_safeguarding_decision_recovery import appoint, close, file_report, lift_link, restrict_link
 
 db = fixtures.db
@@ -25,12 +24,10 @@ def initial_link_and_assessment(client):
 
 
 def pre_upgrade_version(store, signed):
-    # Retain the actual signed instant in a different offset, as well as its stored version and lineage.
-    stamp = datetime.fromisoformat(signed["signed_at"]).astimezone(timezone(-timedelta(hours=10)))
+    # A synthetic compatibility snapshot of the old storage shape, with the real version and signed instant.
     key = {"id": signed["id"], "lineage_id": signed["lineage_id"], "version": signed["version"],
            "barn_id": BARN, "rider_id": signed["rider_id"]}
-    store.rider_assessments.update_one(key, {"$unset": {"notice_student_profile_id": ""},
-                                             "$set": {"signed_at": stamp.isoformat()}})
+    store.rider_assessments.update_one(key, {"$unset": {"notice_student_profile_id": ""}})
     assert "notice_student_profile_id" not in store.rider_assessments.find_one(key)
 
 
@@ -43,27 +40,34 @@ def sign_version(client, store, previous, key="synthetic-correction", rating="de
     return signed, partial(assessments.notify_guardians, app_store, actor, signed)
 
 
-def test_initial_link_supports_pre_upgrade_unparked_replay_and_private_receipt_count(client, family):
+def test_initial_link_does_not_attribute_an_unmarked_signatures_receipt(client, family):
     row = initial_link_and_assessment(client)
     case = file_report(client)["id"]
     ok(close(client, case, "withdrawn"))
-    fixed, _ = sign_version(client, family, row)
-    pre_upgrade_version(family, fixed)
-    assert inbox(family, fixed) == [] and held(family, fixed) is None
-    assert correction(client, row)["id"] == fixed["id"]
+    fixed = correction(client, row)
     receipt, = inbox(family, fixed)
-    assert receipt["user_id"] == GUARDIAN and held(family, fixed) is None
-    restrict_link(client)
+    assert receipt["user_id"] == GUARDIAN
+    pre_upgrade_version(family, fixed)
+    rider = family.riders.find_one({"id": row["rider_id"], "barn_id": BARN})
+    signed = family.rider_assessments.find_one({"id": fixed["id"]})
+    resolve = partial(assessments._notice_student, app_store, rider, signed)
+    assert client.portal.call(partial(resolve, None, for_delivery=True)) is None
+    assert correction(client, row)["id"] == fixed["id"] and held(family, fixed) is None
+
+    saved_open_lineage(family, fixed, receipt)
+    parked = held(family, fixed)
+    assert client.portal.call(resolve, parked) is None
+    assert client.portal.call(partial(resolve, parked, for_delivery=True)) == "s_minor"
     for _ in range(2):
-        assert correction(client, row)["id"] == fixed["id"]
-        assert held(family, fixed)["release_receipt_checkpoint"]["student_profile_id"] == "s_minor"
-        private, = releases(family, case, "safeguarding.guardian_notice_released")
-        assert private["metadata"] == {"outcome": "sent", "guardians": 1} and private["actor_user_id"] is None
+        ok(client.get("/api/riders/r_unlinked/assessments", headers=fixtures.fh(MANAGER)))
+        count, = list(family.rider_assessment_unattributed_receipt_counts.find({"_id.assessment_id": fixed["id"]}))
+        assert count["guardians"] == 1 and held(family, fixed)["outcome"] == "sent"
+        assert releases(family, case, "safeguarding.guardian_notice_released") == []
         assert releases(family, fixed["id"]) == [] and inbox(family, fixed) == [receipt]
 
 
-@pytest.mark.parametrize("superseded", [False, True], ids=["parked", "superseding"])
-def test_initial_link_releases_the_latest_pre_upgrade_version_once(client, family, superseded):
+@pytest.mark.parametrize("superseded", [False, True], ids=["exact-parked-target", "marked-successor"])
+def test_release_uses_the_exact_parked_target_or_a_bound_successor(client, family, superseded):
     row = initial_link_and_assessment(client)
     restrict_link(client)
     fixed = correction(client, row)
@@ -71,7 +75,13 @@ def test_initial_link_releases_the_latest_pre_upgrade_version_once(client, famil
     latest = fixed
     if superseded:
         latest, _ = sign_version(client, family, fixed, key="synthetic-follow-up", rating="secure")
-        pre_upgrade_version(family, latest)
+        signed = family.rider_assessments.find_one({"id": latest["id"]})
+        assert signed["notice_student_profile_id"] == "s_minor"
+        # Compare the old version shape at the resolver only. Keep the actually signed successor intact.
+        del signed["notice_student_profile_id"]
+        rider = family.riders.find_one({"id": row["rider_id"], "barn_id": BARN})
+        resolve = partial(assessments._notice_student, app_store, rider, signed, held(family, fixed), for_delivery=True)
+        assert client.portal.call(resolve) is None
     assert held(family, fixed)["released_at"] is None and inbox(family, fixed, latest) == []
     lift_link(client)
     for _ in range(2):
@@ -120,3 +130,77 @@ def test_fresh_skip_is_recorded_once_after_completed_delivery(client, family, ad
         assert skipped["metadata"] == {"held": 1} and skipped["actor_user_id"] is None
         assert family.rider_assessment_held_notices.find_one(hold_query) == stored
         assert inbox(family, signed) == [receipt] and releases(family, signed["id"]) == [released]
+
+
+@pytest.mark.parametrize("told", [GUARDIAN, "stranger_ra"], ids=["case-receipt", "ordinary-receipt"])
+def test_fresh_unparked_skip_excludes_the_existing_inbox(client, family, told):
+    row = original(client)
+    case = file_report(client)["id"]
+    ok(close(client, case, "withdrawn"))
+    appoint(client, "stranger_ra")
+    skipped = "stranger_ra" if told == GUARDIAN else GUARDIAN
+    family.users.update_one({"id": skipped}, {"$set": {"account_status": "suspended"}})
+    signed, notify = sign_version(client, family, row)
+    client.portal.call(partial(notify, fresh=False))
+    receipt, = inbox(family, signed)
+    assert receipt["user_id"] == told and held(family, signed) is None
+    family.users.update_one({"id": told}, {"$set": {"account_status": "suspended"}})
+    private = "safeguarding.guardian_notice_held"
+    ordinary = "rider_assessment.guardian_notice_skipped"
+    for fresh, expected in ((False, False), (True, True), (False, True), (True, True)):
+        client.portal.call(partial(notify, fresh=fresh))
+        claimed = family.rider_assessments.find_one({"id": signed["id"]}).get("notice_skips_recorded", False)
+        assert claimed is expected
+        expected_private = [{"held": 1}] if expected and skipped == GUARDIAN else []
+        expected_ordinary = ([{"guardian_user_id": skipped, "reason": "account_unavailable"}]
+                             if expected and skipped != GUARDIAN else [])
+        assert [r["metadata"] for r in releases(family, case, private)] == expected_private
+        assert [r["metadata"] for r in releases(family, signed["id"], ordinary)] == expected_ordinary
+        assert inbox(family, signed) == [receipt] and held(family, signed) is None
+
+
+def test_official_correction_insert_and_newest_release_use_the_rider_fence(client, family, monkeypatch):
+    from core import student_contact_authority
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    row = original(client)
+    restrict_link(client)
+    fence = student_contact_authority.fence
+    insert = AsyncIOMotorCollection.insert_one
+    update = AsyncIOMotorCollection.update_one
+    rider_key = family.riders.find_one({"id": row["rider_id"]})["_id"]
+    fenced, inserts, notices = [], [], []
+
+    async def observe_fence(store, collection, source):
+        await fence(store, collection, source)
+        if collection == "riders" and source["_id"] == rider_key and store.session.in_transaction:
+            fenced.append(store.session)
+
+    async def observe_insert(collection, doc, *args, **kwargs):
+        if collection.name == assessments.ASSESSMENTS and doc["lineage_id"] == row["id"]:
+            inserts.append((doc["version"], kwargs.get("session") in fenced))
+        return await insert(collection, doc, *args, **kwargs)
+
+    async def observe_notice(collection, query, change, *args, **kwargs):
+        notice = change.get("$setOnInsert", {}) if isinstance(change, dict) else {}
+        if collection.name == "notifications" and notice.get("event_type") == "rider_assessment.corrected":
+            notices.append((notice["event_id"], kwargs.get("session") in fenced))
+        return await update(collection, query, change, *args, **kwargs)
+
+    monkeypatch.setattr(student_contact_authority, "fence", observe_fence)
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", observe_insert)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", observe_notice)
+    second = correction(client, row)
+    third, _ = sign_version(client, family, second, key="synthetic-newest", rating="secure")
+    lift_link(client)
+    for _ in range(2):
+        replay = ok(correct(client, second, "synthetic-newest", user=MANAGER, reason="Synthetic rating review",
+                            ratings=rate(3, "secure")))
+        assert replay == third
+        assert held(family, second)["outcome"] == "superseded"
+        receipt, = inbox(family, second, third)
+        assert (receipt["event_id"], receipt["user_id"]) == (third["id"], GUARDIAN)
+    stale = correct(client, second, "synthetic-new-request", user=MANAGER, reason="Synthetic rating review",
+                    ratings=rate(3, "secure"))
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "assessment_changed"
+    assert inserts == [(2, True), (3, True)] and notices == [(third["id"], True)]
