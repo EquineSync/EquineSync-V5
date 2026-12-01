@@ -343,29 +343,55 @@ async def record(db, user, rider_id: str, body: Dict[str, Any]) -> Tuple[Dict[st
 async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
     """A new version of a signed assessment, with a reason. Discipline and level stay as recorded:
     a record at the wrong level is corrected to all not_shown with that reason, and a new one recorded."""
-    from core.tenancy import barn_filter
-    te, pa = _te(), _pa()
+    te = _te()
     unknown = set(body) - {"request_id", "version", "reason", "date", "horse_id", "lesson_id", "ratings"}
     if unknown:
         raise HTTPException(422, f"Unknown correction fields: {', '.join(sorted(unknown))}.")
     request_id = te.request_id_of(body.get("request_id"))
-    earlier = await db[ASSESSMENTS].find_one(barn_filter(user, {"id": te._id(assessment_id, "assessment_id")}), {"_id": 0})
+    assessment_id = te._id(assessment_id, "assessment_id")
+    body_hash = te._digest(["correct", assessment_id, body])
+    # Index creation is an authorized preflight outside the transaction. The signature
+    # itself uses current authority again inside the transaction that fences the rider.
+    await _correction_source(db, user, assessment_id)
+    await _indexes(db)
+    try:
+        return await _notice_transaction(db, _sign_correction, user, assessment_id, body, request_id, body_hash)
+    except DuplicateKeyError:
+        # A duplicate insert aborts its transaction. Authorize the caller and read the winner in a new snapshot.
+        return await _notice_transaction(db, _sign_correction, user, assessment_id, body, request_id, body_hash,
+                                         replay_only=True)
+
+
+async def _correction_source(db, user, assessment_id):
+    from core.tenancy import barn_filter
+
+    earlier = await db[ASSESSMENTS].find_one(barn_filter(user, {"id": assessment_id}), {"_id": 0})
     if not earlier:
         raise HTTPException(404, "Assessment not found")
-    body_hash = te._digest(["correct", earlier["id"], body])
-    rider = await pa._rider(db, user, earlier["rider_id"])
+    riders = await db.riders.find(barn_filter(user, {"id": earlier["rider_id"]})).to_list(2)
+    if len(riders) != 1:
+        raise HTTPException(404, "Rider not found")
+    rider = riders[0]
     basis = await require_assessor(db, user, rider, correcting=True)
-    # Only management passes require_assessor for a minor with no current verified link (C34): mark it.
-    lapsed = (basis == MANAGEMENT and await pa._is_minor(db, user, rider) and not await has_verified_guardian(db, rider))
     if basis != MANAGEMENT and earlier.get("assessor_user_id") != user.get("id"):
         raise HTTPException(403, "An assessment is corrected by its assessor or by barn management.")
-    await _indexes(db)
+    return earlier, rider, basis
+
+
+async def _sign_correction(db, user, assessment_id, body, request_id, body_hash, *, replay_only=False):
+    te, pa = _te(), _pa()
+    earlier, rider, basis = await _correction_source(db, user, assessment_id)
     prior = await _replayed(db, user, earlier["barn_id"], request_id, body_hash)
     if prior:
         return view(prior), False
-    latest = await db[ASSESSMENTS].find({"lineage_id": earlier["lineage_id"]}, {"_id": 0}).sort("version", -1).limit(1).to_list(1)
-    if te._version(body) != earlier["version"] or latest[0]["id"] != earlier["id"]:
-        raise te._changed("assessment_changed", "This assessment was corrected meanwhile. Review it again.", view(latest[0]))
+    if replay_only:
+        raise te._changed("assessment_changed", "This assessment was corrected meanwhile. Review it again.")
+    await _lock_recheck_source(db, "riders", rider)
+    latest = await _latest_notice_version(db, rider, earlier["lineage_id"])
+    if te._version(body) != earlier["version"] or latest["id"] != earlier["id"]:
+        raise te._changed("assessment_changed", "This assessment was corrected meanwhile. Review it again.", view(latest))
+    # Only management passes require_assessor for a minor with no current verified link (C34): mark it.
+    lapsed = (basis == MANAGEMENT and await pa._is_minor(db, user, rider) and not await has_verified_guardian(db, rider))
     reason = te._text(body.get("reason"), "reason", REASON_LIMIT, required=True)
     # The criteria as recorded that day, so a later rubric or height change never rewrites them.
     criteria = _ratings(body.get("ratings"), [{"text": c["text"]} for c in earlier["criteria"]])
@@ -392,11 +418,10 @@ async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Tuple[D
            "assessor_basis": basis, "signed_at": now, "corrects_id": earlier["id"], "correction_reason": reason,
            "create_request_id": request_id, "create_body_hash": body_hash,
            **({"guardian_link_lapsed": True} if lapsed else {})}
-    saved = await _insert(db, row, body_hash)
-    # Informational only: a lineage's current record is its highest version, whether or not this lands.
+    await db[ASSESSMENTS].insert_one(dict(row))
     await db[ASSESSMENTS].update_one({"id": earlier["id"], "superseded_by_id": {"$exists": False}},
-                                     {"$set": {"superseded_by_id": saved["id"], "superseded_at": saved["signed_at"]}})
-    return view(saved), saved["id"] == row["id"]
+                                     {"$set": {"superseded_by_id": row["id"], "superseded_at": row["signed_at"]}})
+    return view(row), True
 
 
 STATUSES = ("not_yet", "achieved", "mastered")
@@ -760,14 +785,19 @@ def _failed_notice_audit(actor, request, rider, signed_id, uid, cases):
             "outcome": "failed", "metadata": {"guardian_user_id": uid}}
 
 
-async def _record_notice_skips(db, rider, signed, audience, cases, actor, request, *, delivered=()):
+async def _record_notice_skips(db, rider, signed, audience, cases, actor, request, *, delivered=None):
     from core import audit, safeguarding
 
-    told = set(delivered)
-    skipped = [(uid, reason) for uid, reason in audience["reasons"].items() if reason is not None and uid not in told]
+    skipped = [(uid, reason) for uid, reason in audience["reasons"].items() if reason is not None]
     if not skipped:
         return
     if signed.get("version", 1) > 1:
+        if delivered is None:
+            delivered = await _confirmed_recipients(db, rider, signed["id"])
+        told = set(delivered)
+        skipped = [(uid, reason) for uid, reason in skipped if uid not in told]
+        if not skipped:
+            return
         claimed = await db[ASSESSMENTS].update_one(
             {"id": signed["id"], "barn_id": rider["barn_id"], "rider_id": rider["id"],
              "notice_skips_recorded": {"$ne": True}}, {"$set": {"notice_skips_recorded": True}})
@@ -996,7 +1026,7 @@ async def _ordinary_release(db, query, rider, actor, request):
 async def _notice_version(store, rider, lineage, signed_id, version):
     return await store[ASSESSMENTS].find_one(
         {"id": signed_id, "version": version, "lineage_id": lineage, "rider_id": rider["id"], "barn_id": rider["barn_id"]},
-        {"_id": 0, "id": 1, "version": 1, "signed_at": 1, "notice_student_profile_id": 1, "notice_skips_recorded": 1})
+        {"_id": 0, "id": 1, "version": 1, "notice_student_profile_id": 1, "notice_skips_recorded": 1})
 
 
 async def _latest_notice_version(store, rider, lineage):
@@ -1010,8 +1040,7 @@ async def _close_hold(store, held, outcome):
 
 
 async def _notice_student(store, rider, signed, held, *, for_delivery=False):
-    """Resolve the student for an exact stored version. A legacy hold alone supports only its own delivery."""
-    from datetime import datetime
+    """A signature records its origin. An unmarked version's exact hold can establish only its delivery target."""
     from core.editor_commands import version
     from core.rider_profile_links import HISTORY
 
@@ -1020,28 +1049,23 @@ async def _notice_student(store, rider, signed, held, *, for_delivery=False):
     if "notice_student_profile_id" in signed:
         return signed["notice_student_profile_id"]
     student = rider.get("student_profile_id")
-    if not student or (held and held.get("student_profile_id") != student):
+    if (not for_delivery or not student or not held or held.get("student_profile_id") != student
+            or held["assessment_id"] != signed["id"] or held.get("version") != signed.get("version")
+            or held.get("_id") != signed.get("lineage_id") or held.get("rider_id") != rider["id"]
+            or held.get("barn_id") != rider["barn_id"]):
         return None
     barn, rider_id = rider["barn_id"], rider["id"]
     history = await store[HISTORY].find_one({"_id": version([barn, rider_id])},
                                             {"barn_id": 1, "rider_id": 1, "profile_id": 1,
-                                             "version": 1, "action": 1, "at": 1})
+                                             "version": 1, "action": 1})
     if history is None:
-        if (for_delivery and held and held["assessment_id"] == signed["id"]
-                and held.get("version") == signed.get("version")):
-            return student
-        return None
-    if (history.get("barn_id") != barn or history.get("rider_id") != rider_id or history.get("profile_id") != student
-            or type(history.get("version")) is not int or history["version"] != 1 or history.get("action") != "set"):
-        return None
-    # Both writers store timezone-aware ISO timestamps. A later change, even back
-    # to this same student, advances the link revision and cannot pass this proof.
-    try:
-        linked_at = datetime.fromisoformat(history.get("at"))
-        signed_at = datetime.fromisoformat(signed.get("signed_at"))
-    except (TypeError, ValueError):
-        return None
-    return student if linked_at.tzinfo and signed_at.tzinfo and linked_at < signed_at else None
+        return student
+    # Revision one can confirm an unchanged target already witnessed by the hold.
+    # The link writer stamps its request before commit, both for creation and for an attachment.
+    if (history.get("barn_id") == barn and history.get("rider_id") == rider_id and history.get("profile_id") == student
+            and type(history.get("version")) is int and history["version"] == 1 and history.get("action") == "set"):
+        return student
+    return None
 
 
 async def _correction_notice(store, user, signed, *, fresh, request):
@@ -1099,9 +1123,7 @@ async def _correction_notice(store, user, signed, *, fresh, request):
                 audience = await guardian_audience(store, rider, assessment=True, lock_sources=True)
                 if not audience["uncertain"]:
                     parties, actor, audit_request = await _notice_audit_parties(store, rider, audience, user, request)
-                    delivered = await _confirmed_recipients(store, rider, signed["id"])
-                    await _record_notice_skips(store, rider, signed, audience, parties, actor, audit_request,
-                                               delivered=delivered)
+                    await _record_notice_skips(store, rider, signed, audience, parties, actor, audit_request)
             return result
         if held and not held.get("released_at") and held.get("student_profile_id") != sid:
             # This newer signature supersedes the previous student's work. Settle its own
