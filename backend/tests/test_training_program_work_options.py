@@ -253,7 +253,7 @@ def test_performer_options_resolve_only_the_actors_visible_work(client, enrollme
     assert (foreign.status_code, foreign.json()) == (404, unknown.json())
 
     # Existing command refusals keep their own semantics.
-    result = act(client, item, "complete", "other-trainer-complete", actor="trainer_2",
+    result = act(client, item, "complete", "other-trainer-complete", user="trainer_2",
                  performer_user_id="groom_pw", segments=[{"category": "ride"}])
     assert result.status_code == 403
 
