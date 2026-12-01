@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import QuickAddSheet from "./QuickAddSheet";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { InputRecoveryProvider } from "../context/InputRecoveryContext";
@@ -82,14 +82,14 @@ test("local save failure keeps both drafts and never flushes the Invoice", async
   await mount(); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Keep quick input" } });
   session("quick_add_owner").flush.mockRejectedValue(new Error("Private storage unavailable"));
   fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Save draft"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Private storage unavailable");
+  expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("Private storage unavailable");
   expect(screen.getByLabelText("Name")).toHaveValue("Keep quick input"); parentUnchanged();
 });
 test("local submit validation refusal keeps Quick Add and never submits the Invoice", async () => {
   await mount(); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "temporary" } });
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "" } });
   fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Submit changes"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("required validation");
+  expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("required validation");
   expect(screen.getByTestId("owners-add-sheet")).toBeInTheDocument(); parentUnchanged(); expect(api.post).not.toHaveBeenCalled();
 });
 test("an unresolved local submission cannot be deleted or retried through the leave dialog", async () => {
@@ -97,10 +97,10 @@ test("an unresolved local submission cannot be deleted or retried through the le
   render(<InputRecoveryProvider><Workspace /></InputRecoveryProvider>);
   await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Uncertain owner"));
   fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Delete draft"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("unresolved outcome");
+  expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("unresolved outcome");
   expect(session("quick_add_owner").discard).not.toHaveBeenCalled(); parentUnchanged();
   fireEvent.click(screen.getByText("Submit changes"));
-  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("required validation"));
+  await waitFor(() => expect(within(screen.getByRole("alertdialog")).getByRole("alert")).toHaveTextContent("required validation"));
   expect(api.post).not.toHaveBeenCalled();
 });
 test("unscoped navigation still handles both dirty entries", async () => {
