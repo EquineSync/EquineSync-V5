@@ -106,23 +106,35 @@ async function mount(path) {
 
 const click = async element => { await act(async () => { fireEvent.click(element); }); };
 
+function draftOpen(adapter, subjectId) {
+  return ["/recovery-drafts/open", {
+    adapter, subject_id: subjectId, record_id: null, source_version: "everyday-editor:v1",
+  }, requestScope()];
+}
+
 async function openProfileTraining() {
   await mount("/horses");
   await click(await screen.findByTestId("horse-card-h1"));
-  // The Overview tab opens its existing stall-rest drafts before Training mounts.
-  // Keep every other POST in the log so week and work assertions can detect it.
-  api.post.mock.calls.splice(0, api.post.mock.calls.length, ...api.post.mock.calls.filter(([path, data]) =>
-    path !== "/recovery-drafts/open" || !["care_editor_stall_start", "care_editor_stall_end"].includes(data?.adapter)));
-  await click(await screen.findByTestId("tab-training"));
+  const tab = await screen.findByTestId("tab-training");
+  // Only the Overview tab's existing stall-rest draft opens may precede Training.
+  expect(api.post.mock.calls).toHaveLength(2);
+  expect(api.post.mock.calls).toEqual(expect.arrayContaining([
+    draftOpen("care_editor_stall_start", horse.id),
+    draftOpen("care_editor_stall_end", horse.id),
+  ]));
+  const priorPostCount = api.post.mock.calls.length;
+  await click(tab);
   expect(screen.queryByTestId("horse-profile-page")).toBeVisible();
+  return priorPostCount;
 }
 
-function expectNoWorkAuthority() {
+function expectNoWorkAuthority(priorPostCount = 0) {
   expect(screen.queryByRole("button", { name: staffActions })).not.toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Work record" })).not.toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path).filter(path =>
     path === "/training/loggable-horses" || path.startsWith("/training-work/"))).toEqual([]);
-  for (const method of [api.post, api.put, api.patch, api.delete]) expect(method).not.toHaveBeenCalled();
+  expect(api.post.mock.calls.slice(priorPostCount)).toEqual([]);
+  for (const method of [api.put, api.patch, api.delete]) expect(method).not.toHaveBeenCalled();
 }
 
 function expectInitialWeekRequest() {
@@ -130,21 +142,21 @@ function expectInitialWeekRequest() {
   expect(weekCalls()[0][1].params ?? {}).not.toHaveProperty("week_of");
 }
 
-function expectReadOnlyWeek() {
+function expectReadOnlyWeek(priorPostCount) {
   expect(screen.queryByRole("heading", { name: "Training week" })).toBeVisible();
   expect(screen.queryByText(`Week of ${monday} · America/Chicago`)).toBeVisible();
   for (const { date } of ownerWeek.days) expect(screen.queryByRole("heading", { name: date })).toBeVisible();
   expect(screen.queryByText(/Planned ride · slot 1/)).toBeVisible();
   expect(screen.queryByText(new RegExp(weekLog))).toBeVisible();
   expect(screen.queryByText(/\battended\b/i)).not.toBeInTheDocument();
-  expectNoWorkAuthority();
+  expectNoWorkAuthority(priorPostCount);
 }
 
-function expectNoWeek() {
+function expectNoWeek(priorPostCount) {
   expect(screen.queryByRole("heading", { name: "Training week" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /previous week|next week|return to week/i })).not.toBeInTheDocument();
   expect(screen.queryByText(new RegExp(`${weekLog}|${refuseDetail}|No sessions recorded`))).not.toBeInTheDocument();
-  expectNoWorkAuthority();
+  expectNoWorkAuthority(priorPostCount);
 }
 
 beforeEach(() => {
@@ -169,14 +181,17 @@ test.each([
 ])("R002 parent as %s gets a separate week decision on the same full ledger", async (_standing, isOwner) => {
   serve("parent", { isOwner, readWeek: isOwner ? () => ok(ownerWeek) : refused });
   await mount("/owner-portal");
-  await click(await screen.findByRole("link", { name: "Documents and details for Juniper" }));
+  const ledgerLink = await screen.findByRole("link", { name: "Documents and details for Juniper" });
+  expect(api.post.mock.calls).toEqual([draftOpen("service_request_editor", mockBarn)]);
+  const priorPostCount = api.post.mock.calls.length;
+  await click(ledgerLink);
   expect(screen.queryByTestId("owner-care-ledger")).toBeVisible();
   expect(screen.queryByText(new RegExp(priorLog))).toBeVisible();
   expectInitialWeekRequest();
-  if (isOwner) expectReadOnlyWeek();
+  if (isOwner) expectReadOnlyWeek(priorPostCount);
   else {
     expect(screen.queryByText("This view is unavailable.")).not.toBeInTheDocument();
-    expectNoWeek();
+    expectNoWeek(priorPostCount);
   }
 });
 
@@ -185,12 +200,12 @@ test.each([
   ["role only", false],
 ])("R002 barn owner as %s gets only the server's decision on Horses > Training", async (_standing, isOwner) => {
   serve("barn_owner", { readWeek: isOwner ? () => ok(ownerWeek) : refused });
-  await openProfileTraining();
+  const priorPostCount = await openProfileTraining();
   expectInitialWeekRequest();
-  if (isOwner) expectReadOnlyWeek();
+  if (isOwner) expectReadOnlyWeek(priorPostCount);
   else {
     expect(screen.queryByText("This view is unavailable.")).toBeVisible();
-    expectNoWeek();
+    expectNoWeek(priorPostCount);
   }
 });
 
@@ -248,14 +263,39 @@ test("R002 initial owner refusal keeps the successful care summary and hides wee
 test("R002 an authorized partial projection distinguishes its empty date from withheld dates", async () => {
   const allowed = [{ ...lessonDay, sessions: [lesson], review: null }, emptyDay("2026-11-26")];
   serve("trainer", { readWeek: () => ok({ ...ownerWeek, days: allowed }) });
-  await openProfileTraining();
+  const priorPostCount = await openProfileTraining();
   expectInitialWeekRequest();
   expect(screen.queryByText(new RegExp(weekLog))).toBeVisible();
   expect(screen.queryByText("Only the dates available to you are shown.")).toBeVisible();
   expect(screen.queryByRole("heading", { name: monday })).not.toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "2026-11-26" })).toBeVisible();
   expect(screen.queryAllByText("No sessions recorded.")).toHaveLength(1);
-  expectNoWorkAuthority();
+  expectNoWorkAuthority(priorPostCount);
+});
+
+test("R002 a co-owning assigned trainer sees neutral copy for an empty authorized day", async () => {
+  const sharedLesson = {
+    kind: "lesson", id: lesson.id, start_time: lesson.start_time, duration_min: lesson.duration_min,
+    trainer_name: lesson.trainer_name, actual_recorded: true, counts_toward_review: true,
+  };
+  const assignedDay = { ...lessonDay, review: null, sessions: [
+    sharedLesson, { kind: "other_trainer_session", counts_toward_review: false },
+  ] };
+  // As in the backend dual-reader fixture, Monday is owner-readable but its
+  // private lesson falls before the trainer's assignment and is omitted.
+  serve("trainer", { readWeek: () => ok({ ...ownerWeek,
+    days: ownerWeek.days.map(day => day.date === assignedDay.date ? assignedDay : day),
+  }) });
+  const priorPostCount = await openProfileTraining();
+  expectInitialWeekRequest();
+  const mondaySection = within(screen.getByRole("heading", { name: monday }).closest("section"));
+  expect(mondaySection.queryByText(/lesson|trainer|attended|no show/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(`Lesson · Actual horse recorded · ${weekLog}`)).toBeVisible();
+  expect(screen.queryByText("Another trainer’s session")).toBeVisible();
+  expect(screen.queryByText(/\battended\b|no show/i)).not.toBeInTheDocument();
+  expectNoWorkAuthority(priorPostCount);
+  expect(mondaySection.queryByText("No sessions to show for this day.")).toBeVisible();
+  expect(mondaySection.queryByText("No sessions recorded.")).not.toBeInTheDocument();
 });
 
 test.each([
