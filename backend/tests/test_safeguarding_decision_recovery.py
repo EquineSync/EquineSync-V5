@@ -4,8 +4,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClientSession, AsyncIOMotorCollection
 from pymongo.errors import OperationFailure
+from pymongo.results import UpdateResult
 
 import test_rider_assessment_family as assessment_family
 from core import in_app_notices, safeguarding
@@ -92,7 +94,7 @@ def sweep(client):
     # no original actor, receipt, request, in-memory callback, or supplied report id.
     from core.db import db as app_db
 
-    client.portal.call(safeguarding.sweep_decision_effects, app_db)
+    return client.portal.call(safeguarding.sweep_decision_effects, app_db)
 
 
 def appoint(client, guardian):
@@ -120,6 +122,16 @@ def park_correction(client, store, *, second_guardian=False, key="1813"):
 def deliveries(store, assessment_id):
     rows = store.notifications.find({"event_type": "rider_assessment.corrected", "event_id": assessment_id})
     return sorted(row["user_id"] for row in rows)
+
+
+def restrict_link(client):
+    ok(client.post("/api/student-profiles/s_minor/guardian-links/gl/restrict", headers=fh(REPORTER),
+                   json={"restricted_scopes": ["COMMUNICATION"], "reason": "Synthetic temporary restriction"}))
+
+
+def lift_link(client):
+    ok(client.post("/api/student-profiles/s_minor/guardian-links/gl/restrict/lift", headers=fh(REPORTER),
+                   json={"reason": "Synthetic restriction resolved"}))
 
 
 def audits(store, case, action):
@@ -324,7 +336,7 @@ def test_saved_restore_survives_an_interrupted_audit_write(client, family, monke
         # An audit already in the original transaction is committed or rolled back with the decision.
         if not target(collection, entry) or kwargs.get("session") or interrupted:
             return await method(collection, *args, **kwargs)
-        interrupted.append(case)
+        interrupted.append((args[0].get("_id", entry.get("_id")), entry["id"]))
         if landed:
             await method(collection, *args, **kwargs)
         raise OperationFailure("Synthetic driver detail containing " + NOTE)
@@ -346,10 +358,53 @@ def test_saved_restore_survives_an_interrupted_audit_write(client, family, monke
     # If the audit was written atomically the named row must already exist.
     if not interrupted:
         check_audit(family, case, "restore")
+    before = audits(family, case, "restore")
     sweep(client)
     audit_id = check_audit(family, case, "restore")
-    sweep(client)
+    assert sweep(client) == {"checked": 0, "failed": 0}
     assert check_audit(family, case, "restore") == audit_id
+    stored, = audits(family, case, "restore")
+    if landed or not interrupted:
+        assert before == [stored]
+    if interrupted:
+        assert interrupted == [(stored["_id"], audit_id)]
+    assert isinstance(stored["_id"], ObjectId)
+    assert isinstance(audit_id, str) and audit_id != str(stored["_id"])
+
+
+@pytest.mark.parametrize("action", ["close", "restore"])
+def test_named_decision_audit_opens_from_the_portal_list_only_for_a_nonparty(client, family, monkeypatch, action):
+    from privileged_session_support import establish_privileged_session
+
+    case = file_report(client)["id"]
+    if action == "restore":
+        ok(close(client, case, "substantiated"))
+    submit, _ = prepare(client, case, action, registered=False)
+    with transaction_fault(monkeypatch, "lost"):
+        assert submit().status_code == 503
+    sweep(client)
+    row, = audits(family, case, action)
+
+    # Both fixture parties may read platform audit logs. Their relationship to this case excludes its rows.
+    family.users.update_many({"id": {"$in": [REPORTER, GUARDIAN]}}, {"$set": {"platform_role": "read_only_auditor"}})
+    path = "/api/admin/portal/audit-logs"
+    params = {"action_prefix": ACTIONS[action]}
+
+    def session_headers(uid):
+        return {"Authorization": "Bearer " + establish_privileged_session(family, uid, barn_id=BARN)}
+
+    outsider = session_headers(LEAD)
+    item, = ok(client.get(path, headers=outsider, params=params))["items"]
+    detail_path = path + "/" + item["admin_ref"]
+    detail = ok(client.get(detail_path, headers=outsider))["row"]
+    assert detail == item
+    assert detail["action"] == ACTIONS[action] and detail["ts"] == row["ts"] and detail["metadata"] == {}
+    assert item["admin_ref"] == f"al_{row['_id']}"
+    assert all(value not in str(detail) for value in (DETAILS, NOTE, GUARDIAN, "s_minor"))
+    for uid in (REPORTER, GUARDIAN):
+        party = session_headers(uid)
+        assert ok(client.get(path, headers=party, params=params))["items"] == []
+        assert client.get(detail_path, headers=party).status_code == 404
 
 
 @pytest.mark.parametrize("failure", ["unreadable-holds", "partial-delivery", "lost-notice-reply"])
@@ -435,6 +490,121 @@ def test_inbox_writer_holds_a_guardian_without_releasing_the_correction(client, 
     assert held["released_at"] is None and held["state"] == "waiting_no_guardian"
     assert deliveries(family, fixed) == []
     check_audit(family, case, "close")
+
+
+@pytest.mark.parametrize("trigger", ["decision-sweep", "guardian-link"])
+def test_assessment_release_uses_current_recipient_barn_memberships(client, family, monkeypatch, trigger):
+    case = file_report(client)["id"]
+    fixed = park_correction(client, family, second_guardian=True)
+    guardians = [GUARDIAN, "stranger_ra"]
+    family.users.update_many({"id": {"$in": guardians}}, {"$set": {"barn_id": "barn_ra_other", "account_status": "active"}})
+    for uid in guardians:
+        family.account_memberships.insert_one({
+            "id": "am_" + uid, "compatibility_key": f"invite:{BARN}:{uid}:parent", "user_id": uid,
+            "account_type": "facility", "source": "invite", "barn_id": BARN, "account_id": BARN,
+            "role": "parent", "role_status": "active", "membership_status": "active", "is_primary": False,
+        })
+    if trigger == "guardian-link":
+        restrict_link(client)
+    with transaction_fault(monkeypatch, "lost"):
+        assert close(client, case, "withdrawn").status_code == 503
+
+    # Both accounts and both parent links still stand. Only one second-barn membership remains current.
+    changed = family.account_memberships.update_one(
+        {"id": "am_" + GUARDIAN, "membership_status": "active"}, {"$set": {"membership_status": "inactive"}})
+    assert changed.modified_count == 1
+    assert family.guardian_links.count_documents({"student_profile_id": "s_minor", "status": "active",
+                                                 "guardian_user_id": {"$in": guardians}, "consent_status": "granted"}) == 2
+    if trigger == "guardian-link":
+        lift_link(client)
+    else:
+        sweep(client)
+    assert deliveries(family, fixed) == ["stranger_ra"]
+    assert family.rider_assessment_held_notices.find_one({"assessment_id": fixed})["outcome"] == "sent"
+    sweep(client)
+    assert deliveries(family, fixed) == ["stranger_ra"]
+    assert not family.audit_log.find_one({"resource_id": case, "action": "safeguarding.guardian_notice_released"})
+
+
+@pytest.mark.parametrize("routing", ["held", "redirect", "mixed"])
+def test_competing_link_release_counts_only_actual_c47_recipients(client, family, monkeypatch, routing):
+    case = file_report(client)["id"]
+    fixed = park_correction(client, family, second_guardian=(routing == "mixed"))
+    restrict_link(client)
+    if routing == "mixed":
+        family.users.update_one({"id": "stranger_ra"}, {"$set": {"account_status": "active"}})
+    with transaction_fault(monkeypatch, "lost"):
+        assert close(client, case, "withdrawn").status_code == 503
+
+    attempted = []
+
+    async def route(store, notice, base):
+        if notice["event_id"] != fixed or notice["user_id"] != GUARDIAN:
+            return False, True, []
+        attempted.append(notice["id"])
+        if routing == "redirect":
+            copy_id = base + ":guardian:payer_ra"
+            return True, False, [{**notice, "id": copy_id, "_id": copy_id, "user_id": "payer_ra"}]
+        return True, False, []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(in_app_notices, "_in_effect", lambda: True)
+        patch.setattr(in_app_notices, "_decide", route)
+        lift_link(client)
+        assert attempted
+        expected = ["stranger_ra"] if routing == "mixed" else []
+        assert deliveries(family, fixed) == expected
+        case_release = {"resource_id": case, "action": "safeguarding.guardian_notice_released"}
+        ordinary_release = {"resource_id": fixed, "action": "rider_assessment.guardian_notice_released"}
+        assert not family.audit_log.find_one(case_release)
+        held = family.rider_assessment_held_notices.find_one({"assessment_id": fixed})
+        if expected:
+            assert held["released_at"] and held["outcome"] == "sent"
+            ordinary, = family.audit_log.find(ordinary_release)
+            assert ordinary["metadata"]["guardians"] == expected
+        else:
+            assert held["released_at"] is None and held.get("outcome") is None
+            assert not family.audit_log.find_one(ordinary_release)
+    # A pending decision still gets its own pass. A real prior release is not delivered twice.
+    sweep(client)
+    sweep(client)
+    assert deliveries(family, fixed) == (expected or [GUARDIAN])
+    assert family.audit_log.count_documents(case_release) == (0 if expected else 1)
+
+
+@pytest.mark.parametrize("failure", ["missing-inbox-row", "driver-error"])
+def test_competing_link_release_keeps_partial_delivery_retryable(client, family, monkeypatch, caplog, failure):
+    case = file_report(client)["id"]
+    fixed = park_correction(client, family, second_guardian=True)
+    restrict_link(client)
+    family.users.update_one({"id": "stranger_ra"}, {"$set": {"account_status": "active"}})
+    with transaction_fault(monkeypatch, "lost"):
+        assert close(client, case, "withdrawn").status_code == 503
+    write = in_app_notices.update_one
+
+    async def partial(store, query, change, **kwargs):
+        notice = change["$setOnInsert"]
+        if notice["event_id"] == fixed and notice["user_id"] == GUARDIAN:
+            if failure == "driver-error":
+                raise OperationFailure("Synthetic driver error: " + NOTE)
+            # The writer reports a match, but this recipient has no inbox row for this assessment.
+            return UpdateResult({"n": 1, "nModified": 0, "ok": 1}, acknowledged=True)
+        return await write(store, query, change, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(in_app_notices, "update_one", partial)
+        lift_link(client)
+    assert NOTE not in caplog.text
+    assert deliveries(family, fixed) == ["stranger_ra"]
+    held = family.rider_assessment_held_notices.find_one({"assessment_id": fixed})
+    assert held["released_at"] is None and held.get("outcome") is None
+    case_release = {"resource_id": case, "action": "safeguarding.guardian_notice_released"}
+    assert not family.audit_log.find_one(case_release)
+    sweep(client)
+    sweep(client)
+    assert deliveries(family, fixed) == [GUARDIAN, "stranger_ra"]
+    assert family.audit_log.count_documents(case_release) == 1
+    assert family.rider_assessment_held_notices.find_one({"assessment_id": fixed})["outcome"] == "sent"
 
 
 def test_startup_indexes_pending_decisions_in_sweep_order(app_database):
