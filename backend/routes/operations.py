@@ -2536,37 +2536,50 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         owner's ledger, or withdraw it. The explicit Boolean controls owner
         reads. Correcting its companion visibility text preserves the history
         of the actual share or withdrawal."""
-        scope = await _session_scope(user, training_id)
-        existing = await db.training.find_one(scope, {"_id": 0})
-        if not existing:
-            raise HTTPException(404, "Training session not found")
-        if existing.get("cancelled") or existing.get("status") == "cancelled":
-            raise HTTPException(409, "Cancelled training sessions cannot be shared with the owner")
-        stored_choice = existing.get("owner_visible")
-        visibility = "owner_visible" if body.owner_visible else "internal"
-        if stored_choice is body.owner_visible and existing.get("visibility") == visibility:
-            return clean(existing)
-        publication_changed = (stored_choice is True) != body.owner_visible
-        now = _iso(_now_utc())
-        updates: Dict[str, Any] = {
-            "owner_visible": body.owner_visible,
-            "visibility": visibility,
-            "updated_at": now,
-        }
-        if publication_changed:
-            stamp = "owner_shared" if body.owner_visible else "owner_unshared"
-            updates[f"{stamp}_at"] = now
-            updates[f"{stamp}_by_user_id"] = user["id"]
-        changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
-        if changed.matched_count != 1:
-            raise HTTPException(409, "This session changed. Review the current record before another action.")
-        if publication_changed:
-            await _record_lesson_training_event(
-                "training", training_id,
-                "training.shared_with_owner" if body.owner_visible else "training.unshared_from_owner",
-                user, {"owner_visible": body.owner_visible},
-            )
-        return clean(await db.training.find_one(scope, {"_id": 0}))
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+
+        async def apply(session):
+            # A concurrent writer may make Motor replay this callback in a fresh snapshot.
+            scope = await _session_scope(user, training_id)
+            existing = await db.training.find_one(scope, {"_id": 0}, session=session)
+            if not existing:
+                raise HTTPException(404, "Training session not found")
+            if existing.get("cancelled") or existing.get("status") == "cancelled":
+                raise HTTPException(409, "Cancelled training sessions cannot be shared with the owner")
+            stored_choice = existing.get("owner_visible")
+            visibility = "owner_visible" if body.owner_visible else "internal"
+            if stored_choice is body.owner_visible and existing.get("visibility") == visibility:
+                return clean(existing)
+            publication_changed = (stored_choice is True) != body.owner_visible
+            now = _iso(_now_utc())
+            updates: Dict[str, Any] = {
+                "owner_visible": body.owner_visible,
+                "visibility": visibility,
+                "updated_at": now,
+            }
+            if publication_changed:
+                stamp = "owner_shared" if body.owner_visible else "owner_unshared"
+                updates[f"{stamp}_at"] = now
+                updates[f"{stamp}_by_user_id"] = user["id"]
+            changed = await db.training.update_one(scope, proven_update({"$set": updates}), session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            if publication_changed:
+                await _record_lesson_training_event(
+                    "training", training_id,
+                    "training.shared_with_owner" if body.owner_visible else "training.unshared_from_owner",
+                    user, {"owner_visible": body.owner_visible}, session=session,
+                )
+            return clean(await db.training.find_one(scope, {"_id": 0}, session=session))
+
+        try:
+            async with await db.client.start_session() as session:
+                return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                                      write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except PyMongoError:
+            raise HTTPException(503, "Training publication could not be confirmed. Refresh the session before trying again.") from None
 
     @router.post("/training/{training_id}/substitute", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def substitute_training(training_id: str, body: TrainingSubstitutionIn, user=Depends(get_current_user)):
