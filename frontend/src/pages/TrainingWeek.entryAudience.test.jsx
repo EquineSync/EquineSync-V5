@@ -12,10 +12,6 @@ import OwnerCareLedger from "./OwnerCareLedger";
 import OwnerHorses from "./OwnerHorses";
 import OwnerPortal from "./OwnerPortal";
 
-if (!globalThis.crypto?.randomUUID) {
-  Object.defineProperty(globalThis, "crypto", { value: require("crypto").webcrypto, configurable: true });
-}
-
 let mockUser;
 const mockBarn = "selected-barn";
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
@@ -25,6 +21,10 @@ jest.mock("../lib/api", () => ({
   activeBarn: { get: () => mockBarn },
 }));
 jest.mock("../components/ProfileMenu", () => () => <button type="button">Profile</button>);
+
+beforeAll(() => {
+  Object.defineProperty(globalThis, "crypto", { value: require("crypto").webcrypto, configurable: true });
+});
 
 const horse = { id: "h1", name: "Juniper", barn_id: mockBarn, status: "active" };
 const weekPath = "/horses/h1/training-week";
@@ -109,6 +109,10 @@ const click = async element => { await act(async () => { fireEvent.click(element
 async function openProfileTraining() {
   await mount("/horses");
   await click(await screen.findByTestId("horse-card-h1"));
+  // The Overview tab opens its existing stall-rest drafts before Training mounts.
+  // Keep every other POST in the log so week and work assertions can detect it.
+  api.post.mock.calls.splice(0, api.post.mock.calls.length, ...api.post.mock.calls.filter(([path, data]) =>
+    path !== "/recovery-drafts/open" || !["care_editor_stall_start", "care_editor_stall_end"].includes(data?.adapter)));
   await click(await screen.findByTestId("tab-training"));
   expect(screen.queryByTestId("horse-profile-page")).toBeVisible();
 }
