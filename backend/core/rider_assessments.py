@@ -875,6 +875,25 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
 HELD_NOTICES = "rider_assessment_held_notices"
 
 
+def _covered_notice(held, signed):
+    """The single lineage row guards against parking or sending an already handled version."""
+    if not held:
+        return False
+    if (held.get("version") or 1) >= signed["version"]:
+        return True
+    if not held.get("released_at"):
+        return False
+    completed = held.get("completed_notice")
+    if completed:
+        return (signed["version"] < completed["version"] or
+                (signed["version"] == completed["version"] and signed["id"] == completed["assessment_id"]))
+    # Older superseded closures may name a successor in their receipt checkpoint.
+    # Preserve that exact replay guard without constructing a completion identity from receipts.
+    checkpoint = held.get("release_receipt_checkpoint") or {}
+    return (held.get("outcome") == "superseded" and checkpoint.get("assessment_id") == signed["id"]
+            and checkpoint.get("version") == signed["version"])
+
+
 async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
     """Settle the old open version, advance the hold, and settle any saved receipt for the new version."""
     from pymongo import ReturnDocument
@@ -882,17 +901,16 @@ async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
     lineage, version = signed.get("lineage_id") or signed["id"], signed.get("version") or 1
     key = {"_id": lineage, "barn_id": rider["barn_id"], "rider_id": rider["id"]}
     previous = await db[HELD_NOTICES].find_one(key)
-    if previous:
-        if (previous.get("version") or 1) >= version:
-            return False
-        if not previous.get("released_at"):
-            await _account_parked_sources(db, previous, rider)
+    if _covered_notice(previous, signed):
+        return False
+    if previous and not previous.get("released_at"):
+        await _account_parked_sources(db, previous, rider)
     # All correction writers hold the rider fence in this same transaction.
     fields = {"assessment_id": signed["id"], "version": version, "student_profile_id": rider.get("student_profile_id"),
               "held_at": _te()._now(), "released_at": None, "legacy_receipt_source": None}
     held = await db[HELD_NOTICES].find_one_and_update(key, {
         "$set": fields, "$setOnInsert": {"id": lineage},
-        "$unset": {"outcome": "", "state": "", "waiting_since": ""}},
+        "$unset": {"outcome": "", "state": "", "waiting_since": "", "completed_notice": ""}},
         upsert=True, return_document=ReturnDocument.AFTER)
     await _account_parked_sources(db, held, rider)
     return True
@@ -949,7 +967,10 @@ async def _account_release_receipts(store, held, rider, signed_id, version, outc
         parties = await _release_case_parties(store, rider, cases, [*uncounted, actor.get("id")])
         for entry in _release_audits(actor, request, rider, signed_id, outcome, uncounted, parties, anonymous=anonymous):
             await store.audit_log.insert_one(audit.build_entry(**entry))
-    checkpoint = {"assessment_id": signed_id, "version": version, "student_profile_id": rider.get("student_profile_id"),
+    student = rider.get("student_profile_id")
+    if counted and checkpoint.get("student_profile_id") != student:
+        student = None  # The deduplication list still includes receipts with unproven origin.
+    checkpoint = {"assessment_id": signed_id, "version": version, "student_profile_id": student,
                   "guardians": sorted(counted.union(uncounted))}
     await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"release_receipt_checkpoint": checkpoint}})
     held["release_receipt_checkpoint"] = checkpoint
@@ -1034,36 +1055,33 @@ async def _latest_notice_version(store, rider, lineage):
         {"barn_id": rider["barn_id"], "rider_id": rider["id"], "lineage_id": lineage}, sort=[("version", -1)])
 
 
-async def _close_hold(store, held, outcome):
-    await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {
-        "$set": {"released_at": _te()._now(), "outcome": outcome}, "$unset": {"state": "", "waiting_since": ""}})
+async def _close_hold(store, held, outcome, *, completed=None):
+    fields = {"released_at": _te()._now(), "outcome": outcome}
+    unset = {"state": "", "waiting_since": ""}
+    if completed is None:
+        unset["completed_notice"] = ""
+    else:
+        fields["completed_notice"] = {"assessment_id": completed["id"], "version": completed["version"]}
+    await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": fields, "$unset": unset})
 
 
 async def _notice_student(store, rider, signed, held, *, for_delivery=False):
     """A signature records its origin. An unmarked version's exact hold can establish only its delivery target."""
-    from core.editor_commands import version
-    from core.rider_profile_links import HISTORY
-
     if not signed:
         return None
     if "notice_student_profile_id" in signed:
         return signed["notice_student_profile_id"]
     student = rider.get("student_profile_id")
-    if (not for_delivery or not student or not held or held.get("student_profile_id") != student
-            or held["assessment_id"] != signed["id"] or held.get("version") != signed.get("version")
-            or held.get("_id") != signed.get("lineage_id") or held.get("rider_id") != rider["id"]
-            or held.get("barn_id") != rider["barn_id"]):
+    if not for_delivery or not held or held.get("released_at") is not None:
         return None
-    barn, rider_id = rider["barn_id"], rider["id"]
-    history = await store[HISTORY].find_one({"_id": version([barn, rider_id])},
-                                            {"barn_id": 1, "rider_id": 1, "profile_id": 1,
-                                             "version": 1, "action": 1})
-    if history is None:
-        return student
-    # Revision one can confirm an unchanged target already witnessed by the hold.
-    # The link writer stamps its request before commit, both for creation and for an attachment.
-    if (history.get("barn_id") == barn and history.get("rider_id") == rider_id and history.get("profile_id") == student
-            and type(history.get("version")) is int and history["version"] == 1 and history.get("action") == "set"):
+    if not student or held.get("student_profile_id") != student:
+        return None
+    version = signed.get("version")
+    if (signed.get("id") and held.get("assessment_id") == signed["id"]
+            and isinstance(version, int) and version > 1 and held.get("version") == version
+            and signed.get("lineage_id") and held.get("_id") == signed["lineage_id"]
+            and signed.get("rider_id") and held.get("rider_id") == signed["rider_id"] == rider.get("id")
+            and signed.get("barn_id") and held.get("barn_id") == signed["barn_id"] == rider.get("barn_id")):
         return student
     return None
 
@@ -1094,10 +1112,7 @@ async def _correction_notice(store, user, signed, *, fresh, request):
             return result
         # Finished or newer held work cannot authorize another send. The signing callback
         # may still owe its own one-time skip accounting for this student.
-        finished = held and (held.get("version") or 1) >= signed["version"]
-        if held and held.get("released_at") and held.get("outcome") == "superseded":
-            checkpoint = held.get("release_receipt_checkpoint") or {}
-            finished = finished or checkpoint.get("assessment_id") == signed["id"]
+        finished = _covered_notice(held, signed)
         if not finished:
             latest = await _latest_notice_version(store, rider, query["_id"])
             if latest and latest["version"] > signed["version"]:
@@ -1326,9 +1341,9 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False,
                                        delivered=parked_receipts)
         latest = await _latest_notice_version(store, rider, held["_id"])
         if latest:
-            # A later version belongs to its signing student, even if the rider link moved away and back.
-            latest_origin = await _notice_student(store, rider, latest, held, for_delivery=True)
-            if not latest_origin or latest_origin != sid:
+            # Only the held version itself can use an explicit legacy target.
+            target = await _notice_student(store, rider, latest, held, for_delivery=True)
+            if not target or target != sid:
                 if latest["id"] == held["assessment_id"]:
                     await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {
                         "$set": {"state": WAITING_NO_GUARDIAN}, "$min": {"waiting_since": _te()._now()}})
@@ -1370,6 +1385,8 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False,
 
         if not recipients:
             return None
+        # Current delivery was confirmed. The release may have found every receipt already in place.
+        await _close_hold(store, held, outcome, completed=latest)
     else:
         # Release writes (including partial superseding deliveries) commit their checkpoint and audit
         # together. A later signing receipt on its own supplies no further release provenance.
@@ -1380,7 +1397,7 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False,
         for entry in _release_audits(actor, request, rider, signed_id, outcome, [], parties, anonymous=anonymous):
             await store.audit_log.insert_one(audit.build_entry(**entry))
 
-    await _close_hold(store, held, outcome)
+        await _close_hold(store, held, outcome)
     return 1
 
 
