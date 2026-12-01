@@ -34,11 +34,11 @@ function workContexts(rows) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
-  const contexts = new Map();
+  const contexts = new Set();
   for (const group of groups.values()) {
     if (new Set(group.map(row => row.enrollment_id)).size < 2) continue;
     for (const row of group) {
-      contexts.set(row.id, `Enrollment ${row.enrollment_id}`);
+      contexts.add(row.id);
     }
   }
   return contexts;
@@ -50,7 +50,9 @@ function WorkList({ title, items, empty, truncated, horseName, contexts, onSelec
     {items.length === 0 ? <p className="text-equine-inkMuted">{truncated ? "No items shown in this part of the limited queue." : empty}</p> : (
       <ul className="divide-y divide-equine-hairline">
         {items.map(row => {
-          const context = contexts.get(row.id);
+          const actionable = Boolean(onSelect) && row.state !== "exception";
+          const showEnrollment = contexts.has(row.id) || (truncated === true && actionable);
+          const context = showEnrollment && row.enrollment_id ? `Enrollment ${row.enrollment_id}` : null;
           const name = horseName(row.horse_id);
           const action = row.state === "open" ? "Record completion" : "Review session";
           const actionName = `${action} for ${name}, ${row.date}, slot ${row.slot}${context ? `, ${context}` : ""}`;
@@ -63,7 +65,7 @@ function WorkList({ title, items, empty, truncated, horseName, contexts, onSelec
             <StatusPill tone={row.state === "completed" ? "success" : "neutral"}>
               {{ open: "Open", completed: "Completed", exception: "Exception recorded" }[row.state]}
             </StatusPill>
-            {onSelect && row.state !== "exception" && <button className={actionClass} type="button"
+            {actionable && <button className={actionClass} type="button"
               aria-label={actionName} onClick={() => onSelect(row, context)}>{action}</button>}
           </li>;
         })}
