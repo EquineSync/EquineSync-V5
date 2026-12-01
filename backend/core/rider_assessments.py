@@ -1307,21 +1307,42 @@ async def _release_case_parties(store, rider, subjects, people):
 
 async def _release_recipients(store, rider, audience, signed):
     """Only current authority permits a write. Each confirmed write survives a partial failure."""
+    from core import in_app_notices
+
     notified = False
-    failed = []
+    interrupted = []
     now = _te()._now()
     for uid, reason in sorted(audience["reasons"].items()):
         if reason is not None:
             continue
+        notice = _assessment_notice(rider, signed, uid, now)
         try:
-            if await _deliver_assessment_notice(store, _assessment_notice(rider, signed, uid, now)):
+            if await _deliver_assessment_notice(store, notice):
                 notified = True
         except Exception as error:
             if isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError"):
                 raise  # Let the driver retry the entire authorization and delivery transaction.
-            failed.append(uid)
+            interrupted.append(notice)
             logger.warning("Assessment guardian inbox write could not be confirmed")
-    return notified, failed
+
+    receipts = set(await _confirmed_recipients(store, rider, signed["id"]))
+    retry = []
+    for notice in interrupted:
+        uid = notice["user_id"]
+        # The lost reply could have followed either an insert or a policy refusal.
+        # Resolve the direct-inbox decision without attempting another write.
+        try:
+            if not await in_app_notices.direct_inbox_available(store, notice, notified_guardians=set()):
+                continue
+            if uid in receipts:
+                notified = True
+                continue
+        except Exception as error:
+            if isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError"):
+                raise
+            # An unreadable decision cannot confirm completion or establish a policy hold.
+        retry.append(uid)
+    return notified, retry, receipts
 
 
 async def _release_lineage(store, query, sid, actor, request, *, ordinary=False, fresh_signature=None):
@@ -1398,12 +1419,14 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False,
         before = parked_receipts
         if signed_id != held["assessment_id"]:
             before = await _confirmed_recipients(store, rider, signed_id)
-        notified, failed = await _release_recipients(store, rider, audience, latest)
-        recipients = await _confirmed_recipients(store, rider, signed_id)
+        notified, retry, recipients = await _release_recipients(store, rider, audience, latest)
         await _account_release_receipts(store, held, rider, signed_id, version, outcome, cases, actor, request,
-                                        anonymous, set(recipients).difference(before), source=latest)
-        if failed:
-            if ordinary:
+                                        anonymous, recipients.difference(before), source=latest)
+        if retry:
+            if held.get("state") == WAITING_NO_GUARDIAN:
+                await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$unset": {"state": "", "waiting_since": ""}})
+            failed = [uid for uid in retry if uid not in recipients]
+            if ordinary and failed:
                 parties = await _release_case_parties(store, rider, cases, [*failed, actor.get("id")])
                 if actor.get("id") in parties:
                     actor, request = None, None
