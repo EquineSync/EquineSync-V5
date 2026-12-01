@@ -1,16 +1,17 @@
 // G1 WS-E (HLF-115): a groom opens a protected report; a lead closes one with an outcome.
 import React from "react";
 const mockAccessExecute = jest.fn();
+let mockUnmountAfterCompletion = false;
 const mockAccessForms = {};
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => {
   mockAccessForms[options.name] = options;
   return { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, read: require("../lib/api").api.get,
-    guardLeave: action => action(), execute: async (action, data) => { const result = await mockAccessExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+    guardLeave: action => action(), execute: async (action, data) => { const result = await mockAccessExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return mockUnmountAfterCompletion ? null : result; }
   };
 } }));
-beforeEach(() => { mockAccessExecute.mockReset(); mockAccessExecute.mockResolvedValue({ data: { ok: true } }); });
+beforeEach(() => { mockUnmountAfterCompletion = false; mockAccessExecute.mockReset(); mockAccessExecute.mockResolvedValue({ data: { ok: true } }); });
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
@@ -144,4 +145,29 @@ test.each([
   fireEvent.click(await screen.findByTestId("protected-report-restore-old"));
   fireEvent.click(screen.getByTestId("protected-report-restore-confirm-old"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(words));
+});
+
+test.each(["direct", "recovered"])("a %s confirmed restore reports its scope once when refreshing removes the row", async mode => {
+  const { toast } = require("sonner");
+  toast.success.mockClear();
+  useAuth.mockReturnValue({ user: { id: "lead", role: "barn_manager" } });
+  const data = { is_lead: true, mine: [], reports: [], withholding: [
+    { id: "disappears", outcome: "substantiated", guardian_notice_scope: "rider_link", guardian_name: "Pat", student_name: "Tina" }] };
+  mockLoads(data);
+  const result = { guardian_notice_scope: "none", guardian_withheld: false };
+  mockUnmountAfterCompletion = true;  // useRegisteredEditor invalidates its return after its row unmounts
+  mockAccessExecute.mockImplementation(async () => { data.withholding = []; return { data: result }; });
+  render(<ProtectedReportCard />);
+  const start = await screen.findByTestId("protected-report-restore-disappears");
+  if (mode === "direct") {
+    fireEvent.click(start);
+    fireEvent.click(screen.getByTestId("protected-report-restore-confirm-disappears"));
+  } else {
+    data.withholding = [];
+    await act(async () => { await mockAccessForms.access_report_close.onSuccess(result, "restore"); });
+  }
+  await waitFor(() => expect(screen.queryByTestId("protected-report-withheld-disappears")).toBeNull());
+  expect(toast.success).toHaveBeenCalledWith("Rider profile link notices are restored for this guardian.");
+  expect(toast.success).toHaveBeenCalledTimes(1);
+  expect(mockAccessExecute).toHaveBeenCalledTimes(mode === "direct" ? 1 : 0);
 });
