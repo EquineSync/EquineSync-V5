@@ -26,10 +26,11 @@ const heading = async () => {
   return (await screen.findByTestId("success-plan-heading")).textContent;
 };
 
-// The page has read the plan and applied it: the wait both the control and the held-back case use.
-const settle = async () => {
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/subscriptions/me"));
-  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+// Complete the actual mocked reads independently; a request starting does not mean the page has applied it.
+const heldRead = () => {
+  let resolve;
+  const promise = new Promise((deliver) => { resolve = deliver; });
+  return { promise, resolve };
 };
 
 beforeEach(() => jest.clearAllMocks());
@@ -59,36 +60,58 @@ test("a plan the catalog does not list is not named by its code either", async (
   expect(screen.getByTestId("subscription-success-page").textContent.toLowerCase()).not.toContain("legacy_plan_x");
 });
 
-test("control: after that wait, with the catalog answered, the heading is on the page", async () => {
-  api.get.mockImplementation(answers({ tier: "starter_barn", plans: PLANS }));
+test.each(["subscription", "catalog"])("with %s answered first, the heading waits for both reads and then names the plan", async (first) => {
+  jest.useFakeTimers();
+  const reads = { subscription: heldRead(), catalog: heldRead() };
+  const responses = {
+    subscription: { data: { subscription: { plan_tier_code: "starter_barn", status: "active" } } },
+    catalog: { data: PLANS },
+  };
+  api.get.mockImplementation((path) => (path === "/billing/plans" ? reads.catalog.promise : reads.subscription.promise));
   render(view());
-  await settle();
-  expect(screen.getByTestId("success-plan-heading").textContent).toBe("You're on the Starter Barn plan");
-});
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(api.get).toHaveBeenCalledWith("/subscriptions/me");
+  expect(api.get).toHaveBeenCalledWith("/billing/plans");
+  expect(screen.getByText("Finalizing your subscription…")).toBeVisible();
+  expect(screen.queryByTestId("success-plan-heading")).toBeNull();
 
-test("with the plan read and the catalog still out, no heading is shown; it appears, named, when the catalog answers", async () => {
-  let deliver;
-  const catalog = new Promise((resolve) => { deliver = resolve; });
-  api.get.mockImplementation((path) => (path === "/billing/plans" ? catalog
-    : Promise.resolve({ data: { subscription: { plan_tier_code: "starter_barn", status: "active" } } })));
-  render(view());
-  await settle();                                             // the same wait as the control: the plan is applied
+  await act(async () => { reads[first].resolve(responses[first]); await reads[first].promise; });
   expect(screen.queryByTestId("success-plan-heading")).toBeNull();
   expect(screen.queryByText("You're subscribed")).toBeNull();
-  await act(async () => deliver({ data: PLANS }));
+  expect(screen.getByText("Finalizing your subscription…")).toBeVisible();
+
+  const second = first === "subscription" ? "catalog" : "subscription";
+  await act(async () => { reads[second].resolve(responses[second]); await reads[second].promise; });
+  expect(screen.queryByTestId("success-plan-heading")).not.toBeNull();
   expect(screen.getByTestId("success-plan-heading").textContent).toBe("You're on the Starter Barn plan");
+  expect(screen.getByTestId("success-plan-heading")).toBeVisible();
+  expect(screen.queryByText("Finalizing your subscription…")).toBeNull();
+  expect(screen.getByTestId("subscription-success-page").textContent.toLowerCase()).not.toContain("starter_barn");
+  expect(api.get).toHaveBeenCalledTimes(2);
 });
 
-test("a catalog that never answers does not hold the page: after a few seconds it says subscribed", async () => {
+test("a pending catalog allows a generic heading at four seconds and names the plan if it answers later", async () => {
   jest.useFakeTimers();
-  api.get.mockImplementation((path) => (path === "/billing/plans" ? new Promise(() => {})
-    : Promise.resolve({ data: { subscription: { plan_tier_code: "starter_barn", status: "active" } } })));
+  const subscription = heldRead();
+  const catalog = heldRead();
+  api.get.mockImplementation((path) => (path === "/billing/plans" ? catalog.promise : subscription.promise));
   render(view());
-  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  await act(async () => {
+    subscription.resolve({ data: { subscription: { plan_tier_code: "starter_barn", status: "active" } } });
+    await subscription.promise;
+  });
   expect(screen.queryByTestId("success-plan-heading")).toBeNull();
+  expect(screen.getByText("Finalizing your subscription…")).toBeVisible();
   await act(async () => { jest.advanceTimersByTime(3999); });
   expect(screen.queryByTestId("success-plan-heading")).toBeNull();
+  expect(screen.getByText("Finalizing your subscription…")).toBeVisible();
   await act(async () => { jest.advanceTimersByTime(1); });
+  expect(screen.queryByTestId("success-plan-heading")).not.toBeNull();
   expect(screen.getByTestId("success-plan-heading").textContent).toBe("You're subscribed");
+  expect(screen.getByTestId("success-plan-heading")).toBeVisible();
+  expect(screen.queryByText("Finalizing your subscription…")).toBeNull();
   expect(screen.getByTestId("subscription-success-page").textContent.toLowerCase()).not.toContain("starter_barn");
+  await act(async () => { catalog.resolve({ data: PLANS }); await catalog.promise; });
+  expect(screen.getByTestId("success-plan-heading").textContent).toBe("You're on the Starter Barn plan");
+  expect(screen.getByTestId("success-plan-heading")).toBeVisible();
 });
