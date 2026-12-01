@@ -1110,6 +1110,12 @@ async def load_guardian_minor_authority_rows(
     return links, consents
 
 
+async def _first_guardian_links(cursor):
+    """Other guardian reads keep their original window of 100 source rows."""
+    for link in await cursor.to_list(100):
+        yield link
+
+
 async def load_verified_guardian_linked_students(
     db,
     *,
@@ -1123,14 +1129,14 @@ async def load_verified_guardian_linked_students(
     Explicit same-barn links are accepted. Missing/null-barn legacy links are
     accepted only when the same provenance rule used by the central guard proves
     that the link belongs to the active barn and matching canonical student.
-    With authority_as_of, only links current at that instant can establish the
-    relationship. A later valid link can still qualify the same student.
+    With authority_as_of, read until 100 distinct students qualify or the
+    cursor ends. An invalid or duplicate link does not use a student's place.
     """
     active_barn = str(barn_id or "").strip()
     guardian_id = str(guardian_user_id or "").strip()
     if not active_barn or not guardian_id:
         return []
-    found_links = await db[GUARDIAN_LINK_COLLECTION].find(
+    cursor = db[GUARDIAN_LINK_COLLECTION].find(
         {
             "guardian_user_id": guardian_id,
             "status": status,
@@ -1141,16 +1147,17 @@ async def load_verified_guardian_linked_students(
             ],
         },
         {"_id": 0},
-    ).to_list(100)
+    )
+    candidates = _first_guardian_links(cursor) if authority_as_of is None else cursor
     linked: list[Dict[str, Any]] = []
     seen_students: set[str] = set()
-    for link in found_links:
+    async for link in candidates:
         if authority_as_of is not None and (
             _unreadable_expiry(link) or _link_state_failure_reason(link, authority_as_of)
         ):
             continue
         student_id = str(link.get("student_profile_id") or "").strip()
-        if not student_id:
+        if not student_id or student_id in seen_students:
             continue
         student = await db[STUDENT_PROFILE_COLLECTION].find_one(
             {"id": student_id, "barn_id": active_barn},
@@ -1158,10 +1165,11 @@ async def load_verified_guardian_linked_students(
         )
         if not student or not _legacy_link_barn_proven(link, student=student, barn_id=active_barn):
             continue
-        if student_id in seen_students:
-            continue
         linked.append({"guardian_link": dict(link), "student": dict(student)})
         seen_students.add(student_id)
+        if authority_as_of is not None and len(linked) == 100:
+            await cursor.close()
+            break
     return linked
 
 
