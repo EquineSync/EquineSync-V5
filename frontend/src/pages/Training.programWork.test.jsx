@@ -200,6 +200,32 @@ test.each([
   expect(api.put).not.toHaveBeenCalled();
 });
 
+test("R003 a limited queue identifies the returned enrollment when its sibling is omitted", async () => {
+  const returned = { ...openRow, date: day, carried_from_earlier_day: false,
+    enrollment_id: "enrollment-flatwork", program_id: "program-flatwork" };
+  const omitted = { ...returned, id: "work2", enrollment_id: "enrollment-groundwork", program_id: "program-groundwork" };
+  setup(() => ok({ ...empty, open: [returned], truncated: true }));
+
+  await openQueue();
+  expect(screen.getByText(/queue is limited/i)).toBeVisible();
+  const queue = within(screen.getByRole("region", { name: "Open work for this day" }));
+  const enrollment = new RegExp(returned.enrollment_id);
+  expect(queue.queryByText(enrollment)).toBeVisible();
+  const actionName = new RegExp(`Record completion.*Comet.*${day}.*slot 2.*${returned.enrollment_id}`, "i");
+  const action = queue.getByRole("button", { name: actionName });
+  expect(queue.getAllByRole("button")).toEqual([action]);
+  const omittedIdentity = new RegExp(`\\b(?:${omitted.id}|${omitted.enrollment_id})\\b`);
+  expect(screen.queryByText(omittedIdentity)).not.toBeInTheDocument();
+
+  await act(async () => { fireEvent.click(action); });
+  const session = within(screen.getByRole("region", { name: "Training session" }));
+  expect(session.getByText(enrollment)).toBeVisible();
+  expect(screen.queryByText(omittedIdentity)).not.toBeInTheDocument();
+  expect(api.get.mock.calls.filter(([path]) => path.endsWith("/performer-options")))
+    .toEqual([[`/training-work/${returned.id}/performer-options`, bound]]);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 test.each([["pending", 500], ["awaiting retry", 500], ["refused", 403], ["signed out", 401]])(
   "R003 a queue reread after planning keeps the next plan gated when %s", async (phase, status) => {
     let failRefresh;
