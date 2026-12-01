@@ -133,3 +133,39 @@ test("a marked refusal stays held when the released draft cannot be saved", asyn
   expect(await screen.findByTestId("owners-add-error")).toHaveTextContent("inactive");
   expect(mockPreserve).toHaveBeenCalledTimes(2); expect(screen.getByLabelText("Name")).toBeDisabled(); expect(screen.getByText("Add")).toBeDisabled();
 });
+
+test("announces the existing refusal in one persistent alert and clears it on reopening", async () => {
+  const message = "Name is not allowed here.";
+  api.post.mockRejectedValue(httpError(422, { code: "quick_add_rejected", detail: message }));
+  const alertAtCommit = [];
+  const sheet = (open) => (
+    <React.Profiler id="quick-add" onRender={() => {
+      alertAtCommit.push(screen.queryByRole("alert")?.textContent ?? null);
+    }}>
+      <QuickAddSheet {...props} open={open} />
+    </React.Profiler>
+  );
+  const view = render(sheet(true));
+  const alertOnOpen = screen.queryByRole("alert");
+  expect(screen.queryByText(message)).not.toBeInTheDocument();
+
+  enter();
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  const error = await screen.findByTestId("owners-add-error");
+  expect(error).toHaveTextContent(message);
+  const alert = screen.getByRole("alert");
+  expect(alert).toContainElement(error);
+  expect(alert).toBe(alertOnOpen);
+  expect(screen.getAllByText(message)).toHaveLength(1);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText("Name")).toHaveValue("Private name");
+  expect(screen.getByRole("button", { name: "Add" })).toBeEnabled();
+
+  view.rerender(sheet(false));
+  alertAtCommit.length = 0;
+  view.rerender(sheet(true));
+  expect(alertAtCommit[0]).toBe("");
+  expect(screen.getByRole("alert")).toBeEmptyDOMElement();
+  expect(screen.queryByText(message)).not.toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
