@@ -44,6 +44,28 @@ def test_assignment_boundaries_apply_to_each_record_and_keep_empty_and_withheld_
     assert before["truncated"] is False
 
 
+def test_lessons_before_assignment_cannot_displace_an_authorized_lesson_or_change_the_week(client, db, clock):
+    from datetime import timedelta
+
+    enrollment(client, start=WED)
+    db.lessons.insert_one(lesson("within-assignment", WED + "T17:00:00Z"))
+    baseline = ok(week(client, "trainer_tp"))
+    assert day_ids(baseline, WED) == ["within-assignment"]
+    assert days(baseline)[WED]["review"] is None
+    assert baseline["truncated"] is False
+
+    # Distinct five-minute lessons from Monday midnight in Chicago through Tuesday afternoon.
+    first = datetime(2026, 11, 2, 6, tzinfo=timezone.utc)
+    db.lessons.insert_many([
+        lesson(f"before-assignment-{i:03d}", (first + timedelta(minutes=5 * i)).isoformat(), duration_min=5)
+        for i in range(501)
+    ])
+    after = ok(week(client, "trainer_tp"))
+    assert after == baseline
+    for outside in (MON, TUE):
+        withheld(after, outside)
+
+
 def test_current_assignment_cannot_open_a_disjoint_historical_week(client, db, clock):
     enrollment(client, start=TUE)
     monday = "2026-10-26"
