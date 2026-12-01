@@ -171,7 +171,11 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
           (actual.notes ?? null) !== (fields.notes ?? null))) throw new Error();
       reset();
       onUpdate(data);
-      setOutcome({ ok: true, text: success });
+      if (action === "brief-update" && actual.brief_update.stale === true) {
+        setOutcome({ ok: false, text: "The earlier brief decision is out of date." });
+      } else {
+        setOutcome({ ok: true, text: success });
+      }
     } catch (error) {
       if (!mounted.current) return;
       const kind = readFailure(error);
