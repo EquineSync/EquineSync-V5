@@ -685,6 +685,9 @@ async def _audience_from_snapshot(db, rider, snapshot, withheld, cases, uncertai
             reason = "exceptions_unreadable" if uncertain else "guardian_notice_exception"
         elif (not account or account.get("disabled")
                 or str(account.get("account_status") or "active").lower() in {"disabled", "deleted", "suspended"}):
+            if assessment and lock_sources and account:
+                # Reinstatement writes this same user row before it looks for waiting assessments.
+                await _lock_recheck_source(db, "users", account)
             reason = "account_unavailable"
         elif any(_restricts_communication(link) for link, _ in links):
             reason = "communication_restricted"
