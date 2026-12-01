@@ -22,14 +22,11 @@ const ADD_FIELDS = [
 const TEMPLATE_STATUS = ["draft", "active", "archived"];
 const MINOR_STATUSES = ["adult", "minor_13_to_17", "under_13", "unknown"];
 
-function documentSetupFailure(error) {
+function isDocumentSetupRefused(error) {
   // Only the document management gate can establish this reason.
   const path = error?.config?.url;
   const managedRead = path === "/document-signatures/templates" || path === "/document-signatures/requests";
-  if (managedRead && error.response?.status === 403 && error.response?.data?.detail === "Admin/Manager only") {
-    return "refused";
-  }
-  return "unavailable";
+  return managedRead && error.response?.status === 403 && error.response?.data?.detail === "Admin/Manager only";
 }
 
 export default function FormsSignatures() {
@@ -79,11 +76,20 @@ export default function FormsSignatures() {
   const loadDocumentWorkflow = useCallback(async () => {
     const mine = ++latestLoad.current;
     setDocumentSetup(previous => ({ ...previous, pending: true }));
+    let knownRefusal = false;
+    const readManagedList = path => api.get(path).catch(error => {
+      // Another read may have already shown the generic failure for this load.
+      if (mine === latestLoad.current && isDocumentSetupRefused(error)) {
+        knownRefusal = true;
+        setDocumentSetup({ pending: false, failure: "refused" });
+      }
+      throw error;
+    });
     try {
       const [typesRes, templatesRes, requestsRes] = await Promise.all([
         api.get("/document-signatures/document-types"),
-        api.get("/document-signatures/templates"),
-        api.get("/document-signatures/requests"),
+        readManagedList("/document-signatures/templates"),
+        readManagedList("/document-signatures/requests"),
       ]);
       if (mine !== latestLoad.current) return;
       setDocumentTypes(typesRes.data.document_types || {});
@@ -92,9 +98,9 @@ export default function FormsSignatures() {
       setContextsOn(requestsRes.data.owner_contexts_enabled === true);
       setListVersion((version) => version + 1);
       setDocumentSetup({ pending: false, failure: null });
-    } catch (error) {
+    } catch {
       if (mine === latestLoad.current) {
-        setDocumentSetup({ pending: false, failure: documentSetupFailure(error) });
+        setDocumentSetup({ pending: false, failure: knownRefusal ? "refused" : "unavailable" });
       }
     }
   }, []);
