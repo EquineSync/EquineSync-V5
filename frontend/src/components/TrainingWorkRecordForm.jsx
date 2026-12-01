@@ -6,6 +6,7 @@ import { useWeekRead, WeekReadState } from "./TrainingWeekRead";
 const CATEGORIES = ["ride", "lunge", "groundwork", "hand_walk", "other"];
 const KINDS = ["cancelled_by_trainer", "cancelled_by_owner", "horse_unavailable", "weather", "other"];
 const MAKEUP = ["per_policy", "offered", "none"];
+const TRAINING_PLAN_RESPONSE_LIMIT = 500;
 const labels = { performer_user_id: "Actual performer", segments: "Actual segments", notes: "Notes", kind: "Exception type",
   reason: "Exception reason", makeup: "Makeup", actual_segments: "Actual segments", per_policy: "Per accepted policy" };
 export const words = value => labels[value] || String(value || "").replace(/_/g, " ");
@@ -118,19 +119,21 @@ export function GoalFields({ row, submit, busy, user, scope, onSignedOut }) {
   const load = useCallback(async () => {
     const { data } = await api.get("/feature-modules/training-plans", requestConfig);
     if (!Array.isArray(data?.records)) throw new Error("Invalid goals");
-    return data.records.filter(plan => !plan.archived_at && (plan.data?.horse_id || plan.horse_id) === row.horse_id &&
+    const plans = data.records.filter(plan => !plan.archived_at && (plan.data?.horse_id || plan.horse_id) === row.horse_id &&
       (user.role !== "trainer" || (plan.data?.trainer_user_id || plan.data?.trainer_id) === row.trainer_user_id));
+    return { plans, limitReached: data.records.length >= TRAINING_PLAN_RESPONSE_LIMIT };
   }, [requestConfig, user.role, row.horse_id, row.trainer_user_id]);
   const read = useWeekRead(load, capture, onSignedOut);
   if (read.state !== "ready") return <WeekReadState {...read} name="plan goals" />;
   // A current link may be outside the options page. Preserve it until the person explicitly removes it.
   const options = new Map(existing.map(link => [link.goal_id, link.goal || link.goal_id]));
-  read.data.forEach(plan => options.set(plan.id, plan.data?.goal || plan.id));
+  read.data.plans.forEach(plan => options.set(plan.id, plan.data?.goal || plan.id));
   const changed = ids.length !== existing.length || existing.some(link => !ids.includes(link.goal_id));
   return <form onSubmit={e => { e.preventDefault(); submit({ goal_ids: ids }); }}>
     <fieldset disabled={busy} className="grid gap-2">
       <legend className="font-medium">Training plan goals for this horse</legend>
-      {!read.data.length && <p>No current plan goals were returned for this session.</p>}
+      {!read.data.plans.length && <p>No current plan goals were returned for this session.</p>}
+      {read.data.limitReached && <p>More training plan goals may exist.</p>}
       {Array.from(options, ([id, label]) => <label key={id}>
         <input type="checkbox" checked={ids.includes(id)} disabled={!ids.includes(id) && ids.length >= 20}
           onChange={e => setIds(e.target.checked ? [...ids, id] : ids.filter(item => item !== id))} /> {label}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { barnDate, barnTime, LESSON_TIME } from "../lib/barnTime";
 import { readFailure } from "../lib/readFailure";
@@ -51,7 +51,7 @@ function Record({ initialRow, scope, user, zone, onSignedOut, onRefused, onSaved
   const live = useRef(true);
   const sending = useRef(false);
   const { idFor, reset } = useRequestIds();
-  useEffect(() => {
+  useLayoutEffect(() => {
     live.current = true;
     return () => { live.current = false; };
   }, []);
@@ -65,11 +65,16 @@ function Record({ initialRow, scope, user, zone, onSignedOut, onRefused, onSaved
     try {
       const { data } = await api.post(`/training-work/${encodeURIComponent(row.id)}/${form}`,
         { ...payload, request_id }, scope.requestConfig);
-      if (!live.current || !current()) return;
+      if (!current() || (!live.current && form !== "exception")) return;
       if (data?.id !== row.id || data.horse_id !== row.horse_id || data.date !== row.date ||
           !Number.isInteger(data.version) || data.version <= row.version) throw new Error("Unconfirmed work record");
-      setRow(data); setForm(""); reset();
-      onSaved(form, savedText[form]);
+      if (form === "exception" && (data.state !== "exception" || data.trainer_user_id !== row.trainer_user_id ||
+          typeof data.exception?.kind !== "string" || !data.exception.kind ||
+          typeof data.exception.reason !== "string" || !data.exception.reason.trim())) throw new Error("Unconfirmed exception");
+      if (live.current) {
+        setRow(data); setForm(""); reset();
+      }
+      onSaved(form, savedText[form], row.id);
     } catch (error) {
       if (!live.current || !current()) return;
       const kind = readFailure(error);
@@ -89,6 +94,9 @@ function Record({ initialRow, scope, user, zone, onSignedOut, onRefused, onSaved
   const props = { submit: send, busy, user, scope, row, onSignedOut };
   const actual = row.state === "completed" ? row.completion : null;
   const exception = row.state === "exception" ? row.exception : null;
+  const policy = exception?.policy;
+  const hasPolicy = Number.isInteger(policy?.terms_version) && policy.terms_version > 0 &&
+    typeof policy.text === "string" && policy.text.trim().length > 0;
   return <section className="border-t border-equine-hairline pt-4 space-y-3">
     <h3 className="font-display text-lg">Work record</h3>
     <p>{row.date} · slot {row.slot} · Planned {words(row.planned_category)}{" "}
@@ -99,7 +107,8 @@ function Record({ initialRow, scope, user, zone, onSignedOut, onRefused, onSaved
       <p>{exception.reason}</p>
       <p>{exception.actual_segments?.length ? `Actual work · ${segmentText(exception.actual_segments)}` : "No actual work recorded."}</p>
       <p>{words(exception.makeup)}</p>
-      <p>Accepted terms version {exception.policy.terms_version}</p><p>{exception.policy.text}</p>
+      {hasPolicy ? <><p>Accepted terms version {policy.terms_version}</p><p>{policy.text}</p></> :
+        <p>Accepted policy unavailable.</p>}
       {exception.fees_changed === false && <p>Fees unchanged by this exception.</p>}
       {exception.commitment_changed === false && <p>Weekly commitment unchanged by this exception.</p>}
     </div>}

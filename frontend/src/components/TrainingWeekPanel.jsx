@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import TrainingWorkRecord from "./TrainingWorkRecord";
@@ -54,35 +54,45 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
   const outcome = useRef(null);
   const { requestConfig, capture } = scope;
   const signedOut = useCallback(() => { setNotice(null); setTerminal("signedOut"); }, []);
-  const load = useCallback(async () => {
+  const load = useCallback(async (requestedWeek = weekOf) => {
     const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-week`,
-      weekOf === null ? requestConfig : { ...requestConfig, params: { week_of: weekOf } });
-    if (data?.horse?.id !== horseId || (weekOf !== null && data.week_of !== weekOf)) throw new Error("Invalid week");
+      requestedWeek === null ? requestConfig : { ...requestConfig, params: { week_of: requestedWeek } });
+    if (data?.horse?.id !== horseId || (requestedWeek !== null && data.week_of !== requestedWeek)) throw new Error("Invalid week");
     const dates = Array.from({ length: 7 }, (_, i) => weekDate(data.week_of, i));
     if (!Array.isArray(data.days) || !data.days.length ||
         !data.days.every((day, i) => dates.includes(day?.date) && Array.isArray(day.sessions) &&
+          day.sessions.every(item => item !== null && typeof item === "object" && !Array.isArray(item)) &&
           (i === 0 || day.date > data.days[i - 1].date)) ||
         !Array.isArray(data.limits)) throw new Error("Invalid week");
     return data;
   }, [horseId, weekOf, requestConfig]);
   const read = useWeekRead(load, capture, signedOut);
+  const displayedMonday = terminal ? null : read.data?.week_of;
+  const activeMonday = useRef(null);
+  useLayoutEffect(() => {
+    activeMonday.current = displayedMonday;
+    return () => { activeMonday.current = null; };
+  }, [displayedMonday]);
   useEffect(() => { if (notice || terminal) outcome.current?.focus(); }, [notice, terminal]);
   const move = offset => {
     const monday = read.data.week_of;
     setPage({ weekOf: weekDate(monday, offset), returnTo: monday });
   };
-  const saved = (action, line) => {
+  const saved = (action, line, recordId) => {
+    if (!displayedMonday || activeMonday.current !== displayedMonday) return;
     setNotice({ line });
     if (action === "exception") {
-      setSelection(null);
-      read.retry(); // An exception can also change the day's review flag.
+      setSelection(selected => selected?.id === recordId ? null : selected);
+      read.refresh(displayedMonday); // The server recalculates the affected day's review flag.
     }
   };
   const refused = () => { setNotice(null); setTerminal("refused"); };
   if (terminal) return <div tabIndex={-1} ref={outcome}><WeekReadState state={terminal} /></div>;
   if (ownerView && weekOf === null && (read.state === "loading" || read.state === "refused")) return null;
+  const showSelectedWork = canOpenWork && selection && read.data?.days.some(day => day.date === selection.date &&
+    day.sessions.some(item => item.kind === "program_work" && item.id === selection.id));
   return <Card hover={false} className="mb-4 space-y-3">
-    {notice && <p role="status" ref={outcome} tabIndex={-1}>{notice.line}</p>}
+    {notice && displayedMonday && <p role="status" ref={outcome} tabIndex={-1}>{notice.line}</p>}
     {read.state !== "ready" ? <>
       <WeekReadState {...read} name="the training week" />
       {read.state === "refused" && returnTo && <button type="button" className="btn-secondary"
@@ -107,8 +117,8 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
       </div>
       {read.data.truncated && <p>More records may exist for this week.</p>}
       <ul className="text-sm text-equine-inkMuted">{read.data.limits.map(line => <li key={line}>{line}</li>)}</ul>
-      {canOpenWork && selection && <TrainingWorkRecord key={selection.id} selection={selection} horseId={horseId} user={user} scope={scope}
-        zone={read.data.barn_timezone} onSignedOut={signedOut} onRefused={refused} onSaved={saved} />}
     </>}
+    {showSelectedWork && <TrainingWorkRecord key={selection.id} selection={selection} horseId={horseId} user={user} scope={scope}
+      zone={read.data.barn_timezone} onSignedOut={signedOut} onRefused={refused} onSaved={saved} />}
   </Card>;
 }
