@@ -141,7 +141,7 @@ def _session(kind, row, horse_id, zone, visible_days, assigned_days, owner, deta
     return day, entry
 
 
-async def week(db, user, horse_id: str, week_of: str) -> Dict[str, Any]:
+async def week(db, user, horse_id: str, week_of: str | None = None) -> Dict[str, Any]:
     from core import barn_clock, barn_grants, barn_members, horse_ledger_grants
     from core import training_programs as tp
     from core.tenancy import barn_filter, find_barn_doc
@@ -150,7 +150,7 @@ async def week(db, user, horse_id: str, week_of: str) -> Dict[str, Any]:
         monday = date.fromisoformat(week_of) if isinstance(week_of, str) else None
     except ValueError:
         monday = None
-    if monday is None or monday.weekday() != 0:
+    if week_of is not None and (monday is None or monday.weekday() != 0):
         raise HTTPException(422, "week_of must be a Monday (YYYY-MM-DD).")
     if not isinstance(horse_id, str) or not horse_id or len(horse_id) > 100:
         raise HTTPException(422, "horse_id is required.")
@@ -174,11 +174,13 @@ async def week(db, user, horse_id: str, week_of: str) -> Dict[str, Any]:
         raise HTTPException(503, {"code": "barn_date_unavailable",
                                   "message": "The barn's date can't be read right now. Try again in a moment."}) from None
     zone = barn_clock.zone_for(barn.get("timezone"))
+    today = tp._utc_now().astimezone(zone).date()
+    if monday is None:
+        monday = today - timedelta(days=today.weekday())
     days = [(monday + timedelta(days=i)).isoformat() for i in range(7)]
     assigned_days = set()
     if members[uid] in tp.TRAINER_ROLES:
-        today = tp._utc_now().astimezone(zone).date().isoformat()
-        assigned_days = await _assigned_days(db, horse, uid, today, days)
+        assigned_days = await _assigned_days(db, horse, uid, today.isoformat(), days)
     visible_days = [day for day in days if owner or day in assigned_days]
     if not visible_days:
         raise HTTPException(404, "Horse not found")

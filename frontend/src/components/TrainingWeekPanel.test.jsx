@@ -36,7 +36,6 @@ const click = name => fireEvent.click(btn(name));
 const choose = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 function serve({ row = open, weekRead = () => ok(week), queueRead = () => ok(queue(row)), planRead = () => ok(plans) } = {}) {
   api.get.mockImplementation(path => {
-    if (path === "/training/loggable-horses") return ok({ date: "2026-11-29" });
     if (path === "/horses/h1/training-week") return weekRead();
     if (path === "/training-work/queue") return queueRead();
     if (path === "/feature-modules/training-plans") return planRead();
@@ -57,7 +56,7 @@ test("R002 lists the server's barn-local days and records, preserves limits and 
   mount();
   expect(screen.getByRole("status")).toHaveTextContent(/loading/i);
   expect(await screen.findByText(review)).toBeVisible();
-  expect(api.get).toHaveBeenCalledWith("/horses/h1/training-week", { ...scope.requestConfig, params: { week_of: monday } });
+  expect(api.get).toHaveBeenCalledWith("/horses/h1/training-week", scope.requestConfig);
   for (const line of ["Planned ride", "Jordan", "Dressage", "Another trainer’s session", ...week.limits]) {
     expect(screen.queryByText(line, { exact: false })).toBeVisible();
   }
@@ -209,7 +208,6 @@ test("R008 retrying an unconfirmed exception reuses its request id and version",
 test("selecting another horse drops an outstanding week and never restores its private details", async () => {
   let finish;
   api.get.mockImplementation(path => {
-    if (path === "/training/loggable-horses") return ok({ date: monday });
     if (path === "/horses/h2/training-week") return rejected(403);
     return new Promise(resolve => { finish = resolve; });
   });
