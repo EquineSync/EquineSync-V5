@@ -79,7 +79,12 @@ async def _indexes(db) -> None:
     await db[ASSESSMENTS].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True,
                                        name="rider_assessments_create_once")
     await db[ASSESSMENTS].create_index([("lineage_id", 1), ("version", 1)], unique=True, name="rider_assessments_one_version")
+    await db[ASSESSMENTS].create_index(
+        [("barn_id", 1), ("rider_id", 1), ("notice_student_profile_id", 1), ("_id", 1)],
+        partialFilterExpression={"notice_work": {"$exists": True}}, name="rider_assessment_pending_notice")
     await db[HELD_NOTICES].create_index([("rider_id", 1), ("barn_id", 1), ("released_at", 1)], name="rider_assessment_held_open")
+    await db[HELD_NOTICES].create_index([("barn_id", 1), ("rider_id", 1), ("released_at", 1), ("_id", 1)],
+                                        name="rider_assessment_open_pages")
 
 
 async def _basis(db, user, rider: Dict[str, Any]) -> str:
@@ -418,9 +423,17 @@ async def _sign_correction(db, user, assessment_id, body, request_id, body_hash,
            "assessor_basis": basis, "signed_at": now, "corrects_id": earlier["id"], "correction_reason": reason,
            "create_request_id": request_id, "create_body_hash": body_hash,
            **({"guardian_link_lapsed": True} if lapsed else {})}
+    if lapsed and row["notice_student_profile_id"]:
+        row.update(notice_work="first_callback", notice_signer_role=user.get("role"), notice_latest_only=True)
     await db[ASSESSMENTS].insert_one(dict(row))
-    await db[ASSESSMENTS].update_one({"id": earlier["id"], "superseded_by_id": {"$exists": False}},
-                                     {"$set": {"superseded_by_id": row["id"], "superseded_at": row["signed_at"]}})
+    supersede = {"$set": {"superseded_by_id": row["id"], "superseded_at": row["signed_at"]}}
+    if earlier.get("notice_work") == "first_callback":
+        # The previous version never completed its ordinary callback. A late request
+        # for it must not start that delivery after the newer correction is signed.
+        supersede["$unset"] = {"notice_work": "", "notice_signer_role": ""}
+    # The highest version was verified under the rider fence, independently of its informational pointer.
+    await db[ASSESSMENTS].update_one({"id": earlier["id"], "barn_id": earlier["barn_id"],
+                                      "lineage_id": row["lineage_id"], "version": earlier["version"]}, supersede)
     return view(row), True
 
 
@@ -526,7 +539,7 @@ async def staff_view(db, user, rider_id: str) -> Dict[str, Any]:
     """The rider's assessments for those who may assess them: current records, earlier versions, and standing."""
     rider = await _pa()._rider(db, user, rider_id)
     await _basis(db, user, rider)
-    await release_held_notices(db, user, rider)  # C34: a link verified by a path with no hook is caught here
+    await release_held_notices(db, user, rider, staff_read=True)
     return {**await _full(db, rider), "reader": "staff"}
 
 
@@ -799,32 +812,50 @@ def _failed_notice_audit(actor, request, rider, signed_id, uid, cases):
             "outcome": "failed", "metadata": {"guardian_user_id": uid}}
 
 
-async def _record_notice_skips(db, rider, signed, audience, cases, actor, request, *, delivered=None):
-    from core import audit, safeguarding
+async def _record_notice_skips(db, rider, signed, audience, cases, actor, request, *, delivered=None, candidates=None):
+    from core import audit
 
-    skipped = [(uid, reason) for uid, reason in audience["reasons"].items() if reason is not None]
-    if not skipped:
+    deferred = candidates is not None
+    skipped = [(uid, reason) for uid, reason in audience["reasons"].items()
+               if reason is not None and (not deferred or uid in candidates)]
+    if not skipped and not deferred:
         return
     if signed.get("version", 1) > 1:
         if delivered is None:
             delivered = await _confirmed_recipients(db, rider, signed["id"])
         told = set(delivered)
         skipped = [(uid, reason) for uid, reason in skipped if uid not in told]
-        if not skipped:
+        if not skipped and not deferred:
             return
-        claimed = await db[ASSESSMENTS].update_one(
-            {"id": signed["id"], "barn_id": rider["barn_id"], "rider_id": rider["id"],
-             "notice_skips_recorded": {"$ne": True}}, {"$set": {"notice_skips_recorded": True}})
+        signature = {"id": signed["id"], "version": signed["version"], "barn_id": rider["barn_id"],
+                     "rider_id": rider["id"], "lineage_id": signed["lineage_id"], "notice_skips_recorded": {"$ne": True}}
+        if audience["uncertain"]:
+            # Only this fresh callback saw these candidates. Keep their identities private
+            # until an authoritative check can classify them for this exact signature.
+            await db[ASSESSMENTS].update_one({**signature, "notice_work": {"$ne": "skip_recheck"}}, {
+                "$set": {"notice_work": "skip_recheck", "notice_skip_candidates": [uid for uid, _ in skipped],
+                         "notice_latest_only": True}})
+            return
+        changes = {"$set": {"notice_skips_recorded": True}}
+        if deferred:
+            signature["notice_work"] = "skip_recheck"
+            changes["$unset"] = {"notice_work": "", "notice_skip_candidates": ""}
+        claimed = await db[ASSESSMENTS].update_one(signature, changes)
         if not claimed.modified_count:
             return
     for uid, reason in skipped:
         if uid in cases:
-            await safeguarding.record_case_row(db, "safeguarding.guardian_notice_held", cases[uid],
-                                              rider["barn_id"], {"held": 1})
-        elif not (audience["uncertain"] and signed.get("version", 1) > 1):
-            await audit.record(action="rider_assessment.guardian_notice_skipped", user=actor, request=request,
-                               barn_id=rider["barn_id"], resource_type="rider_assessment", resource_id=signed["id"],
-                               outcome="success", metadata={"guardian_user_id": uid, "reason": reason}, _db=db)
+            entry = {"action": "safeguarding.guardian_notice_held", "resource_type": "safeguarding_report",
+                     "resource_id": cases[uid], "metadata": {"held": 1}}
+        else:
+            entry = {"action": "rider_assessment.guardian_notice_skipped", "user": actor, "request": request,
+                     "resource_type": "rider_assessment", "resource_id": signed["id"],
+                     "metadata": {"guardian_user_id": uid, "reason": reason}}
+        if deferred:
+            # The verified exclusion and its completion marker must commit together.
+            await db.audit_log.insert_one(audit.build_entry(**entry, barn_id=rider["barn_id"]))
+        else:
+            await audit.record(**entry, barn_id=rider["barn_id"], _db=db)
 
 
 async def _notice_audit_parties(db, rider, audience, actor, request, *, anonymous=False):
@@ -1061,29 +1092,56 @@ async def _account_parked_sources(store, held, rider, cases=None, anonymous=Fals
     return recipients
 
 
-async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *, include_waiting: bool = False) -> int:
+async def _notice_rows(collection, query, projection):
+    """Visit a fixed rider's work in key order. Bound each fetch and stop at the observed upper key."""
+    last = await collection.find_one(query, {"_id": 1}, sort=[("_id", -1)])
+    if not last:
+        return
+    bounds = {"$lte": last["_id"]}
+    while True:
+        page = await collection.find({**query, "_id": bounds}, projection).sort("_id", 1).to_list(100)
+        if not page:
+            return
+        for row in page:
+            yield row
+        if page[-1]["_id"] == last["_id"]:
+            return
+        bounds = {**bounds, "$gt": page[-1]["_id"]}
+
+
+async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *, include_waiting: bool = False,
+                               staff_read=False) -> int:
     """Send each held correction notice of this rider once a guardian link is verified again (C34). Called when a
     link is created or a restriction lifted, or a student profile's status changes
     (``include_waiting``), and lazily on the rider's next assessment write or staff read. Idempotent: the notice
     is keyed on its version and guardian. Never raises; returns how many records were released.
 
     A row that finds a standing link but no guardian who may be told is parked (state waiting_no_guardian, lead
-    2 Nov): the lazy reads skip it, and only those triggers look at it again."""
+    2 Nov): only an eligibility change retries its delivery. Staff reads may still account prior receipts after a
+    household move. Staff reads and eligibility changes also finish pending callbacks bound to this student."""
     released = 0
     try:
-        query = {"rider_id": rider["id"], "barn_id": rider["barn_id"], "released_at": None,
-                 "student_profile_id": {"$in": [None, rider.get("student_profile_id")]}}
+        scope = {"rider_id": rider["id"], "barn_id": rider["barn_id"]}
+        sid = rider.get("student_profile_id")
+        query = {**scope, "released_at": None}
         if not include_waiting:
-            query["state"] = {"$ne": WAITING_NO_GUARDIAN}
+            query["$or"] = [{"state": {"$ne": WAITING_NO_GUARDIAN}}, {"student_profile_id": {"$nin": [None, sid]}}]
         actor = {**(user or {}), "barn_id": rider["barn_id"]}
         projection = {"assessment_id": 1, "version": 1, "student_profile_id": 1}
-        rows = await db[HELD_NOTICES].find(query, projection).to_list(100)
-        for row in rows:
+        async for row in _notice_rows(db[HELD_NOTICES], query, projection):
             if not row.get("assessment_id"):
                 continue
-            work = {**query, "_id": row["_id"], "assessment_id": row["assessment_id"],
+            work = {**scope, "released_at": None, "_id": row["_id"], "assessment_id": row["assessment_id"],
                     "version": row.get("version"), "student_profile_id": row.get("student_profile_id")}
             released += await _ordinary_release(db, work, rider, actor, request, include_waiting=include_waiting) or 0
+        if sid and (staff_read or include_waiting):
+            pending = {**scope, "notice_student_profile_id": sid, "notice_work": {"$exists": True}}
+            identity = {"id": 1, "lineage_id": 1, "version": 1, "rider_id": 1}
+            async for row in _notice_rows(db[ASSESSMENTS], pending, identity):
+                try:
+                    await _notice_transaction(db, _correction_notice, actor, row, fresh=False, request=None, recovery=True)
+                except Exception:
+                    logger.warning("Pending assessment callback could not be confirmed")
     except Exception:
         logger.warning("Held assessment notices could not be read")
     return released
@@ -1102,12 +1160,13 @@ async def _notice_transaction(db, operation, *args, **kwargs):
 
 async def _ordinary_release(db, query, rider, actor, request, *, include_waiting):
     try:
-        if include_waiting:
+        same_student = query["student_profile_id"] in (None, rider.get("student_profile_id"))
+        if include_waiting and same_student:
             # Keep this eligibility trigger discoverable even if the following transaction aborts.
             # Preserve the original waiting_since until the authoritative check settles the work.
             holds = db[HELD_NOTICES].with_options(write_concern=WriteConcern("majority"))
             await holds.update_one({**query, "state": WAITING_NO_GUARDIAN}, {"$set": {"state": RECHECK_WAITING}})
-        ready = {**query, "state": {"$ne": WAITING_NO_GUARDIAN}}
+        ready = {**query, "state": {"$ne": WAITING_NO_GUARDIAN}} if same_student else query
         return await _notice_transaction(db, _release_lineage, ready, rider.get("student_profile_id"), actor, request,
                                          ordinary=True)
     except Exception:
@@ -1119,7 +1178,8 @@ async def _notice_version(store, rider, lineage, signed_id, version):
     return await store[ASSESSMENTS].find_one(
         {"id": signed_id, "version": version, "lineage_id": lineage, "rider_id": rider["id"], "barn_id": rider["barn_id"]},
         {"_id": 0, "id": 1, "version": 1, "notice_student_profile_id": 1, "notice_skips_recorded": 1,
-         "guardian_link_lapsed": 1, "ordinary_notice_recipients": 1})
+         "guardian_link_lapsed": 1, "ordinary_notice_recipients": 1, "notice_work": 1, "notice_skip_candidates": 1,
+         "notice_latest_only": 1, "assessor_user_id": 1, "notice_signer_role": 1, "signed_at": 1})
 
 
 async def _latest_notice_version(store, rider, lineage):
@@ -1158,7 +1218,26 @@ async def _notice_student(store, rider, signed, held, *, for_delivery=False):
     return None
 
 
-async def _correction_notice(store, user, signed, *, fresh, request):
+async def _settle_deferred_skips(store, rider, signed, candidates):
+    """Account today's provable exclusions for the recipients observed by this one callback."""
+    from core.rider_access import is_live_record
+    from core.safeguarding import advance_admission_fence
+
+    sid, barn = rider["student_profile_id"], rider["barn_id"]
+    profiles = await store.student_profiles.find({"id": sid}).to_list(2)
+    if len(profiles) != 1 or profiles[0].get("barn_id") != barn or not is_live_record(rider):
+        return
+    await advance_admission_fence(store.db, barn, sid, session=store.session)
+    await _lock_recheck_source(store, "student_profiles", profiles[0])
+    await _lock_recheck_source(store, "riders", rider)
+    audience = await guardian_audience(store, rider, assessment=True, lock_sources=True)
+    if audience["uncertain"]:
+        return
+    parties = await _release_case_parties(store, rider, audience["cases"], candidates)
+    await _record_notice_skips(store, rider, signed, audience, parties, None, None, candidates=set(candidates))
+
+
+async def _correction_notice(store, user, signed, *, fresh, request, recovery=False):
     """Park, release or send from one snapshot, contending with other deliveries even before a held row exists."""
     from core.rider_access import is_live_record
     from core.safeguarding import advance_admission_fence
@@ -1177,6 +1256,27 @@ async def _correction_notice(store, user, signed, *, fresh, request):
     if source is None:
         return result
     origin = await _notice_student(store, rider, source, held)
+    phase = source.get("notice_work")
+    key = {"barn_id": barn, "rider_id": rider["id"], "lineage_id": query["_id"],
+           "id": signed["id"], "version": signed["version"]}
+    if recovery and (phase not in ("first_callback", "skip_recheck") or origin != sid or not sid):
+        return result
+    if phase == "skip_recheck" and origin == sid and sid:
+        await _settle_deferred_skips(store, rider, signed, source["notice_skip_candidates"])
+        if recovery:
+            return result
+        latest = await _latest_notice_version(store, rider, query["_id"])
+        if not latest or latest["version"] > signed["version"]:
+            return result
+        fresh = False  # A public replay can still check delivery; the original skip candidates are already saved.
+    if phase == "first_callback" and origin == sid and sid:
+        # Clearing and dispatch share the transaction. An interruption restores the work.
+        await store[ASSESSMENTS].update_one({**key, "notice_work": phase},
+                                            {"$unset": {"notice_work": "", "notice_signer_role": ""}})
+        if recovery:
+            user = {"id": source["assessor_user_id"], "role": source.get("notice_signer_role"), "barn_id": barn}
+            signed = {**signed, "signed_at": source["signed_at"]}
+            fresh = True
     fresh_for_student = fresh and sid and origin == sid and not source.get("notice_skips_recorded")
     # An exact open hold goes through the release path, including its legacy receipt reconciliation.
     if not same_version or held.get("released_at"):
@@ -1188,7 +1288,9 @@ async def _correction_notice(store, user, signed, *, fresh, request):
         if not finished:
             latest = await _latest_notice_version(store, rider, query["_id"])
             if latest and latest["version"] > signed["version"]:
-                finished = await _notice_student(store, rider, latest, held) != sid
+                # Rechecking this signature can account its own exclusions after replacement.
+                # It can no longer start a new ordinary delivery for the old version.
+                finished = source.get("notice_latest_only") or await _notice_student(store, rider, latest, held) != sid
         if finished and not fresh_for_student:
             return result
         # _release_lineage takes these fences for a parked version. Take them here
@@ -1208,9 +1310,8 @@ async def _correction_notice(store, user, signed, *, fresh, request):
         if finished:
             if await _pa()._is_minor(store, user, rider):
                 audience = await guardian_audience(store, rider, assessment=True, lock_sources=True)
-                if not audience["uncertain"]:
-                    parties, actor, audit_request = await _notice_audit_parties(store, rider, audience, user, request)
-                    await _record_notice_skips(store, rider, signed, audience, parties, actor, audit_request)
+                parties, actor, audit_request = await _notice_audit_parties(store, rider, audience, user, request)
+                await _record_notice_skips(store, rider, signed, audience, parties, actor, audit_request)
             return result
         if held and not held.get("released_at") and held.get("student_profile_id") != sid:
             # This newer signature supersedes the previous student's work. Settle its own
@@ -1376,7 +1477,16 @@ async def _release_recipients(store, rider, audience, signed):
 async def _release_lineage(store, query, sid, actor, request, *, ordinary=False, fresh_signature=None):
     """Return one for a committed release, zero for a definite no-op, None for an incomplete attempt."""
     held = await store[HELD_NOTICES].find_one(query)
-    if not held or held.get("student_profile_id") not in (None, sid):
+    if not held:
+        return 0
+    if held.get("student_profile_id") not in (None, sid):
+        if ordinary:
+            # A move changes the family that may receive new notices. It cannot change
+            # which version and household a previously committed parked receipt belonged to.
+            riders = await store.riders.find({"id": held["rider_id"], "barn_id": actor["barn_id"]}).to_list(2)
+            if len(riders) == 1 and riders[0].get("student_profile_id") == sid:
+                await _lock_recheck_source(store, "riders", riders[0])
+                await _account_parked_sources(store, held, riders[0])
         return 0
     result = await _recheck_held(store, held, sid, actor, request, ordinary=ordinary, fresh_signature=fresh_signature)
     if result == 0 and held.get("state") == RECHECK_WAITING:
@@ -1418,7 +1528,20 @@ async def _recheck_held(store, held, sid, actor, request, *, ordinary, fresh_sig
         if not ordinary or (isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError")):
             raise
         anonymous = True
-        withheld, cases = await safeguarding.notice_cases(store, sid)
+        try:
+            withheld, cases = await safeguarding.notice_cases(store, sid)
+        except Exception as again:
+            if not fresh_signature or (isinstance(again, PyMongoError) and again.has_error_label("TransientTransactionError")):
+                raise
+            if not await _pa()._is_minor(store, actor, rider):
+                raise
+            # The release is incomplete. Preserve only the recipients this fresh
+            # callback actually withheld, under the exact parked signature.
+            links = await _guardian_links(store, rider, limit=None)
+            audience = await _audience_from_snapshot(store, rider, links, set(), {}, True,
+                                                     assessment=True, lock_sources=True)
+            await _record_notice_skips(store, rider, fresh_signature, audience, {}, None, None)
+            return None
 
     parked_receipts = await _account_parked_sources(store, held, rider, cases, anonymous)
 
