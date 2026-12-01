@@ -63,10 +63,10 @@ export function OptionPages({ read, noun, disabled, pickerRef, emptyMessage, ref
 
   // Keep the activated control mounted until the read has a focus destination.
   useEffect(() => {
-    if (loading || !pendingLabel) return;
+    if (loading || action || !pendingLabel) return;
     const destination = pickerRef.current || emptyStatus.current;
     const control = button.current;
-    if (status === "ready" && !action && control && control.ownerDocument.activeElement === control &&
+    if (status === "ready" && control && control.ownerDocument.activeElement === control &&
         destination && !destination.matches(":disabled")) {
       destination.focus();
     }
@@ -82,7 +82,7 @@ export function OptionPages({ read, noun, disabled, pickerRef, emptyMessage, ref
       tabIndex={refreshEmpty ? undefined : -1}>{emptyMessage}</p>}
     {label && <button ref={button} type="button" className="btn-secondary"
       disabled={disabled} aria-disabled={!action || undefined} onClick={() => {
-        if (disabled || !action || pendingLabel) return;
+        if (disabled || !action) return;
         setPendingLabel(action);
         if (empty) read.reload();
         else read.loadPage();
