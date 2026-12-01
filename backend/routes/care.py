@@ -458,16 +458,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def list_riders(user=Depends(get_current_user)):
         if is_provider_user(user):
             return []
-        # Safeguarding, 2 Oct 2026: staff see the barn's riders; every other
-        # account sees only the riders it may act for (core/rider_access.py).
-        # Phase 6C ordering kept: newest first.
-        if rider_access.is_rider_staff(user):
+        if user.get("role") in rider_access.RIDER_MANAGE_ROLES:
             rows = await db.riders.find(barn_filter(user), {"_id": 0}).sort("created_at", -1).to_list(length=500)
         else:
-            # #1736 (lead, 28 Nov 2026): a family is not shown who made a rider record, as it is not shown who made a
-            # lesson (#1745). Staff still read it.
-            rows = [{k: v for k, v in r.items() if k not in _STAFF_ONLY_RIDER_FIELDS}
-                    for r in await rider_access.riders_visible_to(db, user)]
+            related = await rider_access.riders_visible_to(
+                db, user, guardian_authority_as_of=datetime.now(timezone.utc),
+            )
+            # The family projection withholds who created the rider record (#1736).
+            rows = [{k: v for k, v in r.items() if k not in _STAFF_ONLY_RIDER_FIELDS} for r in related]
         # F-25-1: older records may carry no age; staff see which ones need it.
         return [{**r, "needs_age": rider_access.rider_needs_age(r)} for r in rows]
 
