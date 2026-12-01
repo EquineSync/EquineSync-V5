@@ -312,7 +312,7 @@ class _Probe:
             failures.append(exc)
         finally:
             try:
-                for handler in self.app.router.on_shutdown:
+                for handler in (() if self.client_closed else self.app.router.on_shutdown):
                     try:
                         await handler()
                     except BaseException as exc:
@@ -391,7 +391,11 @@ def test_safeguarding_loop_reports_only_the_job_failure(outcome, caplog):
                     assert any(record.levelno >= logging.ERROR for record in records)
                 assert all(record.exc_info is None for record in records)
                 assert private not in caplog.text
-        assert probe.tasks[0].cancelled()
+            task, = probe.tasks
+            assert not task.done()
+            shutdown, = probe.app.router.on_shutdown
+            await shutdown()
+            assert task.cancelled() and probe.client_closed
 
     _run(scenario())
 

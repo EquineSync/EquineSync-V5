@@ -1,5 +1,6 @@
 """Positive synthetic upgrade and completed-release bookkeeping."""
 from functools import partial
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -39,6 +40,11 @@ def sign_version(client, store, previous, key="synthetic-correction", rating="de
     signed, fresh = client.portal.call(assessments.correct, app_store, actor, previous["id"], body)
     assert fresh
     return signed, partial(assessments.notify_guardians, app_store, actor, signed)
+
+
+def deferred_eligibility_hook():
+    """Arrange a committed link change before the ordinary callback under test gets its first turn."""
+    return patch("routes.student_guardians._release_held_assessment_notices", new_callable=AsyncMock)
 
 
 def test_initial_link_does_not_attribute_an_unmarked_signatures_receipt(client, family):
@@ -303,7 +309,8 @@ def test_lapsed_at_signing_replays_an_ordinary_delivery_after_reinstatement(clie
     restrict_link(client)
     signed, notify = sign_version(client, family, row)
     assert signed["guardian_link_lapsed"] and held(family, signed) is None
-    lift_link(client)
+    with deferred_eligibility_hook():
+        lift_link(client)
     assert inbox(family, signed) == []
     if fresh_first:
         assert client.portal.call(partial(notify, fresh=True))["notified"] == [GUARDIAN]
@@ -420,7 +427,8 @@ def test_unparked_callback_without_an_available_inbox_remains_recoverable(client
     row = original(client)
     restrict_link(client)
     signed, notify = sign_version(client, family, row)
-    lift_link(client)
+    with deferred_eligibility_hook():
+        lift_link(client)
     family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "suspended"}})
     result = client.portal.call(partial(notify, fresh=True))
     assert result["skipped"] == [GUARDIAN] and result["notified"] == []

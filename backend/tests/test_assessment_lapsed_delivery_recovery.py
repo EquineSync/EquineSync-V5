@@ -6,7 +6,7 @@ import pytest
 from core import in_app_notices, rider_assessments as assessments
 import test_rider_assessment_family as fixtures
 from test_assessment_correction_completion import GUARDIAN, MANAGER, correction, held, original, releases
-from test_assessment_legacy_notice_bookkeeping import sign_version
+from test_assessment_legacy_notice_bookkeeping import deferred_eligibility_hook, sign_version
 from test_assessment_saved_receipt_bookkeeping import CASE_RELEASE, inbox, next_correction, waiting_second_version
 from test_rider_assessments import ok
 from test_safeguarding_decision_recovery import appoint, close, file_report, lift_link, restrict_link
@@ -23,9 +23,10 @@ def ready_correction(client, family, *, lapsed=True):
         restrict_link(client)
     signed, notify = sign_version(client, family, row)
     assert bool(signed.get("guardian_link_lapsed")) == lapsed
-    if lapsed:
-        lift_link(client)
-    appoint(client, OTHER)
+    with deferred_eligibility_hook():
+        if lapsed:
+            lift_link(client)
+        appoint(client, OTHER)
     assert held(family, signed) is None and inbox(family, signed) == []
     return row, signed, notify
 
