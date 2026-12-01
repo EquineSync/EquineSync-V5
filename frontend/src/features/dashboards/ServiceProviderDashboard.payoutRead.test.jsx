@@ -63,6 +63,7 @@ async function showFailedPayoutRead() {
   await act(async () => { firstPayout.reject(fail(503)); });
   const said = screen.getByTestId("provider-connect-status-read-failed");
   expect(said).toHaveTextContent("Could not load payout status.");
+  expect(within(said).getByText("Could not load payout status.")).toBeVisible();
   expect(screen.getByTestId("provider-connect-status")).toHaveTextContent("Payouts");
   expect(screen.getByTestId("provider-connect-status")).not.toHaveAttribute("data-connect-status");
   expect(within(said).getByRole("button", { name: "Try again" })).toBeEnabled();
@@ -76,6 +77,7 @@ function retryFailedPayoutRead(said) {
   fireEvent.click(within(said).getByRole("button", { name: "Try again" }));
   expect(within(said).getByRole("button", { name: "Trying again…" })).toBeDisabled();
   expect(said).toHaveTextContent("Could not load payout status.");
+  expect(within(said).getByText("Could not load payout status.")).toBeVisible();
   expect(screen.getByTestId("provider-connect-status")).not.toHaveAttribute("data-connect-status");
   expect(reads(CENTER_URL)).toHaveLength(1);
   expect(reads(PAYOUT_URL)).toHaveLength(2);
