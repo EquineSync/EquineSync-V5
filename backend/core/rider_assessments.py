@@ -866,10 +866,7 @@ async def _ordinary_release(db, query, rider, actor, request):
                                       ordinary=True)
 
     try:
-        # Admin supplies a collection-oriented database adapter. Start the session on
-        # the held-notice collection's client while keeping all reads and writes on db.
-        client = db[HELD_NOTICES].database.client
-        async with await client.start_session() as session:
+        async with await db.client.start_session() as session:
             return await session.with_transaction(release, read_concern=ReadConcern("snapshot"),
                                                   write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
     except Exception:
