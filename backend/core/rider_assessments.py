@@ -820,7 +820,8 @@ async def _notice_audit_parties(db, rider, audience, actor, request, *, anonymou
     return parties, actor, request
 
 
-async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None, rider=None) -> Dict[str, List[str]]:
+async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None, rider=None,
+                  recover_lapsed=False) -> Dict[str, List[str]]:
     from core import audit
     from core.tenancy import barn_filter
     pa = _pa()
@@ -843,8 +844,11 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
                                barn_id=rider["barn_id"],
                                resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
                                metadata={"stage": "guardian_notice_exceptions"}, _db=db)
+    # This correction's fenced transaction sees its own inbox inserts, including a write whose
+    # acknowledgement was lost. A successful availability check on an older row has no such delta.
+    receipts = set(await _confirmed_recipients(db, rider, signed["id"])) if corrected else set()
     if fresh:
-        await _record_notice_skips(db, rider, signed, audience, cases, actor, audit_request)
+        await _record_notice_skips(db, rider, signed, audience, cases, actor, audit_request, delivered=receipts)
     for guardian, reason in audience["reasons"].items():
         if reason is not None:
             out["skipped"].append(guardian)
@@ -861,8 +865,30 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
             logger.warning("Assessment guardian inbox write could not be confirmed")
             out["failed"].append(guardian)
             await audit.record(**_failed_notice_audit(actor, audit_request, rider, signed["id"], guardian, cases), _db=db)
-    if corrected and not out["notified"] and not out["failed"] and not verified:
-        held = await _hold(db, signed, rider)  # C34: told once a link is verified again
+    if corrected:
+        attempted = {uid for uid, reason in audience["reasons"].items() if reason is None}
+        missing = attempted - receipts
+        if missing:
+            receipts = set(await _confirmed_recipients(db, rider, signed["id"]))
+            inserted = sorted(missing & receipts)
+            if inserted:
+                saved = await db[ASSESSMENTS].update_one(
+                    {"id": signed["id"], "version": signed["version"], "barn_id": rider["barn_id"],
+                     "lineage_id": signed["lineage_id"], "rider_id": rider["id"]},
+                    {"$addToSet": {"ordinary_notice_recipients": {"$each": inserted}}})
+                if not saved.matched_count:
+                    raise RuntimeError("Correction notice source unavailable")
+    if corrected and not out["notified"]:
+        waiting = False
+        if verified:
+            # Recover interrupted C34 work when a link stands and the current audience still
+            # includes someone without a receipt. Prior inbox existence says nothing about its writer.
+            if not recover_lapsed or audience["reasons"].keys() <= receipts:
+                return out
+            waiting = not out["failed"] and not audience["uncertain"]
+        elif out["failed"]:
+            return out
+        held = await _hold(db, signed, rider, waiting=waiting)
         out["held"] = [signed["id"]] if held else []
         if fresh and held:
             await audit.record(action="rider_assessment.guardian_notice_held", user=actor, request=audit_request,
@@ -894,7 +920,7 @@ def _covered_notice(held, signed):
             and checkpoint.get("version") == signed["version"])
 
 
-async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
+async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any], *, waiting=False) -> bool:
     """Settle the old open version, advance the hold, and settle any saved receipt for the new version."""
     from pymongo import ReturnDocument
 
@@ -908,9 +934,13 @@ async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
     # All correction writers hold the rider fence in this same transaction.
     fields = {"assessment_id": signed["id"], "version": version, "student_profile_id": rider.get("student_profile_id"),
               "held_at": _te()._now(), "released_at": None, "legacy_receipt_source": None}
+    unset = {"outcome": "", "completed_notice": ""}
+    if waiting:
+        fields.update(state=WAITING_NO_GUARDIAN, waiting_since=fields["held_at"])
+    else:
+        unset.update(state="", waiting_since="")
     held = await db[HELD_NOTICES].find_one_and_update(key, {
-        "$set": fields, "$setOnInsert": {"id": lineage},
-        "$unset": {"outcome": "", "state": "", "waiting_since": "", "completed_notice": ""}},
+        "$set": fields, "$setOnInsert": {"id": lineage}, "$unset": unset},
         upsert=True, return_document=ReturnDocument.AFTER)
     await _account_parked_sources(db, held, rider)
     return True
@@ -943,7 +973,7 @@ def _release_audits(actor, request, rider, signed_id, outcome, guardians, cases,
 
 
 async def _account_release_receipts(store, held, rider, signed_id, version, outcome, cases, actor, request,
-                                    anonymous, recipients, *, unproven=False):
+                                    anonymous, recipients, *, source, unproven=False):
     """Account the supplied canonical receipts once per version, in the same transaction as their source."""
     from core import audit, safeguarding
 
@@ -951,7 +981,8 @@ async def _account_release_receipts(store, held, rider, signed_id, version, outc
     if version < checkpoint.get("version", 0):
         return
     counted = set(checkpoint["guardians"]) if signed_id == checkpoint.get("assessment_id") else set()
-    uncounted = sorted(set(recipients) - counted)
+    signing_receipts = (source or {}).get("ordinary_notice_recipients") or ()
+    uncounted = sorted(set(recipients).difference(counted, signing_receipts))
     if not uncounted:
         return
     if unproven:
@@ -996,7 +1027,8 @@ async def _account_parked_sources(store, held, rider, cases=None, anonymous=Fals
         if origin and origin != rider.get("student_profile_id"):
             await advance_admission_fence(store.db, rider["barn_id"], origin, session=store.session)
         await _account_release_receipts(store, held, {**rider, "student_profile_id": origin}, signed_id, version,
-                                        "sent", origin_cases, {}, None, anonymous, recipients, unproven=not origin)
+                                        "sent", origin_cases, {}, None, anonymous, recipients, source=signed,
+                                        unproven=not origin)
     if original:
         await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"legacy_receipt_source": None}})
     return recipients
@@ -1047,7 +1079,8 @@ async def _ordinary_release(db, query, rider, actor, request):
 async def _notice_version(store, rider, lineage, signed_id, version):
     return await store[ASSESSMENTS].find_one(
         {"id": signed_id, "version": version, "lineage_id": lineage, "rider_id": rider["id"], "barn_id": rider["barn_id"]},
-        {"_id": 0, "id": 1, "version": 1, "notice_student_profile_id": 1, "notice_skips_recorded": 1})
+        {"_id": 0, "id": 1, "version": 1, "notice_student_profile_id": 1, "notice_skips_recorded": 1,
+         "guardian_link_lapsed": 1, "ordinary_notice_recipients": 1})
 
 
 async def _latest_notice_version(store, rider, lineage):
@@ -1145,10 +1178,10 @@ async def _correction_notice(store, user, signed, *, fresh, request):
             # evidence before making room for a hold, if this correction actually needs one.
             await _account_parked_sources(store, held, rider)
             await _close_hold(store, held, "superseded")
-        if fresh or not signed.get("guardian_link_lapsed"):
-            return await _notify(store, user, signed, rider=rider, fresh=fresh, request=request)
-        # A signed lapsed-link correction can outlive its first attempt to park.
-        await _hold(store, signed, rider)
+        # No open hold for this version: the ordinary writer uses today's authorized audience on
+        # both first delivery and replay. A signing-time lapse alone cannot establish a release.
+        return await _notify(store, user, signed, rider=rider, fresh=fresh, request=request,
+                             recover_lapsed=not fresh and source.get("guardian_link_lapsed") is True)
 
     released = await _release_lineage(store, {**query, "assessment_id": signed["id"], "released_at": None},
                                       sid, {**user, "barn_id": barn}, request, ordinary=True,
@@ -1368,7 +1401,7 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False,
         notified, failed = await _release_recipients(store, rider, audience, latest)
         recipients = await _confirmed_recipients(store, rider, signed_id)
         await _account_release_receipts(store, held, rider, signed_id, version, outcome, cases, actor, request,
-                                        anonymous, set(recipients).difference(before))
+                                        anonymous, set(recipients).difference(before), source=latest)
         if failed:
             if ordinary:
                 parties = await _release_case_parties(store, rider, cases, [*failed, actor.get("id")])
