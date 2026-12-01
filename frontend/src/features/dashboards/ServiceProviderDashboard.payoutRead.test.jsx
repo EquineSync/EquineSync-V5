@@ -4,7 +4,7 @@
 // failed-refresh state.
 // The real page and the real panel; the other panels are stood in for, as the page's other tests do.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ServiceProviderDashboard from "./ServiceProviderDashboard";
 import { api } from "../../lib/api";
@@ -26,21 +26,99 @@ const CENTER = { provider: { id: "p1", name: "Dr Avery", role: "veterinarian" },
 const PAYOUTS = { status: "active", stripe_connect_account_id: "acct_1",
   payout_eligibility: { status: "eligible", reasons: [], next_action: "none", onboarding_link_available: true } };
 
-beforeEach(() => { jest.clearAllMocks(); });
+const CENTER_URL = "/service-provider/operating-center";
+const PAYOUT_URL = "/service-provider/connect/status";
+const reads = (url) => api.get.mock.calls.filter(([requested]) => requested === url);
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
 
-test("the payout panel's failed read is said in place on the provider center, with Try again and no toast", async () => {
-  let status = 0;
+beforeEach(() => { jest.resetAllMocks(); });
+
+async function showFailedPayoutRead() {
+  const center = deferred();
+  const firstPayout = deferred();
+  const retryPayout = deferred();
   api.get.mockImplementation((url) => {
-    if (url === "/service-provider/operating-center") return Promise.resolve({ data: CENTER });
-    if (url === "/service-provider/connect/status") return (status += 1) === 1 ? Promise.reject(fail(503)) : Promise.resolve({ data: PAYOUTS });
+    if (url === CENTER_URL) return center.promise;
+    // Extra calls remain usable so the explicit read counts, not mock exhaustion, catch duplicates.
+    if (url === PAYOUT_URL) return reads(PAYOUT_URL).length === 1 ? firstPayout.promise : retryPayout.promise;
     return Promise.resolve({ data: { items: [] } });
   });
   render(<MemoryRouter><ServiceProviderDashboard /></MemoryRouter>);
-  const said = await screen.findByTestId("provider-connect-status-read-failed");
+  expect(screen.getByText("Loading provider work...")).toBeInTheDocument();
+  expect(reads(CENTER_URL)).toHaveLength(1);
+  expect(reads(PAYOUT_URL)).toHaveLength(0);
+  expect(screen.queryByTestId("provider-connect-status")).toBeNull();
+
+  await act(async () => { center.resolve({ data: CENTER }); });
+  expect(screen.queryByText("Loading provider work...")).toBeNull();
+  expect(screen.getByTestId("dashboard-service-provider")).toHaveTextContent("Dr Avery");
+  expect(reads(CENTER_URL)).toHaveLength(1);
+  expect(reads(PAYOUT_URL)).toHaveLength(1);
+  expect(screen.queryByTestId("provider-connect-status")).toBeNull();
+
+  await act(async () => { firstPayout.reject(fail(503)); });
+  const said = screen.getByTestId("provider-connect-status-read-failed");
   expect(said).toHaveTextContent("Could not load payout status.");
+  expect(within(said).getByText("Could not load payout status.")).toBeVisible();
   expect(screen.getByTestId("provider-connect-status")).toHaveTextContent("Payouts");
+  expect(screen.getByTestId("provider-connect-status")).not.toHaveAttribute("data-connect-status");
+  expect(within(said).getByRole("button", { name: "Try again" })).toBeEnabled();
   expect(toast.error).not.toHaveBeenCalled();
+  expect(reads(CENTER_URL)).toHaveLength(1);
+  expect(reads(PAYOUT_URL)).toHaveLength(1);
+  return { said, retryPayout };
+}
+
+function retryFailedPayoutRead(said) {
   fireEvent.click(within(said).getByRole("button", { name: "Try again" }));
+  expect(within(said).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  expect(said).toHaveTextContent("Could not load payout status.");
+  expect(within(said).getByText("Could not load payout status.")).toBeVisible();
+  expect(screen.getByTestId("provider-connect-status")).not.toHaveAttribute("data-connect-status");
+  expect(reads(CENTER_URL)).toHaveLength(1);
+  expect(reads(PAYOUT_URL)).toHaveLength(2);
+}
+
+test("the payout panel's failed read is said in place on the provider center, with Try again and no toast", async () => {
+  const { said, retryPayout } = await showFailedPayoutRead();
+  retryFailedPayoutRead(said);
+  await act(async () => { retryPayout.resolve({ data: PAYOUTS }); });
   // The status the panel shows, from its own attribute (StatusPill passes its `testid` through as a plain attribute).
-  await waitFor(() => expect(screen.getByTestId("provider-connect-status")).toHaveAttribute("data-connect-status", "eligible"));
+  expect(screen.getByTestId("provider-connect-status")).toHaveAttribute("data-connect-status", "eligible");
+  expect(screen.getByTestId("provider-connect-status")).toHaveTextContent("eligible");
+  expect(screen.queryByTestId("provider-connect-status-read-failed")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Try again|Trying again/ })).toBeNull();
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(reads(CENTER_URL)).toHaveLength(1);
+  expect(reads(PAYOUT_URL)).toHaveLength(2);
+});
+
+test.each([403, 404])("a payout retry refused with %s removes the failed panel after the read completes", async (status) => {
+  const { said, retryPayout } = await showFailedPayoutRead();
+  retryFailedPayoutRead(said);
+  await act(async () => { retryPayout.reject(fail(status)); });
+  expect(screen.getByTestId("dashboard-service-provider")).toHaveTextContent("Dr Avery");
+  expect(screen.queryByTestId("provider-connect-status")).toBeNull();
+  expect(screen.queryByTestId("provider-connect-status-read-failed")).toBeNull();
+  expect(screen.queryByTestId("provider-connect-status-read-signed-out")).toBeNull();
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(reads(CENTER_URL)).toHaveLength(1);
+  expect(reads(PAYOUT_URL)).toHaveLength(2);
+});
+
+test("a payout retry whose sign-in ended shows sign-in wording after the read completes, without retry or toast", async () => {
+  const { said, retryPayout } = await showFailedPayoutRead();
+  retryFailedPayoutRead(said);
+  await act(async () => { retryPayout.reject(fail(401)); });
+  expect(screen.getByTestId("provider-connect-status-read-signed-out")).toHaveTextContent("Sign in again to see this.");
+  expect(screen.getByTestId("provider-connect-status")).not.toHaveAttribute("data-connect-status");
+  expect(screen.queryByTestId("provider-connect-status-read-failed")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Try again|Trying again/ })).toBeNull();
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(reads(CENTER_URL)).toHaveLength(1);
+  expect(reads(PAYOUT_URL)).toHaveLength(2);
 });
