@@ -222,7 +222,8 @@ def test_superseding_release_counts_only_the_recipient_it_reached(client, family
 
 
 def test_adulthood_preserves_an_actual_superseding_release(client, family, monkeypatch):
-    from test_safeguarding_decision_recovery import appoint, lift_link
+    from core.db import db as app_store
+    from test_safeguarding_decision_recovery import appoint
 
     second = waiting_second_version(client, family)
     third = next_correction(client, second, "synthetic-later-version", "secure")
@@ -249,9 +250,10 @@ def test_adulthood_preserves_an_actual_superseding_release(client, family, monke
 
     family.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult"}})
     family.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "adult"}})
-    for _ in range(2):
-        restrict_link(client)
-        lift_link(client)
+    actor = family.users.find_one({"id": MANAGER}, {"_id": 0})
+    for expected in (1, 0):
+        assert client.portal.call(assessments.release_held_notices_for_guardian, app_store, actor, GUARDIAN) == expected
+        ok(client.get("/api/riders/r_minor/assessments", headers=fixtures.fh(MANAGER)))
         assert held(family, second)["outcome"] == "rider_adult"
         assert releases(family, third["id"]) == [actual] and inbox(family, second, third) == [receipt]
         closure, = releases(family, second["id"])
