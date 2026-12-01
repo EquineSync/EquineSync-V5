@@ -102,7 +102,8 @@ def test_registered_guardian_lift_releases_once_after_current_review(client, fam
     before = held(family, fixed)
     assert before and before["released_at"] is None
     refused = client.post(command, headers=headers, json=stale)
-    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_source_changed"
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected"
+    assert family.registered_editor_command_receipts.count_documents({"request_id": stale["request_id"]}) == 0
     assert held(family, fixed) == before and deliveries(family, fixed["id"]) == []
 
     body = reviewed_lift("synthetic-current-review")
