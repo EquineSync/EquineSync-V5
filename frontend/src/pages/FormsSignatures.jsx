@@ -77,7 +77,7 @@ export default function FormsSignatures() {
     const mine = ++latestLoad.current;
     setDocumentSetup(previous => ({ ...previous, pending: true }));
     let knownRefusal = false;
-    const readManagedList = path => api.get(path).catch(error => {
+    const observeManagedRefusal = read => read.catch(error => {
       // Another read may have already shown the generic failure for this load.
       if (mine === latestLoad.current && isDocumentSetupRefused(error)) {
         knownRefusal = true;
@@ -88,8 +88,8 @@ export default function FormsSignatures() {
     try {
       const [typesRes, templatesRes, requestsRes] = await Promise.all([
         api.get("/document-signatures/document-types"),
-        readManagedList("/document-signatures/templates"),
-        readManagedList("/document-signatures/requests"),
+        observeManagedRefusal(api.get("/document-signatures/templates")),
+        observeManagedRefusal(api.get("/document-signatures/requests")),
       ]);
       if (mine !== latestLoad.current) return;
       setDocumentTypes(typesRes.data.document_types || {});
