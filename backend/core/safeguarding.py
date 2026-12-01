@@ -239,6 +239,12 @@ async def list_reports(db, user: Dict[str, Any], *, include_closed: bool = False
     return {"is_lead": is_lead(user), "reports": lead_rows, "mine": mine, "withholding": withholding}
 
 
+async def sweep_decision_effects(db, limit=25):
+    """One bounded pass over effects of committed decisions, including ordinary direct writes."""
+    from core.safeguarding_decision_effects import sweep
+    return await sweep(db, limit)
+
+
 async def _apply_report_decision(db, user, report_id, action, decide):
     """Commit the lead's decision together with the exact, privacy-safe editor recovery proof."""
     from pymongo.errors import PyMongoError
@@ -249,7 +255,10 @@ async def _apply_report_decision(db, user, report_id, action, decide):
 
     if not is_lead(user):
         raise HTTPException(403, "Safeguarding leads only")
+    from core import safeguarding_decision_effects as effects
+
     barn_id = user.get("barn_id")
+    decision_id = str(uuid.uuid4())
 
     async def apply(session):
         store = Store(db, session)
@@ -257,20 +266,24 @@ async def _apply_report_decision(db, user, report_id, action, decide):
         if not row or row.get("about_user_id") == user.get("id"):
             raise HTTPException(404, "Report not found")
         if row.get("reported_by_user_id") == user.get("id"):
-            raise HTTPException(409, f"The reporter cannot {action}; another lead must")
+            refusal = "close their own report" if action == "close" else "restore the guardian"
+            raise HTTPException(409, f"The reporter cannot {refusal}; another lead must")
         fields, result = await decide(store, row)
         written = await access_update(db, REPORTS_COLLECTION, {"_id": row["_id"]}, {"$set": fields},
                                       final_result=result, session=session)
         if written.matched_count != 1:
             raise HTTPException(409, "This report changed. Review the current report.")
+        await effects.record(store, decision_id, action, row, fields, user)
         return result
 
     try:
         async with await db.client.start_session() as session:
-            return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
-                                                  write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+            result = await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                                    write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
     except PyMongoError:
         raise HTTPException(503, "The report action could not be confirmed. Check the current report.") from None
+    await effects.deliver_decision(db, decision_id)
+    return result
 
 
 async def close_report(db, user: Dict[str, Any], report_id: str, *, outcome: str, note: str) -> Dict[str, Any]:
@@ -287,7 +300,7 @@ async def close_report(db, user: Dict[str, Any], report_id: str, *, outcome: str
         current = await _later_guardians(store, row["barn_id"], [closed])
         return fields, safe_report(closed, current_guardian=_pair(closed) in current)
 
-    return await _apply_report_decision(db, user, report_id, "close their own report", close)
+    return await _apply_report_decision(db, user, report_id, "close", close)
 
 
 async def _remaining_notice_scope(store, row):
@@ -318,7 +331,7 @@ async def restore_guardian_notices(db, user: Dict[str, Any], report_id: str) -> 
         out.update(guardian_notice_scope=scope, guardian_withheld=scope != "none")
         return fields, out
 
-    return await _apply_report_decision(db, user, report_id, "restore the guardian", restore)
+    return await _apply_report_decision(db, user, report_id, "restore", restore)
 
 
 def _active_case_filter():

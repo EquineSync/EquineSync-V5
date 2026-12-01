@@ -182,7 +182,7 @@ def test_lead_sees_each_scope_and_editor_receipts_report_remaining_holds(client,
 
 @pytest.mark.parametrize("at_filing", [False, True])
 def test_only_full_restore_rechecks_parked_assessment_notices(client, setup_links, monkeypatch, at_filing):
-    from routes import safeguarding
+    from core import rider_assessments
 
     if at_filing:
         appoint(client)
@@ -192,9 +192,12 @@ def test_only_full_restore_rechecks_parked_assessment_notices(client, setup_link
     close_case(client, case, "referred_externally")
     rechecked = []
 
-    async def observe(db, user, report_id, request):
-        rechecked.append(report_id)
+    read_page = rider_assessments.decision_recheck_page
 
-    monkeypatch.setattr(safeguarding, "_release_held_assessment_notices", observe)
+    async def observe(store, barn_id, student_id, after, size):
+        rechecked.append((barn_id, student_id))
+        return await read_page(store, barn_id, student_id, after, size)
+
+    monkeypatch.setattr(rider_assessments, "decision_recheck_page", observe)
     ok(restore(client, case))
-    assert rechecked == ([case] if at_filing else [])
+    assert rechecked == ([(BARN, "child-a")] if at_filing else [])

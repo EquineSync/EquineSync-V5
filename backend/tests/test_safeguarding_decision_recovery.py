@@ -100,14 +100,14 @@ def appoint(client, guardian):
                           json={"guardian_user_id": guardian, "relationship": "parent"}))
 
 
-def park_correction(client, store, *, second_guardian=False):
+def park_correction(client, store, *, second_guardian=False, key="1813"):
     if second_guardian:
         appoint(client, "stranger_ra")
         store.users.update_one({"id": "stranger_ra"}, {"$set": {"account_status": "suspended"}})
     links = {"student_profile_id": "s_minor", "status": "active"}
-    signed = ok(record(client, "1813-assessment", rider="r_minor", user=REPORTER))
+    signed = ok(record(client, key + "-assessment", rider="r_minor", user=REPORTER))
     store.guardian_links.update_many(links, {"$set": {"consent_status": "pending"}})
-    fixed = ok(correct(client, signed, "1813-correction", user=REPORTER, reason="Correcting a rating",
+    fixed = ok(correct(client, signed, key + "-correction", user=REPORTER, reason="Correcting a rating",
                        ratings=rate(3, "developing")))
     store.guardian_links.update_many(links, {"$set": {"consent_status": "granted"}})
     ok(client.get("/api/riders/r_minor/assessments", headers=fh(REPORTER)))
@@ -133,6 +133,8 @@ def check_audit(store, case, action, actor=LEAD):
     assert (row["barn_id"], row["resource_type"], row["actor_user_id"], row["outcome"]) == (
         BARN, "safeguarding_report", actor, "success")
     assert row["metadata"] == {}
+    stamp = "closed_at" if action == "close" else "guardian_restored_at"
+    assert row["ts"] == store.safeguarding_reports.find_one({"id": case})[stamp]
     assert all(value not in str(row) for value in (DETAILS, NOTE, GUARDIAN, "s_minor"))
     return row["id"]
 
@@ -385,6 +387,53 @@ def test_failed_recheck_is_still_owed_after_the_request_returns(client, family, 
     sweep(client)
     assert deliveries(family, fixed) == [GUARDIAN, "stranger_ra"]
     assert family.rider_assessment_held_notices.find_one({"assessment_id": fixed})["outcome"] == "sent"
+    check_audit(family, case, "close")
+
+
+def test_recovery_continues_past_a_failed_lineage(client, family, monkeypatch):
+    from core import safeguarding_decision_effects
+
+    case = file_report(client)["id"]
+    parked = [park_correction(client, family, key=key) for key in ("first", "second")]
+    held = list(family.rider_assessment_held_notices.find({"assessment_id": {"$in": parked}}).sort("_id", 1))
+    first, second = [row["assessment_id"] for row in held]
+    write = in_app_notices.update_one
+
+    async def refuse_first(store, query, change, **kwargs):
+        if change["$setOnInsert"]["event_id"] == first:
+            raise OperationFailure("Synthetic interruption of the first lineage")
+        return await write(store, query, change, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(safeguarding_decision_effects, "PAGE", 1)
+        patch.setattr(in_app_notices, "update_one", refuse_first)
+        ok(close(client, case, "withdrawn"))
+        sweep(client)
+        assert deliveries(family, first) == [] and deliveries(family, second) == [GUARDIAN]
+    sweep(client)
+    sweep(client)
+    assert all(deliveries(family, item) == [GUARDIAN] for item in parked)
+    check_audit(family, case, "close")
+
+
+def test_inbox_writer_holds_a_guardian_without_releasing_the_correction(client, family, monkeypatch):
+    case = file_report(client)["id"]
+    fixed = park_correction(client, family)
+    routed = []
+
+    async def hold(store, notice, base):
+        routed.append(notice["event_id"])
+        return True, False, []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(in_app_notices, "_in_effect", lambda: True)
+        patch.setattr(in_app_notices, "_decide", hold)
+        ok(close(client, case, "withdrawn"))
+    assert routed == [fixed] and deliveries(family, fixed) == []
+    sweep(client)
+    held = family.rider_assessment_held_notices.find_one({"assessment_id": fixed})
+    assert held["released_at"] is None and held["state"] == "waiting_no_guardian"
+    assert deliveries(family, fixed) == []
     check_audit(family, case, "close")
 
 

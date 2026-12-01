@@ -73,7 +73,7 @@ def test_unconfirmed_commit_keeps_the_key_and_recovers_the_one_persisted_rider(c
 
 @pytest.mark.parametrize("action", ["close", "restore"])
 def test_scope_read_failure_leaves_the_report_retryable_with_one_audit(client, setup_links, monkeypatch, action):
-    from routes import safeguarding as routes
+    from core import rider_assessments
 
     later = file_report(client)["id"]
     appoint(client)
@@ -91,8 +91,11 @@ def test_scope_read_failure_leaves_the_report_retryable_with_one_audit(client, s
             raise OperationFailure("Synthetic relationship lookup unavailable")
         return await current(store, barn_id, reports)
 
-    async def count_recheck(store, user, report_id, request):
-        assessment_checks.append(report_id)
+    read_page = rider_assessments.decision_recheck_page
+
+    async def count_recheck(store, barn_id, student_id, after, size):
+        assessment_checks.append((barn_id, student_id))
+        return await read_page(store, barn_id, student_id, after, size)
 
     def perform():
         if action == "restore":
@@ -100,7 +103,7 @@ def test_scope_read_failure_leaves_the_report_retryable_with_one_audit(client, s
         return client.post(f"{REPORTS}/{case}/close", headers=headers("admin_t"),
                            json={"outcome": "substantiated", "note": "Synthetic review completed."})
 
-    monkeypatch.setattr(routes, "_release_held_assessment_notices", count_recheck)
+    monkeypatch.setattr(rider_assessments, "decision_recheck_page", count_recheck)
     with monkeypatch.context() as patch:
         patch.setattr(safeguarding, "_later_guardians", unavailable)
         patch.setattr(client._transport, "raise_server_exceptions", False)
@@ -117,7 +120,7 @@ def test_scope_read_failure_leaves_the_report_retryable_with_one_audit(client, s
     result = ok(perform())
     assert result["guardian_notice_scope"] == "rider_link"
     assert setup_links.audit_log.count_documents(audit) == 1
-    assert assessment_checks == ([case] if action == "restore" else [])
+    assert assessment_checks == ([(stored["barn_id"], "child-a")] if action == "restore" else [])
     assert perform().status_code == 409
     assert setup_links.audit_log.count_documents(audit) == 1
 
