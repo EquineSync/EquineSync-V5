@@ -776,6 +776,20 @@ async def _deliver_assessment_notice(db, notice):
     return True
 
 
+async def _interrupted_notice_outcome(db, notice, receipts):
+    """Resolve a lost writer reply from current direct-inbox policy and the canonical receipts."""
+    from core import in_app_notices
+
+    try:
+        if not await in_app_notices.direct_inbox_available(db, notice, notified_guardians=set()):
+            return "skipped"
+    except Exception as error:
+        if isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError"):
+            raise
+        return "uncertain"
+    return "notified" if notice["user_id"] in receipts else "failed"
+
+
 def _failed_notice_audit(actor, request, rider, signed_id, uid, cases):
     if uid in cases:
         return {"action": "safeguarding.guardian_notice_failed", "barn_id": rider["barn_id"],
@@ -849,6 +863,7 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
     receipts = set(await _confirmed_recipients(db, rider, signed["id"])) if corrected else set()
     if fresh:
         await _record_notice_skips(db, rider, signed, audience, cases, actor, audit_request, delivered=receipts)
+    interrupted = []
     for guardian, reason in audience["reasons"].items():
         if reason is not None:
             out["skipped"].append(guardian)
@@ -863,6 +878,9 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
             if corrected and isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError"):
                 raise
             logger.warning("Assessment guardian inbox write could not be confirmed")
+            if corrected:
+                interrupted.append(notice)
+                continue
             out["failed"].append(guardian)
             await audit.record(**_failed_notice_audit(actor, audit_request, rider, signed["id"], guardian, cases), _db=db)
     if not corrected:
@@ -880,14 +898,22 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
             if not saved.matched_count:
                 raise RuntimeError("Correction notice source unavailable")
 
-    # A failed write still missing its receipt needs the ordinary staff-read recheck,
-    # even when another guardian was reached. A policy skip is not a write failure.
-    retry_failed = lapsed_at_signing and not receipts.issuperset(out["failed"])
+    # Book an interrupted C34 attempt for recheck only while the receipt is missing
+    # and a policy refusal has not settled the attempt.
+    needs_recheck = False
+    for notice in interrupted:
+        uid = notice["user_id"]
+        outcome = await _interrupted_notice_outcome(db, notice, receipts)
+        out.setdefault(outcome, []).append(uid)
+        if outcome == "failed":
+            await audit.record(**_failed_notice_audit(actor, audit_request, rider, signed["id"], uid, cases), _db=db)
+        if outcome in ("failed", "uncertain") and uid not in receipts:
+            needs_recheck = lapsed_at_signing
     link_lapsed = not verified and not out["notified"] and not out["failed"]
     recover_unreached = (lapsed_at_signing and not fresh and verified and not out["notified"]
                          and not receipts.issuperset(audience["reasons"]))
-    if retry_failed or link_lapsed or recover_unreached:
-        waiting = recover_unreached and not retry_failed and not audience["uncertain"]
+    if needs_recheck or link_lapsed or recover_unreached:
+        waiting = recover_unreached and not needs_recheck and not audience["uncertain"]
         held = await _hold(db, signed, rider, waiting=waiting)
         out["held"] = [signed["id"]] if held else []
         if fresh and held and link_lapsed:
@@ -1307,8 +1333,6 @@ async def _release_case_parties(store, rider, subjects, people):
 
 async def _release_recipients(store, rider, audience, signed):
     """Only current authority permits a write. Each confirmed write survives a partial failure."""
-    from core import in_app_notices
-
     notified = False
     interrupted = []
     now = _te()._now()
@@ -1328,20 +1352,11 @@ async def _release_recipients(store, rider, audience, signed):
     receipts = set(await _confirmed_recipients(store, rider, signed["id"]))
     retry = []
     for notice in interrupted:
-        uid = notice["user_id"]
-        # The lost reply could have followed either an insert or a policy refusal.
-        # Resolve the direct-inbox decision without attempting another write.
-        try:
-            if not await in_app_notices.direct_inbox_available(store, notice, notified_guardians=set()):
-                continue
-            if uid in receipts:
-                notified = True
-                continue
-        except Exception as error:
-            if isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError"):
-                raise
-            # An unreadable decision cannot confirm completion or establish a policy hold.
-        retry.append(uid)
+        outcome = await _interrupted_notice_outcome(store, notice, receipts)
+        if outcome == "notified":
+            notified = True
+        elif outcome in ("failed", "uncertain"):
+            retry.append(notice["user_id"])
     return notified, retry, receipts
 
 
