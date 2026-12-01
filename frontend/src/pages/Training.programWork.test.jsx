@@ -158,6 +158,129 @@ test("R003 concurrent programs for the same horse have distinct dated choices an
   expect(api.put).not.toHaveBeenCalled();
 });
 
+test.each([
+  ["a complete queue with a same-named horse elsewhere in the directory", false, [{ id: "h2", name: "Comet" }]],
+  ["a limited queue without a known name collision", true, []],
+])("R003 %s identifies the horse and its open and settled enrollments", async (_case, truncated, otherHorses) => {
+  const first = { ...openRow, date: day, carried_from_earlier_day: false,
+    enrollment_id: "enrollment-flatwork", program_id: "program-flatwork" };
+  const settled = { ...completed, id: "work2", date: day, carried_from_earlier_day: false,
+    enrollment_id: "enrollment-groundwork", program_id: "program-groundwork",
+    suggested_update: day + ": lunge 15 min, hand walk." };
+  setup(date => ok({ ...empty, date, open: date === day ? [first] : [],
+    settled_for_this_day: date === day ? [settled] : [], truncated }),
+    undefined, coach, undefined, [{ id: "h1", name: "Comet" }, ...otherHorses]);
+
+  await openQueue();
+  const current = within(screen.getByRole("region", { name: "Open work for this day" }));
+  const finished = within(screen.getByRole("region", { name: "Settled for this day" }));
+  const horse = /Comet.*\bh1\b/;
+  expect(current.queryByText(horse)).toBeVisible();
+  expect(finished.getByText(horse)).toBeVisible();
+  expect(current.getByText(/\benrollment-flatwork\b/)).toBeVisible();
+  expect(finished.getByText(/\benrollment-groundwork\b/)).toBeVisible();
+  const record = current.getByRole("button", { name: /Record completion.*Comet.*\bh1\b.*enrollment-flatwork/i });
+  const review = finished.getByRole("button", { name: /Review session.*Comet.*\bh1\b.*enrollment-groundwork/i });
+  for (const action of [record, review]) {
+    expect(action).toHaveAccessibleName(new RegExp(day));
+    expect(action).toHaveAccessibleName(/slot 2/i);
+  }
+
+  await act(async () => { fireEvent.click(record); });
+  const session = () => within(screen.getByRole("region", { name: "Training session" }));
+  expect(session().getByText(/\benrollment-flatwork\b/)).toBeVisible();
+  expect(api.get.mock.calls.filter(([path]) => path.endsWith("/performer-options")))
+    .toEqual([["/training-work/work1/performer-options", bound]]);
+  click("Return to queue");
+  const reopen = await screen.findByRole("button", { name: /Review session.*enrollment-groundwork/i });
+  await act(async () => { fireEvent.click(reopen); });
+  expect(session().getByText(/\benrollment-groundwork\b/)).toBeVisible();
+  expect(session().getByText("Lunge · 15 min")).toBeVisible();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(api.put).not.toHaveBeenCalled();
+});
+
+test.each([["pending", 500], ["awaiting retry", 500], ["refused", 403], ["signed out", 401]])(
+  "R003 a queue reread after planning keeps the next plan gated when %s", async (phase, status) => {
+    let failRefresh;
+    const refresh = new Promise((_resolve, reject) => { failRefresh = reject; });
+    const enrollment = { id: "enrollment-1", horse_id: "h1", horse_name: "Comet",
+      label: "Flatwork", effective_from: day, effective_to: null };
+    const planned = [];
+    const queue = jest.fn(date => ok({ ...empty, date, open: [...planned] }))
+      .mockImplementationOnce(() => ok(empty))
+      .mockImplementationOnce(() => refresh);
+    setup(queue);
+    const ordinaryRead = api.get.getMockImplementation();
+    api.get.mockImplementation((url, config) => url === "/training-work/planning-options"
+      ? ok({ items: [enrollment], next_cursor: null }) : ordinaryRead(url, config));
+    api.post.mockImplementation((_path, fields) => {
+      const row = { ...openRow, id: `work-${fields.slot}`, enrollment_id: enrollment.id, date: fields.date,
+        slot: fields.slot, planned_category: fields.planned_category, carried_from_earlier_day: false };
+      planned.push(row);
+      return ok({ items: [row], created_dates: [row.date] });
+    });
+
+    await openQueue();
+    click("Plan day-assigned work");
+    await screen.findByRole("option", { name: "Comet" });
+    change("Horse", "h1");
+    change("Enrollment", enrollment.id);
+    change("Planned activity", "lunge");
+    const submit = () => screen.getByRole("button", { name: "Plan work" });
+    await act(async () => { fireEvent.click(submit()); });
+    expect(queue.mock.calls).toEqual([[day], [day]]);
+    expect(screen.getByText("Loading training work…")).toBeVisible();
+    const confirmation = `Work planned for ${day}.`;
+    expect(screen.getByText(confirmation)).toBeVisible();
+    expect(api.post).toHaveBeenCalledTimes(1);
+
+    if (status === 500) {
+      const tryAnotherPlan = async () => {
+        const button = submit();
+        await act(async () => {
+          fireEvent.click(button);
+          fireEvent.submit(button.closest("form"));
+        });
+      };
+      if (phase === "pending") {
+        change("Session slot", "2");
+        await tryAnotherPlan();
+        expect(api.post).toHaveBeenCalledTimes(1);
+        expect(submit()).toBeDisabled();
+      }
+
+      await act(async () => { failRefresh({ response: { status } }); });
+      expect(screen.getByText("Training work could not be loaded.")).toBeVisible();
+      if (phase === "awaiting retry") {
+        expect(screen.getByText(confirmation)).toBeVisible();
+        change("Session slot", "2");
+        await tryAnotherPlan();
+        expect(api.post).toHaveBeenCalledTimes(1);
+        expect(submit()).toBeDisabled();
+      }
+      await act(async () => { click("Try again"); });
+      expect(queue.mock.calls).toEqual([[day], [day], [day]]);
+      expect(submit()).toBeEnabled();
+      change("Session slot", "2");
+      await act(async () => { fireEvent.click(submit()); });
+      expect(api.post.mock.calls.map(([url, fields, config]) => [url, fields.slot, fields.date, config])).toEqual(
+        [1, 2].map(slot => [`/training-enrollments/${enrollment.id}/work`, slot, day, bound]),
+      );
+      expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
+      return;
+    }
+
+    await act(async () => { failRefresh({ response: { status } }); });
+    if (status === 401) expect(screen.getByRole("link", { name: "Sign in again" })).toBeVisible();
+    else expect(screen.getByText("Training work is unavailable.")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Plan day-assigned work" })).not.toBeInTheDocument();
+    expect(screen.queryByText(confirmation)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  },
+);
+
 test("R003 a pending read says loading and an answered empty queue names the work day", async () => {
   let answer;
   setup(() => new Promise(resolve => { answer = resolve; }));
