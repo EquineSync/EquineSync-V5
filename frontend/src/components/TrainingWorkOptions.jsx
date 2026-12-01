@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { readFailure } from "../lib/readFailure";
 import { isRow } from "../hooks/useWidgetRead";
@@ -49,13 +49,41 @@ export function useWorkOptions(path, requestConfig, valid, onUnavailable) {
   return { ...read, loadPage, reload };
 }
 
-export function OptionPages({ read, noun, disabled }) {
-  if (read.status === "loading") return <p role="status">Loading {noun.toLowerCase()}…</p>;
-  if (read.status === "failed") return <div>
-    <p role="alert">{noun} could not be loaded.</p>
-    <button type="button" className="btn-secondary" disabled={disabled} onClick={read.loadPage}>Try again</button>
-  </div>;
-  if (read.status === "ready" && read.next) return <button type="button" className="btn-secondary"
-    disabled={disabled} onClick={read.loadPage}>Load more {noun.toLowerCase()}</button>;
-  return null;
+export function OptionPages({ read, noun, disabled, pickerRef, emptyMessage }) {
+  const button = useRef(null);
+  const [pendingLabel, setPendingLabel] = useState(null);
+  const { status, next, rows } = read;
+  const loading = status === "loading";
+  const empty = status === "ready" && rows.length === 0 && emptyMessage;
+  let action;
+  if (status === "failed") action = "Try again";
+  if (status === "ready" && next) action = `Load more ${noun.toLowerCase()}`;
+  if (empty) action = `Refresh ${noun.toLowerCase()}`;
+
+  // Keep the activated control mounted until the read settles and the picker is available.
+  useEffect(() => {
+    if (loading || !pendingLabel) return;
+    const picker = pickerRef.current;
+    const control = button.current;
+    if (status === "ready" && !action && control && control.ownerDocument.activeElement === control &&
+        picker && !picker.matches(":disabled")) {
+      picker.focus();
+    }
+    setPendingLabel(null);
+  }, [action, loading, pendingLabel, pickerRef, status]);
+
+  if (status !== "ready" && status !== "failed" && !loading) return null;
+  const label = action || pendingLabel;
+  return <>
+    {loading && <p role="status">Loading {noun.toLowerCase()}…</p>}
+    {status === "failed" && <p role="alert">{noun} could not be loaded.</p>}
+    {empty && <p>{emptyMessage}</p>}
+    {label && <button ref={button} type="button" className="btn-secondary"
+      disabled={disabled} aria-disabled={!action || undefined} onClick={() => {
+        if (disabled || !action || pendingLabel) return;
+        setPendingLabel(action);
+        if (empty) read.reload();
+        else read.loadPage();
+      }}>{label}</button>}
+  </>;
 }

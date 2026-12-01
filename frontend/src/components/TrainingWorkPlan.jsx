@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { workCategories, workChoiceLabels } from "../lib/trainingWork";
+import { cleanName } from "../lib/eventRiderLabels";
 import { readFailure } from "../lib/readFailure";
 import { useRequestIds } from "../lib/riderAssessments";
 import { isRow } from "../hooks/useWidgetRead";
@@ -12,6 +13,7 @@ const isoDay = /^\d{4}-\d{2}-\d{2}$/;
 const planningRow = row => typeof row.horse_id === "string" && row.horse_id &&
   typeof row.horse_name === "string" && typeof row.label === "string" && isoDay.test(row.effective_from) &&
   (row.effective_to === null || isoDay.test(row.effective_to));
+const enrollmentNameKey = label => cleanName(label).toLowerCase();
 
 function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unavailable, busy, queueReady, loadingPage, partial, setBusy }) {
   const [enrollmentId, setEnrollmentId] = useState("");
@@ -29,7 +31,11 @@ function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unav
   }, []);
   useEffect(() => { if (notice) outcome.current?.focus(); }, [notice]);
 
-  const showPeriods = partial || new Set(eligible.map(row => row.label)).size < eligible.length;
+  const nameCounts = new Map();
+  for (const { label } of eligible) {
+    const key = enrollmentNameKey(label);
+    nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+  }
   const enrollment = eligible.find(row => row.id === enrollmentId);
   const canSubmit = queueReady && !loadingPage && !busy && enrollment && day && category;
 
@@ -76,7 +82,8 @@ function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unav
         <select className={controlClass} required value={enrollmentId} onChange={e => setEnrollmentId(e.target.value)}>
           <option value="">Choose an enrollment</option>
           {eligible.map(row => <option key={row.id} value={row.id}>
-            {row.label}{showPeriods && ` · ${row.effective_from} – ${row.effective_to || "ongoing"} · ${row.id}`}
+            {row.label}{(partial || nameCounts.get(enrollmentNameKey(row.label)) > 1) &&
+              ` · ${row.effective_from} – ${row.effective_to || "ongoing"} · ${row.id}`}
           </option>)}
         </select>
       </label>
@@ -114,6 +121,7 @@ function PlanHorses({ requestConfig, today, queueReady = true, onSaved, onUnavai
   };
   const [terminal, setTerminal] = useState(null);
   const read = useWorkOptions("/training-work/planning-options", requestConfig, planningRow, setTerminal);
+  const horsePicker = useRef(null);
   const partial = Boolean(read.next);
   const horses = workChoiceLabels(read.rows.map(row => [row.horse_id, row.horse_name]), "horse", partial);
   const terminalOutcome = useRef(null);
@@ -128,10 +136,10 @@ function PlanHorses({ requestConfig, today, queueReady = true, onSaved, onUnavai
   </div>;
   if (read.status === "ready" && !horses.size) return <p role="status">No horses are available to plan work.</p>;
   return <section aria-label="Plan day-assigned work" className="space-y-3">
-    <OptionPages read={read} noun="Planning options" disabled={busy} />
+    <OptionPages read={read} noun="Planning options" disabled={busy} pickerRef={horsePicker} />
     {horses.size > 0 && <>
       <label className="block">Horse
-        <select className={controlClass} value={horseId} onChange={e => setHorseId(e.target.value)} disabled={busy || !queueReady}>
+        <select ref={horsePicker} className={controlClass} value={horseId} onChange={e => setHorseId(e.target.value)} disabled={busy || !queueReady}>
           <option value="">Choose a horse</option>
           {Array.from(horses, ([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>

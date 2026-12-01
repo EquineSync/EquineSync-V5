@@ -51,6 +51,7 @@ const performerRow = row => typeof row.full_name === "string";
 function CompletionForm({ row, requestConfig, onUnavailable, onChanged, busy, save }) {
   const roster = useWorkOptions(`/training-work/${encodeURIComponent(row.id)}/performer-options`,
     requestConfig, performerRow, onUnavailable);
+  const performerPicker = useRef(null);
   const [performer, setPerformer] = useState("");
   const [segments, setSegments] = useState([emptySegment()]);
   const [notes, setNotes] = useState("");
@@ -74,13 +75,13 @@ function CompletionForm({ row, requestConfig, onUnavailable, onChanged, busy, sa
     });
   }
   if (conflict) return null;
-  if (roster.status === "ready" && !roster.rows.length) return <p>No performers are available to select.</p>;
   return <form onSubmit={submit}>
-    <OptionPages read={roster} noun="Performers" disabled={busy} />
+    <OptionPages read={roster} noun="Performers" disabled={busy} pickerRef={performerPicker}
+      emptyMessage="No performers are available to select." />
     {roster.rows.length > 0 && <fieldset disabled={busy} className="grid gap-3 mt-3">
       <legend className="font-medium">Actual work</legend>
       <label className="grid gap-1">Actual performer
-        <select className={input} required value={performer} onChange={e => setPerformer(e.target.value)}>
+        <select ref={performerPicker} className={input} required value={performer} onChange={e => setPerformer(e.target.value)}>
           <option value="">Choose who did the work</option>
           {Array.from(people, ([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
