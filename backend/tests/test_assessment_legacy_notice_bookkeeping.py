@@ -234,6 +234,7 @@ def test_unmarked_exact_target_releases_after_return_to_the_same_student(client,
     for _ in range(2):
         ok(client.get("/api/riders/r_minor/assessments", headers=fixtures.fh(MANAGER)))
         assert held(family, signed)["outcome"] == "sent"
+        assert held(family, signed)["release_receipt_checkpoint"]["student_profile_id"] is None
         receipts = inbox(family, signed)
         assert first in receipts and sorted(r["user_id"] for r in receipts) == [GUARDIAN, "stranger_ra"]
         private, = list(family.rider_assessment_unattributed_receipt_counts.find({"_id.assessment_id": signed["id"]}))
