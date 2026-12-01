@@ -137,7 +137,7 @@ async def _notices(store, barn, rider, before, after, revision, stamp):
 
 
 class NoRiderInsert(HTTPException):
-    """No transaction attempt reached the Quick Add domain insert."""
+    """The current transaction attempt stopped before its rider insert; earlier attempts aborted."""
 
 
 async def write(db, user, rider_id, target, *, expected=0, request_id=None, new_rider=None):
@@ -154,6 +154,13 @@ async def write(db, user, rider_id, target, *, expected=0, request_id=None, new_
 
     async def execute(session):
         nonlocal insert_started
+        if new_rider is not None:
+            # Motor re-enters this callback only after the prior transaction aborted.
+            # An unknown commit retries the commit itself and keeps these witnesses.
+            insert_started = False
+            request = quick_add_commands.CURRENT_REQUEST.get()
+            if request is not None:
+                request.scope.pop("quick_add_insert_started", None)
         store = Store(db, session)
         authority = await current_actor(store, user, barn_id, "facility")
         if key:

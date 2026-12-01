@@ -239,66 +239,86 @@ async def list_reports(db, user: Dict[str, Any], *, include_closed: bool = False
     return {"is_lead": is_lead(user), "reports": lead_rows, "mine": mine, "withholding": withholding}
 
 
-async def close_report(db, user: Dict[str, Any], report_id: str, *, outcome: str, note: str) -> Dict[str, Any]:
+async def _apply_report_decision(db, user, report_id, action, decide):
+    """Commit the lead's decision together with the exact, privacy-safe editor recovery proof."""
+    from pymongo.errors import PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+
+    from core.student_contact_authority import Store
+
     if not is_lead(user):
         raise HTTPException(403, "Safeguarding leads only")
-    row = await db[REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": user.get("barn_id")}, {"_id": 0})
-    if not row or row.get("about_user_id") == user.get("id"):
-        raise HTTPException(404, "Report not found")
-    if row.get("reported_by_user_id") == user.get("id"):
-        raise HTTPException(409, "The reporter cannot close their own report; another lead must")
-    if row.get("status") != REPORT_OPEN:
-        raise HTTPException(409, "Report is already closed")
-    if outcome not in CLOSE_OUTCOMES:
-        raise HTTPException(422, f"outcome must be one of: {', '.join(CLOSE_OUTCOMES)}")
-    if not (note or "").strip():
-        raise HTTPException(422, "A closing note is required")
-    now = _now_iso()
-    await access_update(db, REPORTS_COLLECTION, {"id": report_id}, {"$set": {
-        "status": REPORT_CLOSED, "closed_at": now, "closed_by_user_id": user.get("id"), "closed_by_name": user.get("full_name"),
-        "outcome": outcome, "close_note": note.strip()[:2000]}}, final_result={"id":report_id,"status":REPORT_CLOSED})
-    closed = await db[REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0})
-    current = await _later_guardians(db, user["barn_id"], [closed])
-    return safe_report(closed, current_guardian=_pair(closed) in current)
+    barn_id = user.get("barn_id")
+
+    async def apply(session):
+        store = Store(db, session)
+        row = await store[REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": barn_id})
+        if not row or row.get("about_user_id") == user.get("id"):
+            raise HTTPException(404, "Report not found")
+        if row.get("reported_by_user_id") == user.get("id"):
+            raise HTTPException(409, f"The reporter cannot {action}; another lead must")
+        fields, result = await decide(store, row)
+        written = await access_update(db, REPORTS_COLLECTION, {"_id": row["_id"]}, {"$set": fields},
+                                      final_result=result, session=session)
+        if written.matched_count != 1:
+            raise HTTPException(409, "This report changed. Review the current report.")
+        return result
+
+    try:
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                                  write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    except PyMongoError:
+        raise HTTPException(503, "The report action could not be confirmed. Check the current report.") from None
+
+
+async def close_report(db, user: Dict[str, Any], report_id: str, *, outcome: str, note: str) -> Dict[str, Any]:
+    async def close(store, row):
+        if row.get("status") != REPORT_OPEN:
+            raise HTTPException(409, "Report is already closed")
+        if outcome not in CLOSE_OUTCOMES:
+            raise HTTPException(422, f"outcome must be one of: {', '.join(CLOSE_OUTCOMES)}")
+        if not (note or "").strip():
+            raise HTTPException(422, "A closing note is required")
+        fields = {"status": REPORT_CLOSED, "closed_at": _now_iso(), "closed_by_user_id": user.get("id"),
+                  "closed_by_name": user.get("full_name"), "outcome": outcome, "close_note": note.strip()[:2000]}
+        closed = {**row, **fields}
+        current = await _later_guardians(store, row["barn_id"], [closed])
+        return fields, safe_report(closed, current_guardian=_pair(closed) in current)
+
+    return await _apply_report_decision(db, user, report_id, "close their own report", close)
+
+
+async def _remaining_notice_scope(store, row):
+    sid, uid = _pair(row)
+    # At-filing holds have always been keyed by student and guardian, including
+    # legacy rows without barn_id. Only later-appointment cases require this barn.
+    others = await store[REPORTS_COLLECTION].find({
+        "id": {"$ne": row["id"]}, "student_profile_id": sid, "about_user_id": uid,
+        "$and": [_active_case_filter(), {"$or": [{"guardian_notice_exception": True}, {"barn_id": row["barn_id"]}]}],
+    }, {"_id": 0, "id": 1, "student_profile_id": 1, "about_user_id": 1, "status": 1, "outcome": 1,
+        "guardian_notice_exception": 1, "guardian_restored_at": 1}).to_list(None)
+    if any(other.get("guardian_notice_exception") is True for other in others):
+        return "all"
+    if (sid, uid) in await _later_guardians(store, row["barn_id"], others):
+        return "rider_link"
+    return "none"
 
 
 async def restore_guardian_notices(db, user: Dict[str, Any], report_id: str) -> Dict[str, Any]:
-    """C48: a safeguarding lead lets the guardian of a report closed
-    substantiated or referred externally back onto the student's notices.
-    The same leads who may close it; never the report's subject or reporter."""
-    if not is_lead(user):
-        raise HTTPException(403, "Safeguarding leads only")
-    row = await db[REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": user.get("barn_id")}, {"_id": 0})
-    if not row or row.get("about_user_id") == user.get("id"):
-        raise HTTPException(404, "Report not found")
-    if row.get("reported_by_user_id") == user.get("id"):
-        raise HTTPException(409, "The reporter cannot restore the guardian; another lead must")
-    current = await _later_guardians(db, user["barn_id"], [row])
-    if row.get("status") != REPORT_CLOSED or not withholds_guardian(row, current_guardian=_pair(row) in current):
-        raise HTTPException(409, "This report does not keep a guardian off the student's notices")
-    now = _now_iso()
-    result = await access_update(db, REPORTS_COLLECTION, {"id": report_id, "guardian_restored_at": None}, {"$set": {
-        "guardian_restored_at": now, "guardian_restored_by_user_id": user.get("id")}},
-        final_result={"id": report_id, "guardian_restored_at": now})
-    if getattr(result, "matched_count", 1) != 1:
-        # Another lead restored the guardian first: no second audit row, no second release.
-        raise HTTPException(409, "This report does not keep a guardian off the student's notices")
-    out = safe_report(await db[REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0}))
-    # Whether the guardian is now back depends on every report about them, not this one alone.
-    sid, uid = _pair(row)
-    remaining = await guardian_notice_exceptions(db, sid)
-    # This case may have been flagged at filing while another one for this guardian was filed before appointment.
-    other = await db[REPORTS_COLLECTION].find(
-        {"barn_id": user["barn_id"], "student_profile_id": sid, "about_user_id": uid,
-         "guardian_notice_exception": {"$ne": True}, **_active_case_filter()}, {"_id": 0}).to_list(None)
-    scope = "none"
-    if uid in remaining:
-        scope = "all"
-    elif (sid, uid) in await _later_guardians(db, user["barn_id"], other):
-        scope = "rider_link"
-    out["guardian_notice_scope"] = scope
-    out["guardian_withheld"] = scope != "none"
-    return out
+    """A lead restores this closed case only. Every other applicable case still controls its own scope."""
+    async def restore(store, row):
+        current = await _later_guardians(store, row["barn_id"], [row])
+        if row.get("status") != REPORT_CLOSED or not withholds_guardian(row, current_guardian=_pair(row) in current):
+            raise HTTPException(409, "This report does not keep a guardian off the student's notices")
+        fields = {"guardian_restored_at": _now_iso(), "guardian_restored_by_user_id": user.get("id")}
+        out = safe_report({**row, **fields})
+        scope = await _remaining_notice_scope(store, row)
+        out.update(guardian_notice_scope=scope, guardian_withheld=scope != "none")
+        return fields, out
+
+    return await _apply_report_decision(db, user, report_id, "restore the guardian", restore)
 
 
 def _active_case_filter():
