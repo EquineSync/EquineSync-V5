@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { barnDate, barnTime, LESSON_TIME } from "../lib/barnTime";
 import { readFailure } from "../lib/readFailure";
@@ -25,9 +25,19 @@ function History({ entries, zone }) {
   </section>;
 }
 
-const savedText = { exception: "Exception recorded.", correction: "Correction saved.", goals: "Goal links saved." };
-export default function TrainingWorkRecord({ selection, horseId, scope, user, zone, onSignedOut, onRefused, onSaved }) {
+function commandFailure(error) {
+  const kind = readFailure(error);
+  if (kind !== "failed") return kind;
+  switch (error?.response?.status) {
+    case 409: return "conflict";
+    case 422: return "invalid";
+    default: return "unconfirmed";
+  }
+}
+
+export default function TrainingWorkRecord({ selection, horseId, scope, user, zone, detailRef, onSignedOut, onSettlement }) {
   const { requestConfig, capture } = scope;
+  const [receipt, setReceipt] = useState(null);
   const load = useCallback(async () => {
     const { data } = await api.get("/training-work/queue", { ...requestConfig, params: { date: selection.date } });
     if (data?.date !== selection.date || ![data.open, data.outside_enrollment, data.settled_for_this_day].every(Array.isArray))
@@ -37,20 +47,30 @@ export default function TrainingWorkRecord({ selection, horseId, scope, user, zo
       (user.role !== "trainer" || row.trainer_user_id === user.id)), truncated: data.truncated };
   }, [selection.id, selection.date, horseId, user.role, user.id, requestConfig]);
   const read = useWeekRead(load, capture, onSignedOut);
-  if (read.state !== "ready") return <WeekReadState {...read} name="the work record" />;
-  if (!read.data.row) return <p>{read.data.truncated ? "The queue was limited. This record could not be loaded." :
+  const { refresh } = read;
+  useImperativeHandle(detailRef, () => ({ id: selection.id, refresh }), [selection.id, refresh]);
+  const refreshing = read.state === "refreshing";
+  if (read.state !== "ready" && !(refreshing && read.data?.row)) return <WeekReadState {...read} name="the work record" />;
+  const matched = read.data.row;
+  if (!matched) return <p>{read.data.truncated ? "The queue was limited. This record could not be loaded." :
     "No work record available for this session."}</p>;
-  return <Record key={JSON.stringify([read.data.row.id, read.data.row.version])} initialRow={read.data.row} scope={scope} user={user} zone={zone}
-    onSignedOut={onSignedOut} onRefused={onRefused} onSaved={onSaved} reload={read.retry} />;
+  // Keep an independently opened draft when the queue confirms the same version.
+  const row = receipt?.id === matched.id && receipt.version > matched.version ? receipt : matched;
+  return <>
+    {refreshing && <WeekReadState {...read} name="the work record" />}
+    <fieldset disabled={refreshing}>
+      <Record key={JSON.stringify([row.id, row.version])} row={row} scope={scope} user={user} zone={zone}
+        onSignedOut={onSignedOut} onConfirmed={setReceipt} onSettlement={onSettlement} />
+    </fieldset>
+  </>;
 }
 
-function Record({ initialRow, scope, user, zone, onSignedOut, onRefused, onSaved, reload }) {
-  const [row, setRow] = useState(initialRow);
+function Record({ row, scope, user, zone, onSignedOut, onConfirmed, onSettlement }) {
   const [form, setForm] = useState("");
   const [busy, setBusy] = useState(false);
   const live = useRef(true);
   const sending = useRef(false);
-  const { idFor, reset } = useRequestIds();
+  const { idFor } = useRequestIds();
   useLayoutEffect(() => {
     live.current = true;
     return () => { live.current = false; };
@@ -65,27 +85,18 @@ function Record({ initialRow, scope, user, zone, onSignedOut, onRefused, onSaved
     try {
       const { data } = await api.post(`/training-work/${encodeURIComponent(row.id)}/${form}`,
         { ...payload, request_id }, scope.requestConfig);
-      if (!current() || (!live.current && form !== "exception")) return;
+      if (!current()) return;
       if (data?.id !== row.id || data.horse_id !== row.horse_id || data.date !== row.date ||
           !Number.isInteger(data.version) || data.version <= row.version) throw new Error("Unconfirmed work record");
       if (form === "exception" && (data.state !== "exception" || data.trainer_user_id !== row.trainer_user_id ||
           typeof data.exception?.kind !== "string" || !data.exception.kind ||
           typeof data.exception.reason !== "string" || !data.exception.reason.trim())) throw new Error("Unconfirmed exception");
-      if (live.current) {
-        setRow(data); setForm(""); reset();
-      }
-      onSaved(form, savedText[form], row.id);
+      const originatingEditor = live.current;
+      const samePage = onSettlement("saved", form, row, originatingEditor);
+      if (samePage && originatingEditor) onConfirmed(data);
     } catch (error) {
-      if (!live.current || !current()) return;
-      const kind = readFailure(error);
-      if (kind === "signedOut") onSignedOut();
-      else if (kind === "refused") onRefused();
-      else if (error?.response?.status === 409) {
-        onSaved(null, "The record needs another review. Loading the current version.");
-        reload();
-      } else if (error?.response?.status === 422) {
-        onSaved(null, "Check the choices and try again.");
-      } else onSaved(null, "Could not confirm the change. Try again.");
+      if (!current()) return;
+      onSettlement(commandFailure(error), form, row, live.current);
     } finally {
       sending.current = false;
       if (live.current && current()) setBusy(false);
