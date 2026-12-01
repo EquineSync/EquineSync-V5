@@ -108,8 +108,10 @@ test("same-name riders and profiles keep their record references across chooser 
 });
 
 test("an unavailable legacy link needs an explicit removal confirmation", async () => {
+  let removed = false;
   api.get.mockImplementation(async route => route.endsWith("/students") ? page([]) :
-    page([{ ...rider, profile: { id: null, name: "Profile unavailable" } }]));
+    page([removed ? rider : { ...rider, profile: { id: null, name: "Profile unavailable" } }]));
+  api.put.mockImplementation(async () => { removed = true; });
   render(app());
   fireEvent.click(await screen.findByRole("button", { name: "Edit link" }));
   await waitFor(() => expect(screen.queryByText("Reading student profiles…")).toBeNull());
@@ -119,33 +121,62 @@ test("an unavailable legacy link needs an explicit removal confirmation", async 
   expect(removal.disabled).toBe(false);
   fireEvent.click(removal);
   expect(api.put.mock.calls[0][1].student_profile_id).toBeNull();
+  expect(await screen.findByRole("button", { name: "Link student profile" })).toBeInTheDocument();
+  expect(screen.getByText("Profile link saved.")).toBeInTheDocument();
 });
 
+function pendingPageRefusal() {
+  let rejectPage;
+  const response = new Promise((_, reject) => { rejectPage = reject; });
+  return {
+    response,
+    async refuse(status) {
+      const failure = { response: { status } };
+      await act(async () => {
+        rejectPage(failure);
+        await expect(response).rejects.toBe(failure);
+      });
+    },
+  };
+}
+
 test.each([401, 403])("later rider-page refusal %s hides previously loaded riders", async status => {
-  api.get.mockResolvedValueOnce({ data: { items: [rider], next_after: "local" } })
-    .mockRejectedValueOnce({ response: { status } });
+  const nextPage = pendingPageRefusal();
+  api.get.mockResolvedValueOnce({ data: { items: [rider], next_after: rider.id } })
+    .mockReturnValueOnce(nextPage.response);
   render(app(path));
   fireEvent.click(await screen.findByRole("button", { name: "More rider records" }));
-  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
-  await act(async () => {});
+  expect(api.get).toHaveBeenNthCalledWith(2, path, expect.objectContaining({ params: { after: rider.id } }));
+  expect(screen.getByText("Riley")).toBeInTheDocument();
+  await nextPage.refuse(status);
   expect(screen.queryByText("Riley")).toBeNull();
   expect(screen.queryByRole("button", { name: "More rider records" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Rider profile links" })).toBeNull();
+  if (status === 401) {
+    expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
+  } else {
+    expect(screen.getByText("Permission needed.")).toBeInTheDocument();
+  }
+  expect(api.put).not.toHaveBeenCalled();
 });
 
 test("later chooser refusal removes the loaded student names and draft controls", async () => {
+  const nextPage = pendingPageRefusal();
   api.get.mockResolvedValueOnce(page([rider]))
-    .mockResolvedValueOnce({ data: { items: [profile], next_after: "child-a" } })
-    .mockRejectedValueOnce({ response: { status: 403 } });
+    .mockResolvedValueOnce({ data: { items: [profile], next_after: profile.id } })
+    .mockReturnValueOnce(nextPage.response);
   render(app());
   fireEvent.click(await screen.findByRole("button", { name: "Link student profile" }));
   await screen.findByRole("option", { name: /^Avery Student/ });
   fireEvent.change(screen.getByRole("combobox"), { target: { value: profile.id } });
   expect(screen.getByRole("button", { name: "Save link" }).disabled).toBe(false);
-  fireEvent.click(await screen.findByRole("button", { name: "More profiles" }));
-  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
-  await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { name: "More profiles" }));
+  expect(api.get).toHaveBeenNthCalledWith(3, path + "/students", expect.objectContaining({ params: { after: profile.id } }));
+  await nextPage.refuse(403);
   expect(screen.queryByRole("option", { name: /^Avery Student/ })).toBeNull();
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.queryByRole("button", { name: "Save link" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Rider profile links" })).toBeNull();
+  expect(screen.getByText("Permission needed.")).toBeInTheDocument();
   expect(api.put).not.toHaveBeenCalled();
 });
