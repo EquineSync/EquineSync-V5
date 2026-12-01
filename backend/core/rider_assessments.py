@@ -836,6 +836,31 @@ def _release_audits(actor, request, rider, signed_id, outcome, guardians, cases,
            "metadata": {"rider_id": rider["id"], "outcome": outcome, "guardians": others}}
 
 
+async def _account_release_receipts(store, held, rider, signed_id, version, outcome, cases, actor, request, anonymous):
+    """Write immutable audit rows for the uncounted canonical receipts of this assessment version."""
+    from core import audit
+
+    recipients = await _confirmed_recipients(store, rider, signed_id)
+    checkpoint = held.get("release_receipt_checkpoint") or {}
+    same_version = signed_id == checkpoint.get("assessment_id")
+    if recipients and not same_version and version < checkpoint.get("version", 0):
+        return recipients
+    counted = set(checkpoint["guardians"]) if same_version else set()
+    uncounted = [uid for uid in recipients if uid not in counted]
+    # An adult closure traditionally records an empty release even when no guardian received a notice.
+    if not uncounted and (outcome != "rider_adult" or recipients):
+        return recipients
+    parties = await _release_case_parties(store, rider, cases, [*uncounted, actor.get("id")])
+    for entry in _release_audits(actor, request, rider, signed_id, outcome, uncounted, parties, anonymous=anonymous):
+        await store.audit_log.insert_one(audit.build_entry(**entry))
+    if uncounted:
+        # Sending only advances. Retain one version on the private held row, written in the release transaction.
+        checkpoint = {"assessment_id": signed_id, "version": version, "guardians": sorted(counted.union(uncounted))}
+        await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"release_receipt_checkpoint": checkpoint}})
+        held["release_receipt_checkpoint"] = checkpoint
+    return recipients
+
+
 async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *, include_waiting: bool = False) -> int:
     """Send each held correction notice of this rider once a guardian link is verified again (C34). Called when a
     link is created or a restriction lifted, or a student profile's status changes
@@ -1036,7 +1061,7 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False)
     await _lock_recheck_source(store, "riders", rider)
     await _lock_recheck_source(store, HELD_NOTICES, held)
 
-    signed_id, outcome = held["assessment_id"], "rider_adult"
+    signed_id, version, outcome = held["assessment_id"], held.get("version") or 1, "rider_adult"
     # Ordinary C48 releases historically fall back to an anonymous count if their case lookup fails.
     # Delivery still requires a successful independent authority read in this very transaction.
     anonymous = False
@@ -1051,19 +1076,29 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False)
     if await _pa()._is_minor(store, actor, rider):
         links = await _guardian_links(store, rider, limit=None)
         audience = await _audience_from_snapshot(store, rider, links, withheld, cases, False, assessment=True, lock_sources=True)
+        latest = await store[ASSESSMENTS].find_one(
+            {"barn_id": barn, "rider_id": rider["id"], "lineage_id": held["_id"]}, sort=[("version", -1)])
+        if not latest or latest["id"] != signed_id:
+            # An open held row written before receipt checkpoints may already have a partial delivery.
+            await _account_release_receipts(
+                store, held, rider, signed_id, version, "sent", cases, actor, request, anonymous)
+        if latest:
+            signed_id, version = latest["id"], latest.get("version") or 1
+            outcome = "sent" if signed_id == held["assessment_id"] else "superseded"
         if not audience["verified"]:
+            if latest:
+                await _account_release_receipts(
+                    store, held, rider, signed_id, version, outcome, cases, actor, request, anonymous)
             return 0
+        if not latest:
+            return None
         for link, _ in links:
             uid = link.get("guardian_user_id")
             if uid and audience["reasons"][str(uid)] is None:
                 await _lock_recheck_source(store, "guardian_links", link)
-        latest = await store[ASSESSMENTS].find_one(
-            {"barn_id": barn, "rider_id": rider["id"], "lineage_id": held["_id"]}, sort=[("version", -1)])
-        if not latest:
-            return None
-        signed_id = latest["id"]
-        outcome = "sent" if signed_id == held["assessment_id"] else "superseded"
         notified, failed = await _release_recipients(store, rider, audience, latest)
+        recipients = await _account_release_receipts(
+            store, held, rider, signed_id, version, outcome, cases, actor, request, anonymous)
         if failed:
             if ordinary:
                 parties = await _release_case_parties(store, rider, cases, [*failed, actor.get("id")])
@@ -1078,14 +1113,14 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False)
                 "$set": {"state": WAITING_NO_GUARDIAN}, "$min": {"waiting_since": _te()._now()}})
             return 0
 
-    recipients = await _confirmed_recipients(store, rider, signed_id)
-    if outcome != "rider_adult" and not recipients:
-        return None
-    parties = await _release_case_parties(store, rider, cases, [*recipients, actor.get("id")])
+        if not recipients:
+            return None
+    else:
+        await _account_release_receipts(
+            store, held, rider, signed_id, version, outcome, cases, actor, request, anonymous)
+
     await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"released_at": _te()._now(), "outcome": outcome},
                                                               "$unset": {"state": "", "waiting_since": ""}})
-    for entry in _release_audits(actor, request, rider, signed_id, outcome, recipients, parties, anonymous=anonymous):
-        await store.audit_log.insert_one(audit.build_entry(**entry))
     return 1
 
 
