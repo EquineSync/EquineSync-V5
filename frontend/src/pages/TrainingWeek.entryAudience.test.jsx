@@ -155,7 +155,7 @@ function expectReadOnlyWeek(priorPostCount) {
 function expectNoWeek(priorPostCount) {
   expect(screen.queryByRole("heading", { name: "Training week" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /previous week|next week|return to week/i })).not.toBeInTheDocument();
-  expect(screen.queryByText(new RegExp(`${weekLog}|${refuseDetail}|No sessions recorded`))).not.toBeInTheDocument();
+  expect(screen.queryByText(new RegExp(`${weekLog}|${refuseDetail}|No sessions to show`))).not.toBeInTheDocument();
   expectNoWorkAuthority(priorPostCount);
 }
 
@@ -269,7 +269,7 @@ test("R002 an authorized partial projection distinguishes its empty date from wi
   expect(screen.queryByText("Only the dates available to you are shown.")).toBeVisible();
   expect(screen.queryByRole("heading", { name: monday })).not.toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "2026-11-26" })).toBeVisible();
-  expect(screen.queryAllByText("No sessions recorded.")).toHaveLength(1);
+  expect(screen.queryAllByText("No sessions to show for this day.")).toHaveLength(1);
   expectNoWorkAuthority(priorPostCount);
 });
 

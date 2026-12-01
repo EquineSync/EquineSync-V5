@@ -62,7 +62,7 @@ test("R002 lists the server's barn-local days and records, preserves limits and 
   }
   expect(screen.queryByText(/more records/i)).toBeVisible();
   expect(screen.queryByText(/Hidden name|cleared for work/i)).toBeNull();
-  expect(screen.queryAllByText("No sessions returned for this day.")).toHaveLength(6);
+  expect(screen.queryAllByText("No sessions to show for this day.")).toHaveLength(6);
 });
 
 test("R002 server flags alone prompt review, including when multiple rows are present", async () => {

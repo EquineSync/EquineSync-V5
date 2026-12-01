@@ -102,7 +102,7 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
           {day.sessions.length ? <ul className="space-y-1 mt-2">{day.sessions.map((item, i) =>
             <li key={item.id || i}><Session item={item} date={day.date} canOpenWork={canOpenWork} onSelect={() => {
               setNotice(null); setSelection({ id: item.id, date: day.date });
-            }} /></li>)}</ul> : <p>{!canOpenWork || read.data.truncated ? "No sessions returned for this day." : "No sessions recorded."}</p>}
+            }} /></li>)}</ul> : <p>No sessions to show for this day.</p>}
         </section>)}
       </div>
       {read.data.truncated && <p>More records may exist for this week.</p>}

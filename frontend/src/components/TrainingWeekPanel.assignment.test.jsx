@@ -57,7 +57,8 @@ test("R002 renders authorized dates from a partial assignment without calling wi
   expect(await screen.findByText(/Lesson · Actual horse recorded · Assigned trainer/)).toBeVisible();
   expect(screen.getByRole("heading", { name: "2026-11-25" })).toBeVisible();
   expect(screen.getByRole("heading", { name: "2026-11-26" })).toBeVisible();
-  expect(screen.getAllByText("No sessions recorded.")).toHaveLength(1);
+  expect(screen.getAllByText("No sessions to show for this day.")).toHaveLength(1);
+  expect(screen.queryByText("More records may exist for this week.")).not.toBeInTheDocument();
   expect(screen.getByText("Only recorded sessions appear.")).toBeVisible();
 });
 
@@ -67,7 +68,7 @@ test("R002 keeps recovery to an available week after the next week is refused", 
   await screen.findByText(/Assigned trainer/);
   fireEvent.click(screen.getByRole("button", { name: "Next week" }));
   await screen.findByText("This view is unavailable.");
-  expect(screen.queryByText(/Assigned trainer|Horse not found|No sessions recorded/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Assigned trainer|Horse not found|No sessions to show/)).not.toBeInTheDocument();
   const previous = screen.getByRole("button", { name: /previous week|return to .*week|back to .*week/i });
   fireEvent.click(previous);
   expect(await screen.findByText(/Assigned trainer/)).toBeVisible();

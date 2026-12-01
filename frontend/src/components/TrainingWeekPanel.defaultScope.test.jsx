@@ -77,7 +77,7 @@ test("R002 retries the failed omitted GET and clears it when the next read ends 
   expect(await screen.findByText(/Returned lesson/)).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Next week" }));
   expect(await screen.findByRole("link", { name: "Sign in again" })).toBeVisible();
-  expect(screen.queryByText(/Returned lesson|No sessions recorded|Private server detail/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Returned lesson|No sessions to show|Private server detail/)).not.toBeInTheDocument();
   const calls = api.get.mock.calls;
   expect(calls).toHaveLength(3);
   expectDefault(first, calls[0]);

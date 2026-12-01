@@ -89,6 +89,6 @@ test.each([403, 404])("R002 an owner week refusal or switched-off answer (%i) of
   await waitFor(() => expect(weekCalls()).toHaveLength(1));
   expect(screen.queryByRole("heading", { name: "Training week" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /previous week|next week|view work record/i })).not.toBeInTheDocument();
-  expect(screen.queryByText(/Private refusal detail|No sessions recorded/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Private refusal detail|No sessions to show/)).not.toBeInTheDocument();
   expect(screen.getByTestId("owner-care-ledger")).toBeVisible();
 });
