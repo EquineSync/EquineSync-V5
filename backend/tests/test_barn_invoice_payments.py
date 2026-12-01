@@ -289,6 +289,12 @@ def _invoice(**overrides):
     return row
 
 
+# FF-33-R005 (#1614): an invoice is paid only by the amount it was charged, in usd, on a paid Session.
+# A hand-made invoice carries what its checkout stored, and an event what Stripe sends for that Session.
+_CHARGED = {"stripe_checkout_session_id": "cs_test_barn_1", "amount_charged_cents": 10500}
+_PAID_SESSION = {"id": "cs_test_barn_1", "amount_total": 10500, "currency": "usd", "payment_status": "paid"}
+
+
 # ---------------------------------------------------------------------------
 # Barn Connect onboarding
 # ---------------------------------------------------------------------------
@@ -597,12 +603,12 @@ def test_checkout_is_blocked_by_guardian_guard_for_unconsented_minor(monkeypatch
 def test_webhook_checkout_completed_marks_paid_and_records_payment_intent(monkeypatch):
     monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
-    db.invoices.rows.append(_invoice(stripe_checkout_session_id="cs_test_barn_1"))
+    db.invoices.rows.append(_invoice(**_CHARGED))
     client = _webhook_client(db)
 
     r = client.post("/api/webhook/stripe-barn-invoices", json={
         "id": "evt_1", "type": "checkout.session.completed",
-        "data": {"object": {"id": "cs_test_barn_1", "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
+        "data": {"object": {**_PAID_SESSION, "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
     })
 
     assert r.status_code == 200, r.text
@@ -692,11 +698,11 @@ def test_webhook_accepts_connected_account_endpoint_secret(monkeypatch):
 def test_webhook_is_idempotent_on_duplicate_event_id(monkeypatch):
     monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
-    db.invoices.rows.append(_invoice())
+    db.invoices.rows.append(_invoice(**_CHARGED))
     client = _webhook_client(db)
     body = {
         "id": "evt_dup", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
+        "data": {"object": {**_PAID_SESSION, "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
     }
     assert client.post("/api/webhook/stripe-barn-invoices", json=body).json() == {"ok": True}
     assert client.post("/api/webhook/stripe-barn-invoices", json=body).json() == {"ok": True, "duplicate": True}
@@ -707,11 +713,11 @@ def test_webhook_ledger_row_records_outcome_and_object(monkeypatch):
     """F-25-5 (27 Sep 2026): the barn ledger carries the processing record."""
     monkeypatch.delenv("STRIPE_BARN_INVOICE_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
-    db.invoices.rows.append(_invoice())
+    db.invoices.rows.append(_invoice(**{**_CHARGED, "stripe_checkout_session_id": "cs_b"}))
     client = _webhook_client(db)
     r = client.post("/api/webhook/stripe-barn-invoices", json={
         "id": "evt_led", "type": "checkout.session.completed", "account": "acct_barn",
-        "data": {"object": {"id": "cs_b", "object": "checkout.session",
+        "data": {"object": {**_PAID_SESSION, "id": "cs_b", "object": "checkout.session",
                             "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_barn_1"}},
     })
     assert r.status_code == 200
@@ -841,7 +847,8 @@ def _bank_invoice_row(**over):
 
 
 def _session_event(event_id, event_type, **obj):
-    o = {"id": "cs_ach", "object": "checkout.session", "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_ach"}
+    o = {"id": "cs_ach", "object": "checkout.session", "metadata": {"equinesync_invoice_id": "inv-1"}, "payment_intent": "pi_ach",
+         "amount_total": 82320, "currency": "usd"}  # FF-33-R005: what _bank_invoice_row was charged
     o.update(obj)
     return {"id": event_id, "type": event_type, "data": {"object": o}}
 
@@ -1110,7 +1117,8 @@ def test_a_catalogue_price_change_applies_forward_to_the_recurring_run(monkeypat
     assert (again["generated_count"], len(db.invoices.rows)) == (0, 1)
 
 
-def test_a_retired_catalogue_item_leaves_the_recurring_line_as_stored():
+def test_a_retired_catalogue_item_leaves_the_recurring_line_as_stored(monkeypatch):
+    monkeypatch.setenv("RESEND_API_KEY", "")
     db = _FakeDB()
     db.users.rows.append({"id": "owner-1", "full_name": "Rian Ray", "email": "o@example.test", "role": "horse_owner", "barn_id": "barn-1", "minor_status": "adult"})
     staff, _ = _billing_client(_admin(), db)

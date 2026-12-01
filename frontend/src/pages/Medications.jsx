@@ -3,6 +3,7 @@ import { api, fmtTime } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Pill, Check, CheckCircle2, AlertTriangle, Clock } from "lucide-react";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
+import HeldInstructionsCheck from "../components/HeldInstructionsCheck";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 import { amountMatcher, localNow, plannedAmount, useDoseOutcomes, withZone } from "../lib/doseOutcomes";
 import { readFailure } from "../lib/readFailure";
@@ -189,7 +190,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
 };
 
 export default function Medications() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, earlierError, readError } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, instructionReviewCheck, earlierError, readError } =
     useEngineTasksToday(["medication"], { withEarlierOpen: true });
   const { rules, confirmOff } = useDoseOutcomes();
   const [activeTemplates, setActiveTemplates] = useState(undefined);
@@ -223,6 +224,7 @@ export default function Medications() {
           </StatusPill>
         }
       />
+      <HeldInstructionsCheck reviews={instructionReviewCheck} />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card data-testid="med-today-card">

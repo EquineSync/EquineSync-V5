@@ -26,9 +26,10 @@ import copy
 import os
 import re
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -1125,3 +1126,86 @@ def test_a_minor_who_rides_the_horse_still_reports():
     board = _client(teen, db).get("/api/community-help/board").json()
     assert "task-ivy" in board["report_task_ids"] and board["can_alert"] is True
     assert _report(db, teen, "task-ivy").status_code in (200, 201)
+
+
+# ---------------------------------------------------------------------------
+# The board's day is the barn's own day (issue #1749 item 4)
+# ---------------------------------------------------------------------------
+
+# The barn's clock at the pinned moment: a fixed winter day and wall time, read in the barn's zone. At 7 pm in US
+# Central the UTC day turned over an hour ago; at 8 am in Auckland (thirteen hours ahead) it is still the evening
+# before on the UTC clock. A barn with no zone is on core.barn_clock's default, US Eastern, where 7 pm is midnight UTC.
+# Each entry: the zone stored on the barn, the zone its clock is read in, and the hour of the pinned moment.
+BOARD_DAY = (2031, 1, 15)
+BOARD_BARNS = {
+    "us_central_at_7pm": ("America/Chicago", "America/Chicago", 19),
+    "auckland_at_8am": ("Pacific/Auckland", "Pacific/Auckland", 8),
+    "utc_at_7pm": ("UTC", "UTC", 19),
+    "no_zone_at_7pm_on_the_default_zones_clock": (None, "America/New_York", 19),
+}
+
+
+def _board_at(monkeypatch, barn: str, slots: Dict[str, tuple]) -> List[str]:
+    """The ids on the rider's board, read through GET /community-help/board at one pinned instant. Each task is
+    eligible feed work on the rider's horse at (days after the barn's own day, hour, minute) on the barn's clock,
+    stored as the engine stores a task's time. The clock the module reads is pinned for the whole test, and the
+    facility switches are unset, so the board is the plain one whatever the process sets."""
+    stored_zone, zone, hour = BOARD_BARNS[barn]
+    # A UTC instant, as the module's own clock gives: a moment carrying the barn's zone would hide the UTC day.
+    now = datetime(*BOARD_DAY, hour, tzinfo=ZoneInfo(zone)).astimezone(timezone.utc)
+    monkeypatch.delenv("FACILITY_FEATURES", raising=False)
+    monkeypatch.setattr(ch, "now_utc", lambda: now)
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    for row in db.barns.rows:
+        if row["id"] == BARN and stored_zone:
+            row["timezone"] = stored_zone
+    db.tasks.rows.clear()
+    for tid, (days, at_hour, minute) in slots.items():
+        when = datetime(*BOARD_DAY, at_hour, minute, tzinfo=ZoneInfo(zone)) + timedelta(days=days)
+        stamp = ch.iso(when)
+        db.seed("tasks", [{"id": tid, "tenant_id": "default", "barn_id": BARN, "category": "feed",
+                           "title": f"feed {tid}", "linked_horse_ids": ["horse-1"], "scheduled_at": stamp,
+                           "window_start": stamp, "window_end": stamp, "priority": "standard", "status": "scheduled",
+                           "payload": {}, "created_at": stamp, "updated_at": stamp}])
+    _enable_facility(db)
+    assert _opt_in(db, RIDER)["scope"]["mode"] == "facility"
+    board = _client(RIDER, db).get("/api/community-help/board")
+    assert board.status_code == 200, board.text[:300]
+    return sorted(task["id"] for task in board.json()["tasks"])
+
+
+def test_at_7pm_in_us_central_the_board_has_tonights_task_and_not_tomorrow_mornings(monkeypatch):
+    """The lead (issue #1749 item 4, 28 Nov 2026): "The community help board still takes the UTC day." and "the same
+    fix (`barn_zone`, `local_day_bounds`), the 7 pm US Central case and a barn ahead of UTC, and the docstring made
+    true." By the UTC day the board ran to 6 pm tomorrow on this barn's clock, so tomorrow's work was on it a day
+    early."""
+    assert _board_at(monkeypatch, "us_central_at_7pm", {
+        "this-morning": (0, 7, 0), "tonight": (0, 21, 0), "tomorrow-morning": (1, 7, 0),
+        "tomorrow-afternoon": (1, 16, 0)}) == ["this-morning", "tonight"]
+
+
+def test_at_8am_in_a_barn_ahead_of_utc_the_board_has_this_afternoons_task(monkeypatch):
+    """The lead (issue #1749 item 4, 28 Nov 2026): "the 7 pm US Central case and a barn ahead of UTC". In Auckland at
+    8 am the UTC day ends at 1 pm on the barn's clock, so by the UTC day this afternoon's work was missing."""
+    assert _board_at(monkeypatch, "auckland_at_8am", {
+        "this-morning": (0, 9, 0), "this-afternoon": (0, 16, 0), "tomorrow-morning": (1, 7, 0)}) == [
+            "this-afternoon", "this-morning"]
+
+
+@pytest.mark.parametrize("barn", sorted(BOARD_BARNS))
+def test_the_board_ends_where_the_barns_own_day_ends(monkeypatch, barn):
+    """The last minute of the barn's day is on the board and the first minute of the next is not, for a barn behind
+    UTC, one ahead, one on UTC (which reads the UTC day as before) and one with no zone (the default zone's day, as
+    GET /tasks/today reads it)."""
+    assert _board_at(monkeypatch, barn, {
+        "the-days-last-minute": (0, 23, 59), "the-next-days-first-minute": (1, 0, 0)}) == ["the-days-last-minute"]
+
+
+@pytest.mark.parametrize("barn", sorted(BOARD_BARNS))
+def test_overdue_work_from_an_earlier_day_stays_on_the_board(monkeypatch, barn):
+    """A pin: the carry-over does not change. Work still to do from yesterday and from last week is on the board
+    beside today's, wherever the barn is."""
+    assert _board_at(monkeypatch, barn, {
+        "last-week": (-7, 17, 0), "yesterday-evening": (-1, 17, 0), "today": (0, 12, 0)}) == [
+            "last-week", "today", "yesterday-evening"]

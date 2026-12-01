@@ -1,38 +1,39 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 
-// FF-17: whether this environment has training events switched on. Asked
-// once per page load and shared, so pages that remount do not ask again.
+const off = { available: false, results: false };
 let pending = null;
-
-export function trainingEventsAvailable() {
+function readCapabilities() {
   if (!pending) {
-    pending = Promise.resolve()
+    const request = Promise.resolve()
       .then(() => api.get("/training-events/capabilities"))
-      .then((response) => Boolean(response?.data?.available))
-      .catch(() => {
-        pending = null; // ask again next time rather than remembering a failure
-        return false;
-      });
+      .then(response => {
+        const data = response?.data;
+        if (!data || typeof data !== "object") throw new Error("Missing training event capabilities");
+        return { available: data.available === true, results: data.available === true && data.results === true };
+      })
+      .catch(() => { if (pending === request) pending = null; return off; });
+    pending = request;
   }
   return pending;
 }
-
+export function trainingEventsAvailable() {
+  return readCapabilities().then(answer => answer.available);
+}
 export function resetTrainingEventsAvailable() {
   pending = null;
 }
-
-// null while the server has not answered yet, then true or false.
-export function useTrainingEventsAvailable(enabled = true) {
-  const [available, setAvailable] = useState(null);
+export function useTrainingEventCapabilities(enabled = true) {
+  const [answer, setAnswer] = useState(null);
   useEffect(() => {
-    if (!enabled) {
-      setAvailable(false);
-      return undefined;
-    }
+    if (!enabled) { setAnswer(off); return undefined; }
     let live = true;
-    trainingEventsAvailable().then((value) => { if (live) setAvailable(value); });
+    readCapabilities().then(result => { if (live) setAnswer(result); });
     return () => { live = false; };
   }, [enabled]);
-  return available;
+  return answer;
+}
+export function useTrainingEventsAvailable(enabled = true) {
+  const result = useTrainingEventCapabilities(enabled);
+  return result === null ? null : result.available;
 }

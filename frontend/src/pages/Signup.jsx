@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useState } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { GUARDIAN_SIGNUP, selfSignupRefusal } from "../lib/signupBirthdate";
 import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
 import { Logo } from "../components/Logo";
+import PurchaseTerms from "../components/PurchaseTerms";
 import { Check, ArrowRight, ArrowLeft } from "lucide-react";
 import {
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, PLAN_ORDER, availableCycles, cycleSavingsPct, effectiveCycle,
@@ -290,8 +291,14 @@ export const SignupError = ({ err, next }) => (err ? (
 
 const STEPS = ["Account", "Profile", "Membership"];
 
+// The cycle a checkout started here bills: the one picked when it can be bought, else the first that can (the plan
+// step disables its button when none can). One rule, read by the request and by the words that state the renewal.
+const checkoutCycle = (plan, cycle) => (isPlanCheckoutable(plan, cycle) ? cycle : firstAvailableCycle(plan) || cycle);
+
 export default function Signup() {
   const navigate = useNavigate();
+  // #1754: the renewal words above the plan list, named by the button that starts the trial's Checkout.
+  const purchaseTermsId = useId();
   const [params] = useSearchParams();
   const { setSession, refreshMe } = useAuth();
   // FD-2026-09-11-03: inside the native shell paid tiers are bought through store billing.
@@ -385,6 +392,9 @@ export default function Signup() {
     [profileType, limitedAccess, form.role],
   );
   const selectedPlanForTier = plans.find((p) => p.tier_code === tier);
+  // Terms 4.8 (#1594): a paid plan bought here on the web says that it renews and how to cancel.
+  const termsShown = !nativeShell && Boolean(selectedPlanForTier) && !selectedPlanForTier.contact_sales
+    && ["monthly", "six_month", "annual"].some((c) => (selectedPlanForTier[`${c}_price_cents`] || 0) > 0);
 
   useEffect(() => {
     if (!selectedEnrollment) navigate("/enroll", { replace: true });
@@ -510,10 +520,7 @@ export default function Signup() {
       // fall back to whichever cycle is actually checkoutable. The Step 3 UI
       // already disables the CTA when neither cycle is checkoutable, so by
       // the time we get here at least one is guaranteed.
-      let cycleToUse = signupCycle;
-      if (!isPlanCheckoutable(selectedPlan, cycleToUse)) {
-        cycleToUse = firstAvailableCycle(selectedPlan) || cycleToUse;
-      }
+      const cycleToUse = checkoutCycle(selectedPlan, signupCycle);
       const { data } = await api.post("/subscriptions/checkout", {
         plan_tier_code: tier,
         billing_cycle: cycleToUse,
@@ -1091,6 +1098,12 @@ export default function Signup() {
                   14-day trial ends.
                 </p>
               )}
+              {/* Terms 4.8 (#1594): a paid plan bought here on the web says that it renews and how to cancel. The
+                  cycle named is the one the checkout will bill, by the rule launchCheckout sends. */}
+              {termsShown && (
+                <PurchaseTerms cycle={checkoutCycle(selectedPlanForTier, signupCycle)} id={purchaseTermsId} testid="signup-purchase-terms"
+                  className="text-white/80 text-[14px] -mt-5 mb-8" linkClassName="underline text-brand-lilac" />
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="signup-plan-grid">
                 {plans.length === 0 && (
@@ -1197,6 +1210,7 @@ export default function Signup() {
                         disabled={submitting || !tier || noCycles || (!cycleOk && !otherOk)}
                         className="bg-brand-lilac text-brand-graphite hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
                         data-testid="signup-start-trial"
+                        aria-describedby={termsShown ? purchaseTermsId : undefined}
                       >
                         {submitting ? "Starting…" : noCycles ? "Billing setup pending" : nativeShell ? "Choose your plan" : "Start 14-day free trial"}
                         {!noCycles && <ArrowRight className="w-4 h-4" />}

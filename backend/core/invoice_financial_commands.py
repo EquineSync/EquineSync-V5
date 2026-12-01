@@ -67,7 +67,10 @@ async def finish(db, invoice, command, *, state="complete", session_id=None, rel
         values["session_id"] = session_id
     await db[COLLECTION].update_one({"_id": command["id"]}, {"$set": values})
     scope = {"id": invoice["id"], "barn_id": invoice.get("barn_id", "primary"), "financial_command.id": command["id"]}
-    await db.invoices.update_one(scope, {"$set": {"financial_command": None if release else {**command, **values}}})
+    changed = await db.invoices.update_one(scope, {"$set": {"financial_command": None if release else {**command, **values}}})
+    # Whether this call moved the invoice's claim: the checkout settle step records a release only when its own call
+    # made it (FF-33-R001, Q33). Every other caller ignores it.
+    return changed.matched_count == 1
 
 
 def webhook_matches(invoice, obj, *, expired=False):
@@ -98,6 +101,8 @@ def webhook_scope(invoice):
 
 
 async def finish_webhook(db, invoice, obj, *, state):
+    """Release the invoice's claim for a payment event that matches it; True when this call released it."""
     command = invoice.get("financial_command")
     if command and webhook_matches(invoice, obj, expired=state == "expired"):
-        await finish(db, invoice, command, state=state, session_id=obj["id"])
+        return await finish(db, invoice, command, state=state, session_id=obj["id"])
+    return False
