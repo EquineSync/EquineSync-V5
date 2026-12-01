@@ -866,7 +866,7 @@ async def _notice_audit_parties(db, rider, audience, actor, request, *, anonymou
 
 
 async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None, rider=None,
-                  lapsed_at_signing=False) -> Dict[str, List[str]]:
+                  lapsed_at_signing=False, rechecking_delivery=False) -> Dict[str, List[str]]:
     from core import audit
     from core.tenancy import barn_filter
     pa = _pa()
@@ -941,7 +941,7 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
         if outcome in ("failed", "uncertain") and uid not in receipts:
             needs_recheck = lapsed_at_signing
     link_lapsed = not verified and not out["notified"] and not out["failed"]
-    recover_unreached = (lapsed_at_signing and not fresh and verified and not out["notified"]
+    recover_unreached = (lapsed_at_signing and rechecking_delivery and verified and not out["notified"]
                          and not receipts.issuperset(audience["reasons"]))
     if needs_recheck or link_lapsed or recover_unreached:
         waiting = recover_unreached and not needs_recheck and not audience["uncertain"]
@@ -1179,7 +1179,8 @@ async def _notice_version(store, rider, lineage, signed_id, version):
         {"id": signed_id, "version": version, "lineage_id": lineage, "rider_id": rider["id"], "barn_id": rider["barn_id"]},
         {"_id": 0, "id": 1, "version": 1, "notice_student_profile_id": 1, "notice_skips_recorded": 1,
          "guardian_link_lapsed": 1, "ordinary_notice_recipients": 1, "notice_work": 1, "notice_skip_candidates": 1,
-         "notice_latest_only": 1, "assessor_user_id": 1, "notice_signer_role": 1, "signed_at": 1})
+         "notice_latest_only": 1, "notice_callback_claimed": 1, "assessor_user_id": 1, "notice_signer_role": 1,
+         "signed_at": 1})
 
 
 async def _latest_notice_version(store, rider, lineage):
@@ -1269,15 +1270,19 @@ async def _correction_notice(store, user, signed, *, fresh, request, recovery=Fa
         if not latest or latest["version"] > signed["version"]:
             return result
         fresh = False  # A public replay can still check delivery; the original skip candidates are already saved.
+    signing_effects = fresh and not source.get("notice_callback_claimed")
     if phase == "first_callback" and origin == sid and sid:
-        # Clearing and dispatch share the transaction. An interruption restores the work.
+        # Keep the claim in the notice transaction, including when nobody was skipped.
+        # A later caller can recheck delivery without charging new exclusions to the signer.
         await store[ASSESSMENTS].update_one({**key, "notice_work": phase},
-                                            {"$unset": {"notice_work": "", "notice_signer_role": ""}})
-        if recovery:
+                                            {"$set": {"notice_callback_claimed": True},
+                                             "$unset": {"notice_work": "", "notice_signer_role": ""}})
+        signing_effects = True
+        if not fresh:
             user = {"id": source["assessor_user_id"], "role": source.get("notice_signer_role"), "barn_id": barn}
             signed = {**signed, "signed_at": source["signed_at"]}
-            fresh = True
-    fresh_for_student = fresh and sid and origin == sid and not source.get("notice_skips_recorded")
+            request = None
+    fresh_for_student = signing_effects and sid and origin == sid and not source.get("notice_skips_recorded")
     # An exact open hold goes through the release path, including its legacy receipt reconciliation.
     if not same_version or held.get("released_at"):
         if not sid or origin != sid:
@@ -1320,7 +1325,8 @@ async def _correction_notice(store, user, signed, *, fresh, request, recovery=Fa
             await _close_hold(store, held, "superseded")
         # No open hold for this version: the ordinary writer uses today's authorized audience on
         # both first delivery and replay. A signing-time lapse alone cannot establish a release.
-        return await _notify(store, user, signed, rider=rider, fresh=fresh, request=request,
+        return await _notify(store, user, signed, rider=rider, fresh=signing_effects, request=request,
+                             rechecking_delivery=not fresh,
                              lapsed_at_signing=source.get("guardian_link_lapsed") is True)
 
     released = await _release_lineage(store, {**query, "assessment_id": signed["id"], "released_at": None},

@@ -28,7 +28,8 @@ def pre_upgrade_version(store, signed):
     # A synthetic compatibility snapshot of the old storage shape, with the real version and signed instant.
     key = {"id": signed["id"], "lineage_id": signed["lineage_id"], "version": signed["version"],
            "barn_id": BARN, "rider_id": signed["rider_id"]}
-    absent = {"notice_student_profile_id": "", "ordinary_notice_recipients": "", "notice_latest_only": ""}
+    absent = {"notice_student_profile_id": "", "ordinary_notice_recipients": "", "notice_latest_only": "",
+              "notice_callback_claimed": ""}
     store.rider_assessments.update_one(key, {"$unset": absent})
     assert absent.keys().isdisjoint(store.rider_assessments.find_one(key))
 

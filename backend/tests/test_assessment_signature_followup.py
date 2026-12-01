@@ -162,12 +162,13 @@ def test_recheck_claim_records_skip_and_keeps_waiting_for_a_usable_account(clien
         lift_link(client)
     family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "suspended"}})
     if claimant == "staff-read":
-        staff_read(client)
+        ok(client.get("/api/riders/r_minor/assessments", headers=fixtures.fh("owner_ra")))
     else:
         assert correction(client, row) == signed
     skipped, = releases(family, signed["id"], "rider_assessment.guardian_notice_skipped")
     assert skipped["metadata"] == {"guardian_user_id": GUARDIAN, "reason": "account_unavailable"}
-    assert skipped["actor_user_id"] == MANAGER and inbox(family, signed) == []
+    assert (skipped["actor_user_id"], skipped["actor_role"]) == (MANAGER, "barn_manager")
+    assert inbox(family, signed) == []
     assert held(family, signed)["state"] == ra.WAITING_NO_GUARDIAN
     family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "active"}})
     ok(client.patch("/api/student-profiles/s_minor/status", headers=fixtures.fh(MANAGER),
