@@ -658,6 +658,55 @@ def test_actual_training_delegation_current_positive_source_and_revocation(ctx,a
     assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==4
 
 
+@pytest.mark.parametrize('own_window',[False,True],ids=['end_to_end','lesson_cover_own_window'])
+@pytest.mark.parametrize('case',['end ahead, sent in -05:00','start ahead, sent in -05:00','end just passed, sent in +05:00',
+                                  'start passed, sent in +05:00'])
+def test_a_delegation_sent_in_another_offset_covers_a_lesson_exactly_between_its_real_instants(ctx,api,monkeypatch,case,
+                                                                                               own_window):
+    """#1761: grant stores the delegation's window in UTC, so the delegate completes the lesson while the real window
+    is open, and not before or after it. End to end, the session merge (which compares the stored text with the time
+    now in UTC) refuses first when the window is shut. With the merge stood in for as always granting, lesson cover's
+    own window query, the same text comparison, is what decides."""
+    import os
+    tokens=[t.strip() for t in os.environ.get('IDENTITY_FEATURES','').split(',') if t.strip() and t.strip()!='delegation_acceptance']
+    if tokens: monkeypatch.setenv('IDENTITY_FEATURES',','.join(tokens))
+    else: monkeypatch.delenv('IDENTITY_FEATURES',raising=False)
+    c=ctx;client,db=api;lesson=c['lesson']();uid=c['trainer']+'-groom';password=secrets.token_urlsafe(24)
+    db.users.insert_one({'id':uid,'email':uid+'@example.invalid','full_name':'Synthetic delegate','role':'groom','barn_id':c['barn'],
+        'minor_status':'adult','email_verified':True,'account_status':'active','role_status':'active','status':'active',
+        'password_hash':bcrypt.hashpw(password.encode(),bcrypt.gensalt()).decode()})
+    login=client.post('/api/auth/login',json={'email':uid+'@example.invalid','password':password});assert login.status_code==200
+    headers={'Authorization':'Bearer '+login.json()['token'],'X-Active-Barn':c['barn']}
+    now=datetime.now(timezone.utc);west=timezone(timedelta(hours=-5));east=timezone(timedelta(hours=5))
+    if case=='end ahead, sent in -05:00':
+        starts,ends,live=(now-timedelta(minutes=1)).isoformat(),(now+timedelta(minutes=30)).astimezone(west).isoformat(),True
+    elif case=='start ahead, sent in -05:00':
+        starts,ends,live=(now+timedelta(minutes=30)).astimezone(west).isoformat(),(now+timedelta(days=1)).isoformat(),False
+    elif case=='end just passed, sent in +05:00':  # grant accepts an end that has already passed, so nothing waits
+        starts,ends,live=(now-timedelta(minutes=10)).isoformat(),(now-timedelta(minutes=1)).astimezone(east).isoformat(),False
+    else:
+        starts,ends,live=(now-timedelta(minutes=1)).astimezone(east).isoformat(),(now+timedelta(days=1)).isoformat(),True
+    grant=c['call']('POST','/delegations',{'to_user_id':uid,'capabilities':['training:write'],'starts_at':starts,'ends_at':ends,
+        'reason':'Synthetic scoped training cover'})
+    assert grant.status_code==201,grant.text
+    if own_window:
+        from core import delegation
+        async def always(db_,user_): return ['training:write'] if user_.get('id')==uid else []
+        monkeypatch.setattr(delegation,'active_delegated_capabilities',always)
+    result=client.post(f"/api/lessons/{lesson['id']}/complete",headers=headers,json={})
+    if live:
+        assert result.status_code==200,(case,result.text)
+        assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==3
+    else:
+        assert result.status_code==403,(case,result.text)
+        # End to end, the route's capability check (the session merge) refuses first; with the merge stood in for,
+        # lesson cover's own window query does.
+        want='Current lesson delegation needs review' if own_window else 'Insufficient permissions'
+        assert result.json()['detail']==want,(case,result.text)
+        assert not db.lessons.find_one({'id':lesson['id']}).get('completed')
+        assert db.trainer_package_purchases.find_one({'id':c['purchase']})['lesson_credits_remaining']==4
+
+
 @pytest.mark.parametrize('change',[{'account_status':'suspended'},{'account_status':'disabled'},{'disabled':True},{'status':'deleted'}],
                          ids=['suspended','disabled-status','disabled-flag','deleted'])
 @pytest.mark.parametrize('during',[False,True],ids=['before','during-held-read'])

@@ -33,6 +33,7 @@ import DayPlanCard from "../components/DayPlanCard";
 import ShiftChangesCard from "../components/ShiftChangesCard";
 import RehabReviewItems from "../components/RehabReviewItems";
 import DocumentReviewQueue from "../components/DocumentReviewQueue";
+import HeldInstructionsCheck from "../components/HeldInstructionsCheck";
 import { newlyRefused, useInstructionReviewHold, withoutRefused } from "../lib/instructionReviews";
 import ReadProblem from "../components/ReadProblem";
 import SignInAgain from "../components/SignInAgain";
@@ -63,8 +64,6 @@ const readAs = (request, readable, problem) => request.then((response) => {
 // How much of the display a failed read ends: a failed read keeps the tasks, a refusal removes them, and an ended
 // sign-in removes them and asks for a new one. Of two reads' failures, the one that ends more is the one said.
 const FINALITY = { failed: 0, refused: 1, signedOut: 2 };
-// Today says when the held-instruction check could not run, so a hold kept from the last answer stands here.
-const HOLD_SAID = { saysUnchecked: true };
 // While the held-instruction check could not run, a completion is sent but not called settled (the server holds).
 const UNCHECKED_ONE = "Sent. Held instructions couldn't be checked, so this may still be refused.";
 const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these may still be refused.";
@@ -89,6 +88,15 @@ export default function Today() {
   const [loading, setLoading] = useState(true);
   // FF-01-R006 (R006-1b): the task read that did not answer: "failed" or "refused" (lib/readFailure), else null.
   const [readFailed, setReadFailed] = useState(null);
+  // FF-01-R006 (R006-1c-4): the read failure shown, as it is set, so a read's later failure can tell what its first one
+  // replaced. Every change of `readFailed` goes through `showFailure`.
+  const failureShown = useRef(null);
+  const [cardsHidden, setCardsHidden] = useState(false);
+  const showFailure = useCallback((kind, keepCardState = false) => {
+    failureShown.current = kind;
+    setReadFailed(kind);
+    if (!keepCardState) setCardsHidden(kind === "signedOut");
+  }, []);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   // Optimistic overlay: { [task_id]: 'completed' | 'skipped' }
   const [optimistic, setOptimistic] = useState({});
@@ -97,11 +105,14 @@ export default function Today() {
   const submissions = useRef(new Set());
   const feedReviews = useRef(new Map());
   const [,setFeedReviewVersion] = useState(0);
-  const scope = useOperationalContext(() => { setData(null); setReadFailed(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); feedReviews.current.clear(); });
+  // FF-01-R006 (R006-1c-4): the lock also ends the spinner and the sync time, as the engine task pages' lock ends their
+  // loading. The page is sealed from then on: if the read that was out comes back, it is out of scope and shows nothing,
+  // so it can never end them.
+  const scope = useOperationalContext(() => { setData(null); showFailure(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
-  const instructionReviews = useInstructionReviewHold(true, HOLD_SAID);
+  const instructionReviews = useInstructionReviewHold();
   const reloadReviews = instructionReviews.reload;
   const reportFeedReview = useCallback((id,state)=>{
     const previous=feedReviews.current.get(id);
@@ -122,9 +133,15 @@ export default function Today() {
   const readSeq = useRef(0);
   const shownSeq = useRef(0);
   const saidSeq = useRef(0);
+  // FF-01-R006 (R006-1c-4), the lead (28 Nov 2026): "C1: the 60-second poll skips while a read is out, Today only."
+  // Whether the newest read started is still out, the read the spinner waits for, and how many ticks have skipped it.
+  const newestOut = useRef(false);
+  const ticksSkipped = useRef(0);
   const reload = useCallback(async () => {
     const scoped = capture(); if (!scoped()) return;
     const mine = ++readSeq.current;
+    newestOut.current = true;
+    ticksSkipped.current = 0;
     setLoading(true);
     // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date. A refused one removes
     // them, and so does a 401, which means the sign-in has ended.
@@ -144,7 +161,10 @@ export default function Today() {
       // a 403, which it gives only after the sign-in check. A failed read says nothing about the sign-in, and nor
       // does a 404, which a route that is not there gives before that check.
       const accepted = error?.response?.status === 403;
-      setReadFailed((previous) => (previous === "signedOut" && !accepted ? previous : kind));
+      const previous = failureShown.current;
+      // A failure or a 404 supplies no new authority to remount a card hidden by a previous read.
+      const keepCardState = kind === "failed" || error?.response?.status === 404;
+      showFailure(previous === "signedOut" && !accepted ? previous : kind, keepCardState);
     };
     const reads = [];
     try {
@@ -164,21 +184,35 @@ export default function Today() {
       setData(day);
       setHorses(map);
       // A newer read that failed still stands: these tasks are shown, marked as possibly out of date.
-      setReadFailed(newest ? null : "failed");
+      showFailure(newest ? null : "failed");
       setLastSyncedAt(new Date());
     } catch (e) {
       console.error(e);
       said(e);
       // The other read's failure still wins when it arrives later and ends more: a refusal over a failed read, and an
       // ended sign-in over either. So such a read always removes what it may not show, in the words true of it.
+      // FF-01-R006 (R006-1c-4), the lead's choice B on C4 (29 Nov 2026): "A 403 shows the server accepted the session,
+      // so "Sign in again" beside it is false; the refusal wins in both orders, as the 24 Nov rule reads, and a lone 404
+      // still says nothing about the session." So a later 403 is heard too while the sign-in line shows.
       const first = FINALITY[readFailure(e)];
       if (first < FINALITY.signedOut) {
-        reads.forEach((read) => read.catch((later) => { if (FINALITY[readFailure(later)] > first) said(later); }));
+        const firstWasMissing = e?.response?.status === 404;
+        reads.forEach((read) => read.then(() => {
+          // A readable sibling confirms the session, even if it answered before the 404. It cannot supply the
+          // missing half of this reload or remount cards removed by the earlier 401.
+          if (firstWasMissing && scoped() && mine === shownSeq.current && failureShown.current === "signedOut") {
+            showFailure("refused", true);
+          }
+        }, (later) => {
+          const lifts = firstWasMissing && later?.response?.status === 403;
+          if (FINALITY[readFailure(later)] > first || lifts) said(later);
+        }));
       }
     } finally {
+      if (mine === readSeq.current) newestOut.current = false;
       if (scoped() && mine === readSeq.current) setLoading(false);   // the newest read started is back
     }
-  }, [capture, requestConfig]);
+  }, [capture, requestConfig, showFailure]);
 
   useEffect(() => { reload(); }, [reload]);
 
@@ -190,8 +224,16 @@ export default function Today() {
   const listOut = Boolean(data) && undrawn === data;
 
   // Periodic light refresh — no jank.
+  // FF-01-R006 (R006-1c-4): the timer skips a tick while the newest read is out, so a server slower than the poll is not
+  // asked again before it answers, and the spinner ends with that answer. The lead's choice A on C1 (29 Nov 2026): "The
+  // skip exists to stop overlapping reads, not to stop refresh, so a hung read must not freeze Today: skip at most two
+  // ticks while the newest read is out, read again on the third." Only the timer waits: anything else that calls
+  // `reload`, a synced write among them, reads as before.
   useEffect(() => {
-    const id = setInterval(reload, 60_000);
+    const id = setInterval(() => {
+      if (newestOut.current && ticksSkipped.current < 2) { ticksSkipped.current += 1; return; }
+      reload();
+    }, 60_000);
     return () => clearInterval(id);
   }, [reload]);
 
@@ -372,7 +414,7 @@ export default function Today() {
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
             <SyncHeaderBadge />
-            <LastSyncedBadge at={lastSyncedAt} onRefresh={reload} refreshing={loading} />
+            <LastSyncedBadge at={lastSyncedAt} onRefresh={reload} refreshing={loading} timezone={data?.timezone} />
           </div>
         }
       />
@@ -435,9 +477,9 @@ export default function Today() {
       <PendingWrites kinds={["daily_check", "daily_check_amend", "incident", "medication_log"]} testid="today-pending-writes" />
       {/* FF-01-R006 (R006-1b): each card says when it read, on the barn's clock: the zone this page's own read named. */}
       {/* Each card in its own boundary: one that cannot draw its answer says so, and the others still render. */}
-      {/* The cards read once, so their rows would outlast this page's own 401: while the sign-in has ended they are off
-          the page. They mount and read afresh as soon as this page's read says anything else. */}
-      {readFailed !== "signedOut" && (
+      {/* These cards read once. A 401 removes them, and a 404 with a readable sibling can correct the sign-in
+          message while the cards stay off the page. */}
+      {!cardsHidden && (
         <>
           <WidgetBoundary name="SyncConflictsCard" what="Held writes" testid="sync-conflicts-boundary">
             <SyncConflictsCard timezone={data?.timezone} />
@@ -459,16 +501,7 @@ export default function Today() {
       <LegacyNotesReview />
       {/* FF-01-R006 (R006-1b), the lead (23 Nov 2026): a held-instruction check that could not run is said, with Try
           again. Completion still goes ahead: the server enforces the hold. */}
-      {instructionReviews.unchecked && (
-        <div role="alert" data-testid="instruction-reviews-unchecked"
-          className="mb-4 text-equine-clay text-[13px] py-2 flex items-center gap-3 flex-wrap">
-          <span>Held instructions could not be checked.</span>
-          <button type="button" className="btn-secondary min-h-[44px]" onClick={reloadReviews}
-            disabled={instructionReviews.retrying} aria-busy={instructionReviews.retrying || undefined}>
-            {instructionReviews.retrying ? "Trying again…" : "Try again"}
-          </button>
-        </div>
-      )}
+      <HeldInstructionsCheck reviews={instructionReviews} />
       {/* FF-01-R006 (R006-1b): a failed refresh keeps the tasks, marked; a failed or refused first read says so. */}
       {data && readFailed === "failed" && !listOut && (
         <ReadProblem kind="failed" stale what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />

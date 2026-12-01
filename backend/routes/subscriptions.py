@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
@@ -31,6 +32,7 @@ from core.stripe_client import (
     stripe_env_flag_enabled,
     stripe_key_mode,
     stripe_live_session_enabled,
+    stripe_value,
 )
 from core.account_context import standalone_owner_membership_from_user
 from core import billing_workspace
@@ -399,6 +401,11 @@ class PortalBody(BaseModel):
     scope: Optional[str] = None       # "own": a manager's own plan, not the barn's (_billing_account)
 
 
+class FeeCheckoutBody(BaseModel):
+    origin_url: str                   # frontend origin for success/cancel URLs
+    scope: Optional[str] = None       # "own": the fee on a manager's own plan, not the barn's (_billing_account)
+
+
 def _plan_to_public(plan: dict) -> dict:
     return {
         "id": plan.get("id") or plan.get("tier_code"),
@@ -495,7 +502,7 @@ async def _resolve_barn(db, user, *, tier: Optional[str] = None) -> dict:
 OWN_SCOPE = "own"
 CUSTOMER_SHARED = {
     "code": "billing_customer_shared",
-    "message": "This billing account needs a review before it can be managed online. Contact EquineSync support.",
+    "message": billing_workspace.CUSTOMER_SHARED_MESSAGE,
 }
 NO_OWN_PLAN = "You don't have a plan of your own to manage."
 OWNER_UNCONFIRMED = {
@@ -700,6 +707,10 @@ def _validate_origin_or_400(origin_url: str) -> str:
 async def _ensure_stripe_customer(db, user, barn, *, client) -> str:
     """Lazy Stripe Customer creation. Stamps barn.stripe_customer_id once.
 
+    ``barn`` may be stale, so two tabs can both get here. Only a barn with no customer takes the stamp; the other
+    request deletes the customer it made and uses the one stored, or the barn's owner could pay on a customer the
+    portal never opens (#960).
+
     Takes an already-constructed client (rather than reaching for the global
     ``stripe`` module) so a single checkout request shares one client
     instance across the customer-create and session-create calls, per
@@ -708,7 +719,7 @@ async def _ensure_stripe_customer(db, user, barn, *, client) -> str:
     existing = barn.get("stripe_customer_id")
     if existing:
         return existing
-    customer = client.v1.customers.create(params={
+    customer = await asyncio.to_thread(client.v1.customers.create, params={
         "email": user.get("email"),
         "name": user.get("full_name") or user.get("email"),
         "metadata": {
@@ -720,13 +731,21 @@ async def _ensure_stripe_customer(db, user, barn, *, client) -> str:
         },
     })
     await db.barns.update_one(
-        {"id": barn["id"]},
+        {"id": barn["id"], "stripe_customer_id": {"$in": [None, ""]}},
         {"$set": {
             "stripe_customer_id": customer["id"],
             "stripe_customer_updated_at": _now_iso(),
         }},
     )
-    return customer["id"]
+    stored = await db.barns.find_one({"id": barn["id"]}, {"_id": 0, "stripe_customer_id": 1})
+    winner = (stored or {}).get("stripe_customer_id")
+    if not winner or winner == customer["id"]:
+        return customer["id"]
+    try:
+        await asyncio.to_thread(client.v1.customers.delete, customer["id"])
+    except Exception as error:  # an empty customer left behind harms nobody; the checkout carries on
+        logger.warning("a duplicate Stripe customer %s could not be deleted (%s)", customer["id"], type(error).__name__)
+    return winner
 
 
 def _integration_identifier() -> str:
@@ -781,6 +800,189 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
             f"Live {session_kind} requires founder readiness approval before it can be enabled.",
         )
     return True
+
+
+CHECKOUT_RETRY = "We couldn't prepare your checkout. Nothing was charged; please try again in a moment."
+# A Checkout carrying the reinstatement fee got no answer from Stripe and could not be checked, or the fee could not be
+# put back after a create that made nothing: the fee is held until the recovery of an abandoned claim
+# (core.dunning.settle_uncertain_fee_checkout, release_checkout_fee), and "in a moment" would be untrue.
+FEE_CHECKOUT_HELD = ("We couldn't confirm your checkout with our payment processor, so another can't be started "
+                     "yet. Nothing was charged. Please try again in about {wait}.")
+# A Checkout carrying the fee got no answer from Stripe, and a session carrying its claim was then found paid: what
+# was charged is not known here, so this says nothing about it. (A session found paid whose claim had changed is
+# recorded by its own webhook as a payment; it does not credit the debt.)
+FEE_CHECKOUT_UNCONFIRMED = ("We couldn't confirm your checkout with our payment processor. Refresh this page in a "
+                            "few minutes to see whether your payment went through before you try again.")
+
+
+def _fee_unavailable(held_for_seconds: Optional[int] = None) -> HTTPException:
+    """The 503 for a fee that cannot go on a Checkout now. Held as unconfirmed: it says nothing was charged and when
+    to try again, with the same wait in ``Retry-After``. Otherwise the ordinary "try again in a moment"."""
+    if not held_for_seconds:
+        return HTTPException(503, CHECKOUT_RETRY)
+    minutes = max(1, -(-int(held_for_seconds) // 60))
+    return HTTPException(503, FEE_CHECKOUT_HELD.format(wait="1 minute" if minutes == 1 else f"{minutes} minutes"),
+                         headers={"Retry-After": str(int(held_for_seconds))})
+PLAN_STILL_SETTING_UP = "Your new subscription is still being set up. Nothing was charged; please try again in a few minutes."
+
+
+def _automatic_tax_params(is_live_session: bool) -> dict:
+    """What a session carries when tax is added at checkout. Whether it is, is ``_tax_added_at_checkout``: the one
+    predicate the plan Checkout, the fee Checkout and the page's words all read (#1463 lifted it out of the route;
+    #960 had its own copy of the same rule here, and of ``_live_key_in_use``)."""
+    if _tax_added_at_checkout(is_live_session):
+        return {"automatic_tax": {"enabled": True}, "customer_update": {"address": "auto"},
+                "billing_address_collection": "required"}
+    return {}
+
+
+async def _tax_fee_line_like(db, client, fee_claim: dict, price_id: Optional[str]) -> None:
+    """Taxes the fee line like a plan price, so a session with automatic tax accepts it. A failed read puts the
+    fee back and opens no session."""
+    from core.dunning import release_checkout_fee
+    if not price_id:
+        return
+    try:
+        tax_behavior = stripe_value(await asyncio.to_thread(client.v1.prices.retrieve, price_id), "tax_behavior")
+    except Exception:
+        logger.exception("subscriptions.checkout plan price read failed")
+        if not await release_checkout_fee(db, fee_claim, client=client):
+            raise _held_fee()
+        raise HTTPException(503, CHECKOUT_RETRY)
+    if tax_behavior in ("exclusive", "inclusive"):
+        fee_claim["line_item"]["price_data"]["tax_behavior"] = tax_behavior
+
+
+def _held_fee() -> HTTPException:
+    """The answer for a fee claim just marked held: nothing was charged, and when to try again."""
+    from core.dunning import FEE_CLAIM_ABANDONED_AFTER
+    return _fee_unavailable(int(FEE_CLAIM_ABANDONED_AFTER.total_seconds()))
+
+
+async def _create_checkout_session(db, client, params: dict, fee_claim: Optional[dict]):
+    """Creates the session. With a fee on it: the customer it is created on goes on the claim first (so a session
+    whose answer is lost can be found); a definite refusal puts the fee back at once; any other failure is settled
+    first (``settle_uncertain_fee_checkout``: found and expired, attached if paid, or held); a fee that cannot be put
+    back is held. A claim lost meanwhile expires the session so it can't be paid."""
+    from core.dunning import (attach_checkout_fee, create_known_not_to_have_happened, record_claim_session_customer,
+                              release_checkout_fee, settle_uncertain_fee_checkout)
+    if fee_claim:
+        try:
+            recorded = await record_claim_session_customer(db, fee_claim, params.get("customer"))
+        except Exception:
+            logger.exception("subscriptions.checkout could not record the fee claim's session customer")
+            recorded = False
+        if not recorded:
+            # Nothing is created: a session on a customer the claim does not name could not be found again.
+            if not await release_checkout_fee(db, fee_claim, client=client):
+                raise _held_fee()
+            raise HTTPException(503, CHECKOUT_RETRY)
+    try:
+        session = await asyncio.to_thread(client.v1.checkout.sessions.create, params=params)
+    except Exception as ex:
+        logger.exception("subscriptions.checkout create failed")
+        if fee_claim:
+            if create_known_not_to_have_happened(ex):
+                # Stripe refused: nothing was created, and the fee goes back at once, or is held if it can't.
+                if not await release_checkout_fee(db, fee_claim, client=client):
+                    raise _held_fee() from ex
+            else:
+                settled = await settle_uncertain_fee_checkout(db, fee_claim, client=client)
+                if settled == "held":
+                    # No answer, and the session it may have made could not be checked, or the fee could not be put
+                    # back: the fee is not given back blind. The person is told nothing was charged and when to try
+                    # again. True here: "held" means no session was found paid, and the one the create made was
+                    # never handed out (it raised).
+                    raise _held_fee() from ex
+                if settled in ("attached", "paid_not_attached"):
+                    # A session carrying this claim was found paid: never "nothing was charged".
+                    raise HTTPException(503, FEE_CHECKOUT_UNCONFIRMED) from ex
+        if isinstance(ex, stripe.error.StripeError):
+            raise HTTPException(502, f"Could not start checkout: {ex}")
+        raise HTTPException(502, "Could not start checkout.")
+    if fee_claim and not await attach_checkout_fee(db, fee_claim, session["id"]):
+        # Another request recovered the claim meanwhile: this session must not be paid.
+        try:
+            await asyncio.to_thread(client.v1.checkout.sessions.expire, session["id"])
+        except Exception:
+            logger.exception("subscriptions.checkout could not expire a session whose fee claim was lost")
+        raise HTTPException(503, CHECKOUT_RETRY)
+    return session
+
+
+async def _open_fee_only_checkout(db, client, fee_claim: dict, *, metadata: dict, origin: str, tax_price_id: Optional[str],
+                                  is_live_session: bool, own_scope: bool = False, before_create=None):
+    """The reinstatement fee alone, on a Checkout of its own, for a barn that already has a plan: never a plan.
+    The payment intent carries the debt too, because a refund or chargeback sees only that, not the session.
+    ``own_scope``: a manager paid the fee on their own plan, so the page they return to says "paid" on that balance
+    and not on the barn's, which is on the same page. ``before_create`` is awaited last, just before the session is
+    created: the routes pass the shared-customer check there, so it is asked again after the reads in between."""
+    from core.dunning import FEE_CHECKOUT_EXPIRES_AFTER, FEE_DESCRIPTION
+    await _tax_fee_line_like(db, client, fee_claim, tax_price_id)
+    if before_create is not None:
+        await before_create()
+    session_metadata = {**metadata, **fee_claim["metadata"], "dunning_fee_claim": fee_claim["token"]}
+    return await _create_checkout_session(db, client, {
+        "mode": "payment",
+        "payment_method_types": ["card"],
+        "customer": fee_claim["customer"],
+        "line_items": [fee_claim["line_item"]],
+        "success_url": f"{origin}/billing/subscription?reinstatement=paid" + ("&scope=own" if own_scope else ""),
+        "cancel_url": f"{origin}/billing/subscription?cancelled=1",
+        "payment_intent_data": {"description": FEE_DESCRIPTION,
+                                "metadata": {"barn_id": metadata["barn_id"], **fee_claim["metadata"]}},
+        # A promotion code could discount the fee; any discount on it is support's call (#960 review).
+        "allow_promotion_codes": False,
+        "integration_identifier": _integration_identifier(),
+        "metadata": session_metadata,
+        "expires_at": int((datetime.now(timezone.utc) + FEE_CHECKOUT_EXPIRES_AFTER).timestamp()),
+        **_automatic_tax_params(is_live_session),
+    }, fee_claim)
+
+
+async def _refuse_fee_on_a_shared_customer(db, user: dict, barn: dict, fee_claim: dict, *, client) -> None:
+    """A fee-only Checkout opens on the customer the ended plan's row carries, not the account row's. On a person's
+    own account that customer is checked as the portal checks it: an old personal plan row can carry a barn's
+    customer, and a Checkout on it would show that account's billing details (CodeRabbit, #960). Refused with the
+    portal's words; nothing is sold and the fee goes back. A barn's own management is not checked, for the reason
+    the portal's guard is not: a member's old row carrying the barn's customer must not lock its managers out.
+
+    One case is let through (``_fee_customer_is_their_own_barns``; the group lead's ruling, 18 Nov 2026). It is asked
+    when the fee is claimed and again just before the session is created, from what is stored at each moment."""
+    from core.dunning import release_checkout_fee
+    if barn.get("id") != billing_workspace.personal_workspace_id(user):
+        return
+    if not await billing_workspace.customer_on_another_account(db, fee_claim.get("customer"), barn["id"]):
+        return
+    if await _fee_customer_is_their_own_barns(db, user, barn, fee_claim):
+        return
+    await release_checkout_fee(db, fee_claim, client=client)
+    raise HTTPException(409, dict(CUSTOMER_SHARED))
+
+
+async def _fee_customer_is_their_own_barns(db, user: dict, barn: dict, fee_claim: dict) -> bool:
+    """The one shared customer a person's own fee Checkout may open on (#960 round six, F1). A debt left on their own
+    account holds the barn they created, and the plan's Stripe customer went to that barn with the plan
+    (``core.barn_plan``), so the debt's row carries the barn's customer. All three must hold, each read now and
+    never taken from the request or the claim:
+
+    (i) the debt's row records the barn it holds (``dunning_holds_barn_id``, written only by the move);
+    (ii) this person may bill that barn today (``may_bill_barn``, the rule checkout applies);
+    (iii) no account other than their own and that barn holds the customer.
+
+    Then the Checkout shows them nothing they cannot already open as that barn's manager. Anyone else is refused as
+    before: a person who no longer manages the barn, a customer a third account also holds, a row with no record."""
+    from core.dunning import HOLDS_BARN_FIELD
+    row = await db.subscriptions.find_one({"stripe_subscription_id": fee_claim.get("subscription_id")},
+                                          {"_id": 0, HOLDS_BARN_FIELD: 1}) or {}
+    held = row.get(HOLDS_BARN_FIELD)
+    if not held:
+        return False
+    person = await db.users.find_one({"id": user.get("id")}, {"_id": 0})
+    if not person or not await billing_workspace.may_bill_barn(db, person, held):
+        return False
+    return not await billing_workspace.customer_on_another_account(db, fee_claim.get("customer"), barn["id"],
+                                                                   also=(held,))
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -1071,10 +1273,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # An account whose active subscription was sold by the App Store or
         # Google Play changes or cancels it there, never through a second
         # Stripe checkout. Read-only lookup, before any Stripe call.
+        # A debt's fee-only Checkout sells no plan, so it is no conflict (#960): the claim below decides.
+        from core.dunning import barn_debt
+        source_conflict = None
+        current_barn = await _resolve_barn(db, user, tier=tier)
         try:
-            await assert_no_active_source_conflict(db, await _resolve_barn(db, user, tier=tier), "stripe")
+            await assert_no_active_source_conflict(db, current_barn, "stripe")
         except SubscriptionSourceConflict as conflict:
-            raise HTTPException(409, conflict.detail)
+            if not ((await barn_debt(db, current_barn.get("id"))) or {}).get("fee_cents"):
+                raise HTTPException(409, conflict.detail)
+            source_conflict = conflict
         origin = (body.origin_url or "").rstrip("/")
         normalized_origin = _validate_origin_or_400(origin)
 
@@ -1110,7 +1318,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # One paid Stripe plan in force, no second Checkout (PLAN_IN_FORCE; the cross-source rule above is the same
         # rule for a store plan). Asked only of an account that has had a plan, and before any Stripe call:
         # nothing is created or expired for a refused request.
-        if prior_total and await _stripe_plan_in_force(db, barn["id"]):
+        # #960, the one kind of request that goes on: a barn with an ended plan that still owes. It is answered
+        # below, by what it owes: its reinstatement fee alone on a Checkout that sells no plan (the claim,
+        # ``fee_only``), or the sentence that says what is still owed (``debt_refusal``). ``plan_in_force`` lets
+        # nothing else come of the request: no plan session is looked for, made or handed back.
+        plan_in_force = bool(prior_total) and await _stripe_plan_in_force(db, barn["id"])
+        if plan_in_force and not await barn_debt(db, barn["id"]):
             raise HTTPException(409, dict(PLAN_IN_FORCE))
         try:
             invited = await provider_was_invited(db, user) if tier == "service_provider_premium" else False
@@ -1144,14 +1357,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         def answer(held: dict) -> dict:
             return {"url": held["url"], "session_id": held["id"], "tier": tier, "billing_cycle": cycle,
                     "trial_days": trial_days}
-        held = await checkout_in_flight.in_flight(db, client, user=user, account=barn, wanted=wanted)
+        held = None if plan_in_force else await checkout_in_flight.in_flight(db, client, user=user, account=barn, wanted=wanted)
         # The trial above was decided from a count made before Stripe was read. A plan stored for this account in
         # between (the webhook of a payment just made landing while this request read its session) changes that
         # answer, and the session about to be made, or an open one about to be handed back, would carry a second
         # trial. Refused once; the next press starts from the plan that is there (independent reviews, 14 Nov 2026).
         # In force is asked again whatever the count says: a plan stored earlier as incomplete is already counted,
         # and turns active without a new row (independent review, 15 Nov 2026).
-        if await _stripe_plan_in_force(db, barn["id"]):
+        if not plan_in_force and await _stripe_plan_in_force(db, barn["id"]):
             raise HTTPException(409, dict(PLAN_IN_FORCE))
         if await plans_ever_had(db, barn["id"]) != prior_total:
             raise HTTPException(409, dict(checkout_in_flight.JUST_CONFIRMED))
@@ -1196,17 +1409,70 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "integration_identifier": _integration_identifier(),
             "metadata": session_metadata,
         }
-        # Automatic tax is a separate, explicitly-flagged activation step —
-        # never bundled in by default even once live checkout itself is on.
-        if tax_at_checkout:
-            checkout_params["automatic_tax"] = {"enabled": True}
-            checkout_params["customer_update"] = {"address": "auto"}
-            checkout_params["billing_address_collection"] = "required"
+        # Automatic tax is a separate, explicitly-flagged activation step, never bundled in by default even once
+        # live checkout itself is on (``_tax_added_at_checkout``, decided once above as ``tax_at_checkout``).
+        checkout_params.update(_automatic_tax_params(is_live_session))
+        # #960 (founder decision, 3 Nov): a barn re-subscribing while an old debt is ended owing pays the $50
+        # reinstatement fee on this Checkout, as a one-time line (core.dunning.claim_checkout_fee).
+        from core.dunning import (FEE_CHECKOUT_EXPIRES_AFTER, CheckoutFeeUnavailable, claim_checkout_fee, debt_refusal,
+                                  release_checkout_fee, unseen_stripe_plan)
         try:
-            session = client.v1.checkout.sessions.create(params=checkout_params)
-        except stripe.error.StripeError as ex:
-            logger.exception("subscriptions.checkout create failed")
-            raise HTTPException(502, f"Could not start checkout: {ex}")
+            fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
+        except CheckoutFeeUnavailable as unavailable:
+            raise _fee_unavailable(unavailable.held_for_seconds)
+        if fee_claim and fee_claim["fee_only"]:
+            # The barn already has a live plan: the fee alone, on a Checkout of its own, never a second plan.
+            # That Checkout opens on the ended plan's customer, so it is checked as the fee route checks it.
+            # It is not a plan Checkout, so it is not remembered as the account's one in flight
+            # (core.checkout_in_flight): the claim on the debt's row is what keeps it to one live session.
+            async def still_theirs():
+                await _refuse_fee_on_a_shared_customer(db, user, barn, fee_claim, client=client)
+            await still_theirs()
+            session = await _open_fee_only_checkout(db, client, fee_claim, metadata=session_metadata, origin=normalized_origin,
+                                                    tax_price_id=price_id, is_live_session=is_live_session,
+                                                    before_create=still_theirs)
+            return {"url": session["url"], "session_id": session["id"], "tier": tier, "billing_cycle": cycle,
+                    "trial_days": None, "fee_only": True}
+        if source_conflict:
+            if fee_claim:
+                await release_checkout_fee(db, fee_claim, client=client)
+            raise HTTPException(409, source_conflict.detail)
+        if not fee_claim:
+            debt = await barn_debt(db, barn["id"])
+            if debt and debt["live_plan"]:
+                # A plan is live and the old debt stands: nothing here may sell a second plan.
+                raise HTTPException(409, debt_refusal(debt))
+        if plan_in_force:
+            # A plan is in force and what was claimed is not the fee alone (the debt's fee is billed elsewhere, or the
+            # plan in force sits on another customer than the debt's): the fee goes back and no second plan is sold.
+            if fee_claim:
+                await release_checkout_fee(db, fee_claim, client=client)
+            raise HTTPException(409, dict(PLAN_IN_FORCE))
+        # What our rows can't show: a plan paid for whose webhook never landed. Unreadable counts as there.
+        try:
+            plan_unseen = await unseen_stripe_plan(db, barn["id"], customer_id, client=client)
+        except Exception:
+            logger.exception("subscriptions.checkout could not read the customer's plans")
+            plan_unseen = True
+        if plan_unseen:
+            if fee_claim:
+                await release_checkout_fee(db, fee_claim, client=client)
+            raise HTTPException(503, PLAN_STILL_SETTING_UP)
+        if fee_claim:
+            await _tax_fee_line_like(db, client, fee_claim, price_id)
+            checkout_params["line_items"].append(fee_claim["line_item"])
+            # The claim's token lets a recovery find this session if it is never attached.
+            checkout_params["metadata"] = {**session_metadata, **fee_claim["metadata"],
+                                           "dunning_fee_claim": fee_claim["token"]}
+            sub_data["metadata"].update(fee_claim["metadata"])
+            checkout_params["expires_at"] = int((datetime.now(timezone.utc) + FEE_CHECKOUT_EXPIRES_AFTER).timestamp())
+            # A promotion code could discount the fee; any discount on it is support's call (#960 review).
+            checkout_params["allow_promotion_codes"] = False
+        session = await _create_checkout_session(db, client, checkout_params, fee_claim)
+        # From here the session exists, and a fee on it is attached to it. When the lines below withdraw the session
+        # (it lost the race to be the one remembered, or a plan was stored meanwhile), nothing is put back by hand:
+        # a session that expires unpaid leaves the fee owed, and the next Checkout's claim adds the line again
+        # (core.dunning.claim_checkout_fee).
         if not await checkout_in_flight.remember(db, user=user, account=barn, session_id=session["id"],
                                                  plan_tier_code=tier, billing_cycle=cycle, wanted=wanted):
             # Another request for this account or this person remembered its session first (two tabs, or two
@@ -1238,6 +1504,51 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "billing_cycle": cycle,
             "trial_days": trial_days,
         }
+
+    # ------------------------------------------------------------------
+    # Reinstatement fee, for a barn that keeps the plan it has (#960)
+    # ------------------------------------------------------------------
+    @router.post("/subscriptions/reinstatement-fee/checkout")
+    async def reinstatement_fee_checkout(body: FeeCheckoutBody, user=Depends(get_current_user)):
+        """Sells the fee and nothing else, so the button that says so can't do anything different. A store plan is
+        no obstacle: this is not a second plan.
+
+        The account is the one GET /subscriptions/me shows the debt for (_billing_account): the barn for its
+        management, and for anyone else, or a manager asking for "own", their own account. A personal plan can end
+        owing a fee like any other, and the barn its buyer stands in is never theirs to pay for."""
+        from core.billing_access import require_not_minor
+        from core.dunning import CheckoutFeeUnavailable, claim_checkout_fee, release_checkout_fee
+        require_not_minor(user)
+        barn, _subscription, _own = await _billing_account(db, user, body.scope)   # judges the scope itself
+        await _require_may_bill(db, user, barn)
+        normalized_origin = _validate_origin_or_400((body.origin_url or "").rstrip("/"))
+        is_live_session = _require_stripe_session_guard("checkout")
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        try:
+            fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
+        except CheckoutFeeUnavailable as unavailable:
+            raise _fee_unavailable(unavailable.held_for_seconds)
+        if not fee_claim:
+            raise HTTPException(409, "There is no reinstatement fee left to pay.")
+        if not fee_claim["fee_only"]:
+            await release_checkout_fee(db, fee_claim, client=client)
+            raise HTTPException(409, "Your reinstatement fee is paid when you choose a plan.")
+        # The Checkout opens on the customer the ended plan's row carries. On a person's own account that is
+        # checked as the portal checks it: an old personal plan row can carry a barn's customer, and a Checkout on
+        # it would show that account's billing details (CodeRabbit, #960). Nothing is sold, and the fee goes back.
+        async def still_theirs():
+            await _refuse_fee_on_a_shared_customer(db, user, barn, fee_claim, client=client)
+        await still_theirs()
+        # Any plan's price sets how the fee line is taxed: this barn may have no Stripe plan of its own.
+        plans = await db.plans.find({"active": True}, {"_id": 0, "stripe_price_id_monthly": 1}).to_list(length=50)
+        session = await _open_fee_only_checkout(
+            db, client, fee_claim, origin=normalized_origin, is_live_session=is_live_session,
+            tax_price_id=next((p["stripe_price_id_monthly"] for p in plans if p.get("stripe_price_id_monthly")), None),
+            metadata={"barn_id": barn["id"], "billing_scope": barn.get("billing_scope") or "facility",
+                      "account_type": barn.get("account_type") or "facility", "owner_user_id": user["id"],
+                      "equinesync_managed": "true"},
+            own_scope=body.scope == OWN_SCOPE, before_create=still_theirs)
+        return {"url": session["url"], "session_id": session["id"]}
 
     # ------------------------------------------------------------------
     # Customer Portal
@@ -1285,7 +1596,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_stripe_session_guard("portal")
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         try:
-            session = client.v1.billing_portal.sessions.create(params={
+            session = await asyncio.to_thread(client.v1.billing_portal.sessions.create, params={
                 "customer": customer_id,
                 "return_url": f"{normalized_origin}/billing/subscription",
             })
@@ -1320,10 +1631,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # status, the page offered buttons the server refused every time). ``stripe_plan_in_force`` is about the
         # account shown; ``plan_in_force_tiers`` is every tier a press would be refused for, whichever account it bills.
         shown = await _stripe_plan_in_force(db, barn["id"])
-        in_force = {"stripe_plan_in_force": shown,
-                    "plan_in_force_tiers": await _tiers_a_plan_in_force_refuses(db, user, {barn["id"]: shown})}
+        extra = {"stripe_plan_in_force": shown,
+                 "plan_in_force_tiers": await _tiers_a_plan_in_force_refuses(db, user, {barn["id"]: shown})}
+        # #960: what an ended plan still owes, for whoever may pay it. Nothing is added when nothing is owed. It is the
+        # debt of the account just resolved: the barn for its management, a person's own account for everyone else.
+        from core.dunning import barn_debt
+        debt = await barn_debt(db, barn["id"], fresh_links=True)
+        if debt and await billing_workspace.may_bill_barn(db, user, barn.get("id")):
+            extra["debt"] = {"fee_cents": debt["fee_cents"], "fee_next_cents": debt["fee_next_cents"],
+                             "fee_confirmed": debt["fee_confirmed"], "balance_cents": debt["balance_cents"],
+                             "invoice_urls": debt["invoice_urls"], "fee_only": debt["live_plan"],
+                             "tax_at_checkout": _tax_added_at_checkout(_live_key_in_use()),
+                             "fee_billed_elsewhere": debt["fee_billed_elsewhere"],
+                             **({"fee_billed_elsewhere_words": debt["fee_billed_elsewhere_words"]}
+                                if debt["fee_billed_elsewhere"] else {})}
         if not sub:
-            return {"barn_id": barn["id"], "subscription": None, "account": account, **in_force}
+            return {"barn_id": barn["id"], "subscription": None, "account": account, **extra}
         # An allowlist, not a list of what to strip: the row's own id IS the raw Stripe subscription id, and rows
         # carry provider ids, account and buyer ids, and who comped or voided a plan and why.
         safe = {k: sub[k] for k in SUBSCRIPTION_VIEW_FIELDS if k in sub}
@@ -1332,7 +1655,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # instead of the Stripe portal for store-sourced rows.
         safe["billing_provider"] = subscription_provider(sub)
         safe["manage_through"] = manage_through_for(sub)
-        return {"barn_id": barn["id"], "subscription": safe, "account": account, **in_force}
+        return {"barn_id": barn["id"], "subscription": safe, "account": account, **extra}
 
     # ------------------------------------------------------------------
     # Webhook — 15.A scope: ONLY checkout.session.completed handled.

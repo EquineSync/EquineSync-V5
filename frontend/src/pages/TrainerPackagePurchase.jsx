@@ -22,6 +22,8 @@ export function headline(row, paid) {
   if (row === null) return "We could not find this purchase.";
   if (row.status === "active" || row.status === "depleted") return "Paid — your lesson credits are ready.";
   if (row.status === "refunded") return "This purchase was refunded.";
+  // #1775: a bank account that failed microdeposit verification was never debited, so nothing was returned.
+  if (row.status === "failed" && row.settlement_status === "verification_failed") return "Your bank account could not be verified; this purchase is cancelled.";
   if (row.status === "failed") return "Your bank transfer was returned; this purchase is cancelled.";
   if (row.payment_rail === "bank_transfer" && row.settlement_status === "processing") return "Thanks — your bank transfer is processing.";
   if (paid) return "Thanks — your payment is being confirmed.";
@@ -100,7 +102,12 @@ export default function TrainerPackagePurchase() {
                 Your bank transfer is processing. Lesson credits become available once it settles, usually within 4 business days; you will see them here and your trainer will be told. Nothing further is needed from you.
               </div>
             )}
-            {row.status === "failed" && (
+            {row.status === "failed" && row.settlement_status === "verification_failed" && (
+              <div className="text-[13px] text-equine-inkMuted" data-testid="trainer-package-purchase-failed">
+                Your bank account could not be verified, so no payment was taken and no lesson credits were issued. No fee applies. You can buy the package again with a card or another bank account.
+              </div>
+            )}
+            {row.status === "failed" && row.settlement_status !== "verification_failed" && (
               <div className="text-[13px] text-equine-inkMuted" data-testid="trainer-package-purchase-failed">
                 Your bank transfer was returned unpaid. No lesson credits were issued and this purchase is cancelled. A ${((row.returned_payment_fee_due_cents ?? 2500) / 100).toFixed(2)} returned-payment fee applies. You can buy the package again by card.
               </div>

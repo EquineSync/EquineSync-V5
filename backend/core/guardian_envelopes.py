@@ -287,6 +287,12 @@ async def _still_verified(db, parent: Dict[str, Any], guardian_user_id: Optional
     return gate["decision"] == DECISION_ALLOW and guardian_user_id in [str(q) for q in gate.get("qualifying_guardian_user_ids") or []]
 
 
+async def still_verified(db, parent: Dict[str, Any], guardian_user_id: Optional[str]) -> bool:
+    """The same guard, by a public name, for whoever must know at read time whether a guardian still qualifies
+    (FF-30-R006 F1c: opening a minor's stored signed copy)."""
+    return await _still_verified(db, parent, guardian_user_id)
+
+
 async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]) -> None:
     """Void one open copy: one voider at a time (a claim, reclaimed after five
     minutes), retried briefly, then by the sweep with a back-off, and handed

@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from pymongo.errors import DuplicateKeyError
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from core import field_reliability as _fr
 from pydantic import BaseModel, EmailStr, Field, FiniteFloat
@@ -75,6 +75,12 @@ class RiderIn(BaseModel):
     photo_url: Optional[str] = None
 
 
+class RiderProfileLinkIn(BaseModel):
+    student_profile_id: Optional[str] = Field(max_length=256)
+    expected_version: int = Field(ge=0)
+    request_id: str = Field(min_length=6, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class RiderAgeIn(BaseModel):
     """F-25-1: record or correct a rider's age or date of birth. A correction (an age already on record) needs a
     reason (founder answer 23; core/barn_age_corrections)."""
@@ -107,6 +113,8 @@ class MedLogIn(BaseModel):
 
 
 MED_LOG_NOTE_LIMIT = 5000
+# A rider record's fields that only staff read (GET /riders): who made it (#1736).
+_STAFF_ONLY_RIDER_FIELDS = frozenset({"created_by"})
 
 
 class MedLogPatchIn(BaseModel):
@@ -456,13 +464,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def list_riders(user=Depends(get_current_user)):
         if is_provider_user(user):
             return []
-        # Safeguarding, 2 Oct 2026: staff see the barn's riders; every other
-        # account sees only the riders it may act for (core/rider_access.py).
-        # Phase 6C ordering kept: newest first.
-        if rider_access.is_rider_staff(user):
+        if user.get("role") in rider_access.RIDER_MANAGE_ROLES:
             rows = await db.riders.find(barn_filter(user), {"_id": 0}).sort("created_at", -1).to_list(length=500)
         else:
-            rows = await rider_access.riders_visible_to(db, user)
+            related = await rider_access.riders_visible_to(
+                db, user, guardian_authority_as_of=datetime.now(timezone.utc),
+            )
+            # The family projection withholds who created the rider record (#1736).
+            rows = [{k: v for k, v in r.items() if k not in _STAFF_ONLY_RIDER_FIELDS} for r in related]
         # F-25-1: older records may carry no age; staff see which ones need it.
         return [{**r, "needs_age": rider_access.rider_needs_age(r)} for r in rows]
 
@@ -562,6 +571,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                            resource_type="rider", resource_id=rider_id, metadata={"account_user_id": account_id})
         return result
 
+    @router.get("/rider-profile-links")
+    async def rider_profile_link_directory(after: Optional[str] = None, rider_id: Optional[str] = None,
+                                          limit: int = Query(50, ge=1, le=100),
+                                          user=Depends(get_current_user)):
+        from core import rider_profile_links
+        return await rider_profile_links.directory(db, user, after, limit, rider_id)
+
+    @router.get("/rider-profile-links/students")
+    async def rider_profile_link_students(after: Optional[str] = None, limit: int = Query(50, ge=1, le=100),
+                                         user=Depends(get_current_user)):
+        from core import rider_profile_links
+        return await rider_profile_links.students(db, user, after, limit)
+
+    @router.put("/rider-profile-links/{rider_id}")
+    async def change_rider_profile_link(rider_id: str, body: RiderProfileLinkIn, user=Depends(get_current_user)):
+        from core import rider_profile_links
+        return await rider_profile_links.write(db, user, rider_id, body.student_profile_id,
+                                              expected=body.expected_version, request_id=body.request_id)
+
     @router.post("/riders")
     async def create_rider(body: RiderIn, user=Depends(get_current_user)):
         if is_provider_user(user):
@@ -576,16 +604,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # silently refused on every payment path, because an unknown age fails
         # closed. The age or date of birth is required at creation.
         status = rider_access.minor_status_for_rider_fields(body.age, body.birthdate)
+        from core import student_profile_ties
         from core.quick_add_commands import refusal_writes_nothing
-        async with refusal_writes_nothing():  # a pure check of the form's own fields
+        async with refusal_writes_nothing():  # checks of the form's own fields, and one read; nothing is written yet
             if status == "unknown":
                 raise HTTPException(422, "Enter the rider's age or date of birth. It decides whether a guardian is needed before any payment.")
+            # #1736: the tie to a student profile is barn management's to write, to a current profile in this barn.
+            tie = await student_profile_ties.check(db, user, body.student_profile_id, record="rider record")
         doc = body.model_dump()
+        doc["student_profile_id"] = tie   # as checked: without surrounding spaces, or None
         doc["minor_status"] = status
         doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by": user.get("id")})
         stamp_barn(user, doc)
         from core.quick_add_commands import insert_record as insert_quick_record
-        await insert_quick_record(db,"riders",doc)
+        if tie:
+            from core import rider_profile_links
+            async with refusal_writes_nothing(also=(rider_profile_links.NoRiderInsert,)):
+                await rider_profile_links.write(db, user, doc["id"], tie, new_rider=doc)
+        else:
+            await insert_quick_record(db, "riders", doc)
         return clean(doc)
 
     async def _authors_for_readers(user, rows):
