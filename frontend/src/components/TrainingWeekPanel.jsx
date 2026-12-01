@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
+import React, { useCallback, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
+import { api, sessionIdentity } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import TrainingWorkRecord from "./TrainingWorkRecord";
 import { useWeekRead, WeekReadState } from "./TrainingWeekRead";
@@ -38,31 +38,51 @@ function Session({ item, date, canOpenWork, onSelect }) {
 
 export default function TrainingWeekPanel({ horseId, user, scope, ownerView = false }) {
   if (scope.locked || !user?.id) return null;
-  return <HorseWeek key={JSON.stringify([horseId, user.id, user.role, scope.barnId, ownerView])}
+  return <HorseWeek key={JSON.stringify([horseId, user.id, user.role, scope.barnId, ownerView, sessionIdentity?.version()])}
     horseId={horseId} user={user} scope={scope} ownerView={ownerView} />;
 }
 
-function HorseWeek(props) {
+function HorseWeek({ scope, ...props }) {
   const [page, setPage] = useState({ weekOf: null, returnTo: null });
-  return <WeekPage key={page.weekOf || "current"} {...props} {...page} setPage={setPage} />;
+  const currentVisit = useRef(null);
+  const inFlight = useRef(new Set());
+  const [pendingKeys, setPendingKeys] = useState([]);
+  const captureScope = scope.capture;
+  const capture = useCallback(() => {
+    const current = captureScope();
+    const session = sessionIdentity?.version();
+    return () => current() && session === sessionIdentity?.version();
+  }, [captureScope]);
+  // Week navigation replaces the editor, but the mounted horse still owns its outstanding command.
+  const beginCommand = key => {
+    const commands = inFlight.current;
+    if (commands.has(key)) return null;
+    commands.add(key);
+    setPendingKeys([...commands]);
+    return () => {
+      commands.delete(key);
+      setPendingKeys([...commands]);
+    };
+  };
+  return <WeekPage key={page.weekOf || "current"} {...props} scope={{ ...scope, capture }} {...page} setPage={setPage}
+    currentVisit={currentVisit} pendingKeys={pendingKeys} beginCommand={beginCommand} />;
 }
 
-function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }) {
+function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage, currentVisit, pendingKeys, beginCommand }) {
   const canOpenWork = !ownerView && ["admin", "barn_manager", "trainer"].includes(user.role);
   const [selection, setSelection] = useState(null);
   const [terminal, setTerminal] = useState("");
   const [notice, setNotice] = useState(null);
   const outcome = useRef(null);
   const selectedDetail = useRef(null);
-  const activeMonday = useRef(null);
-  const inFlight = useRef(new Set());
-  const [pendingKeys, setPendingKeys] = useState([]);
+  const visitId = useId();
   const { requestConfig, capture } = scope;
   const signedOut = useCallback(() => {
-    activeMonday.current = null;
+    if (currentVisit.current?.id !== visitId) return;
+    currentVisit.current = null;
     setNotice(null);
     setTerminal("signedOut");
-  }, []);
+  }, [currentVisit, visitId]);
   const load = useCallback(async (requestedWeek = weekOf) => {
     const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-week`,
       requestedWeek === null ? requestConfig : { ...requestConfig, params: { week_of: requestedWeek } });
@@ -76,29 +96,34 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
     return data;
   }, [horseId, weekOf, requestConfig]);
   const read = useWeekRead(load, capture, signedOut, { retainOnRefreshFailure: true });
+  const refreshWeek = read.refresh;
   const displayedMonday = terminal ? null : read.data?.week_of;
-  useLayoutEffect(() => {
-    activeMonday.current = displayedMonday;
-    return () => { activeMonday.current = null; };
-  }, [displayedMonday]);
+  // An explicit return may still be loading a pre-commit snapshot. Refresh supersedes that GET.
+  const monday = displayedMonday ?? (["loading", "refreshing"].includes(read.state) ? weekOf : null);
+  useImperativeHandle(currentVisit, () => terminal ? null : ({
+    id: visitId,
+    monday,
+    synchronize(result, rowId, savedVersion) {
+      const detail = selectedDetail.current?.id === rowId ? selectedDetail.current : null;
+      if (result === "saved" || result === "conflict") {
+        refreshWeek(monday);
+        if (result === "saved") detail?.reconcile(savedVersion);
+        else detail?.refresh();
+      } else if (result === "refused") detail?.reauthorize();
+    },
+  }), [terminal, visitId, monday, refreshWeek]);
   useEffect(() => { if (notice || terminal) outcome.current?.focus(); }, [notice, terminal]);
   const move = offset => {
     const monday = read.data.week_of;
     setPage({ weekOf: weekDate(monday, offset), returnTo: monday });
   };
-  // Reserve synchronously across editor remounts. The snapshot disables just that record/version.
-  const beginCommand = key => {
-    const commands = inFlight.current;
-    if (commands.has(key)) return null;
-    commands.add(key);
-    setPendingKeys([...commands]);
-    return () => {
-      commands.delete(key);
-      setPendingKeys([...commands]);
-    };
-  };
   const settleCommand = (result, action, row, originatingEditor, savedVersion) => {
-    if (!displayedMonday || activeMonday.current !== displayedMonday) return false;
+    const visit = currentVisit.current;
+    if (!displayedMonday || visit?.monday !== displayedMonday) return false;
+    if (visit.id !== visitId) {
+      visit.synchronize(result, row.id, savedVersion);
+      return false;
+    }
     const record = `${row.date}, slot ${row.slot}`;
     const detail = selectedDetail.current?.id === row.id ? selectedDetail.current : null;
     switch (result) {
@@ -108,7 +133,7 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
       case "refused":
         if (originatingEditor) {
           // Preserve the current editor's neutral refusal. A detached refusal belongs to its record alone.
-          activeMonday.current = null;
+          currentVisit.current = null;
           setNotice(null);
           setTerminal("refused");
         } else {

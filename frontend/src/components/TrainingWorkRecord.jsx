@@ -53,21 +53,26 @@ export default function TrainingWorkRecord({ selection, horseId, scope, user, zo
   const row = matched && receipt?.id === matched.id && receipt.version > matched.version ? receipt : matched;
   const version = row?.version;
   const refreshing = read.state === "refreshing";
+  const reauthorize = useCallback(() => {
+    setReceipt(null);
+    retry(); // Only a fresh matching queue row can restore the detail.
+  }, [retry]);
   useImperativeHandle(detailRef, () => ({
     id: selection.id,
     refresh,
-    reauthorize() {
-      setReceipt(null);
-      retry(); // Hide the refused detail while checking the independently dated queue.
-    },
+    reauthorize,
     reconcile(savedVersion) {
       if (version === undefined || version < savedVersion) retry();
       else if (refreshing) refresh(); // Supersede the older read and keep the current-version draft.
     },
-  }), [selection.id, version, refreshing, retry, refresh]);
+  }), [selection.id, version, refreshing, retry, refresh, reauthorize]);
+  if (read.state === "refused" || (read.state === "ready" && !matched)) return <>
+    {read.state === "refused" ? <WeekReadState state="refused" /> :
+      <p>{read.data.truncated ? "The queue was limited. This record could not be loaded." :
+        "No work record available for this session."}</p>}
+    <button type="button" className="btn-secondary" onClick={reauthorize}>Retry work record</button>
+  </>;
   if (read.state !== "ready" && !(refreshing && read.data?.row)) return <WeekReadState {...read} name="the work record" />;
-  if (!matched) return <p>{read.data.truncated ? "The queue was limited. This record could not be loaded." :
-    "No work record available for this session."}</p>;
   const key = JSON.stringify([row.id, row.version]);
   const busy = pendingKeys.includes(key);
   return <>

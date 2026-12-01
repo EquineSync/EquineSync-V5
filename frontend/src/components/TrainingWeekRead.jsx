@@ -32,13 +32,15 @@ export function useWeekRead(load, capture, onSignedOut, { retainOnRefreshFailure
     load(attempt.target).then(data => {
       if (isCurrent()) setRead({ state: "ready", data });
     }).catch(error => {
-      if (!isCurrent()) return;
+      if (!current()) return;
       const state = readFailure(error);
+      // The visit owns a terminal sign-in result even after its requesting editor closes.
+      if (state === "signedOut") onSignedOut();
+      if (!live || generation.current !== attempt.id) return;
       if (refreshing && retainOnRefreshFailure && transientReadFailure(error)) {
         setRead(previous => ({ state, data: previous.data }));
       } else {
         setRead({ state });
-        if (state === "signedOut") onSignedOut();
       }
     });
     return () => { live = false; };
