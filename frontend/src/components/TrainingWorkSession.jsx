@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { readFailure } from "../lib/readFailure";
 import { useRequestIds } from "../lib/riderAssessments";
@@ -48,13 +48,17 @@ function confirmsSave(action, actual, fields, previous) {
 
 const performerRow = row => typeof row.full_name === "string";
 
-function CompletionForm({ row, requestConfig, onUnavailable, busy, save }) {
+function CompletionForm({ row, requestConfig, onUnavailable, onChanged, busy, save }) {
   const roster = useWorkOptions(`/training-work/${encodeURIComponent(row.id)}/performer-options`,
     requestConfig, performerRow, onUnavailable);
   const [performer, setPerformer] = useState("");
   const [segments, setSegments] = useState([emptySegment()]);
   const [notes, setNotes] = useState("");
   const people = workChoiceLabels(roster.rows.map(person => [person.id, person.full_name]), "performer", Boolean(roster.next));
+  const conflict = roster.code === 409;
+  useEffect(() => {
+    if (conflict) onChanged();
+  }, [conflict, onChanged]);
 
   function changeSegment(index, change) {
     setSegments(rows => rows.map((segment, i) => i === index ? { ...segment, ...change } : segment));
@@ -69,7 +73,7 @@ function CompletionForm({ row, requestConfig, onUnavailable, busy, save }) {
       reload: () => { setPerformer(""); roster.reload(); },
     });
   }
-  if (roster.code === 409) return <p role="status">Completion is unavailable. Return to the queue to review this session.</p>;
+  if (conflict) return null;
   if (roster.status === "ready" && !roster.rows.length) return <p>No performers are available to select.</p>;
   return <form onSubmit={submit}>
     <OptionPages read={roster} noun="Performers" disabled={busy} />
@@ -163,6 +167,10 @@ export default function TrainingWorkSession({ row, requestConfig, horseName, wor
   useEffect(() => { if (outcome) message.current?.focus(); }, [outcome]);
 
   const recordedLabel = performerLabel && performerLabel.id === row.completion?.performer_user_id ? performerLabel.text : null;
+  const markChanged = useCallback(() => {
+    setChanged(true);
+    setOutcome({ ok: false, text: "The session changed. Return to the queue to review the current record again." });
+  }, []);
 
   async function save(action, fields, success, selectedPerformer) {
     if (inFlight.current || changed) return;
@@ -187,8 +195,7 @@ export default function TrainingWorkSession({ row, requestConfig, horseName, wor
         if (data.version === row.version + 1) throw new Error();
         // A logged retry returns current work. Reopen through the dated queue before using it.
         reset();
-        setChanged(true);
-        setOutcome({ ok: false, text: "The session changed. Return to the queue to review the current record again." });
+        markChanged();
         return;
       }
       reset();
@@ -206,9 +213,9 @@ export default function TrainingWorkSession({ row, requestConfig, horseName, wor
         setOutcome({ ok: false, text: "That performer is no longer available. Choose a current performer." });
         return;
       }
-      if (status === 409) setChanged(true);
-      setOutcome({ ok: false, text: status === 409 ? "The session changed. Return to the queue to review it again."
-        : status === 422 ? "Check the session details and try again." : "The save could not be confirmed. Try again." });
+      if (status === 409) { markChanged(); return; }
+      setOutcome({ ok: false, text: status === 422 ? "Check the session details and try again."
+        : "The save could not be confirmed. Try again." });
     } finally {
       inFlight.current = false;
       if (mounted.current) { setBusy(false); onBusyChange(false); }
@@ -227,7 +234,7 @@ export default function TrainingWorkSession({ row, requestConfig, horseName, wor
     {workContext && <p>{workContext}</p>}
     {outcome && <p ref={message} tabIndex={-1} role={outcome.ok ? "status" : "alert"}>{outcome.text}</p>}
     {!changed && (row.state === "open"
-      ? <CompletionForm {...{ row, requestConfig, onUnavailable, busy, save }} />
+      ? <CompletionForm {...{ row, requestConfig, onUnavailable, busy, save }} onChanged={markChanged} />
       : <AfterCompletion row={row} busy={busy} save={save} performerLabel={recordedLabel} />)}
   </section>;
 }

@@ -13,7 +13,7 @@ const planningRow = row => typeof row.horse_id === "string" && row.horse_id &&
   typeof row.horse_name === "string" && typeof row.label === "string" && isoDay.test(row.effective_from) &&
   (row.effective_to === null || isoDay.test(row.effective_to));
 
-function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unavailable, busy, loadingPage, setBusy }) {
+function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unavailable, busy, loadingPage, partial, setBusy }) {
   const [enrollmentId, setEnrollmentId] = useState("");
   const [day, setDay] = useState(today);
   const [slot, setSlot] = useState("1");
@@ -29,7 +29,7 @@ function PlanEnrollment({ eligible, horseId, today, requestConfig, onSaved, unav
   }, []);
   useEffect(() => { if (notice) outcome.current?.focus(); }, [notice]);
 
-  const showPeriods = new Set(eligible.map(row => row.label)).size < eligible.length;
+  const showPeriods = partial || new Set(eligible.map(row => row.label)).size < eligible.length;
   const enrollment = eligible.find(row => row.id === enrollmentId);
 
   async function submit(event) {
@@ -113,7 +113,8 @@ function PlanHorses({ requestConfig, today, onSaved, onUnavailable, onBusyChange
   };
   const [terminal, setTerminal] = useState(null);
   const read = useWorkOptions("/training-work/planning-options", requestConfig, planningRow, setTerminal);
-  const horses = workChoiceLabels(read.rows.map(row => [row.horse_id, row.horse_name]), "horse", Boolean(read.next));
+  const partial = Boolean(read.next);
+  const horses = workChoiceLabels(read.rows.map(row => [row.horse_id, row.horse_name]), "horse", partial);
   const terminalOutcome = useRef(null);
   useEffect(() => {
     if (terminal) {
@@ -135,7 +136,7 @@ function PlanHorses({ requestConfig, today, onSaved, onUnavailable, onBusyChange
         </select>
       </label>
       {horseId && <PlanEnrollment key={horseId} eligible={read.rows.filter(row => row.horse_id === horseId)}
-        {...{ horseId, today, requestConfig, onSaved, busy }} loadingPage={read.status === "loading"} setBusy={changeBusy}
+        {...{ horseId, today, requestConfig, onSaved, busy, partial }} loadingPage={read.status === "loading"} setBusy={changeBusy}
         unavailable={setTerminal} />}
     </>}
   </section>;
