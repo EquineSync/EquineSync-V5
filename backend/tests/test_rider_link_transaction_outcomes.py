@@ -46,29 +46,27 @@ def test_aborted_rider_insert_then_refused_retry_releases_the_original_quick_add
     assert setup_links.notifications.count_documents({"event_type": KIND}) == 2
 
 
-def test_unknown_commit_result_retries_commit_without_recreating_the_rider(client, setup_links, monkeypatch):
-    original = AsyncIOMotorClientSession.commit_transaction
-    insert = quick_add_commands.insert_record
-    commits, inserts = [], []
+def test_unconfirmed_commit_keeps_the_key_and_recovers_the_one_persisted_rider(client, setup_links, monkeypatch):
+    original = AsyncIOMotorClientSession.with_transaction
+    commits = []
 
-    async def lose_first_ack(session):
-        await original(session)
-        commits.append(True)
-        if len(commits) == 1:
-            raise OperationFailure("Synthetic lost commit reply", 91, {"errorLabels": ["UnknownTransactionCommitResult"]})
-
-    async def count_insert(*args, **kwargs):
-        inserts.append(True)
-        return await insert(*args, **kwargs)
+    async def lose_reply(session, callback, **kwargs):
+        result = await original(session, callback, **kwargs)
+        commits.append(result["id"])
+        raise OperationFailure("Synthetic unavailable final commit acknowledgement", 50,
+                               {"errorLabels": ["UnknownTransactionCommitResult"]})
 
     hdr = {**headers("manager_br"), "X-Editor-Request-ID": "committed-rider-retry"}
     body = {"full_name": "Committed Riley", "age": 15, "student_profile_id": "child-a"}
     with monkeypatch.context() as patch:
-        patch.setattr(AsyncIOMotorClientSession, "commit_transaction", lose_first_ack)
-        patch.setattr(quick_add_commands, "insert_record", count_insert)
-        result = ok(client.post("/api/riders", headers=hdr, json=body))
-    assert (len(inserts), len(commits)) == (1, 2)
-    assert ok(client.post("/api/riders", headers=hdr, json=body))["id"] == result["id"]
+        patch.setattr(AsyncIOMotorClientSession, "with_transaction", lose_reply)
+        unknown = client.post("/api/riders", headers=hdr, json=body)
+    assert len(commits) == 1 and unknown.status_code == 503
+    assert unknown.json().get("code") != "quick_add_rejected"
+    claim = setup_links.quick_add_command_receipts.find_one({"request_id": "committed-rider-retry"})
+    assert claim["state"] == "pending"
+    assert ok(client.post("/api/riders", headers=hdr, json=body))["id"] == commits[0]
+    assert setup_links.quick_add_command_receipts.find_one({"_id": claim["_id"]})["reconciled_from_domain_proof"] is True
     assert setup_links.riders.count_documents({"full_name": body["full_name"]}) == 1
     assert setup_links.notifications.count_documents({"event_type": KIND}) == 2
 
@@ -136,6 +134,9 @@ def test_restore_cannot_report_no_hold_during_a_continuously_held_handover(clien
         # The new full hold starts before the older limited hold ends.
         full = file_report(client)["id"]
         ok(restore(client, later))
+        standing = setup_links.guardian_links.find_one({"student_profile_id": "child-a", "guardian_user_id": "guardian_br",
+                                                       "status": "active"})
+        ok(client.post(f"/api/student-profiles/child-a/guardian-links/{standing['id']}/revoke", headers=headers("manager_br")))
         return full
 
     async def switch_after_report_read(cursor, *args, **kwargs):
