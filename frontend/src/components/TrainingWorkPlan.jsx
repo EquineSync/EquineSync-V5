@@ -134,9 +134,9 @@ function PlanHorses({ requestConfig, today, queueReady = true, onSaved, onUnavai
   if (terminal) return <div ref={terminalOutcome} tabIndex={-1}>
     {terminal === "signedOut" ? <SignInAgain testid="work-plan" /> : <p role="status">Work planning is unavailable.</p>}
   </div>;
-  if (read.status === "ready" && !horses.size) return <p role="status">No horses are available to plan work.</p>;
   return <section aria-label="Plan day-assigned work" className="space-y-3">
-    <OptionPages read={read} noun="Planning options" disabled={busy} pickerRef={horsePicker} />
+    <OptionPages read={read} noun="Planning options" disabled={busy} pickerRef={horsePicker}
+      emptyMessage="No horses are available to plan work." refreshEmpty={false} />
     {horses.size > 0 && <>
       <label className="block">Horse
         <select ref={horsePicker} className={controlClass} value={horseId} onChange={e => setHorseId(e.target.value)} disabled={busy || !queueReady}>

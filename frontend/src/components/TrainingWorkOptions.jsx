@@ -49,8 +49,9 @@ export function useWorkOptions(path, requestConfig, valid, onUnavailable) {
   return { ...read, loadPage, reload };
 }
 
-export function OptionPages({ read, noun, disabled, pickerRef, emptyMessage }) {
+export function OptionPages({ read, noun, disabled, pickerRef, emptyMessage, refreshEmpty = true }) {
   const button = useRef(null);
+  const emptyStatus = useRef(null);
   const [pendingLabel, setPendingLabel] = useState(null);
   const { status, next, rows } = read;
   const loading = status === "loading";
@@ -58,16 +59,16 @@ export function OptionPages({ read, noun, disabled, pickerRef, emptyMessage }) {
   let action;
   if (status === "failed") action = "Try again";
   if (status === "ready" && next) action = `Load more ${noun.toLowerCase()}`;
-  if (empty) action = `Refresh ${noun.toLowerCase()}`;
+  if (empty && refreshEmpty) action = `Refresh ${noun.toLowerCase()}`;
 
-  // Keep the activated control mounted until the read settles and the picker is available.
+  // Keep the activated control mounted until the read has a focus destination.
   useEffect(() => {
     if (loading || !pendingLabel) return;
-    const picker = pickerRef.current;
+    const destination = pickerRef.current || emptyStatus.current;
     const control = button.current;
     if (status === "ready" && !action && control && control.ownerDocument.activeElement === control &&
-        picker && !picker.matches(":disabled")) {
-      picker.focus();
+        destination && !destination.matches(":disabled")) {
+      destination.focus();
     }
     setPendingLabel(null);
   }, [action, loading, pendingLabel, pickerRef, status]);
@@ -77,7 +78,8 @@ export function OptionPages({ read, noun, disabled, pickerRef, emptyMessage }) {
   return <>
     {loading && <p role="status">Loading {noun.toLowerCase()}…</p>}
     {status === "failed" && <p role="alert">{noun} could not be loaded.</p>}
-    {empty && <p>{emptyMessage}</p>}
+    {empty && <p ref={emptyStatus} role={refreshEmpty ? undefined : "status"}
+      tabIndex={refreshEmpty ? undefined : -1}>{emptyMessage}</p>}
     {label && <button ref={button} type="button" className="btn-secondary"
       disabled={disabled} aria-disabled={!action || undefined} onClick={() => {
         if (disabled || !action || pendingLabel) return;
