@@ -55,6 +55,8 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
   const outcome = useRef(null);
   const selectedDetail = useRef(null);
   const activeMonday = useRef(null);
+  const inFlight = useRef(new Set());
+  const [pendingKeys, setPendingKeys] = useState([]);
   const { requestConfig, capture } = scope;
   const signedOut = useCallback(() => {
     activeMonday.current = null;
@@ -73,7 +75,7 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
         !Array.isArray(data.limits)) throw new Error("Invalid week");
     return data;
   }, [horseId, weekOf, requestConfig]);
-  const read = useWeekRead(load, capture, signedOut);
+  const read = useWeekRead(load, capture, signedOut, { retainOnRefreshFailure: true });
   const displayedMonday = terminal ? null : read.data?.week_of;
   useLayoutEffect(() => {
     activeMonday.current = displayedMonday;
@@ -84,9 +86,21 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
     const monday = read.data.week_of;
     setPage({ weekOf: weekDate(monday, offset), returnTo: monday });
   };
-  const settleCommand = (result, action, row, originatingEditor) => {
+  // Reserve synchronously across editor remounts. The snapshot disables just that record/version.
+  const beginCommand = key => {
+    const commands = inFlight.current;
+    if (commands.has(key)) return null;
+    commands.add(key);
+    setPendingKeys([...commands]);
+    return () => {
+      commands.delete(key);
+      setPendingKeys([...commands]);
+    };
+  };
+  const settleCommand = (result, action, row, originatingEditor, savedVersion) => {
     if (!displayedMonday || activeMonday.current !== displayedMonday) return false;
     const record = `${row.date}, slot ${row.slot}`;
+    const detail = selectedDetail.current?.id === row.id ? selectedDetail.current : null;
     switch (result) {
       case "signedOut":
         signedOut();
@@ -98,20 +112,22 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
           setNotice(null);
           setTerminal("refused");
         } else {
-          setNotice({ line: `The work record for ${record} is unavailable.` });
+          setNotice({ line: `The change to the work record for ${record} is unavailable.` });
+          detail?.reauthorize();
         }
         break;
       case "conflict":
         setNotice({ line: originatingEditor ? "The record needs another review. Loading the current version." :
           `The record for ${record} needs another review. Refreshing this week.` });
         read.refresh(displayedMonday);
-        if (selectedDetail.current?.id === row.id) selectedDetail.current.refresh();
+        detail?.refresh();
         break;
       case "invalid":
         setNotice({ line: originatingEditor ? "Check the choices and try again." : `Check the choices for ${record} and try again.` });
         break;
       case "saved":
         setNotice({ line: savedText[action] });
+        if (!originatingEditor) detail?.reconcile(savedVersion);
         if (action === "exception") {
           if (originatingEditor) setSelection(selected => selected === selection ? null : selected);
           read.refresh(displayedMonday);
@@ -129,7 +145,8 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
   return <Card hover={false} className="mb-4 space-y-3">
     {notice && displayedMonday && <p role="status" ref={outcome} tabIndex={-1}>{notice.line}</p>}
     {read.state !== "ready" ? <>
-      <WeekReadState {...read} name="the training week" />
+      <WeekReadState {...read} name="the training week"
+        retry={displayedMonday ? () => read.refresh(displayedMonday) : read.retry} />
       {read.state === "refused" && returnTo && <button type="button" className="btn-secondary"
         onClick={() => setPage({ weekOf: returnTo, returnTo: null })}>Return to week of {returnTo}</button>}
     </> : <>
@@ -156,6 +173,7 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
       <ul className="text-sm text-equine-inkMuted">{read.data.limits.map(line => <li key={line}>{line}</li>)}</ul>
     </>}
     {showSelectedWork && <TrainingWorkRecord key={selection.id} selection={selection} horseId={horseId} user={user} scope={scope}
-      zone={read.data.barn_timezone} detailRef={selectedDetail} onSignedOut={signedOut} onSettlement={settleCommand} />}
+      zone={read.data.barn_timezone} detailRef={selectedDetail} pendingKeys={pendingKeys} beginCommand={beginCommand}
+      onSignedOut={signedOut} onSettlement={settleCommand} />}
   </Card>;
 }

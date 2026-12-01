@@ -35,7 +35,8 @@ function commandFailure(error) {
   }
 }
 
-export default function TrainingWorkRecord({ selection, horseId, scope, user, zone, detailRef, onSignedOut, onSettlement }) {
+export default function TrainingWorkRecord({ selection, horseId, scope, user, zone, detailRef, pendingKeys = [],
+  beginCommand, onSignedOut, onSettlement }) {
   const { requestConfig, capture } = scope;
   const [receipt, setReceipt] = useState(null);
   const load = useCallback(async () => {
@@ -47,42 +48,52 @@ export default function TrainingWorkRecord({ selection, horseId, scope, user, zo
       (user.role !== "trainer" || row.trainer_user_id === user.id)), truncated: data.truncated };
   }, [selection.id, selection.date, horseId, user.role, user.id, requestConfig]);
   const read = useWeekRead(load, capture, onSignedOut);
-  const { refresh } = read;
-  useImperativeHandle(detailRef, () => ({ id: selection.id, refresh }), [selection.id, refresh]);
+  const { retry, refresh } = read;
+  const matched = read.data?.row;
+  const row = matched && receipt?.id === matched.id && receipt.version > matched.version ? receipt : matched;
+  const version = row?.version;
   const refreshing = read.state === "refreshing";
+  useImperativeHandle(detailRef, () => ({
+    id: selection.id,
+    refresh,
+    reauthorize() {
+      setReceipt(null);
+      retry(); // Hide the refused detail while checking the independently dated queue.
+    },
+    reconcile(savedVersion) {
+      if (version === undefined || version < savedVersion) retry();
+      else if (refreshing) refresh(); // Supersede the older read and keep the current-version draft.
+    },
+  }), [selection.id, version, refreshing, retry, refresh]);
   if (read.state !== "ready" && !(refreshing && read.data?.row)) return <WeekReadState {...read} name="the work record" />;
-  const matched = read.data.row;
   if (!matched) return <p>{read.data.truncated ? "The queue was limited. This record could not be loaded." :
     "No work record available for this session."}</p>;
-  // Keep an independently opened draft when the queue confirms the same version.
-  const row = receipt?.id === matched.id && receipt.version > matched.version ? receipt : matched;
+  const key = JSON.stringify([row.id, row.version]);
+  const busy = pendingKeys.includes(key);
   return <>
     {refreshing && <WeekReadState {...read} name="the work record" />}
-    <fieldset disabled={refreshing}>
-      <Record key={JSON.stringify([row.id, row.version])} row={row} scope={scope} user={user} zone={zone}
+    <fieldset disabled={refreshing || busy}>
+      <Record key={key} row={row} scope={scope} user={user} zone={zone} busy={busy} begin={() => beginCommand(key)}
         onSignedOut={onSignedOut} onConfirmed={setReceipt} onSettlement={onSettlement} />
     </fieldset>
   </>;
 }
 
-function Record({ row, scope, user, zone, onSignedOut, onConfirmed, onSettlement }) {
+function Record({ row, scope, user, zone, busy, begin, onSignedOut, onConfirmed, onSettlement }) {
   const [form, setForm] = useState("");
-  const [busy, setBusy] = useState(false);
   const live = useRef(true);
-  const sending = useRef(false);
   const { idFor } = useRequestIds();
   useLayoutEffect(() => {
     live.current = true;
     return () => { live.current = false; };
   }, []);
   const send = async fields => {
-    if (sending.current) return;
-    sending.current = true;
-    setBusy(true);
     const current = scope.capture();
-    const payload = { ...fields, version: row.version };
-    const request_id = idFor([row.id, form, payload]);
+    const release = begin();
+    if (!release) return;
     try {
+      const payload = { ...fields, version: row.version };
+      const request_id = idFor([row.id, form, payload]);
       const { data } = await api.post(`/training-work/${encodeURIComponent(row.id)}/${form}`,
         { ...payload, request_id }, scope.requestConfig);
       if (!current()) return;
@@ -92,14 +103,13 @@ function Record({ row, scope, user, zone, onSignedOut, onConfirmed, onSettlement
           typeof data.exception?.kind !== "string" || !data.exception.kind ||
           typeof data.exception.reason !== "string" || !data.exception.reason.trim())) throw new Error("Unconfirmed exception");
       const originatingEditor = live.current;
-      const samePage = onSettlement("saved", form, row, originatingEditor);
+      const samePage = onSettlement("saved", form, row, originatingEditor, data.version);
       if (samePage && originatingEditor) onConfirmed(data);
     } catch (error) {
       if (!current()) return;
       onSettlement(commandFailure(error), form, row, live.current);
     } finally {
-      sending.current = false;
-      if (live.current && current()) setBusy(false);
+      release();
     }
   };
   const props = { submit: send, busy, user, scope, row, onSignedOut };
