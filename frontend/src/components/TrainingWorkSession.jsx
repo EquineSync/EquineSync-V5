@@ -54,7 +54,7 @@ function CompletionForm({ row, requestConfig, onUnavailable, busy, save }) {
   const [performer, setPerformer] = useState("");
   const [segments, setSegments] = useState([emptySegment()]);
   const [notes, setNotes] = useState("");
-  const people = workChoiceLabels(roster.rows.map(person => [person.id, person.full_name]), "performer");
+  const people = workChoiceLabels(roster.rows.map(person => [person.id, person.full_name]), "performer", Boolean(roster.next));
 
   function changeSegment(index, change) {
     setSegments(rows => rows.map((segment, i) => i === index ? { ...segment, ...change } : segment));
@@ -111,9 +111,7 @@ function AfterCompletion({ row, busy, save, performerLabel }) {
   const decision = actual.brief_update;
   return <div className="grid gap-3 mt-3">
     <h4 className="font-medium">Actual work</h4>
-    <p>Recorded performer · {performerLabel?.text || actual.performer_user_id}
-      {performerLabel?.showId && <span> · {actual.performer_user_id}</span>}
-    </p>
+    <p>Recorded performer · {performerLabel || actual.performer_user_id}</p>
     <ul>{actual.segments.map((segment, index) => <li key={index}>
       {activityName(segment.category)}{segment.measured_minutes != null && " · " + segment.measured_minutes + " min"}
     </li>)}</ul>
@@ -147,7 +145,7 @@ function AfterCompletion({ row, busy, save, performerLabel }) {
   </div>;
 }
 
-export default function TrainingWorkSession({ row, user, requestConfig, horseName, workContext, onUpdate, onUnavailable, onClose, onBusyChange }) {
+export default function TrainingWorkSession({ row, requestConfig, horseName, workContext, onUpdate, onUnavailable, onClose, onBusyChange }) {
   const [busy, setBusy] = useState(false);
   const [performerLabel, setPerformerLabel] = useState(null);
   const [outcome, setOutcome] = useState(null);
@@ -164,28 +162,7 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
   }, []);
   useEffect(() => { if (outcome) message.current?.focus(); }, [outcome]);
 
-  const recordedId = row.completion?.performer_user_id;
-  const recordedLabel = performerLabel?.id === recordedId ? performerLabel : null;
-  useEffect(() => {
-    // A settled row can be reopened after its performer has left. The existing directory
-    // may supply their display name; the attribution itself comes from the saved work.
-    if (row.state !== "completed" || !recordedId || recordedLabel) return;
-    let live = true;
-    const endpoint = user.role === "trainer" ? "/trainer/directory" : "/staff-portal/staff-directory";
-    api.get(endpoint, requestConfig).then(({ data }) => {
-      if (!live || !Array.isArray(data?.items)) return;
-      const people = data.items.filter(item => typeof item?.id === "string" &&
-        typeof item.full_name === "string" && item.full_name.trim());
-      const person = people.find(item => item.id === recordedId);
-      if (!person) return;
-      const label = workChoiceLabels(people.map(item => [item.id, item.full_name]), "performer").get(recordedId);
-      setPerformerLabel({ id: recordedId, text: label, showId: label === person.full_name && label !== recordedId });
-    }).catch(error => {
-      const kind = readFailure(error);
-      if (live && kind === "signedOut") onUnavailable(kind);
-    });
-    return () => { live = false; };
-  }, [row.state, recordedId, recordedLabel, user.role, requestConfig, onUnavailable]);
+  const recordedLabel = performerLabel && performerLabel.id === row.completion?.performer_user_id ? performerLabel.text : null;
 
   async function save(action, fields, success, selectedPerformer) {
     if (inFlight.current || changed) return;
@@ -241,7 +218,9 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
   return <section aria-label="Training session" className="mt-4 border-t border-equine-hairline pt-4 sentry-block" data-sentry-block>
     <div className="flex flex-wrap items-center justify-between">
       <h3 ref={heading} tabIndex={-1} className="font-display text-xl">{horseName}</h3>
-      <button type="button" className={button} disabled={busy} onClick={onClose}>Return to queue</button>
+      <button type="button" className={button} disabled={busy} onClick={() => onClose(changed ? row.date : undefined)}>
+        Return to queue{changed && row.carried_from_earlier_day && ` for ${row.date}`}
+      </button>
     </div>
     <p><time dateTime={row.date}>{row.date}</time> · Slot {row.slot}</p>
     <p>Planned activity · {activityName(row.planned_category)}</p>

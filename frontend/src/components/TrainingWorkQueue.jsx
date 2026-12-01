@@ -1,6 +1,6 @@
 // FF-13-R003. The programs read determines whether Training offers this workspace.
 // All queue dates come from a barn-local server answer or an explicit day selection.
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { readFailure } from "../lib/readFailure";
 import { Card, StatusPill } from "./Primitives";
@@ -120,10 +120,21 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     }
   }, [read]);
 
-  function returnToQueue() {
+  const handleWorkUnavailable = useCallback(kind => {
+    if (kind !== "refused") {
+      onUnavailable(kind);
+      return;
+    }
+    returning.current = true;
+    setSelected(null);
+    setRead({ status: "workRefused" });
+  }, [onUnavailable]);
+
+  function returnToQueue(targetDay) {
     returning.current = true;
     setRead({ status: "loading" });
     setSelected(null);
+    if (targetDay) setDay(targetDay);
     setRetry(n => n + 1);
   }
   function chooseDay(next) {
@@ -167,9 +178,13 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
       {read.status === "loading" && <p role="status">Loading training work…</p>}
       {read.status === "failed" && <p role="alert">Training work could not be loaded.{" "}
         <button className={actionClass} onClick={() => setRetry(n => n + 1)}>Try again</button></p>}
+      {read.status === "workRefused" && <>
+        <p role="status">This work is unavailable.</p>
+        <button type="button" className={actionClass} onClick={() => returnToQueue(day || today)}>Reload work queue</button>
+      </>}
       {data && <>
-        {selected ? <TrainingWorkSession key={selected.row.id} row={selected.row} workContext={selected.context} user={user} requestConfig={requestConfig}
-          horseName={horseName(selected.row.horse_id)} onBusyChange={onBusyChange} onUpdate={update} onUnavailable={onUnavailable}
+        {selected ? <TrainingWorkSession key={selected.row.id} row={selected.row} workContext={selected.context} requestConfig={requestConfig}
+          horseName={horseName(selected.row.horse_id)} onBusyChange={onBusyChange} onUpdate={update} onUnavailable={handleWorkUnavailable}
           onClose={returnToQueue} /> : <>
           <button type="button" className={actionClass} aria-expanded={planning}
             onClick={() => setPlanning(!planning)}>{planning ? "Close work planner" : "Plan day-assigned work"}</button>

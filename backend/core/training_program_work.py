@@ -120,9 +120,10 @@ def work_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return view
 
 
-async def _work(db, user, work_id: str) -> Dict[str, Any]:
+async def _work(db, user, work_id: str, *, scope=None) -> Dict[str, Any]:
     from core.tenancy import barn_filter
-    row = await db[WORK].find_one(barn_filter(user, {"id": _te()._id(work_id, "work_id")}), {"_id": 0})
+    query = barn_filter(user, {**(scope or {}), "id": _te()._id(work_id, "work_id")})
+    row = await db[WORK].find_one(query, {"_id": 0})
     if not row:
         raise HTTPException(404, "Work not found")
     return row
@@ -325,9 +326,10 @@ async def performer_options(db, user, work_id: str, cursor: str, limit: int) -> 
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
     from core.tenancy import resolve_barn_id
 
-    _tp()._require_program_actor(user)
-    row = await _work(db, user, work_id)
-    _tp()._require_program_actor(user, row)
+    tp = _tp()
+    tp._require_program_actor(user)
+    scope = {} if tp._manages(user) else {"trainer_user_id": user["id"]}
+    row = await _work(db, user, work_id, scope=scope)
     await _require_completable(db, user, row)
     barn_id = resolve_barn_id(user)
     size = max(32, limit + 1)

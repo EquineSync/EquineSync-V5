@@ -11,8 +11,10 @@ export const workCategories = {
 
 export const activityName = value => workCategories[value] || "Activity unavailable";
 
-// Use the returned ID as context only where different choices share a name.
-export function workChoiceLabels(entries, noun) {
-  const choices = Array.from(new Map(entries), ([id, name]) => ({ id, label: name || id, context: id }));
+// Until the last page, another choice may still share any of the visible names.
+export function workChoiceLabels(entries, noun, partial = false) {
+  const choices = Array.from(new Map(entries), ([id, name]) => ({
+    id, context: id, label: partial && name && name !== id ? `${name} · ${id}` : name || id,
+  }));
   return new Map(distinguishLabels(choices, noun).map(({ id, label }) => [id, label]));
 }

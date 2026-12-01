@@ -113,7 +113,7 @@ function PlanHorses({ requestConfig, today, onSaved, onUnavailable, onBusyChange
   };
   const [terminal, setTerminal] = useState(null);
   const read = useWorkOptions("/training-work/planning-options", requestConfig, planningRow, setTerminal);
-  const horses = workChoiceLabels(read.rows.map(row => [row.horse_id, row.horse_name]), "horse");
+  const horses = workChoiceLabels(read.rows.map(row => [row.horse_id, row.horse_name]), "horse", Boolean(read.next));
   const terminalOutcome = useRef(null);
   useEffect(() => {
     if (terminal) {
