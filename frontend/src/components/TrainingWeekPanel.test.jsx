@@ -237,7 +237,11 @@ test("R009 management may link another trainer's same-horse goal", async () => {
   expect(screen.queryByRole("checkbox", { name: "Other horse goal" })).toBeNull();
 });
 test("R008 optional unmeasured segments retain their category and omit invented minutes", async () => {
-  serve(); api.post.mockResolvedValue({ data: exception }); mount(); await openRecord(); click("Record exception");
+  serve();
+  api.post.mockResolvedValue({ data: { ...exception, exception: { ...exception.exception, actual_segments: [
+    { category: "lunge", measured_minutes: null }, { category: "other", measured_minutes: null },
+  ] } } });
+  mount(); await openRecord(); click("Record exception");
   choose("Exception type", "weather"); choose("Exception reason", "Rain");
   click("Add actual segment"); choose("Activity 1", "lunge"); click("Add actual segment"); choose("Activity 2", "other");
   click("Save exception");
