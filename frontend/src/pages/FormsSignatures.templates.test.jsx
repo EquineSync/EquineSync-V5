@@ -74,6 +74,10 @@ test("every request can be reached too", async () => {
 });
 
 const requestButton = () => screen.getByRole("button", { name: "Request" });
+function expectRequestExplanation(copy) {
+  expect(requestButton()).toHaveAccessibleDescription(copy);
+  expect(screen.getByText(copy)).toBeVisible();
+}
 const emptyTemplateCopy = "No document templates registered yet.";
 const emptyRequestCopy = "No document requests created yet.";
 
@@ -88,13 +92,13 @@ test("while document setup is pending, Request explains the wait without claimin
   overrideRead("/document-signatures/templates", () => new Promise(resolve => { finishTemplates = resolve; }));
   await show();
   expect(requestButton()).toBeDisabled();
-  expect(requestButton()).toHaveAccessibleDescription("Checking for document templates…");
+  expectRequestExplanation("Checking for document templates…");
   expect(screen.queryByText(emptyTemplateCopy)).not.toBeInTheDocument();
   expect(screen.queryByText(emptyRequestCopy)).not.toBeInTheDocument();
 
   await act(async () => { finishTemplates({ data: { templates: [] } }); });
   expect(requestButton()).toBeDisabled();
-  expect(requestButton()).toHaveAccessibleDescription("Register a document template before creating a request.");
+  expectRequestExplanation("Register a document template before creating a request.");
   expect(screen.getByText(emptyTemplateCopy)).toBeInTheDocument();
   expect(screen.getByText(emptyRequestCopy)).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
@@ -110,7 +114,7 @@ test.each(["/document-signatures/templates", "/document-signatures/requests"])(
   overrideRead(path, () => Promise.reject(documentError(path, 403, "Admin/Manager only")));
   await show();
   expect(requestButton()).toBeDisabled();
-  expect(requestButton()).toHaveAccessibleDescription("This account can’t access document setup. Contact your barn’s management if you need a request.");
+  expectRequestExplanation("This account can’t access document setup. Contact your barn’s management if you need a request.");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.queryByText(emptyTemplateCopy)).not.toBeInTheDocument();
   expect(screen.queryByText(emptyRequestCopy)).not.toBeInTheDocument();
@@ -126,7 +130,7 @@ test.each([
   overrideRead(path, () => Promise.reject(documentError(path, status, detail)));
   await show();
   expect(requestButton()).toBeDisabled();
-  expect(requestButton()).toHaveAccessibleDescription("Document setup couldn’t be loaded. Use Refresh to try again.");
+  expectRequestExplanation("Document setup couldn’t be loaded. Use Refresh to try again.");
   expect(screen.queryByText(emptyTemplateCopy)).not.toBeInTheDocument();
   expect(screen.queryByText(emptyRequestCopy)).not.toBeInTheDocument();
 
@@ -139,6 +143,32 @@ test.each([
   expect(screen.getByRole("dialog", { name: "Create document request" })).toHaveTextContent("t1");
   expect(api.post).not.toHaveBeenCalled();
 });
+
+test.each(["generic", "refused"])(
+  "a known refusal wins when the %s error arrives first in the current load", async (first) => {
+    const templatePath = "/document-signatures/templates";
+    const typesPath = "/document-signatures/document-types";
+    const genericCopy = "Document setup couldn’t be loaded. Use Refresh to try again.";
+    const refusedCopy = "This account can’t access document setup. Contact your barn’s management if you need a request.";
+    const reject = {};
+    wire(0);
+    overrideRead(templatePath, () => new Promise((_resolve, fail) => { reject.refused = fail; }));
+    overrideRead(typesPath, () => new Promise((_resolve, fail) => { reject.generic = fail; }));
+    const errors = {
+      generic: documentError(typesPath, 503, "Unavailable"),
+      refused: documentError(templatePath, 403, "Admin/Manager only"),
+    };
+    await show();
+
+    await act(async () => { reject[first](errors[first]); });
+    expectRequestExplanation(first === "generic" ? genericCopy : refusedCopy);
+    const second = first === "generic" ? "refused" : "generic";
+    await act(async () => { reject[second](errors[second]); });
+    expectRequestExplanation(refusedCopy);
+    expect(screen.queryByText(genericCopy)).not.toBeInTheDocument();
+    expect(requestButton()).toBeDisabled();
+  }
+);
 
 test("a late read cannot replace a newer successful setup or disable Request", async () => {
   const path = "/document-signatures/templates";
