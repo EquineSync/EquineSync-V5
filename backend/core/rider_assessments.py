@@ -50,7 +50,9 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
 
 from core import rider_rubric as rr
 
@@ -651,22 +653,21 @@ async def _assessment_reader(db, account, rider, *, lock_sources):
     from core.config import user_verification_ok
     from core.guardian_managed_login import guardian_managed
     from core.rider_access import is_live_record
-    from core.tenancy import resolve_barn_id
+    from core.tenancy import make_require_active_facility, resolve_barn_id
 
-    if (not principal_is_current(account) or pending_account_blocked(account, None) or not user_verification_ok(account)
-            or await guardian_managed(db, account, in_transaction=lock_sources)):
+    if (not rr.enabled() or not principal_is_current(account) or pending_account_blocked(account, None)
+            or not user_verification_ok(account) or await guardian_managed(db, account, in_transaction=lock_sources)):
         return False
     barn_id = rider["barn_id"]
-    barn = await db.barns.find_one({"id": barn_id})
-    if barn and str(barn.get("status") or "").strip().lower() == "disabled":
-        return False
     reader = {**account, "barn_id": resolve_barn_id(account)}
     try:
         with strict_membership_reads():
             await apply_active_barn(db, reader, barn_id)
+            # The mounted facility gate treats a direct call as a read (including in read-only mode).
+            await make_require_active_facility(db, lambda: None)(user=reader, request=None)
             visible = await _visible_family_rider(db, reader, rider["id"])
     except HTTPException as error:
-        if error.status_code in (403, 409):  # No current workspace or facility membership.
+        if error.status_code in (402, 403, 409):
             return False
         raise
     if (not reader.get("role") or not visible or not is_live_record(visible)
@@ -675,6 +676,7 @@ async def _assessment_reader(db, account, rider, *, lock_sources):
         return False
     if lock_sources:
         await _lock_recheck_source(db, "users", account)
+        barn = await db.barns.find_one({"id": barn_id})
         if barn:
             await _lock_recheck_source(db, "barns", barn)
         if reader["home_barn_id"] != barn_id:
@@ -727,6 +729,15 @@ async def _deliver_assessment_notice(db, notice):
     return True
 
 
+def _failed_notice_audit(actor, request, rider, signed_id, uid, cases):
+    if uid in cases:
+        return {"action": "safeguarding.guardian_notice_failed", "barn_id": rider["barn_id"],
+                "resource_type": "safeguarding_report", "resource_id": cases[uid], "metadata": {"failed": 1}}
+    return {"action": "rider_assessment.guardian_notice_failed", "user": actor, "request": request,
+            "barn_id": rider["barn_id"], "resource_type": "rider_assessment", "resource_id": signed_id,
+            "outcome": "failed", "metadata": {"guardian_user_id": uid}}
+
+
 async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None) -> Dict[str, List[str]]:
     from core import audit
     from core.tenancy import barn_filter
@@ -767,13 +778,7 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
         except Exception:
             logger.warning("Assessment guardian inbox write could not be confirmed")
             out["failed"].append(guardian)
-            if guardian in cases:   # C48: a case guardian's row is a case row, counts only
-                from core.safeguarding import record_case_row
-                await record_case_row(db, "safeguarding.guardian_notice_failed", cases[guardian], rider["barn_id"], {"failed": 1})
-            else:
-                await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
-                                   resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
-                                   metadata={"guardian_user_id": guardian}, _db=db)
+            await audit.record(**_failed_notice_audit(user, request, rider, signed["id"], guardian, cases), _db=db)
     if corrected and not out["notified"] and not out["failed"] and not verified:
         held = await _hold(db, signed, rider)  # C34: told once a link is verified again
         out["held"] = [signed["id"]] if held else []
@@ -808,22 +813,24 @@ async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
 WAITING_NO_GUARDIAN = "waiting_no_guardian"
 
 
-def _release_audits(actor, request, rider, signed_id, outcome, guardians, cases):
+def _release_audits(actor, request, rider, signed_id, outcome, guardians, cases, *, anonymous):
     """Case parties cannot learn who was told through assessment audits or personal exports."""
-    if cases is not None:
-        case_counts = {}
-        for uid in guardians:
-            if uid in cases:
-                case_counts[cases[uid]] = case_counts.get(cases[uid], 0) + 1
-        for case, count in sorted(case_counts.items()):
-            yield {"action": "safeguarding.guardian_notice_released", "user": None, "barn_id": rider["barn_id"],
-                   "resource_type": "safeguarding_report", "resource_id": case,
-                   "metadata": {"outcome": outcome, "guardians": count}}
+    case_counts = {}
+    for uid in guardians:
+        if uid in cases:
+            case_counts[cases[uid]] = case_counts.get(cases[uid], 0) + 1
+    for case, count in sorted(case_counts.items()):
+        yield {"action": "safeguarding.guardian_notice_released", "user": None, "barn_id": rider["barn_id"],
+               "resource_type": "safeguarding_report", "resource_id": case,
+               "metadata": {"outcome": outcome, "guardians": count}}
+    if anonymous:
+        actor, request, others = None, None, len(guardians)
+    else:
+        if actor.get("id") in cases:
+            actor, request = None, None
         others = [uid for uid in guardians if uid not in cases]
         if case_counts and not others:
             return
-    else:
-        actor, request, others = None, None, len(guardians)
     yield {"action": "rider_assessment.guardian_notice_released", "user": actor, "request": request,
            "barn_id": rider["barn_id"], "resource_type": "rider_assessment", "resource_id": signed_id,
            "metadata": {"rider_id": rider["id"], "outcome": outcome, "guardians": others}}
@@ -837,59 +844,47 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *,
 
     A row that finds a standing link but no guardian who may be told is parked (state waiting_no_guardian, lead
     2 Nov): the lazy reads skip it, and only those triggers look at it again."""
-    from core import audit
+    released = 0
     try:
-        query: Dict[str, Any] = {"rider_id": rider.get("id"), "barn_id": rider.get("barn_id"), "released_at": None}
+        query = {"rider_id": rider["id"], "barn_id": rider["barn_id"], "released_at": None}
         if not include_waiting:
             query["state"] = {"$ne": WAITING_NO_GUARDIAN}
-        rows = await db[HELD_NOTICES].find(query, {"_id": 1, "assessment_id": 1}).to_list(100)
-        if not rows:
-            return 0
         actor = {**(user or {}), "barn_id": rider["barn_id"]}
-        from core.safeguarding import notice_cases
-        try:
-            _withheld, cases = await notice_cases(db, rider.get("student_profile_id"))
-        except Exception:   # unknown: a release row then names no guardian (counts only); notify fails closed itself
-            logger.warning("Protected-report cases could not be read for the assessment release audit")
-            cases = None
-
-        async def close(row, signed_id, outcome, guardians=None) -> bool:
-            done = await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
-                                                     {"$set": {"released_at": _te()._now(), "outcome": outcome},
-                                                      "$unset": {"state": "", "waiting_since": ""}})
-            if done.modified_count:
-                for entry in _release_audits(actor, request, rider, signed_id, outcome, guardians or [], cases):
-                    await audit.record(**entry, _db=db)
-            return bool(done.modified_count)
-
-        if not await _pa()._is_minor(db, actor, rider):  # an adult now: no guardian is told, so nothing waits
-            return sum([await close(row, row["assessment_id"], "rider_adult") for row in rows])
-        if not await has_verified_guardian(db, rider):
-            return 0
-        released = 0
+        rows = await db[HELD_NOTICES].find(query, {"_id": 1}).to_list(100)
         for row in rows:
-            signed = await db[ASSESSMENTS].find_one({"id": row["assessment_id"], "barn_id": rider["barn_id"]}, {"_id": 0})
-            if not signed:
-                continue
-            latest = await db[ASSESSMENTS].find({"lineage_id": signed["lineage_id"], "barn_id": rider["barn_id"]},
-                                                {"_id": 0}).sort("version", -1).limit(1).to_list(1)
-            # A later correction stands in its place: tell that one (keyed on version and guardian, so a notice
-            # already sent for it is not sent again), never one the guardian could no longer open as current.
-            told = latest[0] if latest and latest[0]["id"] != signed["id"] else signed
-            # Not fresh: a retry that still reaches no one writes no new skip audit on every read.
-            out = await notify_guardians(db, actor, view(told), fresh=False, request=request)
-            if out.get("notified") and not (out.get("failed") or out.get("uncertain")):
-                released += await close(row, told["id"], "sent" if told is signed else "superseded", out["notified"])
-            # A link stands, but every guardian is withheld or unavailable: nothing waits. Not when the step failed,
-            # could not read who is withheld, or found no standing link after all (then it held, or tried to).
-            elif not (out.get("failed") or out.get("uncertain") or "held" in out):
-                await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
-                                                  {"$set": {"state": WAITING_NO_GUARDIAN},
-                                                   "$min": {"waiting_since": _te()._now()}})  # keeps the first park time
-        return released
+            released += await _ordinary_release(db, {**query, "_id": row["_id"]}, rider, actor, request) or 0
+    except Exception:
+        logger.warning("Held assessment notices could not be read")
+    return released
+
+
+async def _ordinary_release(db, query, rider, actor, request):
+    from core.student_contact_authority import Store
+
+    async def release(session):
+        return await _release_lineage(Store(db, session), query, rider.get("student_profile_id"), actor, request,
+                                      ordinary=True)
+
+    try:
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(release, read_concern=ReadConcern("snapshot"),
+                                                  write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
     except Exception:
         logger.warning("Held assessment notice release could not be confirmed")
-        return 0
+        return None
+
+
+async def replay_held_correction(db, user, signed, request=None):
+    """Retry the signed, lapsed-link version through its lineage even if its original park was interrupted."""
+    try:
+        rider = await db.riders.find_one({"id": signed["rider_id"], "barn_id": user["barn_id"]})
+        if rider:
+            await _hold(db, signed, rider)
+            query = {"_id": signed["lineage_id"], "assessment_id": signed["id"], "barn_id": user["barn_id"],
+                     "rider_id": rider["id"], "released_at": None}
+            await _ordinary_release(db, query, rider, user, request)
+    except Exception:
+        logger.warning("Held correction retry could not be confirmed")
 
 
 async def release_held_notices_for_rider(db, user, rider_id: str, request=None) -> int:
@@ -969,59 +964,95 @@ async def _lock_recheck_source(store, collection, row):
     await store[collection].update_one({"_id": row["_id"]}, restore)
 
 
-async def _decision_recipients(store, rider, audience, signed):
-    """Keep each successful inbox write across a partial failure. Retry reauthorizes every recipient."""
-    notified = []
-    complete = True
+async def _confirmed_recipients(store, rider, signed_id):
+    """Read only canonical inbox receipts for this version. The two bounds delimit its _id prefix."""
+    base = f"{NOTICE_PREFIX}-{signed_id}"
+    receipts = store.notifications.find({
+        "_id": {"$gte": base + "-", "$lt": base + "."}, "barn_id": rider["barn_id"],
+        "link": f"/my-assessments/{rider['id']}",
+        "event_id": signed_id, "event_type": "rider_assessment.corrected",
+    }, {"user_id": 1, "id": 1})
+    return [row["user_id"] async for row in receipts.sort("_id", 1)
+            if row.get("user_id") and row["_id"] == row.get("id") == f"{base}-{row['user_id']}"]
+
+
+async def _release_case_parties(store, rider, subjects, people):
+    """A guardian who filed a report in this case is a party too. Use the original case for its private count."""
+    if not subjects:
+        return subjects
+    parties = dict(subjects)
+    for uid in sorted(uid for uid in set(people) if uid and uid not in subjects):
+        report = await store.safeguarding_reports.find_one(
+            {"barn_id": rider["barn_id"], "student_profile_id": rider["student_profile_id"],
+             "guardian_notice_exception": True, "reported_by_user_id": uid},
+            {"about_user_id": 1}, sort=[("created_at", 1), ("id", 1)])
+        if report and report.get("about_user_id") in subjects:
+            parties[uid] = subjects[report["about_user_id"]]
+    return parties
+
+
+async def _release_recipients(store, rider, audience, signed):
+    """Only current authority permits a write. Each confirmed write survives a partial failure."""
+    notified = False
+    failed = []
     now = _te()._now()
     for uid, reason in sorted(audience["reasons"].items()):
         if reason is not None:
             continue
-        notice = _assessment_notice(rider, signed, uid, now)
         try:
-            if await _deliver_assessment_notice(store, notice):
-                notified.append(uid)
-        except Exception:
-            # The insert can have landed. Keep the held row and its work item. Never log driver details.
-            complete = False
-    return notified, complete
+            if await _deliver_assessment_notice(store, _assessment_notice(rider, signed, uid, now)):
+                notified = True
+        except Exception as error:
+            if isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError"):
+                raise  # Let the driver retry the entire authorization and delivery transaction.
+            failed.append(uid)
+            logger.warning("Assessment guardian inbox write could not be confirmed")
+    return notified, failed
 
 
-async def recheck_decision_lineage(store, work):
-    """A fresh transaction per lineage. Its completion and the release audit commit with the inbox writes."""
+async def _release_lineage(store, query, sid, actor, request, *, ordinary=False):
+    """Return one for a committed release, zero for a definite no-op, None for an incomplete attempt."""
     from core import audit, safeguarding
     from core.rider_access import is_live_record
 
-    barn, sid = work["barn_id"], work["student_id"]
-    held = await store[HELD_NOTICES].find_one({"_id": work["held_id"], "barn_id": barn, "released_at": None})
-    if not held:
-        return True
+    barn = actor["barn_id"]
+    held = await store[HELD_NOTICES].find_one(query)
+    if not held or held.get("student_profile_id") not in (None, sid):
+        return 0
     riders = await store.riders.find({"id": held["rider_id"], "barn_id": barn}).to_list(2)
     if len(riders) > 1:
-        return False
+        return None
     if not riders or riders[0].get("student_profile_id") != sid or not is_live_record(riders[0]):
-        return True
+        return 0
     rider = riders[0]
-    profiles = await store.student_profiles.find({"id": sid}).to_list(2)
-    if len(profiles) > 1:
-        return False
-    if not profiles or profiles[0].get("barn_id") != barn or not is_live_record(profiles[0]):
-        return True
-
-    # A newly filed full hold touches this admission fence. Guardian changes touch the student;
-    # changing the rider tie or suspending a recipient must also serialize with an actual delivery.
-    await safeguarding.advance_admission_fence(store.db, barn, sid, session=store.session)
-    await _lock_recheck_source(store, "student_profiles", profiles[0])
+    if sid:
+        profiles = await store.student_profiles.find({"id": sid}).to_list(2)
+        if len(profiles) > 1:
+            return None
+        if not profiles or profiles[0].get("barn_id") != barn or not is_live_record(profiles[0]):
+            return 0
+        await safeguarding.advance_admission_fence(store.db, barn, sid, session=store.session)
+        await _lock_recheck_source(store, "student_profiles", profiles[0])
     await _lock_recheck_source(store, "riders", rider)
+    await _lock_recheck_source(store, HELD_NOTICES, held)
 
-    actor = {"id": work["actor_id"], "role": work["actor_role"], "barn_id": barn}
-    signed_id, outcome, notified, cases = held["assessment_id"], "rider_adult", [], {}
-    if await _pa()._is_minor(store, actor, rider):
+    signed_id, outcome = held["assessment_id"], "rider_adult"
+    # Ordinary C48 releases historically fall back to an anonymous count if their case lookup fails.
+    # Delivery still requires a successful independent authority read in this very transaction.
+    anonymous = False
+    try:
         withheld, cases = await safeguarding.notice_cases(store, sid)
+    except Exception as error:
+        if not ordinary or (isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError")):
+            raise
+        anonymous = True
+        withheld, cases = await safeguarding.notice_cases(store, sid)
+
+    if await _pa()._is_minor(store, actor, rider):
         links = await _guardian_links(store, rider, limit=None)
         audience = await _audience_from_snapshot(store, rider, links, withheld, cases, False, assessment=True, lock_sources=True)
         if not audience["verified"]:
-            return True  # The assessment still waits for a standing guardian link.
+            return 0
         for link, _ in links:
             uid = link.get("guardian_user_id")
             if uid and audience["reasons"][str(uid)] is None:
@@ -1029,19 +1060,37 @@ async def recheck_decision_lineage(store, work):
         latest = await store[ASSESSMENTS].find_one(
             {"barn_id": barn, "rider_id": rider["id"], "lineage_id": held["_id"]}, sort=[("version", -1)])
         if not latest:
-            return False
+            return None
         signed_id = latest["id"]
         outcome = "sent" if signed_id == held["assessment_id"] else "superseded"
-        notified, complete = await _decision_recipients(store, rider, audience, latest)
-        if not complete:
-            return False
+        notified, failed = await _release_recipients(store, rider, audience, latest)
+        if failed:
+            if ordinary:
+                parties = await _release_case_parties(store, rider, cases, [*failed, actor.get("id")])
+                if actor.get("id") in parties:
+                    actor, request = None, None
+                for uid in failed:
+                    entry = _failed_notice_audit(actor, request, rider, signed_id, uid, parties)
+                    await store.audit_log.insert_one(audit.build_entry(**entry))
+            return None
         if not notified:
             await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {
                 "$set": {"state": WAITING_NO_GUARDIAN}, "$min": {"waiting_since": _te()._now()}})
-            return True
+            return 0
 
+    recipients = await _confirmed_recipients(store, rider, signed_id)
+    if outcome != "rider_adult" and not recipients:
+        return None
+    parties = await _release_case_parties(store, rider, cases, [*recipients, actor.get("id")])
     await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"released_at": _te()._now(), "outcome": outcome},
-                                                             "$unset": {"state": "", "waiting_since": ""}})
-    for entry in _release_audits(actor, None, rider, signed_id, outcome, notified, cases):
+                                                              "$unset": {"state": "", "waiting_since": ""}})
+    for entry in _release_audits(actor, request, rider, signed_id, outcome, recipients, parties, anonymous=anonymous):
         await store.audit_log.insert_one(audit.build_entry(**entry))
-    return True
+    return 1
+
+
+async def recheck_decision_lineage(store, work):
+    actor = {"id": work["actor_id"], "role": work["actor_role"], "barn_id": work["barn_id"]}
+    query = {"_id": work["held_id"], "barn_id": work["barn_id"], "released_at": None}
+    result = await _release_lineage(store, query, work["student_id"], actor, None)
+    return result is not None

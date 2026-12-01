@@ -202,7 +202,7 @@ async def _named(db, row: Mapping[str, Any]) -> Dict[str, Any]:
             return row
         name = ((await find_barn_doc(db, barn_id, {"_id": 0, "name": 1})) or {}).get("name")
     except Exception:
-        logger.exception("the barn for a notice to %s could not be named", uid)
+        logger.warning("The barn name for an inbox notice was unavailable")
         return row
     if not isinstance(name, str) or not name.strip():
         return row

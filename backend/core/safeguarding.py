@@ -271,6 +271,9 @@ async def _apply_report_decision(db, user, report_id, action, decide):
             refusal = "close their own report" if action == "close" else "restore the guardian"
             raise HTTPException(409, f"The reporter cannot {refusal}; another lead must")
         fields, result = await decide(store, row)
+        if withholds_guardian(row) and not withholds_guardian({**row, **fields}) and row.get("student_profile_id"):
+            # Serialize clearing an at-filing hold with the same student fence used to establish it.
+            await advance_admission_fence(db, barn_id, row["student_profile_id"], session=session)
         written = await access_update(db, REPORTS_COLLECTION, {"_id": row["_id"]}, {"$set": fields},
                                       final_result=result, session=session)
         if written.matched_count != 1:

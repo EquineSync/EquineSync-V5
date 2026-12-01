@@ -51,6 +51,20 @@ def full_case(client, store):
     return case
 
 
+def check_release_evidence(store, fixed, case, *, case_count, others):
+    private = list(store.audit_log.find({"resource_id": case, "action": "safeguarding.guardian_notice_released"}))
+    assert len(private) == int(bool(case_count))
+    if private:
+        assert private[0]["metadata"] == {"outcome": "sent", "guardians": case_count}
+        assert not private[0].get("actor_user_id")
+        assert all(value not in str(private[0]) for value in (GUARDIAN, SECOND, REPORTER, fixed, DETAILS, NOTE))
+    ordinary = list(store.audit_log.find({"resource_id": fixed, "action": "rider_assessment.guardian_notice_released"}))
+    assert len(ordinary) == int(bool(others))
+    if ordinary:
+        assert ordinary[0]["metadata"]["guardians"] == others
+        assert all(value not in str(ordinary[0]) for value in (GUARDIAN, case, DETAILS, NOTE))
+
+
 @contextmanager
 def paused_release(monkeypatch, fixed, recipient, operation, *, after_write=False):
     """Pause the first actual assessment inbox upsert, on the application's own loop."""
@@ -157,6 +171,8 @@ def test_full_hold_orders_with_ordinary_inbox_write(client, family, monkeypatch)
             assert row["released_at"] is None and row.get("outcome") is None
         else:
             assert row["released_at"] and row["outcome"] == "sent"
+    check_release_evidence(family, fixed, prior, case_count=int(not hold_first), others=[])
+    assert family.safeguarding_decision_effects.count_documents({}) == 0
 
 
 def test_clearing_decision_orders_with_ordinary_lineage_close(client, family, monkeypatch):
@@ -184,6 +200,56 @@ def test_clearing_decision_orders_with_ordinary_lineage_close(client, family, mo
         row = held(family, fixed)
         assert row["released_at"] and row["outcome"] == "sent"
     recovery.check_audit(family, case, "close")
+    check_release_evidence(family, fixed, case, case_count=int(clear_first), others=[SECOND])
+    assert family.safeguarding_decision_effects.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("decision", ["file", "clear"])
+def test_committed_decision_precedes_ordinary_release_transaction(client, family, monkeypatch, decision):
+    from routes import student_guardians
+
+    case = full_case(client, family) if decision == "clear" else None
+    fixed = held_correction(client, family)
+    if case:
+        lift_link(client)  # The open case still withholds the only guardian.
+    hook = student_guardians._release_held_assessment_notices
+    entered, resume = Event(), Event()
+
+    async def after_link_commit(*args, **kwargs):
+        entered.set()
+        assert await asyncio.to_thread(resume.wait, 30)
+        return await hook(*args, **kwargs)
+
+    monkeypatch.setattr(student_guardians, "_release_held_assessment_notices", after_link_commit)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        ordinary = pool.submit(appoint, client, SECOND) if case else pool.submit(lift_link, client)
+        try:
+            assert entered.wait(30)
+            assert deliveries(family, fixed) == [] and held(family, fixed)["released_at"] is None
+            if case:
+                with transaction_fault(monkeypatch, "lost"):
+                    assert close(client, case, "withdrawn").status_code == 503
+                assert family.safeguarding_reports.find_one({"id": case})["status"] == "closed"
+                assert family.safeguarding_decision_effects.count_documents({"kind": "assessments"}) == 1
+            else:
+                case = full_case(client, family)
+            assert deliveries(family, fixed) == []
+        finally:
+            resume.set()
+        ordinary.result(timeout=30)
+
+    cleared = decision == "clear"
+    for _ in range(2):
+        assert deliveries(family, fixed) == ([GUARDIAN, SECOND] if cleared else [])
+        row = held(family, fixed)
+        assert bool(row["released_at"]) == cleared
+        assert row.get("outcome") == ("sent" if cleared else None)
+        check_release_evidence(family, fixed, case, case_count=int(cleared), others=[SECOND] if cleared else [])
+        sweep(client)
+    assert family.safeguarding_decision_effects.count_documents({}) == 0
+    if cleared:
+        recovery.check_audit(family, case, "close")
+    recovery.assert_reporter_privacy(client, case)
 
 
 def test_partial_case_delivery_survives_suspension_in_release_audit(client, family, monkeypatch):
@@ -230,6 +296,36 @@ def test_partial_case_delivery_survives_suspension_in_release_audit(client, fami
     for notice in family.notifications.find({"event_id": fixed}):
         assert all(value not in str(notice) for value in (case, REPORTER, LEAD, DETAILS, NOTE))
     recovery.assert_reporter_privacy(client, case)
+
+
+def test_replayed_parked_correction_accounts_for_both_case_parties(client, family, monkeypatch):
+    case = file_report(client, reporter=SECOND)["id"]
+    fixed = held_correction(client, family)
+    lift_link(client)
+    # The link mutation commits, but its post-commit hook is interrupted. The signed request itself
+    # is now the ordinary retry, after a separately committed clearing decision lost its reply.
+    from routes import student_guardians
+
+    async def interrupted_hook(*args, **kwargs):
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(student_guardians, "_release_held_assessment_notices", interrupted_hook)
+        appoint(client, SECOND)
+    with transaction_fault(monkeypatch, "lost"):
+        assert close(client, case, "withdrawn").status_code == 503
+    assert held(family, fixed)["released_at"] is None and deliveries(family, fixed) == []
+    signed = family.rider_assessments.find_one({"id": held(family, fixed)["_id"]})
+    for _ in range(2):
+        replay = ok(correct(client, signed, "ordering-correct", user=REPORTER,
+                            reason="Synthetic rating correction", ratings=rate(3, "developing")))
+        assert replay["id"] == fixed and held(family, fixed)["outcome"] == "sent"
+        assert deliveries(family, fixed) == [GUARDIAN, SECOND]
+        check_release_evidence(family, fixed, case, case_count=2, others=[])
+        sweep(client)
+    for uid in (GUARDIAN, SECOND):
+        rows = ok(client.get("/api/account/export", headers=fh(uid)))["audit_log_about_me"]
+        assert not any(r["action"] == "safeguarding.guardian_notice_released" for r in rows)
 
 
 @pytest.mark.parametrize("trigger", ["decision", "guardian-link"])
@@ -279,6 +375,16 @@ def test_held_delivery_matches_mounted_family_get(client, family, monkeypatch, t
             assert row["released_at"] and row["outcome"] == "sent"
         else:
             assert row["released_at"] is None and row.get("outcome") is None
+
+    if status != 200:
+        # After the gate reopens, the normal link hook can still complete this exact parked version.
+        monkeypatch.setenv("TRAINING_FEATURES", "assessments")
+        family.barns.update_one({"id": BARN}, {"$unset": {"dunning_restricted": "", "dunning_read_only": ""}})
+        restrict_link(client)
+        lift_link(client)
+        assert ok(client.get(FAMILY_GET, headers=headers))["reader"] == "guardian"
+        sweep(client)
+        assert deliveries(family, fixed) == [GUARDIAN] and held(family, fixed)["outcome"] == "sent"
 
 
 def test_optional_barn_name_failure_preserves_ordinary_notice_privately(client, family, monkeypatch, caplog):
