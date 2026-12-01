@@ -181,3 +181,32 @@ test("R004 an empty roster after a departed performer can be refreshed without l
   }, scope]));
   expect(await session().findByText("Completion saved.")).toHaveFocus();
 });
+
+test.each([
+  ["focuses the empty status", false],
+  ["preserves focus on the outside button", true],
+])("R003 %s after an empty planning retry", async (_outcome, movedFocus) => {
+  const user = userEvent.setup();
+  const retryRead = deferred();
+  api.get.mockRejectedValueOnce(error(503, "Temporary read failure")).mockReturnValueOnce(retryRead.promise);
+  render(<>
+    <TrainingWorkPlan user={actor} today={today} requestConfig={scope} />
+    <button type="button">Outside planning</button>
+  </>);
+
+  const retry = await screen.findByRole("button", { name: "Try again" });
+  retry.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText(/loading planning options/i)).toBeVisible();
+  const outside = screen.getByRole("button", { name: "Outside planning" });
+  if (movedFocus) {
+    await user.tab();
+    expect(outside).toHaveFocus();
+  }
+
+  await act(async () => { retryRead.resolve(page([])); });
+  const empty = await screen.findByText("No horses are available to plan work.");
+  expect(empty).toHaveAttribute("role", "status");
+  expect(movedFocus ? outside : empty).toHaveFocus();
+  expect(api.get.mock.calls).toEqual([[planningPath, scope], [planningPath, scope]]);
+});
