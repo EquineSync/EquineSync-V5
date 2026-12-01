@@ -153,9 +153,10 @@ function restoredNoticeMessage(result, report) {
 function ProtectedReportRestore({ report, onSaved }) {
   const [confirming, setConfirming] = useState(false);
   const editor = useCareEditor({ name: "access_report_close", subjectId: report.id, form: {}, setForm: () => {},
-    label: "Let the guardian back in", onSuccess: receipt => {
+    label: "Let the guardian back in", onSuccess: (receipt, action) => {
       // A confirmed save or receipt check can remove this row when the list reloads.
-      toast.success(restoredNoticeMessage(receipt?.result ?? receipt, report));
+      if (action === "restore") toast.success(restoredNoticeMessage(receipt?.result ?? receipt, report));
+      if (action === "close") toast.success("Report closed");
       return onSaved();
     } });
   const restore = () => { if (!editor.disabled) return editor.execute("restore", {}); };
