@@ -12,8 +12,8 @@ def performer_path(item):
     return f"/api/training-work/{item['id']}/performer-options"
 
 
-def end(client, row, day, request_id):
-    return ok(client.post(f"/api/training-enrollments/{row['id']}/end", headers=h("owner_pw"), json={
+def end(client, row, day, request_id, *, actor="owner_pw"):
+    return ok(client.post(f"/api/training-enrollments/{row['id']}/end", headers=h(actor), json={
         "request_id": request_id, "version": row["version"], "effective_to": day, "reason": "Schedule changed.",
     }))
 
@@ -58,10 +58,12 @@ def pages(client, path, headers, *, limit=100):
     raise AssertionError("The scoped options must reach a final page.")
 
 
-def assert_owner_capability_denial(db, audit_count):
+def assert_owner_capability_denial(client, db, path):
+    new_event = {"id": {"$nin": db.audit_log.distinct("id")}}
+    assert client.get(path, headers=h("owner_pw")).status_code == 403
     # The centralized capability gate schedules this write on the app event loop.
     expected = {
-        "action": "permission.denied", "actor_user_id": "owner_pw", "barn_id": BARN,
+        **new_event, "action": "permission.denied", "actor_user_id": "owner_pw", "barn_id": BARN,
         "resource_type": "capability", "resource_id": "training:write",
         "outcome": "denied", "status_code": 403, "metadata.capability": "training:write",
     }
@@ -71,18 +73,20 @@ def assert_owner_capability_denial(db, audit_count):
         sleep(0.05)
         count = db.audit_log.count_documents(expected)
     assert count == 1, "The owner refusal must emit exactly one training:write capability denial."
-    assert db.audit_log.count_documents({}) == audit_count + 1
+    assert db.audit_log.count_documents(new_event) == 1
 
 
 def test_planning_options_follow_the_command_actor_and_accepted_source_state(client, enrollment, isolated_app_database):
     db = isolated_app_database
-    ended = end(client, enrollment, D(5), "end-accepted")
+    # These lifecycle fixtures only need an eligible ending actor. An owner ending
+    # probes the staff gate first and can leave an asynchronous capability audit.
+    ended = end(client, enrollment, D(5), "end-accepted", actor="trainer_pw")
     never_accepted = propose(client, db, "never-accepted")
-    end(client, never_accepted, D(5), "end-proposed")
+    end(client, never_accepted, D(5), "end-proposed", actor="trainer_pw")
     current = accept(client, propose(client, db, "current"), "accept-current")
     other = accept(client, propose(client, db, "other-trainer", trainer="trainer_2"), "accept-other")
     removed = accept(client, propose(client, db, "removed"), "accept-removed")
-    merged = end(client, accept(client, propose(client, db, "merged"), "accept-merged"), D(5), "end-merged")
+    merged = end(client, accept(client, propose(client, db, "merged"), "accept-merged"), D(5), "end-merged", actor="trainer_pw")
     db.horses.update_one({"id": "removed"}, {"$set": {"removed_custodian_user_ids": ["trainer_pw"]}})
     db.horses.update_one({"id": "merged"}, {"$set": {
         "lifecycle_state": "merged", "merged_into_horse_id": "current",
@@ -101,8 +105,7 @@ def test_planning_options_follow_the_command_actor_and_accepted_source_state(cli
     assert pages(client, PLANNING, h("other_bm")) == []
     assert merged["id"] not in {row["id"] for row in options}
     assert db.audit_log.count_documents({}) == audit_count
-    assert client.get(PLANNING, headers=h("owner_pw")).status_code == 403
-    assert_owner_capability_denial(db, audit_count)
+    assert_owner_capability_denial(client, db, PLANNING)
     assert db.training_program_work.count_documents({}) == 0
     assert db.training_program_work_requests.count_documents({}) == 0
 
@@ -167,8 +170,7 @@ def test_performer_options_use_current_membership_and_complete_rechecks_it(clien
     assert client.get(path, headers=h("trainer_2")).status_code == 403
     assert client.get(path, headers=h("other_bm")).status_code == 404
     assert db.audit_log.count_documents({}) == audit_count
-    assert client.get(path, headers=h("owner_pw")).status_code == 403
-    assert_owner_capability_denial(db, audit_count)
+    assert_owner_capability_denial(client, db, path)
     assert db.training_program_work.find_one({"id": item["id"]}) == stored_work
 
     db.account_memberships.update_one({"id": "guest-membership"}, {"$set": {"membership_status": "ended"}})

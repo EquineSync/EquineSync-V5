@@ -25,25 +25,48 @@ function validWork(row) {
     (row.state !== "completed" || (Array.isArray(row.completion?.segments) && row.completion.segments.every(segment => typeof segment?.category === "string")));
 }
 
-function WorkList({ title, items, empty, truncated, horseName, onSelect }) {
+// The action already names the horse, date, slot and outcome. Distinct
+// enrollments can still share all four.
+function workContexts(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([row.horse_id, row.date, row.slot, row.state]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const contexts = new Map();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    for (const row of group) {
+      if (row.enrollment_id) contexts.set(row.id, `Enrollment ${row.enrollment_id}`);
+    }
+  }
+  return contexts;
+}
+
+function WorkList({ title, items, empty, truncated, horseName, contexts, onSelect }) {
   return <section aria-label={title} className="mt-5">
     <h3 className="font-medium">{title}</h3>
     {items.length === 0 ? <p className="text-equine-inkMuted">{truncated ? "No items shown in this part of the limited queue." : empty}</p> : (
       <ul className="divide-y divide-equine-hairline">
-        {items.map(row => (
-          <li key={row.id} className="flex flex-wrap items-center gap-x-3 py-2">
-            <span>{horseName(row.horse_id)}</span>
+        {items.map(row => {
+          const context = contexts.get(row.id);
+          const name = horseName(row.horse_id);
+          const action = row.state === "open" ? "Record completion" : "Review session";
+          const actionName = `${action} for ${name}, ${row.date}, slot ${row.slot}${context ? `, ${context}` : ""}`;
+          return <li key={row.id} className="flex flex-wrap items-center gap-x-3 py-2">
+            <span>{name}</span>
             <time dateTime={row.date}>{row.date}</time>
             <span>Slot {row.slot}</span>
             <span>Planned activity · {activityName(row.planned_category)}</span>
+            {context && <span>{context}</span>}
             <StatusPill tone={row.state === "completed" ? "success" : "neutral"}>
               {{ open: "Open", completed: "Completed", exception: "Exception recorded" }[row.state]}
             </StatusPill>
             {onSelect && row.state !== "exception" && <button className={actionClass} type="button"
-              aria-label={(row.state === "open" ? "Record completion" : "Review session") + " for " + horseName(row.horse_id) + ", " + row.date + ", slot " + row.slot}
-              onClick={() => onSelect(row)}>{row.state === "open" ? "Record completion" : "Review session"}</button>}
-          </li>
-        ))}
+              aria-label={actionName} onClick={() => onSelect(row, context)}>{action}</button>}
+          </li>;
+        })}
       </ul>
     )}
   </section>;
@@ -111,7 +134,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     setDay(next);
   }
   function update(row) {
-    setSelected(row);
+    setSelected(previous => ({ ...previous, row }));
     setRead(previous => {
       if (previous.status !== "ready") return previous;
       const data = previous.data;
@@ -120,14 +143,15 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
       return { status: "ready", data: { ...data, open: data.open.filter(item => item.id !== row.id), settled_for_this_day: settled } };
     });
   }
-  function review(row) {
-    setSelected(row);
+  function review(row, context) {
+    setSelected({ row, context });
     setPlanning(false);
   }
   const data = read.data;
   const directoryNames = new Map(horses.map(horse => [horse.id, horse.name]));
   const queueRows = data ? [...data.open, ...data.outside_enrollment, ...data.settled_for_this_day] : [];
-  const visibleWork = selected ? [...queueRows, selected] : queueRows;
+  const visibleWork = selected ? [...queueRows, selected.row] : queueRows;
+  const contexts = workContexts(data ? [...data.open, ...data.settled_for_this_day.filter(row => row.state !== "exception")] : []);
   const horseLabels = workChoiceLabels(visibleWork.map(row => [row.horse_id, directoryNames.get(row.horse_id)]), "horse");
   const horseName = id => horseLabels.get(id) || id;
   return <Card hover={false} className="mb-5" data-sentry-block>
@@ -143,17 +167,17 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
       {data && <>
         <button type="button" className={actionClass} aria-expanded={planning}
           onClick={() => { setPlanning(!planning); setSelected(null); }}>{planning ? "Close work planner" : "Plan day-assigned work"}</button>
-        {selected ? <TrainingWorkSession key={selected.id} row={selected} user={user} requestConfig={requestConfig}
-          horseName={horseName(selected.horse_id)} onBusyChange={onBusyChange} onUpdate={update} onUnavailable={onUnavailable}
+        {selected ? <TrainingWorkSession key={selected.row.id} row={selected.row} workContext={selected.context} user={user} requestConfig={requestConfig}
+          horseName={horseName(selected.row.horse_id)} onBusyChange={onBusyChange} onUpdate={update} onUnavailable={onUnavailable}
           onClose={returnToQueue} /> : <>
           {data.truncated && <p role="status">This queue is limited. More work may be recorded.</p>}
           <WorkList truncated={data.truncated} title="Open work for this day" empty="No open work for this day." items={data.open.filter(r => !r.carried_from_earlier_day)}
-            horseName={horseName} onSelect={review} />
+            horseName={horseName} contexts={contexts} onSelect={review} />
           <WorkList truncated={data.truncated} title="Earlier open work" empty="No earlier work is still open." items={data.open.filter(r => r.carried_from_earlier_day)}
-            horseName={horseName} onSelect={review} />
-          <WorkList truncated={data.truncated} title="Outside the enrollment period" empty="No open work outside its enrollment period." items={data.outside_enrollment} horseName={horseName} />
+            horseName={horseName} contexts={contexts} onSelect={review} />
+          <WorkList truncated={data.truncated} title="Outside the enrollment period" empty="No open work outside its enrollment period." items={data.outside_enrollment} horseName={horseName} contexts={contexts} />
           <WorkList truncated={data.truncated} title="Settled for this day" empty="No outcomes recorded for this day." items={data.settled_for_this_day}
-            horseName={horseName} onSelect={review} />
+            horseName={horseName} contexts={contexts} onSelect={review} />
         </>}
       </>}
     </fieldset>

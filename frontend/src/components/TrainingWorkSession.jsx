@@ -117,7 +117,7 @@ function AfterCompletion({ row, busy, save, performerName }) {
   </div>;
 }
 
-export default function TrainingWorkSession({ row, user, requestConfig, horseName, onUpdate, onUnavailable, onClose, onBusyChange }) {
+export default function TrainingWorkSession({ row, user, requestConfig, horseName, workContext, onUpdate, onUnavailable, onClose, onBusyChange }) {
   const [busy, setBusy] = useState(false);
   const [performerName, setPerformerName] = useState("");
   const [outcome, setOutcome] = useState(null);
@@ -203,6 +203,7 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
     </div>
     <p><time dateTime={row.date}>{row.date}</time> · Slot {row.slot}</p>
     <p>Planned activity · {activityName(row.planned_category)}</p>
+    {workContext && <p>{workContext}</p>}
     {outcome && <p ref={message} tabIndex={-1} role={outcome.ok ? "status" : "alert"}>{outcome.text}</p>}
     {!changed && (row.state === "open"
       ? <CompletionForm {...{ row, requestConfig, onUnavailable, busy, save }} />
