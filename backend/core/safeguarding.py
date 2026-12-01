@@ -58,8 +58,7 @@ def withholds_guardian(row: Dict[str, Any], *, current_guardian: bool = False) -
         return False
     if row.get("status") == REPORT_OPEN:
         return True
-    return (row.get("status") == REPORT_CLOSED and row.get("outcome") in WITHHOLDING_CLOSE_OUTCOMES
-            and not row.get("guardian_restored_at"))
+    return row.get("outcome") in WITHHOLDING_CLOSE_OUTCOMES and not row.get("guardian_restored_at")
 
 
 def safe_report(row: Dict[str, Any], *, for_reporter: bool = False, current_guardian: bool = False) -> Dict[str, Any]:
@@ -69,7 +68,9 @@ def safe_report(row: Dict[str, Any], *, for_reporter: bool = False, current_guar
     if not for_reporter:
         # Leads only: the reporter may be the minor or the other parent, and never
         # learns whether or when a lead lets the guardian back in (C48).
-        out["guardian_withheld"] = withholds_guardian(row, current_guardian=current_guardian)
+        withheld = withholds_guardian(row, current_guardian=current_guardian)
+        out["guardian_withheld"] = withheld
+        out["guardian_notice_scope"] = ("all" if row.get("guardian_notice_exception") else "rider_link") if withheld else "none"
         out["guardian_restored_at"] = row.get("guardian_restored_at")
     out["reported_by_name"] = row.get("reported_by_name") if not row.get("anonymous") else None
     out["reported_by_user_id"] = row.get("reported_by_user_id") if (for_reporter or not row.get("anonymous")) else None
@@ -110,7 +111,7 @@ async def _later_guardians(db, barn_id, reports):
     from core.rider_access import is_live_record
 
     pairs = {_pair(r) for r in reports if not r.get("guardian_notice_exception") and all(_pair(r))
-             and withholds_guardian(r, current_guardian=True)}
+             and r.get("status") in (REPORT_OPEN, REPORT_CLOSED) and withholds_guardian(r, current_guardian=True)}
     if not pairs:
         return set()
     # A batch of unrelated reports normally has no current matching links.
@@ -290,7 +291,13 @@ async def restore_guardian_notices(db, user: Dict[str, Any], report_id: str) -> 
     other = await db[REPORTS_COLLECTION].find(
         {"barn_id": user["barn_id"], "student_profile_id": sid, "about_user_id": uid,
          "guardian_notice_exception": {"$ne": True}, **_active_case_filter()}, {"_id": 0}).to_list(None)
-    out["guardian_withheld"] = uid in remaining or (sid, uid) in await _later_guardians(db, user["barn_id"], other)
+    scope = "none"
+    if uid in remaining:
+        scope = "all"
+    elif (sid, uid) in await _later_guardians(db, user["barn_id"], other):
+        scope = "rider_link"
+    out["guardian_notice_scope"] = scope
+    out["guardian_withheld"] = scope != "none"
     return out
 
 

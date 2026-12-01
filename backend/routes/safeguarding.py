@@ -82,7 +82,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # audit:read could join to the close; leads read the rest from the report itself.
         await audit.record(action="safeguarding.guardian_restored", user=user, request=request, resource_type="safeguarding_report",
                            resource_id=report_id, outcome="success", status_code=200, metadata={}, _db=db)
-        await _release_held_assessment_notices(db, user, report_id, request)
+        if row.get("guardian_notice_exception"):
+            await _release_held_assessment_notices(db, user, report_id, request)
         return row
 
     @router.get("/horses/{horse_id}/emergency-authorization")
