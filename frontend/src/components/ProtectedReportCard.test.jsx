@@ -171,3 +171,23 @@ test.each(["direct", "recovered"])("a %s confirmed restore reports its scope onc
   expect(toast.success).toHaveBeenCalledTimes(1);
   expect(mockAccessExecute).toHaveBeenCalledTimes(mode === "direct" ? 1 : 0);
 });
+
+test("the closed row can acknowledge the original close without announcing a restoration", async () => {
+  const { toast } = require("sonner");
+  toast.success.mockClear();
+  useAuth.mockReturnValue({ user: { id: "lead", role: "barn_manager" } });
+  const data = { is_lead: true, mine: [], reports: [], withholding: [
+    { id: "previous-close", outcome: "substantiated", guardian_notice_scope: "rider_link", guardian_name: "Pat", student_name: "Tina" }] };
+  mockLoads(data);
+  render(<ProtectedReportCard />);
+  await screen.findByTestId("protected-report-restore-previous-close");
+  const reads = api.get.mock.calls.filter(([path]) => path === "/safeguarding/reports").length;
+  await act(async () => {
+    await mockAccessForms.access_report_close.onSuccess({ guardian_withheld: true, guardian_notice_scope: "rider_link" }, "close");
+  });
+  expect(toast.success).toHaveBeenCalledWith("Report closed");
+  expect(toast.success).toHaveBeenCalledTimes(1);
+  expect(mockAccessExecute).toHaveBeenCalledTimes(0);
+  expect(api.get.mock.calls.filter(([path]) => path === "/safeguarding/reports").length).toBe(reads + 1);
+  expect(screen.getByTestId("protected-report-withheld-previous-close")).toBeInTheDocument();
+});
