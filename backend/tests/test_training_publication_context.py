@@ -4,13 +4,15 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
+import pytest
 from motor.motor_asyncio import AsyncIOMotorCollection
 
 from tests.test_training_ledger_publication import WORK, events, share
 from tests.test_training_programs import BARN, db, h, ok, on  # noqa: F401 (shared fixtures)
 
 
-def test_share_refuses_a_second_horse_substitution_on_the_same_training_session(client, db, monkeypatch):
+@pytest.mark.parametrize("manager_shares", [False, True], ids=["still-private", "already-shared"])
+def test_share_refuses_a_second_horse_substitution_on_the_same_training_session(client, db, monkeypatch, manager_shares):
     db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Clover"})
     created = ok(client.post("/api/training", headers=h("trainer_tp"), json={"horse_id": "h1", **WORK}))
     session_id = created["id"]
@@ -42,7 +44,10 @@ def test_share_refuses_a_second_horse_substitution_on_the_same_training_session(
 
     def replace_again():
         try:
-            return substitute("h3", "Second replacement")
+            revised = substitute("h3", "Second replacement")
+            if manager_shares:
+                return ok(share(client, session_id, True, "manager_tp"))
+            return revised
         finally:
             manager_done.set()
 
@@ -64,8 +69,18 @@ def test_share_refuses_a_second_horse_substitution_on_the_same_training_session(
     assert stale_share.status_code == 409
     saved = db.training.find_one({"id": session_id}, {"_id": 0})
     assert saved == second
-    assert saved["owner_visible"] is False and saved["visibility"] == "internal"
     history = events(db, session_id)
-    assert history[:-1] == prior
-    assert (history[-1]["event_type"], history[-1]["created_by_user_id"]) == ("training.substituted", "manager_tp")
-    assert history[-1]["metadata"]["substitute_horse_id"] == "h3"
+    if manager_shares:
+        assert saved["owner_visible"] is True and saved["visibility"] == "owner_visible"
+        assert saved["owner_shared_by_user_id"] == "manager_tp"
+        assert len(history) == len(prior) + 2
+        publication = history[-1]
+        assert (publication["event_type"], publication["created_by_user_id"]) == ("training.shared_with_owner", "manager_tp")
+        assert publication["metadata"]["owner_visible"] is True
+        substitutions = history[:-1]
+    else:
+        assert saved["owner_visible"] is False and saved["visibility"] == "internal"
+        substitutions = history
+    assert substitutions[:-1] == prior
+    assert (substitutions[-1]["event_type"], substitutions[-1]["created_by_user_id"]) == ("training.substituted", "manager_tp")
+    assert substitutions[-1]["metadata"]["substitute_horse_id"] == "h3"
