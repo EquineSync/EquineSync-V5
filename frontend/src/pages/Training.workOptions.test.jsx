@@ -6,7 +6,7 @@ import { api } from "../lib/api";
 import Training from "./Training";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: value => value }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, fmtDate: value => value }));
 jest.mock("../components/QuickAddSheet", () => () => null);
 jest.mock("../components/TrainingLogDraft", () => () => null);
 
@@ -21,6 +21,7 @@ const open = {
 };
 const other = { ...open, id: "work-b", slot: 2 };
 const barnPerformer = { id: "trainer-a", full_name: "Avery" };
+const refused = (status, detail) => Object.assign(new Error("Request failed"), { response: { status, data: { detail } } });
 const guest = { id: "guest-groom", full_name: "Visiting Groom" };
 const option = {
   id: "enrollment-a", horse_id: "horse-a", horse_name: "Comet", label: "Current program",
@@ -36,21 +37,20 @@ const click = button => act(async () => { fireEvent.click(button); });
 const findButton = name => screen.findByRole("button", { name });
 const calls = path => api.get.mock.calls.filter(([url]) => url === path);
 
-function mount(answerOptions, { rows = [open], programsOn = true } = {}) {
+function mount(answerOptions, { rows = [open], programsOn = true, directory = () => reply([barnPerformer]),
+  queue = date => ({ date, open: rows, outside_enrollment: [], settled_for_this_day: [], truncated: false }) } = {}) {
   useAuth.mockReturnValue({ user: trainer });
   api.get.mockImplementation(async (url, config) => {
     switch (url) {
       case "/training": return { data: [] };
       case "/staff-portal/staff-directory": return reply([]);
       case "/horses": return { data: [{ id: "horse-a", name: "Comet" }] };
-      case "/trainer/directory": return reply([barnPerformer]);
+      case "/trainer/directory": return directory();
       case "/training-programs":
         if (!programsOn) throw Object.assign(new Error("Unavailable"), { response: { status: 404 } });
         return { data: { items: [] } };
       case "/training/loggable-horses": return { data: { date: day, restricted: false, horse_ids: null } };
-      case "/training-work/queue": return { data: {
-        date: config.params.date, open: rows, outside_enrollment: [], settled_for_this_day: [], truncated: false,
-      } };
+      case "/training-work/queue": return { data: queue(config.params.date) };
       case "/horses/horse-a/training-enrollments":
         return { data: { horse_id: "horse-a", items: [{
           id: option.id, horse_id: "horse-a", trainer_user_id: trainer.id, state: "accepted",
@@ -271,4 +271,179 @@ test("R004 same-named performers on different pages have distinct visible choice
     segments: [{ category: "hand_walk" }],
   }, scope]]);
   expect(screen.getByText("Completion saved.")).toHaveFocus();
+  expect(screen.queryByText(/Recorded performer.*Avery.*visiting-groom/)).toBeVisible();
+});
+
+test("R003 planning from a historical review day defaults to that day and returns its new work in the queue", async () => {
+  const reviewDate = "2026-11-20";
+  const enrollment = { ...option, effective_from: "2026-11-17" };
+  let planned;
+  mount(url => {
+    if (url !== planningPath) throw new Error("Unexpected options read");
+    return reply([enrollment]);
+  }, { queue: date => ({
+    date, open: planned && planned.date <= date ? [{ ...planned, carried_from_earlier_day: planned.date < date }] : [],
+    outside_enrollment: [], settled_for_this_day: [], truncated: false,
+  }) });
+  api.post.mockImplementation(async (_path, fields) => {
+    planned = { ...open, enrollment_id: enrollment.id, date: fields.date, planned_category: fields.planned_category };
+    return { data: { items: [planned], created_dates: [planned.date] } };
+  });
+
+  await openQueue();
+  change("Review day", reviewDate);
+  await click(await findButton("Plan day-assigned work"));
+  chooseVisibleOption("Horse", "Comet");
+  chooseVisibleOption("Enrollment", enrollment.label);
+  expect(screen.getByLabelText("Work date")).toHaveValue(reviewDate);
+  change("Planned activity", "lunge");
+  await click(await findButton("Plan work"));
+  expect(api.post.mock.calls).toEqual([[`/training-enrollments/${enrollment.id}/work`, {
+    date: reviewDate, slot: 1, planned_category: "lunge", request_id: expect.any(String),
+  }, scope]]);
+  const queue = within(await screen.findByRole("region", { name: "Open work for this day" }));
+  expect(await queue.findByRole("button", { name: `Record completion for Comet, ${reviewDate}, slot 1` })).toBeVisible();
+  expect(queue.getByText("Planned activity · Lunge")).toBeVisible();
+  expect(screen.getByLabelText("Review day")).toHaveValue(reviewDate);
+});
+
+const savedNotes = "Kept a steady rhythm.";
+const handWalk = [{ category: "hand_walk", measured_minutes: null }];
+const completedWork = (performer, notes = null, version = 2, minutes = null) => ({
+  ...open, version, state: "completed", suggested_update: day + (minutes ? `: hand walk ${minutes} min.` : ": hand walk."),
+  completion: { performer_user_id: performer.id, recorded_by_user_id: trainer.id,
+    segments: minutes === null ? handWalk : [{ category: "hand_walk", measured_minutes: minutes }],
+    notes_pending: notes === null, notes, brief_update: null },
+});
+const completionPath = `/training-work/${open.id}/complete`;
+
+test("R004 a lapsed performer refreshes in place without losing actuals or notes and a current choice can save", async () => {
+  let guestCurrent = true;
+  const path = performersPath(open);
+  mount(url => {
+    if (url !== path) throw new Error("Unexpected options read");
+    return reply(guestCurrent ? [barnPerformer, guest] : [barnPerformer]);
+  });
+  api.post.mockImplementationOnce(async () => {
+    throw refused(422, "The performer must be a current staff member of this barn.");
+  }).mockResolvedValueOnce({ data: completedWork(barnPerformer, savedNotes, 2, 18) });
+
+  await openQueue();
+  await click(await findButton(/record completion for comet.*slot 1/i));
+  chooseVisibleOption("Actual performer", guest.full_name);
+  change("Actual activity 1", "hand_walk");
+  change("Measured minutes 1 (optional)", "18");
+  change("Session notes (optional)", savedNotes);
+  guestCurrent = false;
+  await click(await findButton("Save completion"));
+  const refresh = screen.queryByRole("button", { name: /(?:refresh|reload) (?:actual )?performers/i });
+  if (refresh) await click(refresh);
+  expect(calls(path)).toEqual([[path, scope], [path, scope]]);
+  expect(screen.queryByRole("option", { name: guest.full_name })).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Actual performer")).not.toHaveValue(guest.id);
+  expect(screen.getByLabelText("Actual activity 1")).toHaveValue("hand_walk");
+  expect(screen.getByLabelText("Measured minutes 1 (optional)")).toHaveValue(18);
+  expect(screen.getByLabelText("Session notes (optional)")).toHaveValue(savedNotes);
+  expect(api.post).toHaveBeenCalledTimes(1);
+
+  chooseVisibleOption("Actual performer", barnPerformer.full_name);
+  await click(await findButton("Save completion"));
+  const fields = { version: open.version, segments: [{ category: "hand_walk", measured_minutes: 18 }], notes: savedNotes };
+  expect(api.post.mock.calls).toEqual([
+    [completionPath, { ...fields, performer_user_id: guest.id, request_id: expect.any(String) }, scope],
+    [completionPath, { ...fields, performer_user_id: barnPerformer.id, request_id: expect.any(String) }, scope],
+  ]);
+  expect(api.post.mock.calls[0][1].request_id).not.toBe(api.post.mock.calls[1][1].request_id);
+  expect(screen.getByText("Completion saved.")).toHaveFocus();
+});
+
+test("R005 a completion replay after later notes guides review of current work without another completion", async () => {
+  const laterNotes = "Notes added by the staff member reviewing the saved session.";
+  const current = completedWork(guest, laterNotes, 3);
+  let committed = false;
+  mount(url => {
+    if (url !== performersPath(open)) throw new Error("Unexpected options read");
+    return reply([guest]);
+  }, { queue: date => ({
+    date, open: committed ? [] : [open], outside_enrollment: [], settled_for_this_day: committed && current.date === date ? [current] : [], truncated: false,
+  }) });
+  api.post.mockImplementationOnce(async () => {
+    committed = true;
+    throw new Error("Connection closed after commit");
+  }).mockResolvedValueOnce({ data: current });
+
+  await openQueue();
+  await click(await findButton(/record completion for comet.*slot 1/i));
+  chooseVisibleOption("Actual performer", guest.full_name);
+  change("Actual activity 1", "hand_walk");
+  await click(await findButton("Save completion"));
+  expect(screen.getByText("The save could not be confirmed. Try again.")).toBeVisible();
+  await click(await findButton("Save completion"));
+  expect(api.post.mock.calls).toHaveLength(2);
+  expect(api.post.mock.calls[0][0]).toBe(completionPath);
+  expect(api.post.mock.calls[1]).toEqual(api.post.mock.calls[0]);
+  expect(screen.queryByText(/return to the queue to review|review (?:the )?current (?:session|work|record)/i)).toBeVisible();
+  expect(screen.queryByText("Completion saved.")).not.toBeInTheDocument();
+  const completion = screen.queryByRole("button", { name: "Save completion" });
+  if (completion) expect(completion).toBeDisabled();
+
+  await click(await findButton("Return to queue"));
+  await click(await findButton(/review session for comet.*slot 1/i));
+  expect(screen.getByText(laterNotes)).toBeVisible();
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(api.put).not.toHaveBeenCalled();
+});
+
+function openCompletedWithDirectory(directory) {
+  const completed = completedWork(guest);
+  mount(() => { throw new Error("Unexpected options read"); }, { directory, queue: date => ({
+    date, open: [], outside_enrollment: [], settled_for_this_day: completed.date === date ? [completed] : [], truncated: false,
+  }) });
+}
+
+test("R005 a refused optional name lookup retains the recorded ID and the independently authorized notes draft", async () => {
+  let failLookup;
+  const directory = new Promise((_resolve, reject) => { failLookup = reject; });
+  openCompletedWithDirectory(() => directory);
+  await openQueue();
+  await click(await findButton(/review session for comet.*slot 1/i));
+  change("Session notes", savedNotes);
+  await act(async () => failLookup(refused(403, "Directory unavailable")));
+  expect(screen.queryByDisplayValue(savedNotes)).toBeVisible();
+  expect(screen.getByText(`Recorded performer · ${guest.id}`)).toBeVisible();
+
+  api.put.mockResolvedValue({ data: completedWork(guest, savedNotes, 3) });
+  await click(await findButton("Save notes"));
+  expect(api.put.mock.calls).toEqual([[`/training-work/${open.id}/notes`, {
+    version: 2, request_id: expect.any(String), notes: savedNotes,
+  }, scope]]);
+  expect(screen.getByText("Session notes saved.")).toHaveFocus();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("R005 an ended sign-in from the name lookup still clears selected work and its draft", async () => {
+  let failLookup;
+  const directory = new Promise((_resolve, reject) => { failLookup = reject; });
+  openCompletedWithDirectory(() => directory);
+  await openQueue();
+  await click(await findButton(/review session for comet.*slot 1/i));
+  change("Session notes", savedNotes);
+  await act(async () => failLookup(refused(401, "Session ended")));
+  expect(screen.getByRole("link", { name: "Sign in again" })).toBeVisible();
+  expect(screen.queryByDisplayValue(savedNotes)).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Training session" })).not.toBeInTheDocument();
+  expect(api.put).not.toHaveBeenCalled();
+});
+
+test("R005 a refusal from the notes command still clears the work editor", async () => {
+  openCompletedWithDirectory(() => reply([]));
+  api.put.mockRejectedValueOnce(refused(403, "A trainer acts only on their own programs."));
+  await openQueue();
+  await click(await findButton(/review session for comet.*slot 1/i));
+  change("Session notes", savedNotes);
+  await click(await findButton("Save notes"));
+  expect(screen.getByText("Training work is unavailable.")).toBeVisible();
+  expect(screen.queryByDisplayValue(savedNotes)).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Training session" })).not.toBeInTheDocument();
+  expect(api.put).toHaveBeenCalledTimes(1);
 });

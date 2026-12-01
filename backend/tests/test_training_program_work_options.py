@@ -217,3 +217,86 @@ def test_performer_options_preserve_work_state_date_and_period_checks(client, en
     monkeypatch.setenv("TRAINING_FEATURES", "events")
     assert client.get(PLANNING, headers=h()).status_code == 404
     assert client.get(performer_path(due), headers=h()).status_code == 404
+
+
+def test_categorically_ineligible_performer_reader_gets_same_refusal_for_existing_and_missing_work(client, enrollment):
+    [item] = ok(plan(client, enrollment, date=D(0)))["items"]
+    existing = performer_path(item)
+    missing = performer_path({"id": "unknown-work"})
+    assert pages(client, existing, h())
+    missing_for_trainer = client.get(missing, headers=h())
+    assert (missing_for_trainer.status_code, missing_for_trainer.json()) == (404, {"detail": "Work not found"})
+    refused = client.get(existing, headers=h("owner_pw"))
+    unknown = client.get(missing, headers=h("owner_pw"))
+    assert refused.status_code == 403
+    assert (unknown.status_code, unknown.json()) == (403, refused.json())
+
+
+def test_performer_pages_continue_through_ineligible_candidates_using_current_home_and_guest_roles(
+    client, enrollment, isolated_app_database,
+):
+    db = isolated_app_database
+    other_barn = "barn_pw_other"
+
+    def person(uid, barn, role, status="active"):
+        return {"id": uid, "email": f"{uid}@example.test", "full_name": uid, "barn_id": barn,
+                "role": role, "account_status": status, "role_status": "active", "email_verified": True}
+
+    def membership(uid, role, suffix):
+        return {"id": f"{uid}-{suffix}", "user_id": uid, "barn_id": BARN, "account_type": "facility",
+                "role": role, "role_status": "active", "membership_status": "active"}
+
+    db.users.insert_many([
+        *(person(f"candidate-{index:03}", BARN, "groom", "disabled") for index in range(505)),
+        person("home-rider", BARN, "rider"),
+        person("oldest-rider", other_barn, "groom"),
+        person("zz-guest", other_barn, "rider"),
+    ])
+    # Insert in order. The first active role in the selected guest barn decides,
+    # and a membership cannot replace somebody's role at home.
+    db.account_memberships.insert_many([
+        membership("home-rider", "groom", "extra"),
+        membership("oldest-rider", "rider", "first"),
+        membership("oldest-rider", "groom", "later"),
+        membership("zz-guest", "groom", "active"),
+        membership("other_bm", "barn_manager", "switch"),
+    ])
+    [item] = ok(plan(client, enrollment, date=D(0)))["items"]
+    path = performer_path(item)
+    home = h("other_bm")
+    assert client.get(path, headers=home).status_code == 404
+    active = {**home, "X-Active-Barn": BARN}
+    by_one = pages(client, path, active, limit=1)
+    assert by_one == pages(client, path, active, limit=3)
+    assert by_one == pages(client, path, h(), limit=2)
+    assert [row["id"] for row in by_one] == [
+        "groom_pw", "manager_pw", "other_bm", "trainer_2", "trainer_pw", "zz-guest",
+    ]
+    assert by_one[-1] == {"id": "zz-guest", "full_name": "zz-guest"}
+    assert client.get(path, headers=active, params={"limit": 201}).status_code == 422
+
+    db.account_memberships.update_one({"id": "oldest-rider-first"}, {"$set": {"membership_status": "ended"}})
+    next_members = pages(client, path, active, limit=2)
+    assert [row for row in next_members if row["id"] != "oldest-rider"] == by_one
+    assert {"id": "oldest-rider", "full_name": "oldest-rider"} in next_members
+
+
+def test_completion_replay_answers_with_later_notes_and_leaves_current_work_unchanged(
+    client, enrollment, isolated_app_database,
+):
+    [item] = ok(plan(client, enrollment, date=D(0)))["items"]
+    command = {"performer_user_id": "groom_pw", "segments": [{"category": "hand_walk"}]}
+    completed = ok(act(client, item, "complete", "completion-before-later-notes", **command))
+    assert completed["completion"]["notes_pending"] is True
+    current = ok(client.put(f"/api/training-work/{item['id']}/notes", headers=h("manager_pw"), json={
+        "request_id": "later-staff-notes", "version": completed["version"], "notes": "Notes from the review.",
+    }))
+    db = isolated_app_database
+    stored = db.training_program_work.find_one({"id": item["id"]})
+    replay = ok(act(client, item, "complete", "completion-before-later-notes", **command))
+    assert replay == current
+    assert replay["version"] == completed["version"] + 1
+    assert replay["completion"]["notes"] == "Notes from the review."
+    assert replay["completion"]["performer_user_id"] == "groom_pw"
+    assert replay["completion"]["recorded_by_user_id"] == "trainer_pw"
+    assert db.training_program_work.find_one({"id": item["id"]}) == stored
