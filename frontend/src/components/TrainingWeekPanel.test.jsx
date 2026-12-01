@@ -75,10 +75,13 @@ test("R002 server flags alone prompt review, including when multiple rows are pr
     { ...scope.requestConfig, params: { week_of: "2026-11-16" } }));
 });
 
-test.each(["horse_owner", "rider", "parent", "groom"])("R002 gives %s no staff-week entry", role => {
-  serve(); mount({ ...session, role });
+test.each(["groom", "working_student"])("R002 shows a neutral refusal for a %s on the horse profile without week access", async role => {
+  serve({ weekRead: () => rejected(404) }); mount({ ...session, role });
+  await waitFor(() => expect(screen.queryByText("This view is unavailable.")).toBeVisible());
+  expect(api.get.mock.calls).toEqual([["/horses/h1/training-week", scope.requestConfig]]);
   expect(screen.queryByRole("button")).toBeNull();
-  expect(api.get).not.toHaveBeenCalled();
+  expect(screen.queryByText(/private detail|no sessions/i)).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
 });
 test.each([403, 404])("programs switched off or staff-week refused (%i) gives no entry and names no reason", async status => {
   serve({ weekRead: () => rejected(status) }); mount();

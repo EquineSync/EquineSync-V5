@@ -320,7 +320,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mt-4 empty:hidden">
         <TrainingEnrollmentsPanel horseId={horseId} />
       </section>
-      <TrainingWeekPanel horseId={horseId} user={user} scope={scope} ownerView />
+      {!staffPreview && <TrainingWeekPanel horseId={horseId} user={user} scope={scope} ownerView />}
       <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}
       <section

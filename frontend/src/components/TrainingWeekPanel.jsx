@@ -14,18 +14,18 @@ function weekDate(monday, offset) {
 
 const words = value => String(value || "").replace(/_/g, " ");
 
-function Session({ item, date, ownerView, onSelect }) {
+function Session({ item, date, canOpenWork, onSelect }) {
   switch (item.kind) {
     case "program_work":
       return <>
         <span>Planned {words(item.planned)} · slot {item.slot}</span>{" "}
         <StatusPill tone="neutral">{words(item.state)}</StatusPill>{" "}
-        {!ownerView && <button type="button" className="underline min-h-[44px]" onClick={onSelect}
+        {canOpenWork && <button type="button" className="underline min-h-[44px]" onClick={onSelect}
           aria-label={`View work record for ${date}, slot ${item.slot}`}>View work record</button>}
       </>;
     case "lesson":
       return <>Lesson · {item.actual_recorded ? "Actual horse recorded" : "Planned horse"}
-        {item.trainer_name && ` · ${item.trainer_name}`}{!ownerView && item.attendance && ` · ${words(item.attendance)}`}</>;
+        {item.trainer_name && ` · ${item.trainer_name}`}{canOpenWork && item.attendance && ` · ${words(item.attendance)}`}</>;
     case "training_log":
       return <>Training log{item.discipline && ` · ${item.discipline}`}{item.trainer_name && ` · ${item.trainer_name}`}</>;
     case "other_trainer_session":
@@ -37,7 +37,6 @@ function Session({ item, date, ownerView, onSelect }) {
 
 export default function TrainingWeekPanel({ horseId, user, scope, ownerView = false }) {
   if (scope.locked || !user?.id) return null;
-  if (ownerView ? user.role !== "horse_owner" : !["admin", "barn_manager", "trainer"].includes(user.role)) return null;
   return <HorseWeek key={JSON.stringify([horseId, user.id, user.role, scope.barnId, ownerView])}
     horseId={horseId} user={user} scope={scope} ownerView={ownerView} />;
 }
@@ -48,6 +47,7 @@ function HorseWeek(props) {
 }
 
 function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }) {
+  const canOpenWork = !ownerView && ["admin", "barn_manager", "trainer"].includes(user.role);
   const [selection, setSelection] = useState(null);
   const [terminal, setTerminal] = useState("");
   const [notice, setNotice] = useState(null);
@@ -100,14 +100,14 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage }
           <h3 className="font-medium">{day.date}</h3>
           {day.review && <p className="mt-1"><StatusPill tone="warning">{day.review}</StatusPill></p>}
           {day.sessions.length ? <ul className="space-y-1 mt-2">{day.sessions.map((item, i) =>
-            <li key={item.id || i}><Session item={item} date={day.date} ownerView={ownerView} onSelect={() => {
+            <li key={item.id || i}><Session item={item} date={day.date} canOpenWork={canOpenWork} onSelect={() => {
               setNotice(null); setSelection({ id: item.id, date: day.date });
-            }} /></li>)}</ul> : <p>{ownerView || read.data.truncated ? "No sessions returned for this day." : "No sessions recorded."}</p>}
+            }} /></li>)}</ul> : <p>{!canOpenWork || read.data.truncated ? "No sessions returned for this day." : "No sessions recorded."}</p>}
         </section>)}
       </div>
       {read.data.truncated && <p>More records may exist for this week.</p>}
       <ul className="text-sm text-equine-inkMuted">{read.data.limits.map(line => <li key={line}>{line}</li>)}</ul>
-      {!ownerView && selection && <TrainingWorkRecord key={selection.id} selection={selection} horseId={horseId} user={user} scope={scope}
+      {canOpenWork && selection && <TrainingWorkRecord key={selection.id} selection={selection} horseId={horseId} user={user} scope={scope}
         zone={read.data.barn_timezone} onSignedOut={signedOut} onRefused={refused} onSaved={saved} />}
     </>}
   </Card>;
