@@ -821,7 +821,7 @@ async def _notice_audit_parties(db, rider, audience, actor, request, *, anonymou
 
 
 async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None, rider=None,
-                  recover_lapsed=False) -> Dict[str, List[str]]:
+                  lapsed_at_signing=False) -> Dict[str, List[str]]:
     from core import audit
     from core.tenancy import barn_filter
     pa = _pa()
@@ -865,32 +865,32 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
             logger.warning("Assessment guardian inbox write could not be confirmed")
             out["failed"].append(guardian)
             await audit.record(**_failed_notice_audit(actor, audit_request, rider, signed["id"], guardian, cases), _db=db)
-    if corrected:
-        attempted = {uid for uid, reason in audience["reasons"].items() if reason is None}
-        missing = attempted - receipts
-        if missing:
-            receipts = set(await _confirmed_recipients(db, rider, signed["id"]))
-            inserted = sorted(missing & receipts)
-            if inserted:
-                saved = await db[ASSESSMENTS].update_one(
-                    {"id": signed["id"], "version": signed["version"], "barn_id": rider["barn_id"],
-                     "lineage_id": signed["lineage_id"], "rider_id": rider["id"]},
-                    {"$addToSet": {"ordinary_notice_recipients": {"$each": inserted}}})
-                if not saved.matched_count:
-                    raise RuntimeError("Correction notice source unavailable")
-    if corrected and not out["notified"]:
-        waiting = False
-        if verified:
-            # Recover interrupted C34 work when a link stands and the current audience still
-            # includes someone without a receipt. Prior inbox existence says nothing about its writer.
-            if not recover_lapsed or audience["reasons"].keys() <= receipts:
-                return out
-            waiting = not out["failed"] and not audience["uncertain"]
-        elif out["failed"]:
-            return out
+    if not corrected:
+        return out
+    attempted = {uid for uid, reason in audience["reasons"].items() if reason is None}
+    missing = attempted - receipts
+    if missing:
+        receipts = set(await _confirmed_recipients(db, rider, signed["id"]))
+        inserted = sorted(missing & receipts)
+        if inserted:
+            saved = await db[ASSESSMENTS].update_one(
+                {"id": signed["id"], "version": signed["version"], "barn_id": rider["barn_id"],
+                 "lineage_id": signed["lineage_id"], "rider_id": rider["id"]},
+                {"$addToSet": {"ordinary_notice_recipients": {"$each": inserted}}})
+            if not saved.matched_count:
+                raise RuntimeError("Correction notice source unavailable")
+
+    # A failed write still missing its receipt needs the ordinary staff-read recheck,
+    # even when another guardian was reached. A policy skip is not a write failure.
+    retry_failed = lapsed_at_signing and not receipts.issuperset(out["failed"])
+    link_lapsed = not verified and not out["notified"] and not out["failed"]
+    recover_unreached = (lapsed_at_signing and not fresh and verified and not out["notified"]
+                         and not receipts.issuperset(audience["reasons"]))
+    if retry_failed or link_lapsed or recover_unreached:
+        waiting = recover_unreached and not retry_failed and not audience["uncertain"]
         held = await _hold(db, signed, rider, waiting=waiting)
         out["held"] = [signed["id"]] if held else []
-        if fresh and held:
+        if fresh and held and link_lapsed:
             await audit.record(action="rider_assessment.guardian_notice_held", user=actor, request=audit_request,
                                barn_id=rider["barn_id"],
                                resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
@@ -1181,7 +1181,7 @@ async def _correction_notice(store, user, signed, *, fresh, request):
         # No open hold for this version: the ordinary writer uses today's authorized audience on
         # both first delivery and replay. A signing-time lapse alone cannot establish a release.
         return await _notify(store, user, signed, rider=rider, fresh=fresh, request=request,
-                             recover_lapsed=not fresh and source.get("guardian_link_lapsed") is True)
+                             lapsed_at_signing=source.get("guardian_link_lapsed") is True)
 
     released = await _release_lineage(store, {**query, "assessment_id": signed["id"], "released_at": None},
                                       sid, {**user, "barn_id": barn}, request, ordinary=True,
