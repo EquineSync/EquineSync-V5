@@ -181,7 +181,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
         </>}
       </>}
     </fieldset>
-    {planning && <TrainingWorkPlan user={user} requestConfig={requestConfig} today={today}
+    {planning && <TrainingWorkPlan user={user} requestConfig={requestConfig} today={day || today}
       onSaved={() => setRetry(n => n + 1)} onUnavailable={onUnavailable} onBusyChange={onBusyChange} />}
   </Card>;
 }

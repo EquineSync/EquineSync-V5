@@ -42,7 +42,11 @@ export function useWorkOptions(path, requestConfig, valid, onUnavailable) {
     setRead(previous => ({ ...previous, status: "loading" }));
     setRequest({ cursor: read.next });
   }
-  return { ...read, loadPage };
+  function reload() {
+    setRead({ status: "loading", rows: [], next: null });
+    setRequest({ cursor: null });
+  }
+  return { ...read, loadPage, reload };
 }
 
 export function OptionPages({ read, noun, disabled }) {

@@ -28,21 +28,23 @@ function CompletionForm({ row, requestConfig, onUnavailable, busy, save }) {
   const [performer, setPerformer] = useState("");
   const [segments, setSegments] = useState([emptySegment()]);
   const [notes, setNotes] = useState("");
+  const people = workChoiceLabels(roster.rows.map(person => [person.id, person.full_name]), "performer");
 
   function changeSegment(index, change) {
     setSegments(rows => rows.map((segment, i) => i === index ? { ...segment, ...change } : segment));
   }
   function submit(event) {
     event.preventDefault();
-    const person = roster.rows.find(option => option.id === performer);
-    if (!person || roster.status === "loading" || segments.some(segment => !segment.category)) return;
+    if (!people.has(performer) || roster.status === "loading" || segments.some(segment => !segment.category)) return;
     save("complete", { performer_user_id: performer, segments: segments.map(({ category, minutes }) => ({
       category, ...(minutes ? { measured_minutes: Number(minutes) } : {}),
-    })), ...(notes.trim() ? { notes: notes.trim() } : {}) }, "Completion saved.", person.full_name);
+    })), ...(notes.trim() ? { notes: notes.trim() } : {}) }, "Completion saved.", {
+      label: people.get(performer),
+      reload: () => { setPerformer(""); roster.reload(); },
+    });
   }
   if (roster.code === 409) return <p role="status">Completion is unavailable. Return to the queue to review this session.</p>;
   if (roster.status === "ready" && !roster.rows.length) return <p>No performers are available to select.</p>;
-  const people = workChoiceLabels(roster.rows.map(person => [person.id, person.full_name]), "performer");
   return <form onSubmit={submit}>
     <OptionPages read={roster} noun="Performers" disabled={busy} />
     {roster.rows.length > 0 && <fieldset disabled={busy} className="grid gap-3 mt-3">
@@ -146,12 +148,12 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
       if (live && typeof person?.full_name === "string") setPerformerName(person.full_name);
     }).catch(error => {
       const kind = readFailure(error);
-      if (live && kind !== "failed") onUnavailable(kind);
+      if (live && kind === "signedOut") onUnavailable(kind);
     });
     return () => { live = false; };
   }, [row.state, recordedId, performerName, user.role, requestConfig, onUnavailable]);
 
-  async function save(action, fields, success, selectedName) {
+  async function save(action, fields, success, selectedPerformer) {
     if (inFlight.current || changed) return;
     inFlight.current = true;
     setBusy(true);
@@ -172,12 +174,17 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
       if (action === "notes" && (actual.notes_pending !== false || actual.notes !== fields.notes)) throw new Error();
       if (action === "brief-update" && (actual.brief_update?.state !== (fields.decision === "accept" ? "accepted" : "declined") ||
           actual.brief_update.text !== (fields.text ?? null))) throw new Error();
-      if (action === "complete" && (actual.notes_pending !== !fields.notes ||
-          (actual.notes ?? null) !== (fields.notes ?? null))) throw new Error();
+      const notesChanged = action === "complete" && (actual.notes_pending !== !fields.notes ||
+        (actual.notes ?? null) !== (fields.notes ?? null));
+      // A replay returns the current version, including notes added or corrected since completion.
+      if (notesChanged && !(data.version > row.version + 1 && actual.notes_pending === false &&
+          typeof actual.notes === "string" && actual.notes.trim())) throw new Error();
       reset();
-      if (action === "complete") setPerformerName(selectedName);
+      if (action === "complete") setPerformerName(selectedPerformer.label);
       onUpdate(data);
-      if (action === "brief-update" && actual.brief_update.stale === true) {
+      if (notesChanged) {
+        setOutcome({ ok: false, text: "The session notes have changed. Return to the queue to review the current record." });
+      } else if (action === "brief-update" && actual.brief_update.stale === true) {
         setOutcome({ ok: false, text: "The earlier brief decision is out of date." });
       } else {
         setOutcome({ ok: true, text: success });
@@ -187,6 +194,12 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
       const kind = readFailure(error);
       if (kind !== "failed") { onUnavailable(kind); return; }
       const status = error?.response?.status;
+      if (action === "complete" && status === 422 &&
+          error.response.data?.detail === "The performer must be a current staff member of this barn.") {
+        selectedPerformer.reload();
+        setOutcome({ ok: false, text: "That performer is no longer available. Choose a current performer." });
+        return;
+      }
       if (status === 409) setChanged(true);
       setOutcome({ ok: false, text: status === 409 ? "The session changed. Return to the queue to review it again."
         : status === 422 ? "Check the session details and try again." : "The save could not be confirmed. Try again." });

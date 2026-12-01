@@ -298,13 +298,47 @@ async def _require_completable(db, user, row):
         raise te._changed("not_yet", "This work's date has not come yet, so there is no actual work to record.")
 
 
+async def _performer_candidates(db, barn_id: str, after: str, size: int) -> List[str]:
+    """Next ordered IDs to check for this barn. A candidate membership does not establish its role."""
+    from core.account_memberships import MEMBERSHIP_STATUS_ACTIVE, SOURCE_USERS_MIRROR
+    from core.barn_members import MEMBERSHIPS, _home_query, placed_at
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+
+    roles = {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}
+    guests = await db[MEMBERSHIPS].find({
+        **placed_at(barn_id), "account_type": "facility", "membership_status": MEMBERSHIP_STATUS_ACTIVE,
+        "source": {"$ne": SOURCE_USERS_MIRROR}, "role": roles, "user_id": {"$gt": after},
+    }, {"_id": 0, "user_id": 1}).sort("user_id", 1).limit(size).to_list(size)
+
+    # More guest IDs may follow the last one seen. Even when duplicates fill this
+    # batch, neither the home scan nor the continuation may jump over those IDs.
+    home_ids = {"$gt": after}
+    if len(guests) == size:
+        home_ids["$lte"] = guests[-1]["user_id"]
+    home = await db.users.find({**_home_query(barn_id), "role": roles, "id": home_ids},
+                               {"_id": 0, "id": 1}).sort("id", 1).limit(size).to_list(size)
+    return sorted({r["id"] for r in home} | {r["user_id"] for r in guests})[:size]
+
+
 async def performer_options(db, user, work_id: str, cursor: str, limit: int) -> Dict[str, Any]:
+    from core.barn_members import member_rows
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+    from core.tenancy import resolve_barn_id
+
+    _tp()._require_program_actor(user)
     row = await _work(db, user, work_id)
     _tp()._require_program_actor(user, row)
     await _require_completable(db, user, row)
-    members = await _performer_members(db, user)
-    query = {"id": {"$in": list(members), "$gt": cursor}}
-    rows = await db.users.find(query, {"_id": 0, "id": 1, "full_name": 1}).sort("id", 1).limit(limit + 1).to_list(limit + 1)
+    barn_id = resolve_barn_id(user)
+    size = max(32, limit + 1)
+    rows = []
+    while len(rows) <= limit:
+        ids = await _performer_candidates(db, barn_id, cursor, size)
+        if not ids:
+            break
+        current = await member_rows(db, barn_id, STAFF_ASSIGNMENT_TARGET_ROLES, ids, {"_id": 0, "id": 1, "full_name": 1})
+        rows.extend(sorted(current, key=lambda person: person["id"]))
+        cursor = ids[-1]
     return _option_page([{"id": r["id"], "full_name": r.get("full_name") or r["id"]} for r in rows], limit)
 
 
