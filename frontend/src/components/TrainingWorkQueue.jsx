@@ -159,17 +159,20 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     <fieldset disabled={busy}>
       {today && <label className="flex flex-wrap items-center gap-2 mt-3">Review day
         <input type="date" className="border rounded p-2" value={day || today} max={today}
-          onChange={event => { if (event.target.value) chooseDay(event.target.value); }} />
+          onChange={event => {
+            const { value, validity } = event.currentTarget;
+            if (value && validity.valid && value <= today) chooseDay(value);
+          }} />
       </label>}
       {read.status === "loading" && <p role="status">Loading training work…</p>}
       {read.status === "failed" && <p role="alert">Training work could not be loaded.{" "}
         <button className={actionClass} onClick={() => setRetry(n => n + 1)}>Try again</button></p>}
       {data && <>
-        <button type="button" className={actionClass} aria-expanded={planning}
-          onClick={() => { setPlanning(!planning); setSelected(null); }}>{planning ? "Close work planner" : "Plan day-assigned work"}</button>
         {selected ? <TrainingWorkSession key={selected.row.id} row={selected.row} workContext={selected.context} user={user} requestConfig={requestConfig}
           horseName={horseName(selected.row.horse_id)} onBusyChange={onBusyChange} onUpdate={update} onUnavailable={onUnavailable}
           onClose={returnToQueue} /> : <>
+          <button type="button" className={actionClass} aria-expanded={planning}
+            onClick={() => setPlanning(!planning)}>{planning ? "Close work planner" : "Plan day-assigned work"}</button>
           {data.truncated && <p role="status">This queue is limited. More work may be recorded.</p>}
           <WorkList truncated={data.truncated} title="Open work for this day" empty="No open work for this day." items={data.open.filter(r => !r.carried_from_earlier_day)}
             horseName={horseName} contexts={contexts} onSelect={review} />

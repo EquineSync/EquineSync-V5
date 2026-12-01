@@ -20,6 +20,32 @@ function matchesActualWork(actual, expected) {
     });
 }
 
+function validCompletion(actual) {
+  if (typeof actual?.performer_user_id !== "string" || !actual.performer_user_id.trim() ||
+      !Array.isArray(actual.segments) || !actual.segments.length || actual.segments.length > 12 ||
+      !actual.segments.every(segment => typeof segment?.category === "string" && Object.hasOwn(workCategories, segment.category) &&
+        (segment.measured_minutes == null || (Number.isInteger(segment.measured_minutes) &&
+          segment.measured_minutes >= 1 && segment.measured_minutes <= 480)))) return false;
+  const notesValid = actual.notes_pending === true ? actual.notes == null :
+    actual.notes_pending === false && typeof actual.notes === "string" && Boolean(actual.notes.trim());
+  if (!notesValid) return false;
+  const brief = actual.brief_update;
+  return brief == null || (typeof brief.stale === "boolean" && (
+    (brief.state === "accepted" && typeof brief.text === "string" && Boolean(brief.text.trim())) ||
+    (brief.state === "declined" && brief.text === null)
+  ));
+}
+
+function confirmsSave(action, actual, fields, previous) {
+  if (!matchesActualWork(actual, action === "complete" ? fields : previous)) return false;
+  if (action === "brief-update") {
+    const brief = actual.brief_update;
+    return brief.state === (fields.decision === "accept" ? "accepted" : "declined") &&
+      brief.text === (fields.text ?? null) && !brief.stale;
+  }
+  return actual.notes_pending === !fields.notes && (actual.notes ?? null) === (fields.notes ?? null);
+}
+
 const performerRow = row => typeof row.full_name === "string";
 
 function CompletionForm({ row, requestConfig, onUnavailable, busy, save }) {
@@ -78,14 +104,16 @@ function CompletionForm({ row, requestConfig, onUnavailable, busy, save }) {
   </form>;
 }
 
-function AfterCompletion({ row, busy, save, performerName }) {
+function AfterCompletion({ row, busy, save, performerLabel }) {
   const [notes, setNotes] = useState("");
   const [brief, setBrief] = useState(row.suggested_update || "");
   const actual = row.completion;
   const decision = actual.brief_update;
   return <div className="grid gap-3 mt-3">
     <h4 className="font-medium">Actual work</h4>
-    <p>Recorded performer · {performerName}</p>
+    <p>Recorded performer · {performerLabel?.text || actual.performer_user_id}
+      {performerLabel?.showId && <span> · {actual.performer_user_id}</span>}
+    </p>
     <ul>{actual.segments.map((segment, index) => <li key={index}>
       {activityName(segment.category)}{segment.measured_minutes != null && " · " + segment.measured_minutes + " min"}
     </li>)}</ul>
@@ -121,7 +149,7 @@ function AfterCompletion({ row, busy, save, performerName }) {
 
 export default function TrainingWorkSession({ row, user, requestConfig, horseName, workContext, onUpdate, onUnavailable, onClose, onBusyChange }) {
   const [busy, setBusy] = useState(false);
-  const [performerName, setPerformerName] = useState("");
+  const [performerLabel, setPerformerLabel] = useState(null);
   const [outcome, setOutcome] = useState(null);
   const [changed, setChanged] = useState(false);
   const { idFor, reset } = useRequestIds();
@@ -137,21 +165,27 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
   useEffect(() => { if (outcome) message.current?.focus(); }, [outcome]);
 
   const recordedId = row.completion?.performer_user_id;
+  const recordedLabel = performerLabel?.id === recordedId ? performerLabel : null;
   useEffect(() => {
     // A settled row can be reopened after its performer has left. The existing directory
     // may supply their display name; the attribution itself comes from the saved work.
-    if (row.state !== "completed" || !recordedId || performerName) return;
+    if (row.state !== "completed" || !recordedId || recordedLabel) return;
     let live = true;
     const endpoint = user.role === "trainer" ? "/trainer/directory" : "/staff-portal/staff-directory";
     api.get(endpoint, requestConfig).then(({ data }) => {
-      const person = Array.isArray(data?.items) && data.items.find(item => item?.id === recordedId);
-      if (live && typeof person?.full_name === "string") setPerformerName(person.full_name);
+      if (!live || !Array.isArray(data?.items)) return;
+      const people = data.items.filter(item => typeof item?.id === "string" &&
+        typeof item.full_name === "string" && item.full_name.trim());
+      const person = people.find(item => item.id === recordedId);
+      if (!person) return;
+      const label = workChoiceLabels(people.map(item => [item.id, item.full_name]), "performer").get(recordedId);
+      setPerformerLabel({ id: recordedId, text: label, showId: label === person.full_name && label !== recordedId });
     }).catch(error => {
       const kind = readFailure(error);
       if (live && kind === "signedOut") onUnavailable(kind);
     });
     return () => { live = false; };
-  }, [row.state, recordedId, performerName, user.role, requestConfig, onUnavailable]);
+  }, [row.state, recordedId, recordedLabel, user.role, requestConfig, onUnavailable]);
 
   async function save(action, fields, success, selectedPerformer) {
     if (inFlight.current || changed) return;
@@ -165,30 +199,25 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
         { version: row.version, request_id: idFor([row.id, row.version, action, fields]), ...fields }, requestConfig);
       if (!mounted.current) return;
       if (data?.id !== row.id || data.horse_id !== row.horse_id || data.date !== row.date || data.slot !== row.slot ||
+          data.enrollment_id !== row.enrollment_id || data.program_id !== row.program_id ||
+          data.trainer_user_id !== row.trainer_user_id ||
           data.state !== "completed" ||
           !(Number.isInteger(data.version) && data.version > row.version)) throw new Error();
       const actual = data.completion;
-      // Notes and brief decisions apply to the actual work already on this session.
-      const expected = action === "complete" ? fields : row.completion;
-      if (!matchesActualWork(actual, expected)) throw new Error();
-      if (action === "notes" && (actual.notes_pending !== false || actual.notes !== fields.notes)) throw new Error();
-      if (action === "brief-update" && (actual.brief_update?.state !== (fields.decision === "accept" ? "accepted" : "declined") ||
-          actual.brief_update.text !== (fields.text ?? null))) throw new Error();
-      const notesChanged = action === "complete" && (actual.notes_pending !== !fields.notes ||
-        (actual.notes ?? null) !== (fields.notes ?? null));
-      // A replay returns the current version, including notes added or corrected since completion.
-      if (notesChanged && !(data.version > row.version + 1 && actual.notes_pending === false &&
-          typeof actual.notes === "string" && actual.notes.trim())) throw new Error();
-      reset();
-      if (action === "complete") setPerformerName(selectedPerformer.label);
-      onUpdate(data);
-      if (notesChanged) {
-        setOutcome({ ok: false, text: "The session notes have changed. Return to the queue to review the current record." });
-      } else if (action === "brief-update" && actual.brief_update.stale === true) {
-        setOutcome({ ok: false, text: "The earlier brief decision is out of date." });
-      } else {
-        setOutcome({ ok: true, text: success });
+      if (!validCompletion(actual) || (action === "notes" && actual.notes_pending) ||
+          (action === "brief-update" && !actual.brief_update)) throw new Error();
+      if (!confirmsSave(action, actual, fields, row.completion)) {
+        if (data.version === row.version + 1) throw new Error();
+        // A logged retry returns current work. Reopen through the dated queue before using it.
+        reset();
+        setChanged(true);
+        setOutcome({ ok: false, text: "The session changed. Return to the queue to review the current record again." });
+        return;
       }
+      reset();
+      if (action === "complete") setPerformerLabel({ id: actual.performer_user_id, text: selectedPerformer.label });
+      onUpdate(data);
+      setOutcome({ ok: true, text: success });
     } catch (error) {
       if (!mounted.current) return;
       const kind = readFailure(error);
@@ -220,7 +249,6 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
     {outcome && <p ref={message} tabIndex={-1} role={outcome.ok ? "status" : "alert"}>{outcome.text}</p>}
     {!changed && (row.state === "open"
       ? <CompletionForm {...{ row, requestConfig, onUnavailable, busy, save }} />
-      : <AfterCompletion row={row} busy={busy} save={save} performerName={
-        performerName || row.completion.performer_user_id} />)}
+      : <AfterCompletion row={row} busy={busy} save={save} performerLabel={recordedLabel} />)}
   </section>;
 }
