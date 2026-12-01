@@ -212,14 +212,14 @@ test("R003 same-named horses on different pages have distinct visible choices bo
   expect(horses.queryByRole("option", { name: /Comet.*horse-a/ })).toBeVisible();
   chooseVisibleOption("Horse", /Comet.*horse-a/);
   expect(screen.getByLabelText("Horse")).toHaveValue(option.horse_id);
-  const firstEnrollments = within(screen.getByLabelText("Enrollment"));
-  expect(firstEnrollments.getByRole("option", { name: option.label })).toBeVisible();
-  expect(firstEnrollments.getByRole("option", { name: earlier.label })).toBeVisible();
   await click(await findButton(/load more/i));
   expect(calls(planningPath)[1]).toEqual([planningPath, { ...scope, params: { cursor: earlier.id } }]);
   expect(horses.getByRole("option", { name: "Juniper", exact: true })).toBeVisible();
   expect(horses.getAllByRole("option")).toHaveLength(4);
   expect(screen.getByLabelText("Horse")).toHaveValue(option.horse_id);
+  const firstEnrollments = within(screen.getByLabelText("Enrollment"));
+  expect(firstEnrollments.getByRole("option", { name: option.label })).toBeVisible();
+  expect(firstEnrollments.getByRole("option", { name: earlier.label })).toBeVisible();
   const cometChoices = horses.getAllByRole("option", { name: /Comet/ }).map(choice => choice.textContent);
   expect(cometChoices).toEqual(expect.arrayContaining([
     expect.stringMatching(/Comet.*horse-a/), expect.stringMatching(/Comet.*horse-b/),
@@ -237,6 +237,42 @@ test("R003 same-named horses on different pages have distinct visible choices bo
     date: day, slot: 1, planned_category: "lunge", request_id: expect.any(String),
   }, scope]]);
   expect(screen.getByText(`Work planned for ${day}.`)).toHaveFocus();
+});
+
+test("R003 a first-page historical enrollment is identifiable before a same-label period loads", async () => {
+  const first = { ...historical, id: "enrollment-01", horse_id: option.horse_id, horse_name: option.horse_name };
+  const second = {
+    ...first, id: "enrollment-02", effective_from: "2026-11-18", effective_to: "2026-11-21",
+  };
+  mount((url, config) => {
+    if (url !== planningPath) throw new Error("Unexpected options read");
+    return config.params?.cursor === first.id ? reply([second]) : reply([first], first.id);
+  });
+
+  await openQueue();
+  await click(await findButton("Plan day-assigned work"));
+  chooseVisibleOption("Horse", /Comet.*horse-a/);
+  const enrollments = within(screen.getByLabelText("Enrollment"));
+  const firstChoice = /Earlier program.*(?:enrollment-01|2026-11-09.*2026-11-17)/;
+  expect(enrollments.queryByRole("option", { name: firstChoice })).toBeVisible();
+  chooseVisibleOption("Enrollment", firstChoice);
+  expect(screen.getByLabelText("Enrollment")).toHaveValue(first.id);
+  change("Work date", first.effective_to);
+  change("Planned activity", "lunge");
+  api.post.mockResolvedValue({ data: {
+    items: [{ ...open, enrollment_id: first.id, date: first.effective_to, planned_category: "lunge" }],
+    created_dates: [first.effective_to],
+  } });
+  await click(await findButton("Plan work"));
+  expect(calls(planningPath)).toEqual([[planningPath, scope]]);
+  expect(api.post.mock.calls).toEqual([[`/training-enrollments/${first.id}/work`, {
+    date: first.effective_to, slot: 1, planned_category: "lunge", request_id: expect.any(String),
+  }, scope]]);
+  expect(screen.getByText(`Work planned for ${first.effective_to}.`)).toHaveFocus();
+
+  await click(await findButton(/load more/i));
+  expect(enrollments.getByRole("option", { name: firstChoice })).toBeVisible();
+  expect(enrollments.getByRole("option", { name: /Earlier program.*(?:enrollment-02|2026-11-18.*2026-11-21)/ })).toBeVisible();
 });
 
 test("R004 same-named performers on different pages have distinct visible choices bound to the selected performer", async () => {

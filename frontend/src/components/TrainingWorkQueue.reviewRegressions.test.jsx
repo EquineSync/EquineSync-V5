@@ -59,7 +59,10 @@ function correct(row, field, value) {
   };
 }
 
-function mount(readRow, { reviewDay = today, role = trainer.role, directory = [performer, replacement] } = {}) {
+function mount(readRow, {
+  reviewDay = today, role = trainer.role, directory = [performer, replacement],
+  readPerformers = () => ({ data: { items: [performer, replacement], next_cursor: null } }),
+} = {}) {
   api.get.mockImplementation(async (url, config) => {
     if (url === "/training-programs") return { data: { items: [] } };
     if (url === "/training/loggable-horses") return { data: { date: reviewDay, restricted: false, horse_ids: null } };
@@ -67,7 +70,7 @@ function mount(readRow, { reviewDay = today, role = trainer.role, directory = [p
       return { data: { items: directory } };
     }
     if (url === `/training-work/${open.id}/performer-options`) {
-      return { data: { items: [performer, replacement], next_cursor: null } };
+      return readPerformers();
     }
     if (url === queuePath) {
       const { date } = config.params;
@@ -297,6 +300,36 @@ test.each(["write conflict", "advanced replay", "confirmed save"])(
     expect(api.put).not.toHaveBeenCalled();
   },
 );
+
+test("R004 a performer-options conflict on carried work returns to its dated settled queue", async () => {
+  const wednesday = "2026-11-25";
+  const actual = {
+    ...completed, suggested_update: today + ": lunge 15 min.",
+    completion: { ...completed.completion, recorded_at: wednesday + "T13:00:00Z", segments: lunge },
+  };
+  let serverRow = open;
+  mount(() => serverRow, { reviewDay: wednesday, readPerformers: () => {
+    serverRow = actual;
+    throw { response: { status: 409, data: { detail: {
+      code: "not_open", message: "This work already has an outcome.",
+    } } } };
+  } });
+
+  await click("Training work");
+  expect(screen.getByLabelText("Review day")).toHaveValue(wednesday);
+  await selectWork("Record completion");
+  expect(api.get).toHaveBeenCalledWith(`/training-work/${open.id}/performer-options`, scope);
+  expect(session().queryByRole("button", { name: "Save completion" })).not.toBeInTheDocument();
+
+  await click(/return to (?:the )?queue|review (?:work|session) (?:on|for)/i);
+  expect(queueCalls()).toEqual([wednesday, today].map(date => [queuePath, { ...scope, params: { date } }]));
+  expect(screen.getByLabelText("Review day")).toHaveValue(today);
+  await selectWork("Review session");
+  expect(session().getByText("Lunge · 15 min")).toBeVisible();
+  expect(session().getByText(`Recorded performer · ${performer.id}`)).toBeVisible();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(api.put).not.toHaveBeenCalled();
+});
 
 test("R003 a future review date sends no queue request and keeps the current work draft", async () => {
   const future = "2026-11-24";
