@@ -154,8 +154,8 @@ test("R004 an empty roster after a departed performer can be refreshed without l
   change("Session notes (optional)", notes);
   await user.click(session().getByRole("button", { name: "Save completion" }));
 
+  expect(await session().findByText(/no performers are available/i)).toBeVisible();
   expect(api.get.mock.calls).toEqual([[rosterPath, scope], [rosterPath, scope]]);
-  expect(session().getByText(/no performers are available/i)).toBeVisible();
   expectCompletionUnavailable();
   const refresh = session().queryByRole("button", { name: /(?:refresh|reload) (?:actual )?performers|try again/i });
   expect(refresh).toBeVisible();
@@ -179,5 +179,5 @@ test("R004 an empty roster after a departed performer can be refreshed without l
   expect(api.post.mock.calls).toEqual([guest.id, current.id].map(performer => [completePath, {
     version: work.version, performer_user_id: performer, segments, notes, request_id: expect.any(String),
   }, scope]));
-  expect(session().getByText("Completion saved.")).toHaveFocus();
+  expect(await session().findByText("Completion saved.")).toHaveFocus();
 });
