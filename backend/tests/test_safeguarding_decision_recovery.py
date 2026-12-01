@@ -437,7 +437,13 @@ def test_failed_recheck_is_still_owed_after_the_request_returns(client, family, 
     assert failed
     expected = {"unreadable-holds": [], "partial-delivery": [GUARDIAN], "lost-notice-reply": [GUARDIAN, "stranger_ra"]}
     assert deliveries(family, fixed) == expected[failure]
-    assert family.rider_assessment_held_notices.find_one({"assessment_id": fixed})["released_at"] is None
+    held = family.rider_assessment_held_notices.find_one({"assessment_id": fixed})
+    if failure == "lost-notice-reply":
+        assert held["released_at"] and held["completed_notice"] == {"assessment_id": fixed, "version": held["version"]}
+    else:
+        assert held["released_at"] is None and "completed_notice" not in held
+        if failure == "partial-delivery":
+            assert held.get("state") != "waiting_no_guardian"
     sweep(client)
     sweep(client)
     assert deliveries(family, fixed) == [GUARDIAN, "stranger_ra"]
