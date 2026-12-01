@@ -11,7 +11,7 @@ from core.account_memberships import principal_is_current
 from core.care_item_instructions import guardian_stands_for_minor
 from core.editor_commands import identity, version
 from core.rider_access import is_live_record
-from core.safeguarding import advance_admission_fence, guardian_notice_exceptions
+from core.safeguarding import advance_admission_fence, guardian_notice_exceptions, later_rider_notice_holds
 from core.student_contact_authority import Store, current_actor, fence
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -106,6 +106,7 @@ async def _audience(store, barn_id, profile_id):
             if principal_is_current(person):
                 await fence(store, "users", person)
                 eligible.add(uid)
+    withheld |= await later_rider_notice_holds(store, barn_id, profile_id, eligible)
     return eligible, withheld
 
 
