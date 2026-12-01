@@ -22,7 +22,7 @@ PROFILE_FIELDS = {**LIVE_FIELDS, "_id": 0, "id": 1, "display_name": 1, "full_nam
 RIDER_FIELDS = {**LIVE_FIELDS, "_id": 0, "id": 1, "full_name": 1, "student_profile_id": 1}
 
 
-def _profile(row):
+def _record_identity(row):
     names = (row.get("display_name"), row.get("full_name"))
     name = next((value.strip() for value in names if isinstance(value, str) and value.strip()), "Name not recorded")
     return {"id": row["id"], "name": name}
@@ -42,7 +42,7 @@ async def _page(collection, user, fields, after, limit):
 async def students(db, user, after, limit):
     barn_scope.require_barn_management(user)
     rows, cursor = await _page(db.student_profiles, user, PROFILE_FIELDS, after, limit)
-    return {"items": [_profile(row) for row in rows], "next_after": cursor}
+    return {"items": [_record_identity(row) for row in rows], "next_after": cursor}
 
 
 def _change(row):
@@ -69,7 +69,7 @@ async def _directory(db, user, after, limit, rider_id):
         rows, cursor = [rider], None
     else:
         rows, cursor = await _page(db.riders, user, RIDER_FIELDS, after, limit)
-    profiles = {p["id"]: _profile(p) async for p in db.student_profiles.find(
+    profiles = {p["id"]: _record_identity(p) async for p in db.student_profiles.find(
         barn_filter(user, {"id": {"$in": [r["student_profile_id"] for r in rows if r.get("student_profile_id")]}}),
         PROFILE_FIELDS) if is_live_record(p)}
     history = {h["rider_id"]: h async for h in db[HISTORY].find(barn_filter(user, {
@@ -78,7 +78,7 @@ async def _directory(db, user, after, limit, rider_id):
     for rider in rows:
         target = rider.get("student_profile_id")
         h = history.get(rider["id"])
-        items.append({"id": rider["id"], "name": rider.get("full_name") or "Name not recorded",
+        items.append({**_record_identity(rider),
                       "profile": (profiles.get(target) or {"id": None, "name": "Profile unavailable"}) if target else None,
                       "version": h["version"] if h else 0, "last_change": _change(h) if h and h["profile_id"] == target else None})
     return {"items": items, "next_after": cursor}
