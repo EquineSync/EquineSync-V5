@@ -99,14 +99,21 @@ def test_staff_read_recovers_missing_lapsed_deliveries(client, family, monkeypat
     assert releases(family, signed["id"]) == ordinary and releases(family, case, CASE_RELEASE) == private
 
 
-@pytest.mark.parametrize("control", ["stored-before-interruption", "non-lapsed-failure", "policy-skip"])
+@pytest.mark.parametrize("control", ["stored-before-interruption", "non-lapsed-failure", "policy-skip", "policy-reply-lost"])
 def test_ordinary_outcomes_without_a_lapsed_write_obligation(client, family, monkeypatch, control):
+    case = file_report(client)["id"]
+    ok(close(client, case, "withdrawn"))
     row, signed, notify = ready_correction(client, family, lapsed=control != "non-lapsed-failure")
     expected = {GUARDIAN, OTHER}
-    if control == "policy-skip":
+    if control in ("policy-skip", "policy-reply-lost"):
         monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
         family.users.update_one({"id": GUARDIAN}, {"$set": {"minor_status": "unknown"}})
-        result = client.portal.call(partial(notify, fresh=True))
+        with monkeypatch.context() as patch:
+            if control == "policy-reply-lost":
+                attempts = interrupt_writes(patch, signed, {GUARDIAN}, after_insert=True)
+            result = client.portal.call(partial(notify, fresh=True))
+        if control == "policy-reply-lost":
+            assert attempts == [GUARDIAN]
         assert result["skipped"] == [GUARDIAN] and result["failed"] == []
         expected = {OTHER}
     else:
@@ -115,9 +122,15 @@ def test_ordinary_outcomes_without_a_lapsed_write_obligation(client, family, mon
         with monkeypatch.context() as patch:
             attempts = interrupt_writes(patch, signed, affected, after_insert=saved)
             result = client.portal.call(partial(notify, fresh=True))
-        assert sorted(attempts) == sorted(affected) and set(result["failed"]) == affected
+        assert sorted(attempts) == sorted(affected)
+        assert result["failed"] == ([] if saved else [GUARDIAN]) and result["skipped"] == []
         if not saved:
             expected = {OTHER}
+    assert sorted(result["notified"]) == sorted(expected)
+    failed = releases(family, case, "safeguarding.guardian_notice_failed")
+    assert [r["metadata"] for r in failed] == ([{"failed": 1}] if control == "non-lapsed-failure" else [])
+    assert all(r["actor_user_id"] is None for r in failed)
+    assert releases(family, signed["id"], "rider_assessment.guardian_notice_failed") == []
     first = inbox(family, signed)
     assert [r["user_id"] for r in first] == sorted(expected)
     assert signing_recipients(family, signed) == expected and held(family, signed) is None
@@ -129,6 +142,73 @@ def test_ordinary_outcomes_without_a_lapsed_write_obligation(client, family, mon
     final = inbox(family, signed)
     assert [r["user_id"] for r in final] == sorted(expected) and all(r in final for r in first)
     assert signing_recipients(family, signed) == expected and releases(family, signed["id"]) == []
+    assert releases(family, case, "safeguarding.guardian_notice_failed") == failed
+
+
+def test_mixed_ordinary_replies_book_only_the_missing_delivery(client, family, monkeypatch):
+    case = file_report(client)["id"]
+    ok(close(client, case, "withdrawn"))
+    row, signed, notify = ready_correction(client, family)
+    with monkeypatch.context() as patch:
+        saved = interrupt_writes(patch, signed, {GUARDIAN}, after_insert=True)
+        missing = interrupt_writes(patch, signed, {OTHER})
+        result = client.portal.call(partial(notify, fresh=True))
+    assert saved == [GUARDIAN] and missing == [OTHER]
+    assert result["notified"] == [GUARDIAN] and result["skipped"] == [] and result["failed"] == [OTHER]
+    first, = inbox(family, signed)
+    assert first["user_id"] == GUARDIAN and signing_recipients(family, signed) == {GUARDIAN}
+    failed, = releases(family, signed["id"], "rider_assessment.guardian_notice_failed")
+    assert failed["metadata"] == {"guardian_user_id": OTHER} and failed["actor_user_id"] is None
+    assert releases(family, case, "safeguarding.guardian_notice_failed") == []
+    pending = held(family, signed)
+    assert pending["released_at"] is None and pending.get("state") != assessments.WAITING_NO_GUARDIAN
+    staff_read(client)
+    assert held(family, signed)["completed_notice"] == {"assessment_id": signed["id"], "version": signed["version"]}
+    assert correction(client, row) == signed
+    receipts = inbox(family, signed)
+    assert first in receipts and [r["user_id"] for r in receipts] == sorted([GUARDIAN, OTHER])
+    released, = releases(family, signed["id"])
+    assert released["metadata"] == {"rider_id": signed["rider_id"], "outcome": "sent", "guardians": [OTHER]}
+    assert releases(family, case, CASE_RELEASE) == [] and signing_recipients(family, signed) == {GUARDIAN}
+    assert releases(family, signed["id"], "rider_assessment.guardian_notice_failed") == [failed]
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["receipt-present", "receipt-missing"])
+def test_uncertain_ordinary_inbox_decision_preserves_the_receipt_evidence(client, family, monkeypatch, stored):
+    row, signed, notify = ready_correction(client, family)
+    project = in_app_notices.direct_inbox_available
+
+    async def unavailable(store, notice, **options):
+        if notice["event_id"] == signed["id"] and notice["user_id"] == GUARDIAN:
+            raise RuntimeError("Synthetic current inbox decision unavailable")
+        return await project(store, notice, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(in_app_notices, "direct_inbox_available", unavailable)
+        attempted = interrupt_writes(patch, signed, {GUARDIAN}, after_insert=stored)
+        result = client.portal.call(partial(notify, fresh=True))
+    assert attempted == [GUARDIAN]
+    assert result["notified"] == [OTHER] and result["skipped"] == result["failed"] == []
+    assert result["uncertain"] == [GUARDIAN]
+    assert releases(family, signed["id"], "rider_assessment.guardian_notice_failed") == []
+    expected = {GUARDIAN, OTHER} if stored else {OTHER}
+    before = inbox(family, signed)
+    assert [r["user_id"] for r in before] == sorted(expected) and signing_recipients(family, signed) == expected
+    if stored:
+        assert held(family, signed) is None
+        # A saved receipt survives a later current denial, without confirming a new delivery.
+        monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+        family.users.update_one({"id": GUARDIAN}, {"$set": {"minor_status": "unknown"}})
+        replay = client.portal.call(partial(notify, fresh=False))
+        assert replay["skipped"] == [GUARDIAN] and replay["notified"] == [OTHER] and replay["failed"] == []
+        assert held(family, signed) is None and inbox(family, signed) == before
+    else:
+        pending = held(family, signed)
+        assert pending["released_at"] is None and pending.get("state") != assessments.WAITING_NO_GUARDIAN
+        staff_read(client)
+        release, = releases(family, signed["id"])
+        assert release["metadata"]["guardians"] == [GUARDIAN]
+        assert correction(client, row) == signed and signing_recipients(family, signed) == expected
 
 
 @pytest.mark.parametrize("interruption", ["partial", "all-missing", "replies-lost"])
