@@ -26,13 +26,14 @@ const denied = status => Promise.reject({ response: { status, data: { detail: "p
 const ok = data => Promise.resolve({ data });
 const click = name => fireEvent.click(screen.getByRole("button", { name }));
 const change = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-function setup(queue = () => ok(empty), programs = () => ok({ items: [] }), user = coach, renderOptions) {
+function setup(queue = () => ok(empty), programs = () => ok({ items: [] }), user = coach, renderOptions,
+  horses = [{ id: "h1", name: "Comet" }]) {
   useAuth.mockReturnValue({ user });
   api.get.mockImplementation((url, config) => {
     if (url === "/training-programs") return programs();
     if (url === "/training/loggable-horses") return ok({ date: day, restricted: false, horse_ids: null });
     if (url === "/training-work/queue") return queue(config.params.date);
-    if (url === "/horses") return ok([{ id: "h1", name: "Comet" }]);
+    if (url === "/horses") return ok(horses);
     if (url === "/training-work/work1/performer-options") return ok({
       items: [{ id: "tr1", full_name: "Avery" }, { id: "tr2", full_name: "Robin" }], next_cursor: null,
     });
@@ -67,6 +68,41 @@ test("R003 staff enter the queue from Training and read the barn day and earlier
   expect(screen.getByText(/queue is limited/i)).toBeVisible();
   expect(api.get).toHaveBeenCalledWith("/training-work/queue", { ...bound, params: { date: day } });
   expect(screen.queryByText(/^missed$/i)).toBeNull();
+});
+
+test("R003 the dated queue distinguishes same-named horses and opens the selected work record", async () => {
+  const first = { ...openRow, enrollment_id: "enr1", date: day, carried_from_earlier_day: false };
+  const second = { ...first, id: "work2", horse_id: "h2", enrollment_id: "enr2" };
+  const unique = { ...first, id: "work3", horse_id: "h3", enrollment_id: "enr3" };
+  setup(date => ok({ ...empty, date, open: date === day ? [first, second, unique] : [] }),
+    undefined, coach, undefined, [{ id: "h1", name: "Comet" }, { id: "h2", name: "Comet" }, { id: "h3", name: "Juniper" }]);
+  const defaultRead = api.get.getMockImplementation();
+  const selectedPath = "/training-work/work2/performer-options";
+  api.get.mockImplementation((url, config) => url === selectedPath
+    ? ok({ items: [{ id: "guest", full_name: "Visiting Groom" }], next_cursor: null })
+    : defaultRead(url, config));
+
+  await openQueue();
+  const queue = within(await screen.findByRole("region", { name: "Open work for this day" }));
+  expect(screen.getByLabelText("Review day")).toHaveValue(day);
+  expect(queue.getByText("Juniper", { exact: true })).toBeVisible();
+  expect(queue.getByRole("button", { name: `Record completion for Juniper, ${day}, slot 2`, exact: true })).toBeVisible();
+
+  expect(queue.queryAllByText(/^(?=.*Comet)(?=.*\bh[12]\b)/)).toHaveLength(2);
+  const firstAction = /^(?=.*Record completion)(?=.*Comet)(?=.*\bh1\b)/i;
+  const secondAction = /^(?=.*Record completion)(?=.*Comet)(?=.*\bh2\b)/i;
+  expect(queue.queryAllByRole("button", { name: firstAction })).toHaveLength(1);
+  expect(queue.queryAllByRole("button", { name: secondAction })).toHaveLength(1);
+  const selected = queue.getByText(/^(?=.*Comet)(?=.*\bh2\b)/).closest("li");
+  const completion = within(selected).getByRole("button", { name: secondAction });
+  expect(completion).toHaveAccessibleName(new RegExp(day));
+  expect(completion).toHaveAccessibleName(/slot 2/i);
+  fireEvent.click(completion);
+
+  const session = within(await screen.findByRole("region", { name: "Training session" }));
+  expect(await session.findByRole("option", { name: "Visiting Groom" })).toBeVisible();
+  expect(api.get.mock.calls.filter(([path]) => path.endsWith("/performer-options"))).toEqual([[selectedPath, bound]]);
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("R003 a pending read says loading and an answered empty queue names the work day", async () => {

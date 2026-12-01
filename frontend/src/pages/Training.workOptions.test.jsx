@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
@@ -185,4 +185,90 @@ test("R003 and R004 the programs switch refusal leaves both option surfaces clos
   expect(screen.queryByRole("button", { name: "Training work" })).not.toBeInTheDocument();
   expect(calls(planningPath)).toHaveLength(0);
   expect(calls(performersPath(open))).toHaveLength(0);
+});
+
+function chooseVisibleOption(label, name) {
+  const select = screen.getByLabelText(label);
+  const selected = within(select).getByRole("option", { name });
+  fireEvent.change(select, { target: { value: selected.value } });
+}
+
+test("R003 same-named horses on different pages have distinct visible choices bound to the selected enrollment", async () => {
+  const earlier = { ...historical, id: "enrollment-a-previous", horse_id: option.horse_id,
+    horse_name: option.horse_name, label: "Earlier Comet program" };
+  const otherComet = { ...option, id: "enrollment-b", horse_id: "horse-b", label: "Second Comet program" };
+  const juniper = { ...historical, horse_id: "horse-c" };
+  mount((url, config) => {
+    if (url !== planningPath) throw new Error("Unexpected options read");
+    return config.params?.cursor === earlier.id ? reply([otherComet, juniper]) : reply([option, earlier], earlier.id);
+  });
+
+  await openQueue();
+  await click(await findButton("Plan day-assigned work"));
+  const horses = within(screen.getByLabelText("Horse"));
+  // Two enrollments for the first horse still make a single, unqualified horse choice.
+  expect(horses.getAllByRole("option")).toHaveLength(2);
+  chooseVisibleOption("Horse", "Comet");
+  const firstEnrollments = within(screen.getByLabelText("Enrollment"));
+  expect(firstEnrollments.getByRole("option", { name: option.label })).toBeVisible();
+  expect(firstEnrollments.getByRole("option", { name: earlier.label })).toBeVisible();
+  await click(await findButton(/load more/i));
+  expect(calls(planningPath)[1]).toEqual([planningPath, { ...scope, params: { cursor: earlier.id } }]);
+  expect(horses.getByRole("option", { name: "Juniper", exact: true })).toBeVisible();
+  expect(horses.getAllByRole("option")).toHaveLength(4);
+  expect(screen.getByLabelText("Horse")).toHaveValue(option.horse_id);
+  const cometChoices = horses.getAllByRole("option", { name: /Comet/ }).map(choice => choice.textContent);
+  expect(cometChoices).toEqual(expect.arrayContaining([
+    expect.stringMatching(/Comet.*horse-a/), expect.stringMatching(/Comet.*horse-b/),
+  ]));
+
+  chooseVisibleOption("Horse", /Comet.*horse-b/);
+  chooseVisibleOption("Enrollment", otherComet.label);
+  change("Planned activity", "lunge");
+  api.post.mockResolvedValue({ data: {
+    items: [{ ...open, enrollment_id: otherComet.id, horse_id: otherComet.horse_id, planned_category: "lunge" }],
+    created_dates: [day],
+  } });
+  await click(await findButton("Plan work"));
+  expect(api.post.mock.calls).toEqual([[`/training-enrollments/${otherComet.id}/work`, {
+    date: day, slot: 1, planned_category: "lunge", request_id: expect.any(String),
+  }, scope]]);
+  expect(screen.getByText(`Work planned for ${day}.`)).toHaveFocus();
+});
+
+test("R004 same-named performers on different pages have distinct visible choices bound to the selected performer", async () => {
+  const visitingAvery = { id: "visiting-groom", full_name: barnPerformer.full_name };
+  const morgan = { id: "working-student", full_name: "Morgan" };
+  const path = performersPath(open);
+  mount((url, config) => {
+    if (url !== path) throw new Error("Unexpected options read");
+    return config.params?.cursor === barnPerformer.id ? reply([visitingAvery, morgan]) : reply([barnPerformer], barnPerformer.id);
+  });
+
+  await openQueue();
+  await click(await findButton(/record completion for comet.*slot 1/i));
+  chooseVisibleOption("Actual performer", "Avery");
+  await click(await findButton(/load more/i));
+  expect(calls(path)[1]).toEqual([path, { ...scope, params: { cursor: barnPerformer.id } }]);
+  expect(screen.getByLabelText("Actual performer")).toHaveValue(barnPerformer.id);
+  const people = within(screen.getByLabelText("Actual performer"));
+  expect(people.getByRole("option", { name: "Morgan", exact: true })).toBeVisible();
+  const averyChoices = people.getAllByRole("option", { name: /Avery/ }).map(choice => choice.textContent);
+  expect(averyChoices).toEqual(expect.arrayContaining([
+    expect.stringMatching(/Avery.*trainer-a/), expect.stringMatching(/Avery.*visiting-groom/),
+  ]));
+
+  chooseVisibleOption("Actual performer", /Avery.*visiting-groom/);
+  change("Actual activity 1", "hand_walk");
+  api.post.mockResolvedValue({ data: {
+    ...open, version: 2, state: "completed", suggested_update: day + ": hand walk.",
+    completion: { performer_user_id: visitingAvery.id, recorded_by_user_id: trainer.id,
+      notes_pending: true, notes: null, segments: [{ category: "hand_walk", measured_minutes: null }], brief_update: null },
+  } });
+  await click(await findButton("Save completion"));
+  expect(api.post.mock.calls).toEqual([[`/training-work/${open.id}/complete`, {
+    version: open.version, request_id: expect.any(String), performer_user_id: visitingAvery.id,
+    segments: [{ category: "hand_walk" }],
+  }, scope]]);
+  expect(screen.getByText("Completion saved.")).toHaveFocus();
 });
