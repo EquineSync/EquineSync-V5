@@ -13,7 +13,7 @@ the id is checked where it is written, for every reader:
 The role is asked first, so a writer who may not tie learns nothing about which ids are profiles. Called before
 anything is written: by ``POST /riders`` (and Quick Add, which runs that handler) and by the one place every lesson is
 built (``_prepare_lesson``: a direct booking, and the lesson an approved request books from the approver's body).
-No route changes either id after creation; one that does must call ``check`` too.
+The rider profile link editor calls the same check for changes after creation.
 """
 from __future__ import annotations
 
