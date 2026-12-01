@@ -973,6 +973,7 @@ async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any], *, waiting=Fa
 
 
 WAITING_NO_GUARDIAN = "waiting_no_guardian"
+RECHECK_WAITING = "recheck_waiting"
 
 
 def _release_audits(actor, request, rider, signed_id, outcome, guardians, cases, *, anonymous):
@@ -1070,13 +1071,19 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *,
     2 Nov): the lazy reads skip it, and only those triggers look at it again."""
     released = 0
     try:
-        query = {"rider_id": rider["id"], "barn_id": rider["barn_id"], "released_at": None}
+        query = {"rider_id": rider["id"], "barn_id": rider["barn_id"], "released_at": None,
+                 "student_profile_id": {"$in": [None, rider.get("student_profile_id")]}}
         if not include_waiting:
             query["state"] = {"$ne": WAITING_NO_GUARDIAN}
         actor = {**(user or {}), "barn_id": rider["barn_id"]}
-        rows = await db[HELD_NOTICES].find(query, {"_id": 1}).to_list(100)
+        projection = {"assessment_id": 1, "version": 1, "student_profile_id": 1}
+        rows = await db[HELD_NOTICES].find(query, projection).to_list(100)
         for row in rows:
-            released += await _ordinary_release(db, {**query, "_id": row["_id"]}, rider, actor, request) or 0
+            if not row.get("assessment_id"):
+                continue
+            work = {**query, "_id": row["_id"], "assessment_id": row["assessment_id"],
+                    "version": row.get("version"), "student_profile_id": row.get("student_profile_id")}
+            released += await _ordinary_release(db, work, rider, actor, request, include_waiting=include_waiting) or 0
     except Exception:
         logger.warning("Held assessment notices could not be read")
     return released
@@ -1093,9 +1100,15 @@ async def _notice_transaction(db, operation, *args, **kwargs):
                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
 
 
-async def _ordinary_release(db, query, rider, actor, request):
+async def _ordinary_release(db, query, rider, actor, request, *, include_waiting):
     try:
-        return await _notice_transaction(db, _release_lineage, query, rider.get("student_profile_id"), actor, request,
+        if include_waiting:
+            # Keep this eligibility trigger discoverable even if the following transaction aborts.
+            # Preserve the original waiting_since until the authoritative check settles the work.
+            holds = db[HELD_NOTICES].with_options(write_concern=WriteConcern("majority"))
+            await holds.update_one({**query, "state": WAITING_NO_GUARDIAN}, {"$set": {"state": RECHECK_WAITING}})
+        ready = {**query, "state": {"$ne": WAITING_NO_GUARDIAN}}
+        return await _notice_transaction(db, _release_lineage, ready, rider.get("student_profile_id"), actor, request,
                                          ordinary=True)
     except Exception:
         logger.warning("Held assessment notice release could not be confirmed")
@@ -1362,13 +1375,22 @@ async def _release_recipients(store, rider, audience, signed):
 
 async def _release_lineage(store, query, sid, actor, request, *, ordinary=False, fresh_signature=None):
     """Return one for a committed release, zero for a definite no-op, None for an incomplete attempt."""
+    held = await store[HELD_NOTICES].find_one(query)
+    if not held or held.get("student_profile_id") not in (None, sid):
+        return 0
+    result = await _recheck_held(store, held, sid, actor, request, ordinary=ordinary, fresh_signature=fresh_signature)
+    if result == 0 and held.get("state") == RECHECK_WAITING:
+        # This includes losing the last verified link. An incomplete check keeps its retry intent.
+        await store[HELD_NOTICES].update_one({"_id": held["_id"], "released_at": None, "state": RECHECK_WAITING},
+                                             {"$set": {"state": WAITING_NO_GUARDIAN}})
+    return result
+
+
+async def _recheck_held(store, held, sid, actor, request, *, ordinary, fresh_signature):
     from core import audit, safeguarding
     from core.rider_access import is_live_record
 
     barn = actor["barn_id"]
-    held = await store[HELD_NOTICES].find_one(query)
-    if not held or held.get("student_profile_id") not in (None, sid):
-        return 0
     riders = await store.riders.find({"id": held["rider_id"], "barn_id": barn}).to_list(2)
     if len(riders) > 1:
         return None
@@ -1438,7 +1460,7 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False,
         await _account_release_receipts(store, held, rider, signed_id, version, outcome, cases, actor, request,
                                         anonymous, recipients.difference(before), source=latest)
         if retry:
-            if held.get("state") == WAITING_NO_GUARDIAN:
+            if held.get("state") in (WAITING_NO_GUARDIAN, RECHECK_WAITING):
                 await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$unset": {"state": "", "waiting_since": ""}})
             failed = [uid for uid in retry if uid not in recipients]
             if ordinary and failed:
