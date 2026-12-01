@@ -131,6 +131,8 @@ async def _note(db, doc: Mapping[str, Any], keep: bool, copies: List[Dict[str, A
         outcome = "account_notice_unknown_age"
     else:
         outcome = "held_no_guardian" if not keep and not copies else ("guardian_only" if not keep else "guardian_copied")
+    if outcome == "held_no_guardian":
+        logger.info("in-app notice held: no guardian may receive it (event_type=%s)", doc.get("event_type"))
     await audit.record(action="minor_communication.in_app_notice_routed", user=None, request=None,
                        barn_id=doc.get("barn_id"), resource_type="notification", resource_id=None,
                        metadata={"event_type": doc.get("event_type"), "outcome": outcome, "guardian_copies": len(copies)},
@@ -156,7 +158,6 @@ async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, Li
         if (str(item.get("minor_status") or "") == "unknown" and doc.get("category") in ACCOUNT_AND_BILLING_CATEGORIES
                 and await minor_communication.no_age_on_file(db, user_id=uid)):
             return True, True, []        # founder C77: the account holder's own account or billing notice
-        logger.info("in-app notice held: no guardian may receive it (event_type=%s)", doc.get("event_type"))
         return True, False, []
     name = await _first_name(db, uid)
     copies = []
@@ -250,6 +251,26 @@ async def insert_many(db, docs: List[Dict[str, Any]], *, already_routed: bool = 
     return result
 
 
+async def _upsert_routing(db, row, key, notified_guardians):
+    changed, keep, copies = await _decide(db, row, _base(row, key))
+    if notified_guardians is not None and copies:
+        if any(copy["user_id"] not in notified_guardians for copy in copies):
+            return False, False, [], _Result(held=True)
+        if not keep:
+            return False, False, [], _Result(guardian_only=True)
+        # The caller has already fulfilled the guardian copies.
+        return False, True, [], None
+    return changed, keep, copies, None
+
+
+async def direct_inbox_available(db, row, *, notified_guardians):
+    """Project the preverified caller's current direct inbox decision without performing the upsert."""
+    if not _in_effect():
+        return True
+    _, keep, _, refusal = await _upsert_routing(db, row, {"_id": row["id"]}, notified_guardians)
+    return keep and refusal is None
+
+
 async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upsert: bool = False,
                      already_routed: bool = False, notified_guardians=None, **kwargs) -> Any:
     """An upsert that creates a row (``{"$setOnInsert": row}``, ``upsert=True``), routed while C47 is on.
@@ -262,17 +283,9 @@ async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upse
     if (already_routed or not _in_effect() or not upsert or not isinstance(row, dict)
             or set(update) != {"$setOnInsert"}):
         return await _collection(db).update_one(filter, update, upsert=upsert, **kwargs)
-    changed, keep, copies = await _decide(db, row, _base(row, filter))
-    # A caller delivering this event to its own verified guardian audience supplies
-    # the guardians who already received it. Never add a different guardian or send
-    # a second copy. The account's own minor policy still decides whether it may read.
-    if notified_guardians is not None and copies:
-        if any(copy["user_id"] not in notified_guardians for copy in copies):
-            return _Result(held=True)
-        if not keep:
-            return _Result(guardian_only=True)
-        copies = []
-        changed = False  # the caller has already fulfilled the guardian copies
+    changed, keep, copies, refusal = await _upsert_routing(db, row, filter, notified_guardians)
+    if refusal is not None:
+        return refusal
     copied, created = await _write_copies(db, copies, kwargs.get("session"))
     result = await _collection(db).update_one(filter, update, upsert=True, **kwargs) if keep else None
     if changed and (created or getattr(result, "upserted_id", None) is not None or (not keep and not copies)):

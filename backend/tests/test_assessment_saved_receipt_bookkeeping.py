@@ -138,3 +138,121 @@ def test_adult_closure_does_not_attribute_an_ordinary_later_signature_to_release
         if prior is not None:
             assert saved == prior
         prior = saved
+
+
+@pytest.mark.parametrize("outcome", ["held", "failed"])
+def test_corrected_notice_uses_whole_case_system_audit(client, family, monkeypatch, outcome):
+    from test_safeguarding_decision_recovery import appoint
+
+    row = original(client)
+    case = file_report(client)["id"]
+    ok(close(client, case, "withdrawn"))
+    reporter, nonparty = "stranger_ra", "payer_ra"
+    for uid in (reporter, nonparty):
+        appoint(client, uid)
+    family.safeguarding_reports.insert_one({
+        "id": "synthetic-earlier-filing", "barn_id": BARN, "student_profile_id": "s_minor",
+        "about_user_id": GUARDIAN, "reported_by_user_id": reporter, "guardian_notice_exception": False,
+        "status": "closed", "outcome": "withdrawn", "created_at": "2025-01-01T00:00:00Z"})
+    family.users.update_one({"id": nonparty}, {"$set": {"account_status": "suspended"}})
+    if outcome == "held":
+        family.users.update_one({"id": reporter}, {"$set": {"account_status": "suspended"}})
+    else:
+        deliver = assessments._deliver_assessment_notice
+
+        async def synthetic_inbox(store, notice):
+            if notice["user_id"] == reporter:
+                raise RuntimeError("Synthetic inbox unavailable")
+            return await deliver(store, notice)
+
+        monkeypatch.setattr(assessments, "_deliver_assessment_notice", synthetic_inbox)
+
+    write = audit.record
+    private_action = "safeguarding.guardian_notice_" + outcome
+    ordinary_action = "rider_assessment.guardian_notice_skipped"
+
+    async def checked_write(**entry):
+        if "guardian_notice_" in entry["action"]:
+            # Only these two projections are approved for this invented fixture.
+            assert not entry.get("user") and not entry.get("request")
+            if entry["action"] == private_action:
+                assert entry["resource_id"] == case and entry["metadata"] == {outcome: 1}
+            else:
+                assert entry["action"] == ordinary_action
+                assert entry["metadata"] == {"guardian_user_id": nonparty, "reason": "account_unavailable"}
+        await write(**entry)
+
+    monkeypatch.setattr(audit, "record", checked_write)
+    fixed = correction(client, row)
+    private, = releases(family, case, private_action)
+    other, = releases(family, fixed["id"], ordinary_action)
+    assert private["metadata"] == {outcome: 1} and private["actor_user_id"] is None
+    assert other["metadata"]["guardian_user_id"] == nonparty and other["actor_user_id"] is None
+    signed, = releases(family, fixed["id"], "rider_assessment.corrected")
+    assert signed["actor_user_id"] == MANAGER
+
+
+def waiting_second_version(client, family):
+    from test_safeguarding_decision_recovery import lift_link
+    row = original(client)
+    restrict_link(client)
+    second = correction(client, row)
+    assert held(family, second)["released_at"] is None
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "suspended"}})
+    lift_link(client)
+    assert held(family, second)["state"] == assessments.WAITING_NO_GUARDIAN
+    return second
+
+
+def test_superseding_release_counts_only_the_recipient_it_reached(client, family):
+    from test_safeguarding_decision_recovery import appoint
+
+    second = waiting_second_version(client, family)
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "active"}})
+    third = next_correction(client, second, "synthetic-third", "secure")
+    signed_receipt, = inbox(family, third)
+    assert signed_receipt["user_id"] == GUARDIAN
+    assert held(family, second)["released_at"] is None and releases(family, third["id"]) == []
+    appoint(client, "stranger_ra")
+    receipts = inbox(family, third)
+    assert signed_receipt in receipts and sorted(row["user_id"] for row in receipts) == [GUARDIAN, "stranger_ra"]
+    released, = releases(family, third["id"])
+    assert released["metadata"] == {"rider_id": "r_minor", "outcome": "superseded", "guardians": ["stranger_ra"]}
+    assert held(family, second)["outcome"] == "superseded"
+
+
+def test_adulthood_preserves_an_actual_superseding_release(client, family, monkeypatch):
+    from test_safeguarding_decision_recovery import appoint, lift_link
+
+    second = waiting_second_version(client, family)
+    third = next_correction(client, second, "synthetic-later-version", "secure")
+    assert inbox(family, second, third) == []
+
+    other = "stranger_ra"
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "active"}})
+    write = in_app_notices.update_one
+
+    async def one_available_inbox(store, query, update, **options):
+        notice = update.get("$setOnInsert", {})
+        if (notice.get("user_id"), notice.get("event_id")) == (other, third["id"]):
+            raise RuntimeError("Synthetic inbox unavailable")
+        return await write(store, query, update, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(in_app_notices, "update_one", one_available_inbox)
+        appoint(client, other)  # The postcommit release now has two eligible recipients.
+    receipt, = inbox(family, second, third)
+    assert (receipt["event_id"], receipt["user_id"]) == (third["id"], GUARDIAN)
+    assert held(family, second)["released_at"] is None
+    actual, = releases(family, third["id"])
+    assert actual["metadata"] == {"rider_id": "r_minor", "outcome": "superseded", "guardians": [GUARDIAN]}
+
+    family.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult"}})
+    family.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "adult"}})
+    for _ in range(2):
+        restrict_link(client)
+        lift_link(client)
+        assert held(family, second)["outcome"] == "rider_adult"
+        assert releases(family, third["id"]) == [actual] and inbox(family, second, third) == [receipt]
+        closure, = releases(family, second["id"])
+        assert closure["metadata"] == {"rider_id": "r_minor", "outcome": "rider_adult", "guardians": []}

@@ -579,13 +579,17 @@ async def notify_guardians(db, user, signed: Dict[str, Any], *, fresh: bool, req
     * A parked correction uses the lineage release transaction, which reports the released lineage.
     * Nothing here raises: the signature stands whatever happens to the notice."""
     from core import audit
+    from core.tenancy import resolve_barn_id
+    corrected = (signed.get("version") or 1) > 1
     try:
-        if (signed.get("version") or 1) > 1:
+        if corrected:
             return await _notice_transaction(db, _correction_notice, user, signed, fresh=fresh, request=request)
         return await _notify(db, user, signed, fresh=fresh, request=request)
     except Exception:
         logger.warning("Assessment guardian notice recipients could not be confirmed")
-        await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
+        # The correction's party lookup may itself have failed.
+        await audit.record(action="rider_assessment.guardian_notice_failed", barn_id=resolve_barn_id(user),
+                           user=None if corrected else user, request=None if corrected else request,
                            resource_type="rider_assessment", resource_id=signed.get("id"), outcome="failed",
                            metadata={"stage": "recipients"}, _db=db)
         return {"notified": [], "skipped": [], "failed": ["*"]}
@@ -729,7 +733,7 @@ async def _deliver_assessment_notice(db, notice):
     identity = {key: notice[key] for key in ("id", "barn_id", "event_id", "event_type", "user_id")}
     identity["_id"] = notice["id"]
     if await db.notifications.find_one(identity, {"_id": 1}):
-        return True
+        return await in_app_notices.direct_inbox_available(db, notice, notified_guardians=set())
     result = await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice},
                                              upsert=True, notified_guardians=set())
     if not result.acknowledged:
@@ -763,10 +767,16 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
     now = _te()._now()
     audience = await guardian_audience(db, rider, assessment=True, lock_sources=corrected)
     verified, cases = audience["verified"], audience["cases"]  # the hold decision uses this same read
+    actor, audit_request = user, request
+    if corrected:
+        cases = await _release_case_parties(db, rider, cases, [*audience["reasons"], user.get("id")])
+        if audience["uncertain"] or user.get("id") in cases:
+            actor, audit_request = None, None
     if audience["uncertain"]:
         out["uncertain"] = ["guardian_notice_exceptions"]
         if fresh:  # once, on the call that signed; a release retry during an outage writes none
-            await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
+            await audit.record(action="rider_assessment.guardian_notice_failed", user=actor, request=audit_request,
+                               barn_id=rider["barn_id"],
                                resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
                                metadata={"stage": "guardian_notice_exceptions"}, _db=db)
     for guardian, reason in audience["reasons"].items():
@@ -777,8 +787,9 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
                 # is a system safeguarding row under the case, with counts only (hidden from the case's parties).
                 from core.safeguarding import record_case_row
                 await record_case_row(db, "safeguarding.guardian_notice_held", cases[guardian], rider["barn_id"], {"held": 1})
-            elif fresh:
-                await audit.record(action="rider_assessment.guardian_notice_skipped", user=user, request=request,
+            elif fresh and not (corrected and audience["uncertain"]):
+                await audit.record(action="rider_assessment.guardian_notice_skipped", user=actor, request=audit_request,
+                                   barn_id=rider["barn_id"],
                                    resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
                                    metadata={"guardian_user_id": guardian, "reason": reason}, _db=db)
             continue
@@ -793,12 +804,13 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
                 raise
             logger.warning("Assessment guardian inbox write could not be confirmed")
             out["failed"].append(guardian)
-            await audit.record(**_failed_notice_audit(user, request, rider, signed["id"], guardian, cases), _db=db)
+            await audit.record(**_failed_notice_audit(actor, audit_request, rider, signed["id"], guardian, cases), _db=db)
     if corrected and not out["notified"] and not out["failed"] and not verified:
         held = await _hold(db, signed, rider)  # C34: told once a link is verified again
         out["held"] = [signed["id"]] if held else []
         if fresh and held:
-            await audit.record(action="rider_assessment.guardian_notice_held", user=user, request=request,
+            await audit.record(action="rider_assessment.guardian_notice_held", user=actor, request=audit_request,
+                               barn_id=rider["barn_id"],
                                resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
                                metadata={"rider_id": rider["id"], "lineage_id": signed.get("lineage_id")}, _db=db)
     return out
@@ -808,31 +820,28 @@ HELD_NOTICES = "rider_assessment_held_notices"
 
 
 async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
-    """One held notice per record (lineage): a later held correction replaces it, so release tells once. Only a
-    higher version replaces it, so a replayed older request never brings back an earlier version."""
+    """Settle the old open version, advance the hold, and settle any saved receipt for the new version."""
+    from pymongo import ReturnDocument
+
     lineage, version = signed.get("lineage_id") or signed["id"], signed.get("version") or 1
-    # correct() initialized the indexes before this notice transaction.
-    fields = {"assessment_id": signed["id"], "version": version, "rider_id": rider["id"], "barn_id": rider["barn_id"],
-              "student_profile_id": rider.get("student_profile_id"), "held_at": _te()._now(), "released_at": None}
-    # Only the pre-upgrade open hold can predate transactional receipt accounting. Preserve its scope and
-    # version once, even across successive holds. Null marks a new, already migrated, or previously closed row.
-    old_open = {"$and": [
-        {"$eq": [{"$type": "$legacy_receipt_source"}, "missing"]},
-        {"$eq": [{"$type": "$assessment_id"}, "string"]},
-        {"$eq": [{"$ifNull": ["$released_at", None]}, None]},
-    ]}
-    original = {key: "$" + key for key in ("assessment_id", "version", "rider_id", "barn_id", "student_profile_id")}
-    try:
-        result = await db[HELD_NOTICES].update_one(
-            {"_id": lineage, "version": {"$lt": version}},
-            [{"$set": {"id": {"$ifNull": ["$id", "$_id"]},
-                       "legacy_receipt_source": {"$cond": [old_open, original, {"$ifNull": ["$legacy_receipt_source", None]}]},
-                       **{key: {"$literal": value} for key, value in fields.items()}}},
-             {"$unset": ["outcome", "state", "waiting_since"]}],
-            upsert=True)
-        return bool(result.upserted_id or result.modified_count)
-    except DuplicateKeyError:
-        return False  # this version, or a later one, is already held (or was released)
+    key = {"_id": lineage, "barn_id": rider["barn_id"], "rider_id": rider["id"]}
+    previous = await db[HELD_NOTICES].find_one(key)
+    if previous:
+        if (previous.get("version") or 1) >= version:
+            return False
+        if not previous.get("released_at"):
+            if previous.get("student_profile_id") not in (None, rider.get("student_profile_id")):
+                raise RuntimeError("Held assessment scope changed")
+            await _account_parked_sources(db, previous, rider)
+    # All correction writers hold the rider fence in this same transaction.
+    fields = {"assessment_id": signed["id"], "version": version, "student_profile_id": rider.get("student_profile_id"),
+              "held_at": _te()._now(), "released_at": None, "legacy_receipt_source": None}
+    held = await db[HELD_NOTICES].find_one_and_update(key, {
+        "$set": fields, "$setOnInsert": {"id": lineage},
+        "$unset": {"outcome": "", "state": "", "waiting_since": ""}},
+        upsert=True, return_document=ReturnDocument.AFTER)
+    await _account_parked_sources(db, held, rider)
+    return True
 
 
 WAITING_NO_GUARDIAN = "waiting_no_guardian"
@@ -861,30 +870,42 @@ def _release_audits(actor, request, rider, signed_id, outcome, guardians, cases,
            "metadata": {"rider_id": rider["id"], "outcome": outcome, "guardians": others}}
 
 
-async def _account_release_receipts(store, held, rider, signed_id, version, outcome, cases, actor, request, anonymous):
-    """Write immutable audit rows for the uncounted canonical receipts of this assessment version."""
-    from core import audit
+async def _account_release_receipts(store, held, rider, signed_id, version, outcome, cases, actor, request,
+                                    anonymous, recipients):
+    """Account the supplied canonical receipts once per version, in the same transaction as their source."""
+    from core import audit, safeguarding
 
-    recipients = await _confirmed_recipients(store, rider, signed_id)
     checkpoint = held.get("release_receipt_checkpoint") or {}
-    same_version = signed_id == checkpoint.get("assessment_id")
-    if not same_version and version < checkpoint.get("version", 0):
-        uncounted = []  # Accounting has already advanced past this version.
-    else:
-        counted = set(checkpoint["guardians"]) if same_version else set()
-        uncounted = [uid for uid in recipients if uid not in counted]
-    # Adulthood also closes the hold. Record that outcome once with an empty ordinary count if all receipts
-    # have already been accounted for; the caller commits the closure in this same transaction.
-    if not uncounted and outcome != "rider_adult":
-        return recipients
+    if version < checkpoint.get("version", 0):
+        return
+    counted = set(checkpoint["guardians"]) if signed_id == checkpoint.get("assessment_id") else set()
+    uncounted = sorted(set(recipients) - counted)
+    if not uncounted:
+        return
+    if cases is None:
+        _, cases = await safeguarding.notice_cases(store, rider.get("student_profile_id"))
     parties = await _release_case_parties(store, rider, cases, [*uncounted, actor.get("id")])
     for entry in _release_audits(actor, request, rider, signed_id, outcome, uncounted, parties, anonymous=anonymous):
         await store.audit_log.insert_one(audit.build_entry(**entry))
-    if uncounted:
-        # Sending only advances. Retain one version on the private held row, written in the release transaction.
-        checkpoint = {"assessment_id": signed_id, "version": version, "guardians": sorted(counted.union(uncounted))}
-        await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"release_receipt_checkpoint": checkpoint}})
-        held["release_receipt_checkpoint"] = checkpoint
+    checkpoint = {"assessment_id": signed_id, "version": version, "guardians": sorted(counted.union(uncounted))}
+    await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"release_receipt_checkpoint": checkpoint}})
+    held["release_receipt_checkpoint"] = checkpoint
+
+
+async def _account_parked_sources(store, held, rider, cases=None, anonymous=False):
+    """Only the saved predecessor and the actual open version establish historical parked scope.
+    Existing receipts establish whom the version reached, but do not identify the writer."""
+    original = held.get("legacy_receipt_source")
+    sources = [held]
+    if (original and original["barn_id"] == rider["barn_id"] and original["rider_id"] == rider["id"]
+            and original.get("student_profile_id") in (None, rider.get("student_profile_id"))):
+        sources.insert(0, original)
+    for source in sources:
+        recipients = await _confirmed_recipients(store, rider, source["assessment_id"])
+        await _account_release_receipts(store, held, rider, source["assessment_id"], source.get("version") or 1,
+                                        "sent", cases, {}, None, anonymous, recipients)
+    if original:
+        await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"legacy_receipt_source": None}})
     return recipients
 
 
@@ -1132,30 +1153,17 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False)
         anonymous = True
         withheld, cases = await safeguarding.notice_cases(store, sid)
 
-    original = held.get("legacy_receipt_source")
-    if (original and original["rider_id"] == rider["id"] and original["barn_id"] == barn
-            and original.get("student_profile_id") in (None, sid)):
-        # A legacy inbox row proves delivery, but does not identify the actor who released it.
-        await _account_release_receipts(store, held, rider, original["assessment_id"], original.get("version") or 1,
-                                        "sent", cases, {}, None, anonymous)
-        await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"legacy_receipt_source": None}})
+    parked_receipts = await _account_parked_sources(store, held, rider, cases, anonymous)
 
     if await _pa()._is_minor(store, actor, rider):
         links = await _guardian_links(store, rider, limit=None)
         audience = await _audience_from_snapshot(store, rider, links, withheld, cases, False, assessment=True, lock_sources=True)
         latest = await store[ASSESSMENTS].find_one(
             {"barn_id": barn, "rider_id": rider["id"], "lineage_id": held["_id"]}, sort=[("version", -1)])
-        if not latest or latest["id"] != signed_id:
-            # An open held row written before receipt checkpoints may already have a partial delivery.
-            await _account_release_receipts(
-                store, held, rider, signed_id, version, "sent", cases, actor, request, anonymous)
         if latest:
             signed_id, version = latest["id"], latest.get("version") or 1
             outcome = "sent" if signed_id == held["assessment_id"] else "superseded"
         if not audience["verified"]:
-            if latest:
-                await _account_release_receipts(
-                    store, held, rider, signed_id, version, outcome, cases, actor, request, anonymous)
             return 0
         if not latest:
             return None
@@ -1163,9 +1171,15 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False)
             uid = link.get("guardian_user_id")
             if uid and audience["reasons"][str(uid)] is None:
                 await _lock_recheck_source(store, "guardian_links", link)
+        # Only a new receipt in this transaction proves that this release wrote it.
+        # An ordinary signature can have written the same key for the superseding version.
+        before = parked_receipts
+        if signed_id != held["assessment_id"]:
+            before = await _confirmed_recipients(store, rider, signed_id)
         notified, failed = await _release_recipients(store, rider, audience, latest)
-        recipients = await _account_release_receipts(
-            store, held, rider, signed_id, version, outcome, cases, actor, request, anonymous)
+        recipients = await _confirmed_recipients(store, rider, signed_id)
+        await _account_release_receipts(store, held, rider, signed_id, version, outcome, cases, actor, request,
+                                        anonymous, set(recipients).difference(before))
         if failed:
             if ordinary:
                 parties = await _release_case_parties(store, rider, cases, [*failed, actor.get("id")])
@@ -1183,8 +1197,11 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False)
         if not recipients:
             return None
     else:
-        await _account_release_receipts(
-            store, held, rider, signed_id, version, outcome, cases, actor, request, anonymous)
+        # Release writes (including partial superseding deliveries) commit their checkpoint and audit
+        # together. A later signing receipt on its own supplies no further release provenance.
+        parties = await _release_case_parties(store, rider, cases, [actor.get("id")])
+        for entry in _release_audits(actor, request, rider, signed_id, outcome, [], parties, anonymous=anonymous):
+            await store.audit_log.insert_one(audit.build_entry(**entry))
 
     await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"released_at": _te()._now(), "outcome": outcome},
                                                               "$unset": {"state": "", "waiting_since": ""}})
