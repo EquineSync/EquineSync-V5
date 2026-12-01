@@ -58,7 +58,7 @@ def test_newer_signature_retires_unstarted_ordinary_delivery(client, family):
     assert releases(family, latest["id"]) == releases(family, older["id"]) == []
 
 
-@pytest.mark.parametrize("trigger", ["public-replay", "staff-after-supersession"])
+@pytest.mark.parametrize("trigger", ["public-replay", "staff-after-supersession", "staff-after-clearance"])
 def test_uncertain_case_skip_is_accounted_once_for_the_observed_version(client, family, monkeypatch, trigger):
     row = original(client)
     case = file_report(client)["id"]
@@ -74,6 +74,14 @@ def test_uncertain_case_skip_is_accounted_once_for_the_observed_version(client, 
     source = {"id": signed["id"]}
     assert not family.rider_assessments.find_one(source).get("notice_skips_recorded")
     assert releases(family, case, action) == [] and inbox(family, signed) == []
+    if trigger == "staff-after-clearance":
+        ok(close(client, case, "withdrawn"))
+        for _ in range(2):
+            staff_read(client)
+            assert family.rider_assessments.find_one(source)["notice_skips_recorded"]
+            assert releases(family, case, action) == [] and inbox(family, signed) == []
+            assert releases(family, signed["id"], "rider_assessment.guardian_notice_skipped") == []
+        return
     if trigger == "staff-after-supersession":
         later, _ = sign_version(client, family, signed, key="synthetic-next", rating="secure")
         staff_read(client)
