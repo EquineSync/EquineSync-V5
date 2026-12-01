@@ -182,6 +182,107 @@ def test_recheck_claim_records_skip_and_keeps_waiting_for_a_usable_account(clien
     assert release["metadata"]["guardians"] == [GUARDIAN]
 
 
+def observe_wait_writes(patch, user_key, lineage):
+    """Record real writes for these two synthetic documents by transaction attempt."""
+    from core.student_contact_authority import SERIAL
+    from motor.motor_asyncio import AsyncIOMotorClientSession, AsyncIOMotorCollection
+
+    events = []
+    attempts = {}
+    start = AsyncIOMotorClientSession.start_transaction
+
+    def start_transaction(session, *args, **kwargs):
+        attempt = start(session, *args, **kwargs)
+        attempts[id(session)] = attempt
+        return attempt
+
+    patch.setattr(AsyncIOMotorClientSession, "start_transaction", start_transaction)
+
+    def observe(method):
+        async def write(collection, query, change, *args, **options):
+            result = await method(collection, query, change, *args, **options)
+            event = None
+            if collection.name == "users" and query.get("_id") == user_key and change.get("$inc", {}).get(SERIAL):
+                event = "account"
+            elif collection.name == ra.HELD_NOTICES and query.get("_id") == lineage:
+                state = change.get("$set", {}).get("state")
+                if state in (ra.WAITING_NO_GUARDIAN, ra.RECHECK_WAITING):
+                    event = state
+            if event and result is not None and getattr(result, "matched_count", 1):
+                session = options.get("session")
+                attempt = attempts[id(session)] if session is not None and session.in_transaction else None
+                events.append((event, attempt))
+            return result
+        return write
+
+    for name in ("update_one", "find_one_and_update"):
+        patch.setattr(AsyncIOMotorCollection, name, observe(getattr(AsyncIOMotorCollection, name)))
+    return events
+
+
+@pytest.mark.parametrize("path", ["first-claim", "already-waiting", "remaining-link-restriction"])
+def test_suspended_account_fenced_with_policy_wait_and_reinstatement(client, family, monkeypatch, path):
+    from test_reactivate_releases_held_notices import _operator, _reactivate
+
+    row = original(client)
+    restrict_link(client)
+    signed, _ = sign_version(client, family, row)
+    with deferred_eligibility_hook():
+        lift_link(client)
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "suspended"}})
+    user_key = family.users.find_one({"id": GUARDIAN}, {"_id": 1})["_id"]
+    if path != "first-claim":
+        assert correction(client, row) == signed
+        previous = held(family, signed)
+        assert previous["state"] == ra.WAITING_NO_GUARDIAN
+
+    with monkeypatch.context() as patch:
+        events = observe_wait_writes(patch, user_key, signed["lineage_id"])
+        if path == "first-claim":
+            assert correction(client, row) == signed
+        else:
+            ok(client.patch("/api/student-profiles/s_minor/status", headers=fixtures.fh(MANAGER),
+                            json={"status": "guardian_pending"}))
+            assert (ra.RECHECK_WAITING, None) in events
+    wait_attempts = [attempt for state, attempt in events if state == ra.WAITING_NO_GUARDIAN]
+    assert wait_attempts
+    for attempt in wait_attempts:
+        assert attempt is not None
+        assert ("account", attempt) in events[:events.index((ra.WAITING_NO_GUARDIAN, attempt))]
+    waiting = held(family, signed)
+    assert waiting["state"] == ra.WAITING_NO_GUARDIAN and waiting["released_at"] is None
+    if path != "first-claim":
+        assert waiting["waiting_since"] == previous["waiting_since"]
+    skipped, = releases(family, signed["id"], "rider_assessment.guardian_notice_skipped")
+    assert skipped["metadata"] == {"guardian_user_id": GUARDIAN, "reason": "account_unavailable"}
+    assert skipped["actor_user_id"] == MANAGER and inbox(family, signed) == []
+    assert releases(family, signed["id"]) == []
+
+    if path == "remaining-link-restriction":
+        restrict_link(client)
+    operator = _operator(family)
+    assert _reactivate(client, operator, GUARDIAN)["account_status"] == "active"
+    if path == "remaining-link-restriction":
+        staff_read(client)
+        assert held(family, signed) == waiting and inbox(family, signed) == []
+        assert releases(family, signed["id"]) == []
+        lift_link(client)
+    pending = held(family, signed)
+    assert pending["released_at"] or pending.get("state") != ra.WAITING_NO_GUARDIAN
+    staff_read(client)
+    receipt, = inbox(family, signed)
+    release, = releases(family, signed["id"])
+    assert receipt["user_id"] == GUARDIAN and signing_recipients(family, signed) == set()
+    assert release["metadata"] == {"guardians": [GUARDIAN], "rider_id": signed["rider_id"], "outcome": "sent"}
+    completed = held(family, signed)
+    assert completed["completed_notice"] == {"assessment_id": signed["id"], "version": signed["version"]}
+    assert _reactivate(client, operator, GUARDIAN)["_noop"]
+    staff_read(client)
+    assert held(family, signed) == completed and inbox(family, signed) == [receipt]
+    assert releases(family, signed["id"]) == [release]
+    assert releases(family, signed["id"], "rider_assessment.guardian_notice_skipped") == [skipped]
+
+
 def test_completed_first_claim_cannot_charge_a_later_exclusion_to_the_signer(client, family):
     row = original(client)
     restrict_link(client)
