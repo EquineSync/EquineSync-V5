@@ -14,14 +14,14 @@ PAGE = 20
 log = logging.getLogger(__name__)
 
 
-async def record(store, decision_id, action, report, fields, user):
+async def record(store, decision_id, audit_id, action, report, fields, user):
     from core.safeguarding import WITHHOLDING_CLOSE_OUTCOMES
 
     closing = action == "close"
     stamp = fields["closed_at" if closing else "guardian_restored_at"]
     common = {"barn_id": report["barn_id"], "actor_id": user["id"], "actor_role": user["role"], "attempt_at": stamp}
     rows = [{
-        **common, "_id": decision_id, "kind": "audit", "at": stamp, "report_id": report["id"],
+        **common, "_id": decision_id, "audit_id": audit_id, "kind": "audit", "at": stamp, "report_id": report["id"],
         "action": "safeguarding.report_closed" if closing else "safeguarding.guardian_restored",
     }]
     if closing:
@@ -41,8 +41,8 @@ async def _audit(db, work):
     entry.update(id=work["_id"], ts=work["at"])
     # A failed acknowledgement may follow a real insert. A replay can only acknowledge this same immutable row.
     collection = db.audit_log.with_options(write_concern=WriteConcern("majority"))
-    result = await collection.update_one({"_id": work["_id"], **entry}, {"$setOnInsert": entry}, upsert=True)
-    if not result.acknowledged or not (result.matched_count == 1 or result.upserted_id == work["_id"]):
+    result = await collection.update_one({"_id": work["audit_id"], **entry}, {"$setOnInsert": entry}, upsert=True)
+    if not result.acknowledged or not (result.matched_count == 1 or result.upserted_id == work["audit_id"]):
         raise RuntimeError("Decision audit write unconfirmed")
     await db[QUEUE].delete_one({"_id": work["_id"]})
 

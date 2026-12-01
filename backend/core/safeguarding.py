@@ -247,6 +247,7 @@ async def sweep_decision_effects(db, limit=25):
 
 async def _apply_report_decision(db, user, report_id, action, decide):
     """Commit the lead's decision together with the exact, privacy-safe editor recovery proof."""
+    from bson import ObjectId
     from pymongo.errors import PyMongoError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
@@ -259,6 +260,7 @@ async def _apply_report_decision(db, user, report_id, action, decide):
 
     barn_id = user.get("barn_id")
     decision_id = str(uuid.uuid4())
+    audit_id = ObjectId()
 
     async def apply(session):
         store = Store(db, session)
@@ -273,7 +275,7 @@ async def _apply_report_decision(db, user, report_id, action, decide):
                                       final_result=result, session=session)
         if written.matched_count != 1:
             raise HTTPException(409, "This report changed. Review the current report.")
-        await effects.record(store, decision_id, action, row, fields, user)
+        await effects.record(store, decision_id, audit_id, action, row, fields, user)
         return result
 
     try:
