@@ -5,15 +5,14 @@ emergency contact and a photo. Until this module, ``GET /riders`` handed the
 barn's whole list to every signed-in barn member except care providers, so one
 family's account could read every other family's children.
 
-The rule: the barn's staff see the barn's riders. Everyone else sees only the
-riders they may act for: their own record, a child they are a verified guardian
-of, and an adult rider the barn has linked to their account as the one who
-pays. A minor is never reached through the paying-account link; that takes a
-verified guardian link, the same authority every guarded action requires.
+Administrators, barn owners, barn managers and trainers see the barn's riders.
+Other non-provider accounts see their own rider records, their verified wards
+and adult riders the barn has linked to their account as the payer.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from datetime import datetime
+from typing import Any, Dict, List, Optional
 
 from core.minor_safety import (
     MINOR_STATUS_ADULT, MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13, MINOR_STATUS_UNKNOWN,
@@ -98,8 +97,10 @@ async def adult_on_every_record(db, rider: Dict[str, Any]) -> bool:
     return minor_status_for_student(profile) == MINOR_STATUS_ADULT
 
 
-async def riders_visible_to(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The riders a non-staff account may act for, newest first."""
+async def riders_visible_to(
+    db, user: Dict[str, Any], *, guardian_authority_as_of: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    """Related riders, newest first. The directory requires guardian authority current at the time of the read."""
     uid = str(user.get("id") or "")
     barn_id = user.get("barn_id") or "primary"
     student_ids = set()
@@ -107,7 +108,9 @@ async def riders_visible_to(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         student_ids.add(str(user["student_profile_id"]))
     own = await db.student_profiles.find({"barn_id": barn_id, "linked_user_id": uid}, {"_id": 0, "id": 1}).to_list(length=50)
     student_ids.update(str(s.get("id")) for s in own if s.get("id"))
-    linked = await load_verified_guardian_linked_students(db, barn_id=barn_id, guardian_user_id=uid)
+    linked = await load_verified_guardian_linked_students(
+        db, barn_id=barn_id, guardian_user_id=uid, authority_as_of=guardian_authority_as_of,
+    )
     student_ids.update(str(item["student"].get("id")) for item in linked if item.get("student", {}).get("id"))
     rows = await db.riders.find(barn_filter(user, {}), {"_id": 0}).sort("created_at", -1).to_list(length=2000)
     out = []

@@ -508,6 +508,11 @@ def _is_expired(value: Any, as_of: datetime) -> bool:
     return bool(instant and instant < as_of)
 
 
+def _unreadable_expiry(link: Dict[str, Any]) -> bool:
+    value = link.get("expires_at")
+    return value not in (None, "") and _parse_instant(value) is None
+
+
 def _is_future(value: Any, as_of: datetime) -> bool:
     instant = _parse_instant(value)
     return bool(instant and instant > as_of)
@@ -583,7 +588,7 @@ def guardian_link_stands(link: Dict[str, Any], *, student: Dict[str, Any], requi
     now = as_of or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    if link.get("expires_at") not in (None, "") and _parse_instant(link.get("expires_at")) is None:
+    if _unreadable_expiry(link):
         return False
     try:
         if _link_failure_reason(link, student=student, barn_id=str(student.get("barn_id") or ""), workflow="",
@@ -762,6 +767,19 @@ def _allow_decision(
     }
 
 
+def _link_state_failure_reason(link: Dict[str, Any], as_of: datetime) -> Optional[str]:
+    status = (link.get("status") or "").strip().lower()
+    if status != GUARDIAN_LINK_ACTIVE:
+        return _GUARDIAN_INVALID_STATUS_REASON.get(status, INTERNAL_GUARDIAN_REQUIRED)
+    if _is_expired(link.get("expires_at"), as_of):
+        return INTERNAL_GUARDIAN_LINK_EXPIRED
+    if link.get("suspended_at") or bool(link.get("suspended")):
+        return INTERNAL_GUARDIAN_LINK_SUSPENDED
+    if bool(link.get("disputed")):
+        return INTERNAL_GUARDIAN_LINK_DISPUTED
+    return None
+
+
 def _link_failure_reason(
     link: Dict[str, Any],
     *,
@@ -773,15 +791,9 @@ def _link_failure_reason(
 ) -> Optional[str]:
     if not _legacy_link_barn_proven(link, student=student, barn_id=barn_id):
         return INTERNAL_GUARDIAN_CROSS_BARN
-    status = (link.get("status") or "").strip().lower()
-    if status != GUARDIAN_LINK_ACTIVE:
-        return _GUARDIAN_INVALID_STATUS_REASON.get(status, INTERNAL_GUARDIAN_REQUIRED)
-    if _is_expired(link.get("expires_at"), as_of):
-        return INTERNAL_GUARDIAN_LINK_EXPIRED
-    if link.get("suspended_at") or bool(link.get("suspended")):
-        return INTERNAL_GUARDIAN_LINK_SUSPENDED
-    if bool(link.get("disputed")):
-        return INTERNAL_GUARDIAN_LINK_DISPUTED
+    state_failure = _link_state_failure_reason(link, as_of)
+    if state_failure:
+        return state_failure
     restricted_scopes = _clean_scope_set(link.get("restricted_scopes"))
     restricted_workflows = {item.lower() for item in _clean_id_list(link.get("restricted_workflows"))}
     if required_scope in restricted_scopes or workflow in restricted_workflows:
@@ -1098,24 +1110,33 @@ async def load_guardian_minor_authority_rows(
     return links, consents
 
 
+async def _first_guardian_links(cursor):
+    """Other guardian reads keep their original window of 100 source rows."""
+    for link in await cursor.to_list(100):
+        yield link
+
+
 async def load_verified_guardian_linked_students(
     db,
     *,
     barn_id: str,
     guardian_user_id: Any,
     status: str = GUARDIAN_LINK_ACTIVE,
+    authority_as_of: Optional[datetime] = None,
 ) -> list[Dict[str, Any]]:
     """Resolve students linked to a Guardian without treating all legacy links as local.
 
     Explicit same-barn links are accepted. Missing/null-barn legacy links are
     accepted only when the same provenance rule used by the central guard proves
     that the link belongs to the active barn and matching canonical student.
+    With authority_as_of, read until 100 distinct students qualify or the
+    cursor ends. An invalid or duplicate link does not use a student's place.
     """
     active_barn = str(barn_id or "").strip()
     guardian_id = str(guardian_user_id or "").strip()
     if not active_barn or not guardian_id:
         return []
-    found_links = await db[GUARDIAN_LINK_COLLECTION].find(
+    cursor = db[GUARDIAN_LINK_COLLECTION].find(
         {
             "guardian_user_id": guardian_id,
             "status": status,
@@ -1126,12 +1147,17 @@ async def load_verified_guardian_linked_students(
             ],
         },
         {"_id": 0},
-    ).to_list(100)
+    )
+    candidates = _first_guardian_links(cursor) if authority_as_of is None else cursor
     linked: list[Dict[str, Any]] = []
     seen_students: set[str] = set()
-    for link in found_links:
+    async for link in candidates:
+        if authority_as_of is not None and (
+            _unreadable_expiry(link) or _link_state_failure_reason(link, authority_as_of)
+        ):
+            continue
         student_id = str(link.get("student_profile_id") or "").strip()
-        if not student_id:
+        if not student_id or student_id in seen_students:
             continue
         student = await db[STUDENT_PROFILE_COLLECTION].find_one(
             {"id": student_id, "barn_id": active_barn},
@@ -1139,10 +1165,11 @@ async def load_verified_guardian_linked_students(
         )
         if not student or not _legacy_link_barn_proven(link, student=student, barn_id=active_barn):
             continue
-        if student_id in seen_students:
-            continue
         linked.append({"guardian_link": dict(link), "student": dict(student)})
         seen_students.add(student_id)
+        if authority_as_of is not None and len(linked) == 100:
+            await cursor.close()
+            break
     return linked
 
 
