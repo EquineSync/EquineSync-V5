@@ -105,7 +105,8 @@ def test_scope_read_failure_leaves_the_report_retryable_with_one_audit(client, s
         patch.setattr(safeguarding, "_later_guardians", unavailable)
         patch.setattr(client._transport, "raise_server_exceptions", False)
         refused = perform()
-    assert hits == [later] and refused.status_code >= 500
+    assert hits == [later]
+    assert refused.status_code == 503
     stored = setup_links.safeguarding_reports.find_one({"id": case})
     if action == "close":
         assert stored["status"] == "open"

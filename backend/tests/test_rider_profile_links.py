@@ -324,3 +324,12 @@ def test_old_and_current_profile_names_agree_in_the_picker_and_on_the_record(cli
     option = next(p for p in choices if p["id"] == "old-format")
     assert option == {"id": "old-format", "name": shown}
     assert row(client, "trainer_br")["profile"] == option
+
+
+@pytest.mark.parametrize("stored, expected", [("   ", "Name not recorded"), ("  Riley Lane  ", "Riley Lane")])
+def test_rider_directory_displays_a_name_for_the_created_reference(client, setup_links, stored, expected):
+    manager = headers("manager_br")
+    rider = ok(client.post("/api/riders", headers=manager, json={"full_name": stored, "age": 15}))
+    assert row(client, "manager_br", rider["id"])["name"] == expected
+    focused = ok(client.get(PATH, headers=headers("trainer_br"), params={"rider_id": rider["id"]}))
+    assert [(entry["id"], entry["name"]) for entry in focused["items"]] == [(rider["id"], expected)]
