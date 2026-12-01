@@ -105,6 +105,59 @@ test("R003 the dated queue distinguishes same-named horses and opens the selecte
   expect(api.post).not.toHaveBeenCalled();
 });
 
+test("R003 concurrent programs for the same horse have distinct dated choices and retain context in detail", async () => {
+  const first = { ...openRow, date: day, carried_from_earlier_day: false, program_id: "program-flatwork",
+    enrollment_id: "enrollment-flatwork", completion: null, exception: null, corrections: [], goal_links: [],
+    goal_link_history: [], created_at: earlier + "T12:00:00Z", created_by_user_id: coach.id };
+  const second = { ...first, id: "work2", program_id: "program-groundwork", enrollment_id: "enrollment-groundwork" };
+  const unique = { ...first, id: "work3", slot: 3 };
+  setup(date => ok({ ...empty, date, open: date === day ? [first, second, unique] : [] }));
+  const selectedPath = "/training-work/work2/performer-options";
+  const ordinaryRead = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => url === selectedPath
+    ? ok({ items: [{ id: "groom-2", full_name: "Visiting Groom" }], next_cursor: null })
+    : ordinaryRead(url, config));
+
+  await openQueue();
+  const queue = () => within(screen.getByRole("region", { name: "Open work for this day" }));
+  expect(screen.getByLabelText("Review day")).toHaveValue(day);
+  expect(queue().getByRole("button", { name: `Record completion for Comet, ${day}, slot 3`, exact: true })).toBeVisible();
+  const contextualRows = queue().getAllByRole("listitem").filter(row =>
+    within(row).queryAllByText(/\b(?:program|enrollment)-(?:flatwork|groundwork)\b/i).length > 0);
+  expect(contextualRows).toHaveLength(2);
+
+  const action = context => new RegExp(`^(?=.*Record completion)(?=.*Comet)(?=.*${day})(?=.*slot 2)(?=.*${context.source})`, "i");
+  const flatwork = /\b(?:program|enrollment)-flatwork\b/;
+  const groundwork = /\b(?:program|enrollment)-groundwork\b/;
+  function groundworkChoice() {
+    const row = queue().getAllByText(groundwork)[0].closest("li");
+    return within(row).getByRole("button", { name: action(groundwork) });
+  }
+  expect(queue().getByRole("button", { name: action(flatwork) })).toBeVisible();
+  const readsBeforeSelection = api.get.mock.calls.length;
+  fireEvent.click(groundworkChoice());
+
+  const session = within(await screen.findByRole("region", { name: "Training session" }));
+  expect(session.getByRole("heading", { name: /Comet/ })).toHaveFocus();
+  expect(session.getAllByText(groundwork)[0]).toBeVisible();
+  expect(session.queryAllByText(flatwork)).toHaveLength(0);
+  expect(await session.findByRole("option", { name: "Visiting Groom" })).toBeVisible();
+  expect(api.get.mock.calls.slice(readsBeforeSelection)).toEqual([[selectedPath, bound]]);
+
+  fireEvent.click(session.getByRole("button", { name: "Return to queue" }));
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Training work" })).toHaveFocus());
+  expect(screen.getByLabelText("Review day")).toHaveValue(day);
+  expect(queue().getByRole("button", { name: action(flatwork) })).toBeVisible();
+  expect(groundworkChoice()).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Training session" })).not.toBeInTheDocument();
+  expect(api.get.mock.calls.filter(([path]) => path === "/training-work/queue")).toEqual([
+    ["/training-work/queue", { ...bound, params: { date: day } }],
+    ["/training-work/queue", { ...bound, params: { date: day } }],
+  ]);
+  expect(api.post).not.toHaveBeenCalled();
+  expect(api.put).not.toHaveBeenCalled();
+});
+
 test("R003 a pending read says loading and an answered empty queue names the work day", async () => {
   let answer;
   setup(() => new Promise(resolve => { answer = resolve; }));
