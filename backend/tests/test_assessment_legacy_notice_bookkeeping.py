@@ -105,8 +105,9 @@ def test_release_uses_the_exact_parked_target_or_a_bound_successor(client, famil
 def test_fresh_skip_is_recorded_once_after_completed_delivery(client, family, advance):
     row = original(client)
     case = file_report(client)["id"]
-    restrict_link(client)
     signed, notify = sign_version(client, family, row)
+    assert not signed.get("guardian_link_lapsed")
+    restrict_link(client)  # The link lapses after signing, so this replay can park without claiming fresh work.
     client.portal.call(partial(notify, fresh=False))
     assert held(family, signed)["released_at"] is None
     other = "stranger_ra"
@@ -118,11 +119,12 @@ def test_fresh_skip_is_recorded_once_after_completed_delivery(client, family, ad
     assert released["metadata"]["guardians"] == [other]
 
     if advance:
+        later, notify_later = sign_version(client, family, signed, key="synthetic-follow-up", rating="secure")
+        assert not later.get("guardian_link_lapsed")
         link = family.guardian_links.find_one({"guardian_user_id": other, "student_profile_id": "s_minor"})
         ok(client.post(f"/api/student-profiles/s_minor/guardian-links/{link['id']}/restrict",
                        headers=fixtures.fh(MANAGER), json={"restricted_scopes": ["COMMUNICATION"],
                                                           "reason": "Synthetic temporary restriction"}))
-        later, notify_later = sign_version(client, family, signed, key="synthetic-follow-up", rating="secure")
         client.portal.call(partial(notify_later, fresh=False))
         assert held(family, later)["released_at"] is None
 

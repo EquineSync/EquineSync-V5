@@ -79,12 +79,12 @@ def test_current_c47_age_source_is_fenced_for_a_new_correction(client, family, m
 def test_fresh_notice_accounts_for_skips_on_a_stored_open_hold(client, family):
     row = original(client)
     case = file_report(client)["id"]
-    restrict_link(client)
     actor = family.users.find_one({"id": MANAGER}, {"_id": 0})
     body = {"request_id": "synthetic-stored-version", "version": row["version"],
             "reason": "Synthetic rating review", "ratings": rate(3, "developing")}
     signed, fresh = client.portal.call(assessments.correct, app_store, actor, row["id"], body)
-    assert fresh and signed["guardian_link_lapsed"]
+    assert fresh and not signed.get("guardian_link_lapsed")
+    restrict_link(client)  # This passive replay parks a genuine post-signature lapse.
     notify = partial(assessments.notify_guardians, app_store, actor, signed)
     client.portal.call(partial(notify, fresh=False))
     query = {"assessment_id": signed["id"], "released_at": None}

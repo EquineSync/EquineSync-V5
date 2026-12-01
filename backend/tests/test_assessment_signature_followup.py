@@ -100,14 +100,116 @@ def test_staff_read_finishes_first_callback_after_its_inbox_insert_rolls_back(cl
         assert "notice_work" not in family.rider_assessments.find_one({"id": signed["id"]})
 
 
+@pytest.mark.parametrize("mixed", [False, True], ids=["still-lapsed", "eligible-and-case-excluded"])
+def test_public_retry_claims_original_notice_effects_once(client, family, monkeypatch, mixed):
+    row = original(client)
+    case = file_report(client)["id"] if mixed else None
+    restrict_link(client)
+
+    async def unavailable(*args):
+        raise RuntimeError("Synthetic first receipt read interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ra, "_confirmed_recipients", unavailable)
+        signed = correction(client, row)
+    assert family.rider_assessments.find_one({"id": signed["id"]})["notice_work"] == "first_callback"
+    assert held(family, signed) is None and inbox(family, signed) == []
+    signature, = releases(family, signed["id"], "rider_assessment.corrected")
+    if mixed:
+        with deferred_eligibility_hook():
+            appoint(client, OTHER)
+
+    assert correction(client, row) == signed
+    receipts = inbox(family, signed)
+    assert [n["user_id"] for n in receipts] == ([OTHER] if mixed else [])
+    assert all(n["occurred_at"] == signed["signed_at"] for n in receipts)
+    assert signing_recipients(family, signed) == ({OTHER} if mixed else set())
+    skip_action = "rider_assessment.guardian_notice_skipped"
+    hold_action = "rider_assessment.guardian_notice_held"
+    if mixed:
+        private, = releases(family, case, "safeguarding.guardian_notice_held")
+        assert private["metadata"] == {"held": 1} and private["actor_user_id"] is None
+        assert releases(family, signed["id"], skip_action) == releases(family, signed["id"], hold_action) == []
+        assert held(family, signed) is None
+    else:
+        skipped, = releases(family, signed["id"], skip_action)
+        parked, = releases(family, signed["id"], hold_action)
+        assert skipped["metadata"]["guardian_user_id"] == GUARDIAN
+        assert parked["metadata"] == {"rider_id": signed["rider_id"], "lineage_id": signed["lineage_id"]}
+        for entry in (skipped, parked):
+            assert entry["actor_user_id"] == signature["actor_user_id"] == MANAGER
+            assert entry["actor_role"] == signature["actor_role"]
+            assert entry["ip"] is None and entry["user_agent"] is None
+        assert held(family, signed)["released_at"] is None
+    resources = [signed["id"], case] if mixed else [signed["id"]]
+    query = {"resource_id": {"$in": resources}, "action": {"$in": [
+        skip_action, hold_action, "safeguarding.guardian_notice_held", "rider_assessment.corrected",
+        "rider_assessment.guardian_notice_released", CASE_RELEASE]}}
+    before = list(family.audit_log.find(query).sort("_id", 1))
+    assert correction(client, row) == signed
+    staff_read(client)
+    assert list(family.audit_log.find(query).sort("_id", 1)) == before
+    assert inbox(family, signed) == receipts
+    assert "notice_work" not in family.rider_assessments.find_one({"id": signed["id"]})
+
+
+@pytest.mark.parametrize("claimant", ["public-retry", "staff-read"])
+def test_recheck_claim_records_skip_and_keeps_waiting_for_a_usable_account(client, family, claimant):
+    row = original(client)
+    restrict_link(client)
+    signed, _ = sign_version(client, family, row)
+    with deferred_eligibility_hook():
+        lift_link(client)
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "suspended"}})
+    if claimant == "staff-read":
+        staff_read(client)
+    else:
+        assert correction(client, row) == signed
+    skipped, = releases(family, signed["id"], "rider_assessment.guardian_notice_skipped")
+    assert skipped["metadata"] == {"guardian_user_id": GUARDIAN, "reason": "account_unavailable"}
+    assert skipped["actor_user_id"] == MANAGER and inbox(family, signed) == []
+    assert held(family, signed)["state"] == ra.WAITING_NO_GUARDIAN
+    family.users.update_one({"id": GUARDIAN}, {"$set": {"account_status": "active"}})
+    ok(client.patch("/api/student-profiles/s_minor/status", headers=fixtures.fh(MANAGER),
+                    json={"status": "guardian_pending"}))
+    receipt, = inbox(family, signed)
+    assert receipt["user_id"] == GUARDIAN and signing_recipients(family, signed) == set()
+    assert held(family, signed)["completed_notice"] == {"assessment_id": signed["id"], "version": signed["version"]}
+    assert correction(client, row) == signed and inbox(family, signed) == [receipt]
+    assert releases(family, signed["id"], "rider_assessment.guardian_notice_skipped") == [skipped]
+    release, = releases(family, signed["id"])
+    assert release["metadata"]["guardians"] == [GUARDIAN]
+
+
+def test_completed_first_claim_cannot_charge_a_later_exclusion_to_the_signer(client, family):
+    row = original(client)
+    restrict_link(client)
+    signed, original_callback = sign_version(client, family, row)
+    with deferred_eligibility_hook():
+        lift_link(client)
+    assert correction(client, row) == signed
+    receipt, = inbox(family, signed)
+    assert receipt["user_id"] == GUARDIAN
+    appoint(client, OTHER)
+    family.users.update_one({"id": OTHER}, {"$set": {"account_status": "suspended"}})
+    assert correction(client, row) == signed
+    action = "rider_assessment.guardian_notice_skipped"
+    assert releases(family, signed["id"], action) == []
+    # The original caller can also arrive after that public retry completed its work.
+    client.portal.call(partial(original_callback, fresh=True))
+    assert releases(family, signed["id"], action) == []
+    assert held(family, signed) is None and inbox(family, signed) == [receipt]
+
+
 @pytest.mark.parametrize("trigger", ["public-replay", "staff-after-supersession", "staff-after-clearance", "parked"])
 def test_uncertain_case_skip_is_accounted_once_for_the_observed_version(client, family, monkeypatch, trigger):
     row = original(client)
     case = file_report(client)["id"]
-    if trigger == "parked":
-        restrict_link(client)
     signed, notify = sign_version(client, family, row)
     if trigger == "parked":
+        # A later link lapse parks a signature that had no saved first-callback obligation.
+        restrict_link(client)
+        assert not signed.get("guardian_link_lapsed")
         client.portal.call(partial(notify, fresh=False))
         assert held(family, signed)["released_at"] is None
 
