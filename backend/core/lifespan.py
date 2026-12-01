@@ -179,10 +179,11 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
     """
 
     group_retry = None
+    safeguarding_retry = None
 
     @app.on_event("startup")
     async def on_startup():
-        nonlocal group_retry
+        nonlocal group_retry, safeguarding_retry
         # Phase 10B: mark process start for the readiness probe (no DB, no secrets).
         runtime_state.mark_started()
         # Optional local reset if empty, disabled by default and never allowed in
@@ -288,6 +289,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await db.safeguarding_reports.create_index([("student_profile_id", 1), ("status", 1)])
                 await db.safeguarding_reports.create_index("about_user_id")         # the unscoped case-party read
                 await db.safeguarding_reports.create_index("reported_by_user_id")
+                await db.safeguarding_decision_effects.create_index([("attempt_at", 1), ("_id", 1)])
                 runtime_state.mark_index_block("minor_safety", True)
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
@@ -809,6 +811,22 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_lesson_notice_retry_loop())
+
+        async def _safeguarding_decision_retry_loop():
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    from core.safeguarding import sweep_decision_effects
+                    counts = await sweep_decision_effects(db)
+                    if counts["failed"]:
+                        runtime_state.mark_job_failure("safeguarding_decision_retry")
+                except Exception:
+                    # Driver exceptions can contain private document values.
+                    logger.error("Safeguarding decision recovery sweep failed")
+                    runtime_state.mark_job_failure("safeguarding_decision_retry")
+
+        if os.environ.get("DISABLE_SAFEGUARDING_DECISION_RETRY", "").lower() not in ("1", "true", "yes"):
+            safeguarding_retry = asyncio.create_task(_safeguarding_decision_retry_loop())
 
         async def _group_waitlist_booking_loop():
             from core import lesson_group_vacancies
@@ -1417,6 +1435,9 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        if safeguarding_retry is not None:
+            safeguarding_retry.cancel()
+            await asyncio.gather(safeguarding_retry, return_exceptions=True)
         if group_retry is not None:
             group_retry.cancel()
             await asyncio.gather(group_retry, return_exceptions=True)

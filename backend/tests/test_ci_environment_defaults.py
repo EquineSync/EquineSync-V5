@@ -110,6 +110,7 @@ def test_ci_configuration_is_labeled_test_not_production():
 # Loops whose pass writes an audit row through a callee, which the AST scan
 # below cannot follow (review of #803, 31 Oct).
 AUDIT_WRITING_LOOPS_VIA_CALLEE = {
+    "_safeguarding_decision_retry_loop": "core/safeguarding.py sweep_decision_effects records outstanding decision audits",
     "_retention_loop": "core/retention.py run_retention_job: retention.dry_run_completed on every pass",
     "_community_help_escalation_loop": "core/community_help.py run_community_help_escalation_tick: "
                                        "community_help.alert.escalated for an old open alert",

@@ -113,6 +113,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Delivers in-app lesson notices still owed (a write that failed, or a safeguarding read that could not be "
             "made), oldest first in a bounded batch, with their fixed ids; no-op unless TRAINING_FEATURES names "
             "lesson_notices.", "Training owner", (DATA_WRITE,), "every 15 minutes after a 7 min warm-up"),
+    JobSpec("safeguarding_decision_retry", "_safeguarding_decision_retry_loop", "DISABLE_SAFEGUARDING_DECISION_RETRY", True,
+            "Recovers audits and assessment notice rechecks owed by committed safeguarding decisions.",
+            "Facilities owner", (DATA_WRITE,), "every minute",
+            failure_signal="readiness failure count by job name; a fixed error message if the pass raises"),
     JobSpec("handover_notice_retry", "_handover_notice_retry_loop", "DISABLE_HANDOVER_NOTICE_RETRY", True,
             "Delivers in-app training hand-over notices still owed (a write that failed, or a request that ended before "
             "delivery), oldest first in a bounded batch, with their fixed ids; finds nothing while no hand-over owes one "
