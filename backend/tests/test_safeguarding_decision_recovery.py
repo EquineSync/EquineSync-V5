@@ -437,6 +437,11 @@ def test_inbox_writer_holds_a_guardian_without_releasing_the_correction(client, 
     check_audit(family, case, "close")
 
 
+def test_startup_indexes_pending_decisions_in_sweep_order(app_database):
+    indexes = app_database.safeguarding_decision_effects.index_information()
+    assert [("attempt_at", 1), ("_id", 1)] in [spec["key"] for spec in indexes.values()]
+
+
 def test_the_safeguarding_recovery_pass_is_wired_to_a_registered_job():
     """The same pass exercised above must be reachable after restart without a request."""
     from core.background_jobs import JOBS
