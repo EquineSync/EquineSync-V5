@@ -129,7 +129,8 @@ def test_uncertain_case_skip_is_accounted_once_for_the_observed_version(client, 
         ok(close(client, case, "withdrawn"))
         for _ in range(2):
             staff_read(client)
-            assert family.rider_assessments.find_one(source)["notice_skips_recorded"]
+            settled = family.rider_assessments.find_one(source)
+            assert settled["notice_skips_recorded"] and {"notice_work", "notice_skip_candidates"}.isdisjoint(settled)
             assert releases(family, case, action) == [] and inbox(family, signed) == []
             assert releases(family, signed["id"], "rider_assessment.guardian_notice_skipped") == []
         return
@@ -148,6 +149,11 @@ def test_uncertain_case_skip_is_accounted_once_for_the_observed_version(client, 
     staff_read(client)
     assert releases(family, case, action) == [entry] and inbox(family, signed) == []
     assert releases(family, signed["id"], "rider_assessment.guardian_notice_skipped") == []
+    if trigger == "staff-after-supersession":
+        appoint(client, OTHER)
+        assert correction(client, row) == signed
+        assert inbox(family, signed, later) == [] and releases(family, case, action) == [entry]
+        assert "notice_work" not in family.rider_assessments.find_one(source)
 
 
 def test_staff_route_accounts_only_observed_skips_using_the_later_case_and_check_time(client, family, monkeypatch):
@@ -159,8 +165,11 @@ def test_staff_route_accounts_only_observed_skips_using_the_later_case_and_check
     with monkeypatch.context() as patch:
         patch.setattr(safeguarding, "notice_cases", unavailable)
         signed = correction(client, row)
+        page = ok(client.get("/api/riders/r_minor/assessments", headers=fixtures.fh(MANAGER)))
+        visible, = [item for item in page["assessments"] if item["id"] == signed["id"]]
+        assert {"notice_skip_candidates", "notice_work", "notice_latest_only"}.isdisjoint(visible)
     key = {"id": signed["id"]}
-    assert family.rider_assessments.find_one(key)["notice_skip_candidates"] == [GUARDIAN]
+    assert family.rider_assessments.find_one(key).get("notice_skip_candidates") == [GUARDIAN]
     assert "notice_skip_candidates" not in signed and inbox(family, signed) == []
     case = file_report(client)["id"]  # This case did not exist at signature time.
     with deferred_eligibility_hook():
@@ -180,6 +189,10 @@ def test_staff_route_accounts_only_observed_skips_using_the_later_case_and_check
     staff_read(client)
     assert releases(family, case, action) == [entry] and inbox(family, signed) == []
     assert releases(family, signed["id"], "rider_assessment.guardian_notice_skipped") == []
+    latest, _ = sign_version(client, family, signed, key="synthetic-after-accounting", rating="secure")
+    family.users.update_one({"id": OTHER}, {"$set": {"account_status": "active"}})
+    assert correction(client, row) == signed
+    assert inbox(family, signed, latest) == [] and releases(family, case, action) == [entry]
 
 
 @pytest.mark.parametrize("bound", [True, False], ids=["known-old-student", "unattributed-legacy"])
