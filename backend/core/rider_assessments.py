@@ -797,13 +797,23 @@ async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
     higher version replaces it, so a replayed older request never brings back an earlier version."""
     lineage, version = signed.get("lineage_id") or signed["id"], signed.get("version") or 1
     await _indexes(db)
+    fields = {"assessment_id": signed["id"], "version": version, "rider_id": rider["id"], "barn_id": rider["barn_id"],
+              "student_profile_id": rider.get("student_profile_id"), "held_at": _te()._now(), "released_at": None}
+    # Only the pre-upgrade open hold can predate transactional receipt accounting. Preserve its scope and
+    # version once, even across successive holds. Null marks a new, already migrated, or previously closed row.
+    old_open = {"$and": [
+        {"$eq": [{"$type": "$legacy_receipt_source"}, "missing"]},
+        {"$eq": [{"$type": "$assessment_id"}, "string"]},
+        {"$eq": [{"$ifNull": ["$released_at", None]}, None]},
+    ]}
+    original = {key: "$" + key for key in ("assessment_id", "version", "rider_id", "barn_id", "student_profile_id")}
     try:
         result = await db[HELD_NOTICES].update_one(
             {"_id": lineage, "version": {"$lt": version}},
-            {"$set": {"assessment_id": signed["id"], "version": version, "rider_id": rider["id"], "barn_id": rider["barn_id"],
-                      "student_profile_id": rider.get("student_profile_id"), "held_at": _te()._now(), "released_at": None},
-             "$unset": {"outcome": "", "state": "", "waiting_since": ""},  # a reopened row keeps no earlier outcome or state
-             "$setOnInsert": {"id": lineage}},
+            [{"$set": {"id": {"$ifNull": ["$id", "$_id"]},
+                       "legacy_receipt_source": {"$cond": [old_open, original, {"$ifNull": ["$legacy_receipt_source", None]}]},
+                       **{key: {"$literal": value} for key, value in fields.items()}}},
+             {"$unset": ["outcome", "state", "waiting_since"]}],
             upsert=True)
         return bool(result.upserted_id or result.modified_count)
     except DuplicateKeyError:
@@ -843,12 +853,14 @@ async def _account_release_receipts(store, held, rider, signed_id, version, outc
     recipients = await _confirmed_recipients(store, rider, signed_id)
     checkpoint = held.get("release_receipt_checkpoint") or {}
     same_version = signed_id == checkpoint.get("assessment_id")
-    if recipients and not same_version and version < checkpoint.get("version", 0):
-        return recipients
-    counted = set(checkpoint["guardians"]) if same_version else set()
-    uncounted = [uid for uid in recipients if uid not in counted]
-    # An adult closure traditionally records an empty release even when no guardian received a notice.
-    if not uncounted and (outcome != "rider_adult" or recipients):
+    if not same_version and version < checkpoint.get("version", 0):
+        uncounted = []  # Accounting has already advanced past this version.
+    else:
+        counted = set(checkpoint["guardians"]) if same_version else set()
+        uncounted = [uid for uid in recipients if uid not in counted]
+    # Adulthood also closes the hold. Record that outcome once with an empty ordinary count if all receipts
+    # have already been accounted for; the caller commits the closure in this same transaction.
+    if not uncounted and outcome != "rider_adult":
         return recipients
     parties = await _release_case_parties(store, rider, cases, [*uncounted, actor.get("id")])
     for entry in _release_audits(actor, request, rider, signed_id, outcome, uncounted, parties, anonymous=anonymous):
@@ -1072,6 +1084,14 @@ async def _release_lineage(store, query, sid, actor, request, *, ordinary=False)
             raise
         anonymous = True
         withheld, cases = await safeguarding.notice_cases(store, sid)
+
+    original = held.get("legacy_receipt_source")
+    if (original and original["rider_id"] == rider["id"] and original["barn_id"] == barn
+            and original.get("student_profile_id") in (None, sid)):
+        # A legacy inbox row proves delivery, but does not identify the actor who released it.
+        await _account_release_receipts(store, held, rider, original["assessment_id"], original.get("version") or 1,
+                                        "sent", cases, {}, None, anonymous)
+        await store[HELD_NOTICES].update_one({"_id": held["_id"]}, {"$set": {"legacy_receipt_source": None}})
 
     if await _pa()._is_minor(store, actor, rider):
         links = await _guardian_links(store, rider, limit=None)
