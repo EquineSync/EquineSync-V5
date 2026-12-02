@@ -24,6 +24,7 @@ const open = {
 };
 const completed = {
   ...open, state: "completed", version: 2, suggested_update: today + ": hand walk.",
+  staff_attribution: { performer_name: performer.full_name, recorder_name: "Recording Trainer" },
   completion: {
     performer_user_id: performer.id, recorded_by_user_id: trainer.id, recorded_at: at,
     segments: handWalk, notes: null, notes_pending: true, brief_update: null,
@@ -48,7 +49,11 @@ function withDecision(row, state, text = null, by = trainer.id) {
 function correct(row, field, value) {
   const decision = row.completion.brief_update;
   return {
-    ...row, version: row.version + 1, corrections: [...row.corrections, {
+    ...row, version: row.version + 1,
+    staff_attribution: field === "performer_user_id" ? {
+      ...row.staff_attribution, performer_name: [performer, replacement].find(person => person.id === value)?.full_name,
+    } : row.staff_attribution,
+    corrections: [...row.corrections, {
       record: "completion", field, old: row.completion[field], new: value,
       reason: "Checked the session record.", by_user_id: staff.id, at,
     }],
@@ -241,14 +246,15 @@ test("R005 a work conflict leaves the queue return as the way to reread and rese
 });
 
 test.each(["trainer", "barn_manager", "admin"])(
-  "R004 a %s reopens the saved performer ID without reading a bulk directory", async role => {
+  "R004 a %s reopens the recorded staff labels without reading a bulk directory", async role => {
     mount(() => completed, { role, directory: [performer, { ...replacement, full_name: performer.full_name }] });
     await click("Training work");
     await selectWork("Review session");
     expect(api.get.mock.calls.filter(([path]) =>
       ["/trainer/directory", "/staff-portal/staff-directory"].includes(path))).toEqual([]);
-    expect(session().getByText(`Recorded performer · ${performer.id}`)).toBeVisible();
-    expect(session().queryByText(/^Recorded performer.*\bgroom-b\b/)).not.toBeInTheDocument();
+    expect(session().getByText(`Recorded performer · ${performer.full_name}`)).toBeVisible();
+    expect(session().getByText("Recorded by · Recording Trainer")).toBeVisible();
+    expect(session().queryByText(/^Recorded performer.*Morgan/)).not.toBeInTheDocument();
     expect(api.post).not.toHaveBeenCalled();
     expect(api.put).not.toHaveBeenCalled();
   },
@@ -292,7 +298,7 @@ test.each(["write conflict", "advanced replay", "confirmed save"])(
     if (outcome !== "confirmed save") {
       await selectWork("Review session");
       expect(session().getByText(correction)).toBeVisible();
-      expect(session().getByText(`Recorded performer · ${performer.id}`)).toBeVisible();
+      expect(session().getByText(`Recorded performer · ${performer.full_name}`)).toBeVisible();
     } else {
       expect(screen.getByText("No outcomes recorded for this day.")).toBeVisible();
     }
@@ -326,7 +332,7 @@ test("R004 a performer-options conflict on carried work returns to its dated set
   expect(screen.getByLabelText("Review day")).toHaveValue(today);
   await selectWork("Review session");
   expect(session().getByText("Lunge · 15 min")).toBeVisible();
-  expect(session().getByText(`Recorded performer · ${performer.id}`)).toBeVisible();
+  expect(session().getByText(`Recorded performer · ${performer.full_name}`)).toBeVisible();
   expect(api.post).not.toHaveBeenCalled();
   expect(api.put).not.toHaveBeenCalled();
 });

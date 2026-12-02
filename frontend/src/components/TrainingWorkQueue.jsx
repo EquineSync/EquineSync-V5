@@ -203,7 +203,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
         <button type="button" className={actionClass} onClick={() => returnToQueue(day || today)}>Reload work queue</button>
       </>}
       {data && <>
-        {selected ? <TrainingWorkSession key={selected.row.id} row={selected.row} workContext={selected.context} requestConfig={requestConfig}
+        {selected ? <TrainingWorkSession key={selected.row.id} row={selected.row} user={user} workContext={selected.context} requestConfig={requestConfig}
           horseName={horseName(selected.row.horse_id)} onBusyChange={onBusyChange} onUpdate={update} onUnavailable={handleWorkUnavailable}
           onClose={returnToQueue} onChanged={requireReread} /> : <>
           <button type="button" className={actionClass} aria-expanded={planning}
