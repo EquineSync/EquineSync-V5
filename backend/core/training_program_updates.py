@@ -292,7 +292,7 @@ async def _publish_revision(db, user, work_id, request_id, preview_version, upda
         doc[readers.STAMP] = sender_ok
     await db[UPDATES].insert_one(dict(doc))
     await _reconcile_predecessor(db, doc)
-    marked = await _mark_published(db, row["barn_id"], work_id, doc, version=row["version"])
+    marked = await _mark_published(db, row["barn_id"], work_id, doc, version=row["version"], predecessor_id=replaced)
     if not marked.matched_count:
         raise te._changed("preview_changed", "The work changed. Preview the update again.")
     return update_view(doc, staff=True)
@@ -314,11 +314,14 @@ async def _reconcile_predecessor(db, doc):
         raise _te()._changed("preview_changed", "The earlier publication changed. Preview the update again.")
 
 
-async def _mark_published(db, barn_id: str, work_id: str, doc: Dict[str, Any], *, version: int):
-    """Note on the session that this exact decision was published; only if the decision is still the one published."""
+async def _mark_published(db, barn_id: str, work_id: str, doc: Dict[str, Any], *, version: int, predecessor_id=None):
+    """Mark the current decision. Only a new replacement may advance its verified predecessor's marker."""
+    markers = [None, doc["id"]]
+    if predecessor_id is not None:
+        markers.append(predecessor_id)
     return await db[_work().WORK].update_one(
         {"id": work_id, "barn_id": barn_id, "version": version, "completion.brief_update.decided_at": doc.get("brief_decided_at"),
-         "completion.brief_update.published_update_id": {"$in": [None, doc["id"]]}},
+         "completion.brief_update.published_update_id": {"$in": markers}},
         {"$set": {"completion.brief_update.published": True, "completion.brief_update.published_update_id": doc["id"]}})
 
 
