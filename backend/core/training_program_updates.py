@@ -236,7 +236,8 @@ async def _prepare_preview(db, user, row):
             if notice == NOTICE_PER_CHOICE else
             "Publishing shares this text with the eligible family audience in EquineSync. "
             "No notice is sent. Internal notes are never included.")
-    shown = {"work_id": row["id"], "text": brief["text"], "date": row["date"], "audience": audience,
+    shown = {"work_id": row["id"], "text": brief["text"], "brief_decided_at": brief.get("decided_at"),
+             "date": row["date"], "audience": audience,
              "in_app_audience": family, "preview_version": te._digest(content), "replaces_update_id": (current or {}).get("id"),
              "cadence": enrollment["terms"]["update_cadence"], "will_send_notice": notice == NOTICE_PER_CHOICE, "note": note}
     if notice != NOTICE_NONE:

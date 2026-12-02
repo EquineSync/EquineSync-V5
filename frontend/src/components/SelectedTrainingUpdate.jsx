@@ -26,7 +26,7 @@ export function publicationChoice(row) {
   const brief = row?.completion?.brief_update;
   if (row?.state !== "completed" || brief?.state !== "accepted" || brief.stale) return null;
   const { id, horse_id, date, slot } = row;
-  return { id, horse_id, date, slot, published: brief.published,
+  return { id, horse_id, date, slot, published: brief.published, acceptedAt: brief.decided_at ?? null,
     key: JSON.stringify([horse_id, id, date, slot, brief.decided_at, brief.decided_by_user_id, brief.text]) };
 }
 
@@ -87,9 +87,11 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
     if ((foreground || result?.kind === "excluded") && read.status === "ready" && excludedWork.has(unavailable)) onExcluded?.();
   }, [foreground, result?.kind, read.status, unavailable, onExcluded]);
   const preview = unavailable ? null : result?.preview || read.data?.preview;
+  // Only the dated work queue selected a specific acceptance before loading the preview.
+  const decisionChanged = preview && work.acceptedAt !== undefined && work.acceptedAt !== (preview.brief_decided_at ?? null);
   const unresolved = result?.kind === "posting" || result?.kind === "unconfirmed";
   async function publish() {
-    if (disabled || !foreground || posting.current || read.status !== "ready" || !preview ||
+    if (disabled || !foreground || posting.current || read.status !== "ready" || !preview || decisionChanged ||
         read.session !== sessionIdentity?.version()) return;
     const current = read.capture();
     const session = sessionIdentity?.version();
@@ -153,6 +155,8 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
     content = <p ref={outcome} tabIndex={-1} role="status">This preview is unavailable.</p>;
   } else if (!preview) {
     content = <p ref={outcome} tabIndex={-1} role="status">This update is no longer ready to preview.</p>;
+  } else if (decisionChanged) {
+    content = <p ref={outcome} tabIndex={-1} role="status">The accepted update changed. Return to the queue to review the current session.</p>;
   } else if (unresolved) {
     content = <>
       <p>Session {work.slot} · {work.date}</p>

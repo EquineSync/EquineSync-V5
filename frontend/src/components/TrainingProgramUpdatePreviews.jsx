@@ -60,9 +60,9 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   const { retry } = read;
   const refreshExcludedChoice = useCallback(() => {
     setChoice({ phase: "excluded" });
-    if (active && read.status === "ready") retry();
-  }, [active, read.status, retry]);
-  const showExclusion = active && visitAuthorized && choice?.phase === "excluded";
+    if (active) retry();
+  }, [active, retry]);
+  const showExclusion = active && read.data != null && choice?.phase === "excluded";
   useLayoutEffect(() => {
     if (showExclusion) {
       retain(false);
