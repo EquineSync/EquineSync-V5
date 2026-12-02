@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from time import monotonic, sleep
 
 # Import the existing route fixture and its module-local date refresh hook.
-from test_training_program_work import BARN, D, TERMS, _dates_now, act, enrollment, h, ok, plan  # noqa: F401
+from test_training_program_work import BARN, D, TERMS, _dates_now, act, enrollment, h, ok, plan, queue  # noqa: F401
 
 PLANNING = "/api/training-work/planning-options"
 
@@ -184,6 +184,38 @@ def test_performer_options_use_current_membership_and_complete_rechecks_it(clien
     assert done["completion"]["performer_user_id"] == "guest"
     assert done["completion"]["recorded_by_user_id"] == "trainer_pw"
     assert done["completion"]["notes_pending"] is True
+
+
+def test_completed_queue_resolves_only_the_staff_names_authorized_at_that_barn(
+    client, enrollment, isolated_app_database,
+):
+    db = isolated_app_database
+    db.users.insert_one({
+        "id": "visiting-groom", "full_name": "Visiting Groom", "email": "visiting-groom@example.test",
+        "barn_id": "barn_pw_other", "role": "groom", "email_verified": True,
+        "account_status": "active", "role_status": "active",
+    })
+    db.account_memberships.insert_one({
+        "id": "visiting-groom-membership", "user_id": "visiting-groom", "barn_id": BARN,
+        "account_type": "facility", "role": "groom", "role_status": "active", "membership_status": "active",
+    })
+    db.users.update_one({"id": "trainer_pw"}, {"$set": {"full_name": "Recording Trainer"}})
+    [item] = ok(plan(client, enrollment, date=D(0)))["items"]
+    done = ok(act(client, item, "complete", "record-work-with-guest", performer_user_id="visiting-groom",
+                  segments=[{"category": "hand_walk"}]))
+    stored = db.training_program_work.find_one({"id": done["id"]})
+
+    [readback] = queue(client, D(0))["settled_for_this_day"]
+    assert readback["staff_attribution"] == {"performer_name": "Visiting Groom", "recorder_name": "Recording Trainer"}
+    assert readback["completion"] == done["completion"]
+    assert queue(client, D(0), user="trainer_2")["settled_for_this_day"] == []
+    assert queue(client, D(0), user="other_bm")["settled_for_this_day"] == []
+
+    db.account_memberships.update_one({"id": "visiting-groom-membership"}, {"$set": {"membership_status": "ended"}})
+    [former_guest] = queue(client, D(0))["settled_for_this_day"]
+    assert former_guest["staff_attribution"] == {"performer_name": None, "recorder_name": "Recording Trainer"}
+    assert former_guest["completion"] == done["completion"]
+    assert db.training_program_work.find_one({"id": done["id"]}) == stored
 
 
 def test_performer_options_continue_past_the_staff_directory_limit(client, enrollment, isolated_app_database):
