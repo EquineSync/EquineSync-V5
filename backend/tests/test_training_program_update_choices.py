@@ -1,5 +1,6 @@
 """Dated publication choices and effective family standing through the real program routes."""
 from datetime import date, timedelta
+from unittest.mock import AsyncMock
 
 from core import training_program_work
 from tests.test_training_program_update_family import PATH, account, family, link, next_session, owners, share
@@ -125,3 +126,43 @@ def test_default_and_explicit_family_reads_refuse_a_legacy_ended_owner(client, d
     assert explicit.status_code == 404
     default = client.get(PATH, headers=owner)
     assert default.status_code == explicit.status_code and default.json() == explicit.json()
+
+
+def test_undated_choices_return_the_barn_day_and_only_its_ready_work(client, done, monkeypatch):
+    # Two real private acceptances within the same enrollment, on different dates.
+    today = (date.fromisoformat(done["date"]) + timedelta(days=2)).isoformat()
+    current = next_session(client, done, 2, work_date=today)
+    barn_today = AsyncMock(return_value=today)
+    monkeypatch.setattr(training_program_work, "_barn_today", barn_today)
+    response = client.get("/api/horses/h1/training-update-options", headers=h())
+    assert response.status_code == 200, response.text
+    assert response.json() == {"horse_id": "h1", "date": today, "truncated": False, "items": [
+        {key: current[key] for key in ("id", "enrollment_id", "date", "slot")},
+    ]}
+    assert barn_today.await_count == 1 and barn_today.await_args.args[1] == BARN
+    explicit = ok(choices(client, "h1", done["date"]))
+    assert explicit["date"] == done["date"] and [row["id"] for row in explicit["items"]] == [done["id"]]
+
+
+def test_explicit_invalid_choice_dates_do_not_use_the_barn_default(client, done, monkeypatch):
+    barn_today = AsyncMock(return_value=done["date"])
+    monkeypatch.setattr(training_program_work, "_barn_today", barn_today)
+    for invalid in ("", "2026-02-30"):
+        response = choices(client, "h1", invalid)
+        assert response.status_code == 422 and response.json()["detail"] == "date must be a date (YYYY-MM-DD)."
+    barn_today.assert_not_awaited()
+
+
+def test_undated_choices_check_switch_actor_and_horse_before_reading_today(client, done, monkeypatch):
+    barn_today = AsyncMock(return_value=done["date"])
+    monkeypatch.setattr(training_program_work, "_barn_today", barn_today)
+    path = "/api/horses/h1/training-update-options"
+    assert client.get(path, headers=h("owner_pu")).status_code == 403
+    outside = client.get(path, headers=h("other_bm"))
+    missing = client.get("/api/horses/absent/training-update-options", headers=h())
+    assert outside.status_code == missing.status_code == 404
+    assert outside.json() == missing.json() == {"detail": "Horse not found"}
+    monkeypatch.setenv("TRAINING_FEATURES", "")
+    off = client.get(path, headers=h())
+    assert off.status_code == 404 and off.json() == {"detail": "Not found"}
+    barn_today.assert_not_awaited()

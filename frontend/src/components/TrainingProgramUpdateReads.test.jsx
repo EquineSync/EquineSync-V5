@@ -8,7 +8,6 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "a", 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: () => "barn" } }));
 const day = "2026-10-10";
 const horseId = "horse-a";
-const date = { data: { date: day } };
 const empty = { data: { horse_id: horseId, date: day, truncated: false, items: [] } };
 const denies = (status, detail = "Private reason") => ({ response: { status, data: { detail } } });
 beforeEach(() => api.get.mockReset());
@@ -20,7 +19,7 @@ test.each([403,404])("initial %i owner/horse refusal is neutral and offers no en
   expect(screen.queryByText("Private reason")).toBeNull();
 });
 test.each([401,403,404,503])("staff work queue %i distinguishes a refusal, an ended sign-in and a failed read", async status => {
-  api.get.mockResolvedValueOnce(date).mockRejectedValueOnce(denies(status)).mockResolvedValueOnce(date).mockResolvedValueOnce(empty);
+  api.get.mockRejectedValueOnce(denies(status)).mockResolvedValueOnce(empty);
   render(<TrainingProgramUpdatePreviews horseId={horseId} />);
   if (status === 401) expect(await screen.findByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
   else if (status === 503) {
@@ -31,13 +30,16 @@ test.each([401,403,404,503])("staff work queue %i distinguishes a refusal, an en
   expect(screen.queryByText("Private reason")).toBeNull();
 });
 test.each(["owner", "staff"])("the server programs-off answer keeps the %s entry silent", async view => {
-  api.get.mockImplementation(path => path === "/training/loggable-horses" ? Promise.resolve(date) : Promise.reject(denies(404, "Not found")));
+  api.get.mockRejectedValue(denies(404, "Not found"));
   const { container } = render(view === "owner" ? <TrainingProgramOwnerUpdates horseId={horseId} /> : <TrainingProgramUpdatePreviews horseId={horseId} />);
   await waitFor(() => expect(container).toBeEmptyDOMElement());
+  expect(api.get.mock.calls.map(([path]) => path)).toEqual([
+    `/horses/${horseId}/${view === "staff" ? "training-update-options" : "training-updates"}`,
+  ]);
 });
 test("a mismatched audience, version or selected text yields no actionable preview", async () => {
   const row = { id: "w", enrollment_id: "enr-a", date: day, slot: 1 };
-  api.get.mockResolvedValueOnce(date).mockResolvedValueOnce({ data: { ...empty.data, items: [row] } })
+  api.get.mockResolvedValueOnce({ data: { ...empty.data, items: [row] } })
     .mockResolvedValueOnce({ data: { work_id: row.id, date: day, text: "Unconfirmed", audience: [{ user_id: "x", name: "A" }] } });
   render(<TrainingProgramUpdatePreviews horseId={horseId} />);
   fireEvent.click(await screen.findByRole("button", { name: /preview update/i }));

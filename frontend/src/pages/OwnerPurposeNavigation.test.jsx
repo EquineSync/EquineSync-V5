@@ -82,15 +82,27 @@ test('training delivers only the returned shared projection and known riding fie
   expect(api.post).not.toHaveBeenCalled();
 });
 test('training loading, returned empty and failure remain distinct',async()=>{
-  let finish;api.get.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  const emptyLogs = 'No shared training logs, lesson summaries or plan summaries were returned for this horse.';
+  let finish;
+  const summary = jest.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce({ response: { status: 403 } });
+  api.get.mockImplementation(async (path, config) => {
+    if (path === '/horse-ledger/horse/owner-summary') return summary();
+    if (path === '/horses/horse/training-updates' && config?.params?.view === 'family') {
+      return { data: { horse_id: 'horse', items: [] } };
+    }
+    if (path === '/horse-stays/capabilities') return { data: { available: false } };
+    throw new Error(`Unexpected read ${path}`);
+  });
   const view=render(detail('training'));
   expect(screen.getByTestId('owner-care-loading')).toBeInTheDocument();
-  expect(screen.queryByText(/No shared training/)).not.toBeInTheDocument();
+  expect(screen.queryByText(emptyLogs)).not.toBeInTheDocument();
   await act(async()=>finish({data:{...data(),training_summary:{}}}));
-  expect(screen.getByText(/No shared training updates/)).toBeInTheDocument();
-  view.unmount();api.get.mockRejectedValue(new Error('unavailable'));
+  expect(screen.getByText(emptyLogs)).toBeInTheDocument();
+  expect(await screen.findByText('No training program updates have been shared here.')).toBeInTheDocument();
+  view.unmount();
   render(detail('training'));expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
-  expect(screen.queryByText(/No shared training updates/)).not.toBeInTheDocument();
+  expect(screen.queryByText(emptyLogs)).not.toBeInTheDocument();
   expect(screen.queryByText('All clear',{exact:true})).not.toBeInTheDocument();
 });
 test('current-purpose retry reads the same exact authorized horse',async()=>{

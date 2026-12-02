@@ -11,14 +11,12 @@ const work = { id: "w", horse_id: "h", enrollment_id: "enr-a", date: today, stat
 const choicePath = "/horses/h/training-update-options";
 function choiceReads(getRows, shown) {
   api.get.mockImplementation(async (url, config) => {
-    if (url === "/training/loggable-horses") return { data: { date: today } };
     if (url === "/training-work/w/owner-update/preview") return { data: shown };
-    const date = config.params.date;
+    if (url !== choicePath) throw new Error("Unexpected request");
+    const date = config.params?.date ?? today;
     const rows = await getRows(date);
-    if (url === choicePath) return { data: { date, horse_id: "h", truncated: false,
+    return { data: { date, horse_id: "h", truncated: false,
       items: rows.map(({ id, enrollment_id, date, slot }) => ({ id, enrollment_id, date, slot })) } };
-    if (url === "/training-work/queue") return { data: { date, truncated: false, settled_for_this_day: rows } };
-    throw new Error("Unexpected request");
   });
 }
 const owner = { user_id: "alex", name: "Alex" };

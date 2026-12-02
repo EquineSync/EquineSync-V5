@@ -25,10 +25,9 @@ beforeEach(() => {
   queue = jest.fn().mockResolvedValue(settled(work)); preview = jest.fn().mockResolvedValue({ data: shown });
   api.post.mockReset(); api.get.mockReset().mockImplementation((url, config) => {
     if (url === "/horses/juniper") return Promise.resolve({ data: horse });
-    if (url === "/training/loggable-horses") return Promise.resolve({ data: { date: day, restricted: false, horse_ids: null } });
     if (url === "/training-work/queue") return queue(config.params.date);
     if (url === optionsPath) {
-      const date = config.params.date;
+      const date = config.params?.date ?? day;
       return queue(date).then(({ data }) => scopedOptions(horse.id, date, eligible(date), data.truncated));
     }
     if (url === "/training-work/tpw_a/owner-update/preview") return preview();
@@ -84,6 +83,7 @@ test.each(["groom", "barn_owner"])("the program actor contract offers a %s no st
   page(role);
   await screen.findByText("No records yet.");
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/training/loggable-horses");
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain(optionsPath);
   expect(screen.queryByLabelText("Session date")).toBeNull();
 });
 test("an older day's slow preview cannot appear after the trainer changes the day", async () => {
@@ -295,12 +295,12 @@ function sharedWork(row) {
 
 // The old dated queue and the proposed profile options are different real response shapes.
 // Each scenario supplies exactly the ready records in its synthetic server, including after a commit.
-function readySessions(getRows, truncated = false, shared = () => []) {
+function readySessions(getRows, truncated = false, shared = () => [], barnDay = day) {
   const ordinary = api.get.getMockImplementation();
   api.get.mockImplementation((url, config) => {
     if (url === "/horses/juniper/feed") return Promise.resolve({ data: { meals: [] } });
     if (url === optionsPath || url === "/training-work/queue") {
-      const date = config.params.date;
+      const date = url === optionsPath ? config.params?.date ?? barnDay : config.params.date;
       const rows = getRows(date);
       if (url === optionsPath) return Promise.resolve(scopedOptions(horse.id, date, rows, truncated));
       return Promise.resolve({ data: { date, truncated, open: [], outside_enrollment: [],
@@ -316,13 +316,18 @@ function readySessions(getRows, truncated = false, shared = () => []) {
 test("R006 profile discovery requests only this horse and selected day", async () => {
   readySessions(date => date === day ? [firstWork] : []);
   page();
+  const choiceReads = () => api.get.mock.calls.filter(([url]) =>
+    [optionsPath, "/training/loggable-horses", "/training-work/queue"].includes(url));
+  await waitFor(() => expect(choiceReads().map(([url]) => url)).toEqual([optionsPath]));
+  expect(choiceReads()[0][1]).toMatchObject({ _expectedUser: "viewer", _expectedBarn: "barn" });
+  expect(choiceReads()[0][1].params?.date).toBeUndefined();
   expect(await viewButton()).toBeVisible();
+  expect(screen.getByLabelText("Session date")).toHaveValue(day);
   const otherDay = "2026-10-09";
   fireEvent.change(screen.getByLabelText("Session date"), { target: { value: otherDay } });
   expect(await screen.findByText("No updates are ready to preview for this horse on this day.")).toBeVisible();
-  expect(api.get.mock.calls.filter(([url]) => url === optionsPath).map(([, config]) => config.params))
-    .toEqual([{ date: day }, { date: otherDay }]);
-  expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/training-work/queue");
+  expect(choiceReads().map(([url, config]) => [url, config.params?.date]))
+    .toEqual([[optionsPath, undefined], [optionsPath, otherDay]]);
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -361,14 +366,19 @@ test.each([["two returned enrollments", false], ["a limited list without its sib
 
 test("R006 a lost result on returning to Training recovers the same approved command even after the candidate left the list", async () => {
   const otherSession = { ...secondWork, slot: 3 };
+  const barnDay = "2026-10-11";
   let ready = [firstWork, otherSession];
-  readySessions(() => ready, false, () => ready.includes(firstWork) ? [] : [sharedWork(firstWork)]);
+  readySessions(date => date === day ? ready : [], false,
+    date => date === day && !ready.includes(firstWork) ? [sharedWork(firstWork)] : [], barnDay);
   api.post.mockImplementationOnce(async () => {
     // The server committed A; an unrelated second session is ready on this horse.
     ready = [otherSession];
     throw denied(503);
   }).mockResolvedValueOnce({ data: publication });
   page();
+  const date = await screen.findByLabelText("Session date");
+  expect(date).toHaveValue(barnDay);
+  fireEvent.change(date, { target: { value: day } });
   fireEvent.click(await viewButton());
   fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
   await screen.findByRole("button", { name: "Retry publication" });
@@ -379,6 +389,8 @@ test("R006 a lost result on returning to Training recovers the same approved com
   await screen.findByRole("region", { name: "Owner update previews" });
   await waitFor(() => expect(screen.queryByRole("button", { name: "Retry publication" })).toBeEnabled());
   const retry = screen.getByRole("button", { name: "Retry publication" });
+  expect(api.get.mock.calls.filter(([url]) => url === optionsPath).map(([, config]) => config.params?.date))
+    .toEqual([undefined, day, day]);
   expect(api.post).toHaveBeenCalledTimes(1);
   fireEvent.click(retry);
   expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
@@ -442,9 +454,9 @@ test.each([
       { preview_version: shown.preview_version, request_id: expect.any(String) }, expect.any(Object));
   }
 
-  const scope = expect.objectContaining({ params: { date: day }, _expectedUser: "viewer", _expectedBarn: "barn" });
+  const actor = { _expectedUser: "viewer", _expectedBarn: "barn" };
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === optionsPath))
-    .toEqual([[optionsPath, scope], [optionsPath, scope]]));
+    .toEqual([[optionsPath, expect.objectContaining(actor)], [optionsPath, expect.objectContaining({ ...actor, params: { date: day } })]]));
   expect(await within(chooser).findByText("This update is no longer ready to preview.")).toBeVisible();
   expect(within(chooser).queryByText(shown.text)).toBeNull();
   expect(within(chooser).queryByText("Update published in EquineSync.")).toBeNull();
@@ -637,9 +649,8 @@ test("R006 a confirmed receipt survives its chooser refresh but waits for access
   await returnToTraining();
   expect(await screen.findByText("These previews are unavailable.")).toBeVisible();
   expectReceiptHidden();
-  for (const [config] of choices.mock.calls) {
-    expect(config).toMatchObject({ params: { date: day }, _expectedUser: "viewer", _expectedBarn: "barn" });
-  }
+  for (const [config] of choices.mock.calls) expect(config).toMatchObject({ _expectedUser: "viewer", _expectedBarn: "barn" });
+  expect(choices.mock.calls.map(([config]) => config.params?.date)).toEqual([undefined, day, day, day, day]);
   expect(api.post.mock.calls).toEqual([[publishPath, { preview_version: shown.preview_version, request_id: expect.any(String) },
     expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]]);
 });
