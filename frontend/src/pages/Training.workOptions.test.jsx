@@ -496,18 +496,21 @@ test("R004 the same person can still be displayed in each separately labelled ro
   expect(screen.queryByText(/different people with the same name/i)).not.toBeInTheDocument();
 });
 
-test("R004 different recorded identities with the same display name are distinguished", async () => {
+test.each([
+  ["Avery Stone", "avery  stone"],
+  ["José Stone", "Jose\u0301 Stone"],
+])("R004 distinguishes different recorded identities named %s and %s", async (performer, recorder) => {
   const completed = {
     ...completedWork(guest),
-    staff_attribution: { performer_name: "Avery Stone", recorder_name: "avery  stone" },
+    staff_attribution: { performer_name: performer, recorder_name: recorder },
   };
   mount(() => { throw new Error("Unexpected options read"); }, { queue: date => ({
     date, open: [], outside_enrollment: [], settled_for_this_day: completed.date === date ? [completed] : [], truncated: false,
   }) });
   await openQueue();
   await click(await findButton(/review session for comet.*slot 1/i));
-  expect(screen.getByText("Recorded performer · Avery Stone")).toBeVisible();
-  expect(screen.getByText("Recorded by · avery stone")).toBeVisible();
+  expect(screen.getByText(`Recorded performer · ${performer}`)).toBeVisible();
+  expect(screen.getByText(`Recorded by · ${recorder.replace(/\s+/g, " ")}`)).toBeVisible();
   expect(screen.getByText("The performer and recorder are different people with the same name.")).toBeVisible();
 });
 
