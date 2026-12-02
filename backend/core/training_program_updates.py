@@ -35,6 +35,8 @@ from typing import Any, Dict, List
 from fastapi import HTTPException
 
 UPDATES = "training_owner_updates"
+HISTORY_LIMIT = 200
+HISTORY_ORDER = [("date", -1), ("revision", -1), ("id", 1)]
 
 
 NOTICE_NONE, NOTICE_PER_CHOICE = "not_sent", "per_reader_choice"
@@ -338,6 +340,53 @@ def update_view(doc: Dict[str, Any], *, staff: bool, changed_since: bool = False
     return view
 
 
+async def _replaced_ids(db, barn_id, candidates):
+    """A stored successor can retire a family copy even if its forward marker was never written."""
+    links = []
+    for row in candidates:
+        revision = row.get("revision")
+        if revision is None:
+            revision = 1  # legacy first publication, as in _reconcile_predecessor
+        if isinstance(revision, int) and not isinstance(revision, bool) and revision >= 1:
+            links.append({"work_id": row["work_id"], "revision": revision + 1, "replaces_update_id": row["id"]})
+    if not links:
+        return set()
+    # Each branch uses the unique barn/work/revision key. The successor may name a different family.
+    return set(await db[UPDATES].distinct("replaces_update_id", {"barn_id": barn_id, "$or": links}))
+
+
+async def _family_rows(db, query, minor):
+    from core import owner_update_readers as readers
+
+    visible = []
+    hidden = 0
+    author_cache = {}
+    barn_id = query["barn_id"]
+    cursor = db[UPDATES].find(query, {"_id": 0}).sort(HISTORY_ORDER).batch_size(HISTORY_LIMIT)
+    try:
+        while len(visible) < HISTORY_LIMIT:
+            batch = await cursor.to_list(HISTORY_LIMIT)
+            if not batch:
+                break
+            replaced = await _replaced_ids(db, barn_id, batch)
+            if len(author_cache) >= HISTORY_LIMIT:
+                author_cache.clear()  # bound legacy sender decisions as well as the work rows
+            for row in batch:
+                if row["id"] in replaced:
+                    continue
+                if minor and not await readers.minor_may_read_update(db, row, "published_by_user_id", author_cache):
+                    hidden += 1
+                    continue
+                visible.append(row)
+                if len(visible) == HISTORY_LIMIT:
+                    break
+    finally:
+        await cursor.close()
+    if minor:
+        await readers.record_hidden_updates(db, barn_id, "training", hidden, len(visible))
+    return visible
+
+
 async def owner_updates(db, user, horse_id: str, *, family: bool = False) -> Dict[str, Any]:
     """Published updates on a horse, for its current owners (read now) or staff. With C47 on (row 13), also for a
     guardian of a minor owner (the updates published to that minor, the child named), and never, for a minor owner,
@@ -363,10 +412,10 @@ async def owner_updates(db, user, horse_id: str, *, family: bool = False) -> Dic
         if not addressed:
             raise HTTPException(404, "Horse not found")
         query.update({"superseded_by": None, "audience_user_ids": {"$in": addressed}})
-    rows = await db[UPDATES].find(query, {"_id": 0}).sort([("date", -1), ("revision", -1), ("id", 1)]).to_list(200)
-    if not staff and readers.in_effect() and await readers.is_minor_reader(db, user):
-        rows = await readers.visible_to_minor(db, rows, author_field="published_by_user_id", kind="training",
-                                              barn_id=horse["barn_id"])
+        minor = readers.in_effect() and await readers.is_minor_reader(db, user)
+        rows = await _family_rows(db, query, minor)
+    else:
+        rows = await db[UPDATES].find(query, {"_id": 0}).sort(HISTORY_ORDER).to_list(HISTORY_LIMIT)
     sessions = {w["id"]: w for w in await db[_work().WORK].find(
         {"barn_id": horse["barn_id"], "id": {"$in": sorted({r["work_id"] for r in rows})}}, {"_id": 0, "id": 1, "completion": 1}).to_list(len(rows) or 1)}
 

@@ -16,9 +16,9 @@ export function usePublicationSession() {
   return useSyncExternalStore(subscribeAuthorityChanges || noSubscription, sessionVersion);
 }
 
-export function hasUnpublishedBrief(row) {
+export function hasCurrentAcceptedBrief(row) {
   const brief = row.completion?.brief_update;
-  return row.state === "completed" && brief?.state === "accepted" && !brief.stale && !brief.published;
+  return row.state === "completed" && brief?.state === "accepted" && !brief.stale;
 }
 
 function validPreview(preview, work) {
@@ -114,6 +114,8 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
     }
   }
 
+  if (!foreground) return null;
+
   let content;
   if (read.status !== "ready") {
     content = <ProgramReadStatus read={read} name="The preview" unavailable="This preview is unavailable." />;
@@ -173,10 +175,12 @@ function WorkPublication({ work, disabled, onSignedOut }) {
   const opener = useRef(null);
   const close = () => { setStatus("closed"); opener.current?.focus(); };
   const published = status === "published";
+  const ready = !work.completion.brief_update.published;
+  if (!ready && status !== "pending" && !published) return null;
   return <>
-    {!published && <button ref={opener} type="button" className="btn-secondary min-h-[44px]" disabled={disabled}
+    {ready && !published && status !== "pending" && <button ref={opener} type="button" className="btn-secondary min-h-[44px]" disabled={disabled}
       aria-expanded={status === "open"} onClick={() => setStatus("open")}>Preview owner update</button>}
     {status !== "closed" && <SelectedTrainingUpdate work={work} disabled={disabled} onSignedOut={onSignedOut}
-      onClose={published ? undefined : close} onPublicationChange={phase => { if (phase === "published") setStatus(phase); }} />}
+      onClose={published ? undefined : close} onPublicationChange={phase => setStatus(phase || "open")} />}
   </>;
 }

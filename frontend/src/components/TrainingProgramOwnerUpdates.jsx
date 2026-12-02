@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { Cadence, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
 
-export default function TrainingProgramOwnerUpdates({ horseId, silentInitialRefusal = false }) {
+export default function TrainingProgramOwnerUpdates({ horseId, silentInitialRefusal = false, refreshVersion = 0 }) {
   const load = useCallback(async config => {
     const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-updates`,
       { ...config, params: { view: "family" } });
@@ -17,7 +17,7 @@ export default function TrainingProgramOwnerUpdates({ horseId, silentInitialRefu
       Object.hasOwn(row, "published_by_user_id") || Object.hasOwn(row, "preview_version"))) return null;
     return data.items;
   }, [horseId]);
-  const read = useProgramRead(load);
+  const read = useProgramRead(load, refreshVersion);
   const { retry } = read;
   useEffect(() => {
     const resume = () => { if (document.visibilityState === "visible") retry(); };
@@ -35,6 +35,7 @@ export default function TrainingProgramOwnerUpdates({ horseId, silentInitialRefu
   if (!read.data) return null;
   return <Card hover={false} role="region" aria-label="Training program updates" className="space-y-3">
     <h2 className="font-display text-2xl">Training program updates</h2>
+    <p>This family view shows updates currently available to you for this horse.</p>
     {read.data.length === 0 && <p>No training program updates have been shared here.</p>}
     {read.data.length > 0 && <ul className="space-y-4">{read.data.map(row => <li key={row.id} className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">

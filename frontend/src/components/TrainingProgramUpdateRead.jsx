@@ -5,7 +5,7 @@ import { sessionIdentity } from "../lib/api";
 import SignInAgain from "./SignInAgain";
 
 // A changed horse, session, date or identity cannot reuse the previous answer.
-export function useProgramRead(load) {
+export function useProgramRead(load, refreshVersion = 0) {
   const [attempt, setAttempt] = useState(0);
   const [answer, setAnswer] = useState(null);
   const seen = useRef(false);
@@ -19,15 +19,16 @@ export function useProgramRead(load) {
     load(requestConfig).then(data => {
       if (active && current() && session === sessionIdentity?.version()) {
         seen.current = true;
-        setAnswer({ load, attempt, session, status: "ready", data });
+        setAnswer({ load, attempt, refreshVersion, session, status: "ready", data });
       }
     }).catch(error => {
-      if (active && current() && session === sessionIdentity?.version()) setAnswer({ load, attempt, session, status: readFailure(error),
+      if (active && current() && session === sessionIdentity?.version()) setAnswer({ load, attempt, refreshVersion, session, status: readFailure(error),
         off: error?.response?.status === 404 && error.response.data?.detail === "Not found" });
     });
     return () => { active = false; };
-  }, [load, attempt, locked, capture, requestConfig, session]);
-  const latest = answer?.load === load && answer?.attempt === attempt && answer?.session === session ? answer : { status: "loading" };
+  }, [load, attempt, refreshVersion, locked, capture, requestConfig, session]);
+  const latest = answer?.load === load && answer?.attempt === attempt && answer?.session === session &&
+    answer.refreshVersion === refreshVersion ? answer : { status: "loading" };
   return { ...(locked ? { status: "signedOut" } : latest), retry, seen: seen.current, capture, requestConfig };
 }
 

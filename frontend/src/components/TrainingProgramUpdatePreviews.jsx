@@ -11,21 +11,21 @@ const validId = value => typeof value === "string" && value.trim().length > 0;
 
 // HorseProfile already keys its body by horse, user, role and active barn. Only a
 // started publication (including its receipt) needs to survive leaving Training.
-export function HorseProfileUpdatePreviews({ horseId, active }) {
+export function HorseProfileUpdatePreviews({ horseId, active, onPublished }) {
   const session = usePublicationSession();
   const [heldSession, setHeldSession] = useState(null);
   const retain = useCallback(keep => setHeldSession(keep ? session : null), [session]);
   if (!active && heldSession !== session) return null;
   return <div hidden={!active}>
-    <TrainingProgramUpdatePreviews key={session} horseId={horseId} active={active} retain={retain} />
+    <TrainingProgramUpdatePreviews key={session} horseId={horseId} active={active} retain={retain} onPublished={onPublished} />
   </div>;
 }
 
-export default function TrainingProgramUpdatePreviews({ horseId, active = true, retain = noop }) {
+export default function TrainingProgramUpdatePreviews({ horseId, active = true, retain = noop, onPublished = noop }) {
   const [selectedDay, setSelectedDay] = useState("");
   const [choice, setChoice] = useState(null);
   const [signedOut, setSignedOut] = useState(false);
-  const [publicationPending, setPublicationPending] = useState(false);
+  const publicationPending = choice?.phase === "pending";
   const opener = useRef(null);
   const dateInput = useRef(null);
   const workDay = useRef("");
@@ -51,14 +51,16 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
     if (read.status === "signedOut") endSession();
     if (read.status === "refused" || read.status === "signedOut") {
       setChoice(null);
-      setPublicationPending(false);
       retain(false);
     }
   }, [read.status, endSession, retain]);
   function publicationChanged(phase) {
-    setPublicationPending(phase === "pending");
+    setChoice(previous => previous && { ...previous, phase });
     retain(Boolean(phase));
-    if (phase === "published") read.retry();
+    if (phase === "published") {
+      read.retry();
+      onPublished();
+    }
   }
   if (signedOut) return <SignInAgain testid="work-preview" />;
   const changingDay = read.seen && (read.status === "loading" || read.status === "failed");
@@ -67,7 +69,8 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   const { date: day = selectedDay || workDay.current, items = [], truncated } = read.data || {};
   // Keep the retry's identity mounted during reauthorization, but don't display
   // its previous preview until the current visit's options read succeeds.
-  const showChoice = active && (!publicationPending || Boolean(read.data));
+  const listed = items.some(row => row.id === choice?.work.id);
+  const showChoice = active && (choice?.phase === "published" || (read.data != null && (listed || publicationPending)));
   const slotCounts = new Map();
   for (const item of items) slotCounts.set(item.slot, (slotCounts.get(item.slot) || 0) + 1);
   return <Card hover={false} role="region" aria-label="Owner update previews" className="mb-4 space-y-3">
@@ -94,10 +97,8 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
         </button>
       </li>;
     })}</ul>}
-    {choice && <div hidden={!showChoice}>
-      <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context}
-        foreground={showChoice} disabled={read.status !== "ready"} onSignedOut={endSession}
-        onClose={closePreview} onPublicationChange={publicationChanged} />
-    </div>}
+    {choice && <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context}
+      foreground={showChoice} disabled={read.status !== "ready"} onSignedOut={endSession}
+      onClose={closePreview} onPublicationChange={publicationChanged} />}
   </Card>;
 }
