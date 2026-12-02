@@ -11,7 +11,8 @@ const day = "2026-10-10";
 const horse = { id: "juniper", name: "Juniper", status: "active" };
 const work = { id: "tpw_a", horse_id: horse.id, date: day, state: "completed", slot: 2, completion: { notes: "Private notes", brief_update: { state: "accepted" } } };
 const shown = { work_id: work.id, text: "Worked on transitions.", preview_version: "server-digest", date: day,
-  audience: [{ user_id: "owner-id", name: "Chris" }], cadence: "weekly", will_send_notice: false };
+  audience: [{ user_id: "owner-id", name: "Chris" }], cadence: "weekly", will_send_notice: false,
+  in_app_audience: { owners: [{ user_id: "owner-id", name: "Chris" }], wards: [], reader_count: 1 } };
 const settled = (...items) => ({ data: { date: day, settled_for_this_day: items, truncated: false } });
 const denied = status => ({ response: { status, data: { detail: "Private reason" } } });
 let queue, preview;
@@ -209,4 +210,54 @@ test("R006 a pending publication cannot carry its receipt into a different activ
   expect(screen.queryByText(/\bpublished\b/i)).toBeNull();
   expect(screen.queryByRole("button", { name: /publish.*update/i })).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("R006 an unconfirmed publish retries the exact scoped action and focuses the verified receipt", async () => {
+  let fail;
+  api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+    .mockResolvedValueOnce({ data: publication });
+  page();
+  fireEvent.click(await viewButton());
+  await screen.findByText(shown.text);
+  expect(api.post).not.toHaveBeenCalled();
+  const button = screen.queryByRole("button", { name: "Publish update" });
+  expect(button).toBeEnabled();
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await act(async () => fail(denied(503)));
+  const retry = await screen.findByRole("button", { name: "Retry publication" });
+  fireEvent.click(retry);
+  expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
+  const [first, second] = api.post.mock.calls;
+  expect(first).toEqual([publishPath, { request_id: expect.any(String), preview_version: shown.preview_version },
+    expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]);
+  expect(second).toEqual(first);
+  expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+test.each(["work_id", "preview_version", "text"])(
+  "R006 a publish response with a different %s cannot confirm the selected preview", async field => {
+    api.post.mockResolvedValue({ data: { ...publication, [field]: "another-value" } });
+    page();
+    fireEvent.click(await viewButton());
+    await screen.findByText(shown.text);
+    const button = screen.queryByRole("button", { name: "Publish update" });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(await screen.findByRole("button", { name: "Retry publication" })).toBeVisible();
+    expect(screen.queryByText("Update published in EquineSync.")).toBeNull();
+  });
+
+test("R006 a terminal publish 401 clears the work controls and accepted preview", async () => {
+  api.post.mockRejectedValueOnce(denied(401));
+  page();
+  fireEvent.click(await viewButton());
+  await screen.findByText(shown.text);
+  const button = screen.queryByRole("button", { name: "Publish update" });
+  expect(button).toBeEnabled();
+  fireEvent.click(button);
+  expect(await screen.findByRole("link", { name: "Sign in again" })).toBeVisible();
+  expect(screen.queryByText(shown.text)).toBeNull();
+  expect(screen.queryByLabelText("Session date")).toBeNull();
 });

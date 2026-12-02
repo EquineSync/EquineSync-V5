@@ -3,9 +3,10 @@ import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { Cadence, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
 
-export default function TrainingProgramOwnerUpdates({ horseId }) {
+export default function TrainingProgramOwnerUpdates({ horseId, silentInitialRefusal = false }) {
   const load = useCallback(async config => {
-    const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-updates`, config);
+    const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-updates`,
+      { ...config, params: { view: "family" } });
     if (data?.horse_id !== horseId || !Array.isArray(data.items) ||
       data.items.some(row => !row?.id || row.horse_id !== horseId || typeof row.text !== "string")) {
       throw new Error("Unconfirmed horse updates");
@@ -28,6 +29,7 @@ export default function TrainingProgramOwnerUpdates({ horseId }) {
     };
   }, [retry]);
 
+  if (silentInitialRefusal && read.status === "refused" && !read.seen) return null;
   if (read.status !== "ready") return <ProgramReadStatus read={read} name="Training program updates"
     unavailable="These updates are unavailable." hideInitialRefusal />;
   if (!read.data) return null;

@@ -5,6 +5,7 @@ import { useRequestIds } from "../lib/riderAssessments";
 import { workCategories, activityName, workChoiceLabels } from "../lib/trainingWork";
 import { useWorkOptions, OptionPages } from "./TrainingWorkOptions";
 import { StatusPill } from "./Primitives";
+import WorkUpdatePublication, { hasUnpublishedBrief } from "./SelectedTrainingUpdate";
 
 const emptySegment = () => ({ category: "", minutes: "" });
 const button = "underline min-h-[44px] focus-visible:outline";
@@ -236,6 +237,10 @@ export default function TrainingWorkSession({ row, requestConfig, horseName, wor
     {outcome && <p ref={message} tabIndex={-1} role={outcome.ok ? "status" : "alert"}>{outcome.text}</p>}
     {!changed && (row.state === "open"
       ? <CompletionForm {...{ row, requestConfig, onUnavailable, busy, save }} onChanged={markChanged} />
-      : <AfterCompletion row={row} busy={busy} save={save} performerLabel={recordedLabel} />)}
+      : <>
+        <AfterCompletion row={row} busy={busy} save={save} performerLabel={recordedLabel} />
+        {hasUnpublishedBrief(row) && <WorkUpdatePublication key={row.completion.brief_update.decided_at} work={row} disabled={busy}
+          onSignedOut={() => onUnavailable("signedOut")} />}
+      </>)}
   </section>;
 }

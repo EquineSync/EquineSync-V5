@@ -1,0 +1,163 @@
+import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { api, sessionIdentity } from "../lib/api";
+import { readFailure } from "../lib/readFailure";
+import { useRequestIds } from "../lib/riderAssessments";
+import { Cadence, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
+
+const previewConflicts = new Set(["not_completed", "already_published", "no_accepted_update", "no_audience", "update_stale"]);
+const nonempty = value => typeof value === "string" && Boolean(value.trim());
+const count = value => Number.isInteger(value) && value >= 0;
+const hasOwnerId = person => nonempty(person?.user_id);
+const ownerLabel = person => nonempty(person.name) ? person.name : "Name unavailable";
+const noop = () => {};
+
+export function hasUnpublishedBrief(row) {
+  const brief = row.completion?.brief_update;
+  return row.state === "completed" && brief?.state === "accepted" && !brief.stale && !brief.published;
+}
+
+function validPreview(preview, work) {
+  const effective = preview?.in_app_audience;
+  return preview?.work_id === work.id && preview.date === work.date &&
+    nonempty(preview.preview_version) && nonempty(preview.text) &&
+    Array.isArray(preview.audience) && preview.audience.length > 0 && preview.audience.every(hasOwnerId) &&
+    Array.isArray(effective?.owners) && effective.owners.every(hasOwnerId) &&
+    Array.isArray(effective.wards) && effective.wards.every(ward => hasOwnerId(ward) && count(ward.guardian_count)) &&
+    count(effective.reader_count);
+}
+
+function matchesPublication(receipt, work, preview) {
+  return nonempty(receipt?.id) && receipt.work_id === work.id && receipt.horse_id === work.horse_id &&
+    receipt.date === work.date && receipt.preview_version === preview.preview_version && receipt.text === preview.text &&
+    Number.isInteger(receipt.revision) && receipt.revision >= 1 &&
+    receipt.delivery?.state === "published" && receipt.delivery.visible_in_app === true &&
+    receipt.delivery.notice === (preview.notice || "not_sent");
+}
+
+export function SelectedTrainingUpdate({ work, onSignedOut, onClose, disabled = false, onPendingChange = noop }) {
+  const path = `/training-work/${encodeURIComponent(work.id)}/owner-update`;
+  const { id, date } = work;
+  const load = useCallback(async config => {
+    let data;
+    try {
+      ({ data } = await api.get(`${path}/preview`, config));
+    } catch (error) {
+      if (error?.response?.status === 409 && previewConflicts.has(error.response.data?.detail?.code)) return null;
+      throw error;
+    }
+    if (!validPreview(data, { id, date })) throw new Error("Unconfirmed session preview");
+    return data;
+  }, [path, id, date]);
+  const read = useProgramRead(load);
+  const { idFor, reset } = useRequestIds();
+  const [result, setResult] = useState(null);
+  const outcome = useRef(null);
+  const posting = useRef(false);
+  const mounted = useRef(false);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useLayoutEffect(() => {
+    if (read.status === "signedOut") onSignedOut();
+  }, [read.status, onSignedOut]);
+  useLayoutEffect(() => { outcome.current?.focus(); }, [result, read.status]);
+
+  const preview = result?.preview || read.data;
+  const unresolved = result?.kind === "posting" || result?.kind === "unconfirmed";
+  async function publish() {
+    if (disabled || posting.current || read.status !== "ready" || !preview) return;
+    const current = read.capture();
+    const session = sessionIdentity?.version();
+    const active = () => mounted.current && current() && session === sessionIdentity?.version();
+    if (!active()) return;
+    const version = preview.preview_version;
+    const requestId = idFor([work.id, version]);
+    posting.current = true;
+    onPendingChange(true);
+    setResult({ kind: "posting", preview });
+    try {
+      const { data } = await api.post(path, { request_id: requestId, preview_version: version }, read.requestConfig);
+      if (!active()) return;
+      if (!matchesPublication(data, work, preview)) throw new Error("Unconfirmed publication");
+      setResult({ kind: "published", receipt: data });
+      onPendingChange(false);
+    } catch (error) {
+      if (!active()) return;
+      const status = readFailure(error);
+      const detail = error?.response?.data?.detail;
+      if (status === "signedOut") {
+        onSignedOut();
+      } else if (status === "refused") {
+        setResult({ kind: "refused" });
+        onPendingChange(false);
+      } else if (error?.response?.status === 409 || error?.response?.status === 422) {
+        reset();
+        const fresh = detail?.code === "preview_changed" && validPreview(detail.current, work) &&
+          detail.current.preview_version !== version ? detail.current : null;
+        setResult({ kind: "changed", preview: fresh });
+        if (!fresh) read.retry();
+        onPendingChange(false);
+      } else {
+        setResult({ kind: "unconfirmed", preview });
+      }
+    } finally {
+      posting.current = false;
+    }
+  }
+
+  let content;
+  if (read.status !== "ready") {
+    content = <ProgramReadStatus read={read} name="The preview" unavailable="This preview is unavailable." />;
+  } else if (result?.kind === "published") {
+    content = <>
+      <p ref={outcome} tabIndex={-1} role="status">Update published in EquineSync.</p>
+      {result.receipt.delivery.notice === "not_sent" && <p>No notice was sent.</p>}
+    </>;
+  } else if (result?.kind === "refused") {
+    content = <p ref={outcome} tabIndex={-1} role="status">This preview is unavailable.</p>;
+  } else if (!preview) {
+    content = <p ref={outcome} tabIndex={-1} role="status">This update is no longer ready to preview.</p>;
+  } else {
+    const audience = preview.in_app_audience;
+    content = <>
+      {result?.kind === "changed" && <p ref={outcome} tabIndex={-1} role="status">
+        The update or its audience changed. Review this preview before publishing.
+      </p>}
+      <h3 className="font-display text-xl">Update preview</h3>
+      <p className="whitespace-pre-wrap">{preview.text}</p>
+      <h4 className="font-medium">Owners listed in this preview</h4>
+      {audience.owners.length > 0 ? <ul aria-label="Eligible owners">{audience.owners.map(person =>
+        <li key={person.user_id}>{ownerLabel(person)}</li>)}</ul> : <p>No owners are eligible to read this update directly.</p>}
+      {audience.wards.length > 0 && <ul aria-label="Eligible guardians by child">{audience.wards.map(person =>
+        <li key={person.user_id}>{ownerLabel(person)}’s eligible guardians: {person.guardian_count}</li>)}</ul>}
+      <p>Eligible readers: {audience.reader_count}</p>
+      <Cadence value={preview.cadence} />
+      {preview.will_send_notice === false && <p>No routine notice accompanies publication.</p>}
+      {preview.notice === "per_reader_choice" && <p>Routine email follows each reader’s choice of each update, a daily digest or no email.</p>}
+      {result?.kind === "unconfirmed" && <p ref={outcome} tabIndex={-1} role="alert">
+        Publication could not be confirmed. Retry this publication to check its result.
+      </p>}
+      {result?.kind === "posting" && <p role="status">Publishing update…</p>}
+      <button type="button" className="btn-primary min-h-[44px]" disabled={disabled || result?.kind === "posting"} onClick={publish}>
+        {result?.kind === "unconfirmed" ? "Retry publication" : "Publish update"}
+      </button>
+    </>;
+  }
+  return <section aria-label="Selected update preview" className="space-y-2 border-l-2 border-equine-hairline pl-4">
+    {content}
+    {onClose && !unresolved && <button type="button" className="btn-secondary min-h-[44px]" onClick={onClose}>Close preview</button>}
+  </section>;
+}
+
+export default function WorkUpdatePublication({ work, disabled, onSignedOut }) {
+  const [open, setOpen] = useState(false);
+  const opener = useRef(null);
+  const close = () => { setOpen(false); opener.current?.focus(); };
+  return <>
+    <button ref={opener} type="button" className="btn-secondary min-h-[44px]" disabled={disabled}
+      aria-expanded={open} onClick={() => setOpen(true)}>Preview owner update</button>
+    {open && <SelectedTrainingUpdate work={work} disabled={disabled} onSignedOut={onSignedOut} onClose={close} />}
+  </>;
+}
