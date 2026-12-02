@@ -52,12 +52,15 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   const { retry } = read;
   const refreshExcludedChoice = useCallback(() => {
     setChoice({ phase: "excluded" });
-    retain(false);
-    retry();
-  }, [retain, retry]);
+    if (active && read.status === "ready") retry();
+  }, [active, read.status, retry]);
+  const showExclusion = active && visitAuthorized && choice?.phase === "excluded";
   useLayoutEffect(() => {
-    if (choice?.phase === "excluded") exclusionNotice.current?.focus();
-  }, [choice?.phase]);
+    if (showExclusion) {
+      retain(false);
+      exclusionNotice.current?.focus();
+    }
+  }, [showExclusion, retain]);
   useLayoutEffect(() => {
     if (!active || read.status === "refused" || read.status === "signedOut") setVisitAuthorized(false);
     else if (read.data) setVisitAuthorized(true);
@@ -113,7 +116,7 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
         </button>
       </li>;
     })}</ul>}
-    {choice?.phase === "excluded" && <p role="status" tabIndex={-1} ref={exclusionNotice}>This update is no longer ready to preview.</p>}
+    {showExclusion && <p role="status" tabIndex={-1} ref={exclusionNotice}>This update is no longer ready to preview.</p>}
     {choice?.work && <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context}
       foreground={showChoice} disabled={read.status !== "ready"} onSignedOut={endSession}
       onClose={closePreview} onExcluded={refreshExcludedChoice} onPublicationChange={publicationChanged} />}

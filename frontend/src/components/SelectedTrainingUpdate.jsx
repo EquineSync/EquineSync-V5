@@ -78,8 +78,10 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
 
   const unavailable = result?.unavailable || read.data?.unavailable;
   useLayoutEffect(() => {
-    if (foreground && read.status === "ready" && excludedWork.has(unavailable)) onExcluded?.();
-  }, [foreground, read.status, unavailable, onExcluded]);
+    // A terminal POST belongs to this selection even while the chooser is
+    // checking access on a returning visit. Preview reads remain foreground-only.
+    if ((foreground || result?.kind === "excluded") && read.status === "ready" && excludedWork.has(unavailable)) onExcluded?.();
+  }, [foreground, result?.kind, read.status, unavailable, onExcluded]);
   const preview = unavailable ? null : result?.preview || read.data?.preview;
   const unresolved = result?.kind === "posting" || result?.kind === "unconfirmed";
   async function publish() {
@@ -112,8 +114,12 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
         onPublicationChange(null);
       } else if (onExcluded && reason) {
         reset();
-        setResult({ kind: "unavailable", unavailable: reason });
-        onPublicationChange(null);
+        if (excludedWork.has(reason)) {
+          setResult({ kind: "excluded", unavailable: reason });
+        } else {
+          setResult({ kind: "unavailable", unavailable: reason });
+          onPublicationChange(null);
+        }
       } else if (error?.response?.status === 409 || error?.response?.status === 422) {
         reset();
         const fresh = detail?.code === "preview_changed" && validPreview(detail.current, work) &&
