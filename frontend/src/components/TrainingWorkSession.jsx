@@ -109,14 +109,22 @@ function CompletionForm({ row, requestConfig, onUnavailable, onChanged, busy, sa
   </form>;
 }
 
-function AfterCompletion({ row, busy, save, performerLabel }) {
+function nameForDisplay(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function AfterCompletion({ row, busy, save, performerLabel, user }) {
   const [notes, setNotes] = useState("");
   const [brief, setBrief] = useState(row.suggested_update || "");
   const actual = row.completion;
   const decision = actual.brief_update;
+  const performer = nameForDisplay(row.staff_attribution?.performer_name) || performerLabel;
+  const recorder = nameForDisplay(row.staff_attribution?.recorder_name) ||
+    (actual.recorded_by_user_id === user?.id && nameForDisplay(user?.full_name));
   return <div className="grid gap-3 mt-3">
     <h4 className="font-medium">Actual work</h4>
-    <p>Recorded performer · {performerLabel || actual.performer_user_id}</p>
+    <p>Recorded performer · {performer || "Name unavailable"}</p>
+    <p>Recorded by · {recorder || "Name unavailable"}</p>
     <ul>{actual.segments.map((segment, index) => <li key={index}>
       {activityName(segment.category)}{segment.measured_minutes != null && " · " + segment.measured_minutes + " min"}
     </li>)}</ul>
@@ -150,7 +158,7 @@ function AfterCompletion({ row, busy, save, performerLabel }) {
   </div>;
 }
 
-export default function TrainingWorkSession({ row, requestConfig, horseName, workContext, onUpdate, onUnavailable, onClose, onBusyChange }) {
+export default function TrainingWorkSession({ row, user, requestConfig, horseName, workContext, onUpdate, onUnavailable, onClose, onBusyChange }) {
   const [busy, setBusy] = useState(false);
   const [performerLabel, setPerformerLabel] = useState(null);
   const [outcome, setOutcome] = useState(null);
@@ -201,7 +209,9 @@ export default function TrainingWorkSession({ row, requestConfig, horseName, wor
       }
       reset();
       if (action === "complete") setPerformerLabel({ id: actual.performer_user_id, text: selectedPerformer.label });
-      onUpdate(data);
+      const sameAttribution = actual.performer_user_id === row.completion?.performer_user_id &&
+        actual.recorded_by_user_id === row.completion?.recorded_by_user_id;
+      onUpdate(sameAttribution && row.staff_attribution ? { ...data, staff_attribution: row.staff_attribution } : data);
       setOutcome({ ok: true, text: success });
     } catch (error) {
       if (!mounted.current) return;
@@ -236,6 +246,6 @@ export default function TrainingWorkSession({ row, requestConfig, horseName, wor
     {outcome && <p ref={message} tabIndex={-1} role={outcome.ok ? "status" : "alert"}>{outcome.text}</p>}
     {!changed && (row.state === "open"
       ? <CompletionForm {...{ row, requestConfig, onUnavailable, busy, save }} onChanged={markChanged} />
-      : <AfterCompletion row={row} busy={busy} save={save} performerLabel={recordedLabel} />)}
+      : <AfterCompletion row={row} busy={busy} save={save} performerLabel={recordedLabel} user={user} />)}
   </section>;
 }
