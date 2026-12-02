@@ -460,7 +460,42 @@ test("R005 a completion replay after later notes guides review of current work w
   expect(api.put).not.toHaveBeenCalled();
 });
 
-test("R005 reopening retains the recorded ID and the independently authorized notes draft without a directory read", async () => {
+test("R004 a freshly reopened completion displays the performer and recorder from the dated queue", async () => {
+  const completed = {
+    ...completedWork(guest),
+    staff_attribution: { performer_name: guest.full_name, recorder_name: "Recording Trainer" },
+  };
+  mount(() => { throw new Error("Unexpected options read"); }, { queue: date => ({
+    date, open: [], outside_enrollment: [], settled_for_this_day: completed.date === date ? [completed] : [], truncated: false,
+  }) });
+  await openQueue();
+  await click(await findButton(/review session for comet.*slot 1/i));
+  expect(screen.getByText("Recorded performer · Visiting Groom")).toBeVisible();
+  expect(screen.getByText("Recorded by · Recording Trainer")).toBeVisible();
+  expect(calls(performersPath(open))).toHaveLength(0);
+
+  api.put.mockResolvedValue({ data: completedWork(guest, savedNotes, 3) });
+  change("Session notes", savedNotes);
+  await click(await findButton("Save notes"));
+  expect(screen.getByText("Recorded performer · Visiting Groom")).toBeVisible();
+  expect(screen.getByText("Recorded by · Recording Trainer")).toBeVisible();
+});
+
+test("R004 the same person can still be displayed in each separately labelled role", async () => {
+  const completed = {
+    ...completedWork(barnPerformer),
+    staff_attribution: { performer_name: "Avery", recorder_name: "Avery" },
+  };
+  mount(() => { throw new Error("Unexpected options read"); }, { queue: date => ({
+    date, open: [], outside_enrollment: [], settled_for_this_day: completed.date === date ? [completed] : [], truncated: false,
+  }) });
+  await openQueue();
+  await click(await findButton(/review session for comet.*slot 1/i));
+  expect(screen.getByText("Recorded performer · Avery")).toBeVisible();
+  expect(screen.getByText("Recorded by · Avery")).toBeVisible();
+});
+
+test("R005 missing labels keep the notes draft independent of any directory read", async () => {
   const completed = completedWork(guest);
   mount(() => { throw new Error("Unexpected options read"); }, { queue: date => ({
     date, open: [], outside_enrollment: [], settled_for_this_day: completed.date === date ? [completed] : [], truncated: false,
@@ -472,7 +507,9 @@ test("R005 reopening retains the recorded ID and the independently authorized no
   expect(calls("/trainer/directory")).toHaveLength(0);
   expect(calls("/staff-portal/staff-directory")).toHaveLength(directoryReads);
   expect(screen.queryByDisplayValue(savedNotes)).toBeVisible();
-  expect(screen.getByText(`Recorded performer · ${guest.id}`)).toBeVisible();
+  expect(screen.getByText("Recorded performer · Name unavailable")).toBeVisible();
+  expect(screen.getByText("Recorded by · Name unavailable")).toBeVisible();
+  expect(screen.queryByText(guest.id, { exact: false })).not.toBeInTheDocument();
 
   api.put.mockResolvedValue({ data: completedWork(guest, savedNotes, 3) });
   await click(await findButton("Save notes"));
