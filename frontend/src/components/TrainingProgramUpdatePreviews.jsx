@@ -28,6 +28,7 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   const [visitAuthorized, setVisitAuthorized] = useState(false);
   const publicationPending = choice?.phase === "pending";
   const opener = useRef(null);
+  const exclusionNotice = useRef(null);
   const dateInput = useRef(null);
   const workDay = useRef("");
   const endSession = useCallback(() => setSignedOut(true), []);
@@ -48,6 +49,15 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
     return data;
   }, [selectedDay, horseId, active]);
   const read = useProgramRead(load);
+  const { retry } = read;
+  const refreshExcludedChoice = useCallback(() => {
+    setChoice({ phase: "excluded" });
+    retain(false);
+    retry();
+  }, [retain, retry]);
+  useLayoutEffect(() => {
+    if (choice?.phase === "excluded") exclusionNotice.current?.focus();
+  }, [choice?.phase]);
   useLayoutEffect(() => {
     if (!active || read.status === "refused" || read.status === "signedOut") setVisitAuthorized(false);
     else if (read.data) setVisitAuthorized(true);
@@ -74,7 +84,7 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   const { date: day = selectedDay || workDay.current, items = [], truncated } = read.data || {};
   // A receipt stays visible through its own refresh. Returning to Training
   // starts a new visit, which must first read this horse's authorized choices.
-  const listed = items.some(row => row.id === choice?.work.id);
+  const listed = items.some(row => row.id === choice?.work?.id);
   const showChoice = active && (choice?.phase === "published"
     ? visitAuthorized : read.data != null && (listed || publicationPending));
   const slotCounts = new Map();
@@ -103,8 +113,9 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
         </button>
       </li>;
     })}</ul>}
-    {choice && <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context}
+    {choice?.phase === "excluded" && <p role="status" tabIndex={-1} ref={exclusionNotice}>This update is no longer ready to preview.</p>}
+    {choice?.work && <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context}
       foreground={showChoice} disabled={read.status !== "ready"} onSignedOut={endSession}
-      onClose={closePreview} onPublicationChange={publicationChanged} />}
+      onClose={closePreview} onExcluded={refreshExcludedChoice} onPublicationChange={publicationChanged} />}
   </Card>;
 }

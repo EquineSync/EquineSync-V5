@@ -4,7 +4,12 @@ import { readFailure } from "../lib/readFailure";
 import { useRequestIds } from "../lib/riderAssessments";
 import { Cadence, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
 
-const previewConflicts = new Set(["not_completed", "already_published", "no_accepted_update", "no_audience", "update_stale"]);
+const excludedWork = new Set(["not_completed", "already_published", "no_accepted_update", "update_stale"]);
+function unavailableReason(error) {
+  if (error?.response?.status !== 409) return null;
+  const code = error.response.data?.detail?.code;
+  return excludedWork.has(code) || code === "no_audience" ? code : null;
+}
 const nonempty = value => typeof value === "string" && Boolean(value.trim());
 const count = value => Number.isInteger(value) && value >= 0;
 const hasOwnerId = person => nonempty(person?.user_id);
@@ -39,7 +44,7 @@ function matchesPublication(receipt, work, preview) {
     receipt.delivery.notice === (preview.notice || "not_sent");
 }
 
-export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, onClose, disabled = false,
+export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, onClose, onExcluded, disabled = false,
   foreground = true, onPublicationChange = noop }) {
   const path = `/training-work/${encodeURIComponent(work.id)}/owner-update`;
   const { id, date } = work;
@@ -48,11 +53,12 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
     try {
       ({ data } = await api.get(`${path}/preview`, config));
     } catch (error) {
-      if (error?.response?.status === 409 && previewConflicts.has(error.response.data?.detail?.code)) return null;
+      const unavailable = unavailableReason(error);
+      if (unavailable) return { unavailable };
       throw error;
     }
     if (!validPreview(data, { id, date })) throw new Error("Unconfirmed session preview");
-    return data;
+    return { preview: data };
   }, [path, id, date]);
   const read = useProgramRead(load);
   const { idFor, reset } = useRequestIds();
@@ -70,7 +76,11 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
   }, [read.status, onSignedOut]);
   useLayoutEffect(() => { if (foreground) outcome.current?.focus(); }, [foreground, result, read.status]);
 
-  const preview = result?.preview || read.data;
+  const unavailable = result?.unavailable || read.data?.unavailable;
+  useLayoutEffect(() => {
+    if (foreground && read.status === "ready" && excludedWork.has(unavailable)) onExcluded?.();
+  }, [foreground, read.status, unavailable, onExcluded]);
+  const preview = unavailable ? null : result?.preview || read.data?.preview;
   const unresolved = result?.kind === "posting" || result?.kind === "unconfirmed";
   async function publish() {
     if (disabled || !foreground || posting.current || read.status !== "ready" || !preview ||
@@ -94,10 +104,15 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
       if (!active()) return;
       const status = readFailure(error);
       const detail = error?.response?.data?.detail;
+      const reason = unavailableReason(error);
       if (status === "signedOut") {
         onSignedOut();
       } else if (status === "refused") {
         setResult({ kind: "refused" });
+        onPublicationChange(null);
+      } else if (onExcluded && reason) {
+        reset();
+        setResult({ kind: "unavailable", unavailable: reason });
         onPublicationChange(null);
       } else if (error?.response?.status === 409 || error?.response?.status === 422) {
         reset();

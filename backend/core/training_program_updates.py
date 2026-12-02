@@ -268,9 +268,9 @@ async def _publish_revision(db, user, work_id, request_id, preview_version, upda
     if prior:
         if prior["work_id"] != row["id"] or prior["preview_version"] != preview_version:
             raise te._changed("request_id_reused", "This request id was already used to publish something else.")
-        await _reconcile_predecessor(db, prior)
+        predecessor_id = await _reconcile_predecessor(db, prior)
         if prior.get("superseded_by") is None:
-            await _mark_published(db, row["barn_id"], work_id, prior, version=row["version"])
+            await _mark_published(db, row["barn_id"], work_id, prior, version=row["version"], predecessor_id=predecessor_id)
         return update_view(prior, staff=True)  # an exact replay
     shown, sender_ok, predecessor = await _prepare_preview(db, user, row)
     if preview_version != shown["preview_version"]:
@@ -291,8 +291,8 @@ async def _publish_revision(db, user, work_id, request_id, preview_version, upda
     else:
         doc[readers.STAMP] = sender_ok
     await db[UPDATES].insert_one(dict(doc))
-    await _reconcile_predecessor(db, doc)
-    marked = await _mark_published(db, row["barn_id"], work_id, doc, version=row["version"], predecessor_id=replaced)
+    predecessor_id = await _reconcile_predecessor(db, doc)
+    marked = await _mark_published(db, row["barn_id"], work_id, doc, version=row["version"], predecessor_id=predecessor_id)
     if not marked.matched_count:
         raise te._changed("preview_changed", "The work changed. Preview the update again.")
     return update_view(doc, staff=True)
@@ -312,10 +312,11 @@ async def _reconcile_predecessor(db, doc):
         {"$set": {"superseded_by": doc["id"], "superseded_at": doc["published_at"]}})
     if not retired.matched_count:
         raise _te()._changed("preview_changed", "The earlier publication changed. Preview the update again.")
+    return replaced
 
 
-async def _mark_published(db, barn_id: str, work_id: str, doc: Dict[str, Any], *, version: int, predecessor_id=None):
-    """Mark the current decision. Only a new replacement may advance its verified predecessor's marker."""
+async def _mark_published(db, barn_id: str, work_id: str, doc: Dict[str, Any], *, version: int, predecessor_id):
+    """Mark the matching decision, including a replacement whose verified predecessor is still marked."""
     markers = [None, doc["id"]]
     if predecessor_id is not None:
         markers.append(predecessor_id)
