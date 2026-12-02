@@ -142,3 +142,26 @@ def test_family_read_keeps_one_visible_revision_during_a_same_owner_replacement(
     assert [row["text"] for row in after if row["work_id"] == done["id"]] == [shown["text"]]
     assert [row["text"] for row in during if row["id"] == independent["id"]] == [independent["text"]]
     assert during in (before, after), "Family history lost a visible revision during replacement"
+
+
+def test_replacement_rolls_back_when_the_work_marker_names_another_publication(client, done, isolated_app_database):
+    db = isolated_app_database
+    first = share(client, done, "original")
+    other = share(client, next_session(client, done, 2), "other-session")
+    corrected = ok(act(client, done, "correction", "correct", field="segments",
+                       value=[{"category": "lunge", "measured_minutes": 20}], reason="Correct the activity"))
+    accepted = ok(act(client, corrected, "brief-update", "accept-correction", decision="accept"))
+    work = {"id": done["id"]}
+    db.training_program_work.update_one(work, {"$set": {"completion.brief_update.published_update_id": other["id"]}})
+    shown = ok(preview(client, accepted))
+    assert shown["replaces_update_id"] == first["id"]
+
+    def publications():
+        return list(db.training_owner_updates.find({"horse_id": done["horse_id"]}).sort("id"))
+
+    before = publications()
+    work_before = db.training_program_work.find_one(work)
+    refused = publish(client, accepted, shown["preview_version"], rid="replace-original")
+    assert ok(refused, 409)["detail"]["code"] == "preview_changed"
+    assert publications() == before
+    assert db.training_program_work.find_one(work) == work_before
