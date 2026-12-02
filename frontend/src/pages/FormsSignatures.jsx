@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FileSignature, PenLine, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
@@ -6,6 +6,8 @@ import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
 import DocuSignSendAction, { SENDABLE_MODES, canSend, copiesNotSent } from "../components/DocuSignSendAction";
+import SignedCopyStatus from "../components/SignedCopyStatus";
+import SignedCopyFooting from "../components/SignedCopyFooting";
 
 const STATUSES = ["draft", "sent", "signed", "expired"];
 const STATUS_TONE = { draft: "neutral", sent: "warning", signed: "success", expired: "critical" };
@@ -20,6 +22,13 @@ const ADD_FIELDS = [
 const TEMPLATE_STATUS = ["draft", "active", "archived"];
 const MINOR_STATUSES = ["adult", "minor_13_to_17", "under_13", "unknown"];
 
+function isDocumentSetupRefused(error) {
+  // Only the document management gate can establish this reason.
+  const path = error?.config?.url;
+  const managedRead = path === "/document-signatures/templates" || path === "/document-signatures/requests";
+  return managedRead && error.response?.status === 403 && error.response?.data?.detail === "Admin/Manager only";
+}
+
 export default function FormsSignatures() {
   const [records, setRecords] = useState([]);
   const [documentTypes, setDocumentTypes] = useState({});
@@ -32,7 +41,22 @@ export default function FormsSignatures() {
   const [requests, setRequests] = useState([]);
   // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): a request can say why it's asked for and when it's due.
   const [contextsOn, setContextsOn] = useState(false);
-  const [listsFailed, setListsFailed] = useState(false);
+  const [documentSetup, setDocumentSetup] = useState({ pending: true, failure: null });
+  const requestExplanationId = useId();
+  const listsFailed = Boolean(documentSetup.failure);
+  const listsCurrent = !documentSetup.pending && !listsFailed;
+  const requestDisabled = templates.length === 0;
+  let requestExplanation;
+  if (requestDisabled) {
+    if (documentSetup.pending) requestExplanation = "Checking for document templates…";
+    else if (documentSetup.failure === "refused") {
+      requestExplanation = "This account can’t access document setup. Contact your barn’s management if you need a request.";
+    } else if (listsFailed) {
+      requestExplanation = "Document setup couldn’t be loaded. Use Refresh to try again.";
+    } else {
+      requestExplanation = "Register a document template before creating a request.";
+    }
+  }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -51,11 +75,21 @@ export default function FormsSignatures() {
   const latestLoad = useRef(0);
   const loadDocumentWorkflow = useCallback(async () => {
     const mine = ++latestLoad.current;
+    setDocumentSetup(previous => ({ ...previous, pending: true }));
+    let knownRefusal = false;
+    const observeManagedRefusal = read => read.catch(error => {
+      // Another read may have already shown the generic failure for this load.
+      if (mine === latestLoad.current && isDocumentSetupRefused(error)) {
+        knownRefusal = true;
+        setDocumentSetup({ pending: false, failure: "refused" });
+      }
+      throw error;
+    });
     try {
       const [typesRes, templatesRes, requestsRes] = await Promise.all([
         api.get("/document-signatures/document-types"),
-        api.get("/document-signatures/templates"),
-        api.get("/document-signatures/requests"),
+        observeManagedRefusal(api.get("/document-signatures/templates")),
+        observeManagedRefusal(api.get("/document-signatures/requests")),
       ]);
       if (mine !== latestLoad.current) return;
       setDocumentTypes(typesRes.data.document_types || {});
@@ -63,9 +97,11 @@ export default function FormsSignatures() {
       setRequests(requestsRes.data.requests || []);
       setContextsOn(requestsRes.data.owner_contexts_enabled === true);
       setListVersion((version) => version + 1);
-      setListsFailed(false);
+      setDocumentSetup({ pending: false, failure: null });
     } catch {
-      if (mine === latestLoad.current) setListsFailed(true);
+      if (mine === latestLoad.current) {
+        setDocumentSetup({ pending: false, failure: knownRefusal ? "refused" : "unavailable" });
+      }
     }
   }, []);
 
@@ -195,7 +231,7 @@ export default function FormsSignatures() {
             </button>
           </div>
           {templates.length === 0 ? (
-            <div className="text-[13px] text-equine-inkMuted py-4">No document templates registered yet.</div>
+            listsCurrent && <div className="text-[13px] text-equine-inkMuted py-4">No document templates registered yet.</div>
           ) : (
             <div className="space-y-3">
               {listedTemplates.map((template) => (
@@ -230,13 +266,24 @@ export default function FormsSignatures() {
               {sendMode && !sendingOn && (
                 <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="docusign-send-unavailable">Sending for signature isn't set up here yet.</div>
               )}
+              {requestDisabled && (
+                <p id={requestExplanationId} role="status" className="mt-2 text-[12.5px] text-equine-inkMuted">
+                  {requestExplanation}
+                </p>
+              )}
             </div>
-            <button onClick={() => setRequestOpen(true)} disabled={templates.length === 0} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" data-testid="document-request-add">
+            <button
+              onClick={() => setRequestOpen(true)}
+              disabled={requestDisabled}
+              aria-describedby={requestDisabled ? requestExplanationId : undefined}
+              className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50"
+              data-testid="document-request-add"
+            >
               <Plus className="w-4 h-4" /> Request
             </button>
           </div>
           {requests.length === 0 ? (
-            <div className="text-[13px] text-equine-inkMuted py-4">No document requests created yet.</div>
+            listsCurrent && <div className="text-[13px] text-equine-inkMuted py-4">No document requests created yet.</div>
           ) : (
             <div className="space-y-3">
               {(allRequests ? requests : requests.slice(0, 5)).map((request) => (
@@ -252,6 +299,8 @@ export default function FormsSignatures() {
                     </div>
                     <StatusPill tone="warning">{request.status}</StatusPill>
                   </div>
+                  <SignedCopyStatus doc={request} side="staff" />
+                  <SignedCopyFooting doc={request} />
                   {canSend(request, sendMode) && (
                     <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion} />
                   )}

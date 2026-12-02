@@ -5,11 +5,11 @@ only what the barn's policy allows, decided by the pulse's own function: the hor
 and no barn-wide medication, injury, incident, feed, lesson, request or wellness figure. Staff (the pulse's manager
 and staff roles) read it as before. Real app, normal JWTs, real MongoDB.
 """
-from datetime import datetime, timezone
-
 import pytest
 
 from core.auth import create_token
+from core.barn_clock import DEFAULT_TIMEZONE
+from routes import dashboard
 
 BARN = "summary-policy-barn"
 STAFF = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"]
@@ -19,10 +19,19 @@ WITHHELD = ["feed_pending", "feed_today_total", "meds_due", "meds_missed", "stal
             "pending_service_requests", "open_incidents", "lessons_today", "avg_wellness"]
 
 
+@pytest.fixture(autouse=True)
+def one_instant(monkeypatch):
+    """The seed and the route read the same instant, so the barn's midnight can never fall between the two reads."""
+    now = dashboard._now_utc()
+    monkeypatch.setattr(dashboard, "_now_utc", lambda: now)
+
+
 def _seed(db, *, policy=None):
-    now = datetime.now(timezone.utc)
-    today = now.date().isoformat()
-    at = now.replace(hour=12, minute=0, second=0, microsecond=0).isoformat()
+    # FF-01-R003: the summary counts the barn's own day. This instant, read from the summary's own clock (held at
+    # one instant by the fixture above), is on that day whatever the barn's zone and whatever the hour. A feed seeded
+    # by the UTC date (noon UTC) fell outside the day of this barn, which stores no zone (core.barn_clock's default),
+    # in the hours after 00:00Z.
+    at = dashboard._now_utc().isoformat()
     db.barns.insert_one({"id": BARN, "status": "active"})
     for role in STAFF + OWNER_SAFE + OTHERS:
         db.users.insert_one({"id": "u-" + role, "role": role, "barn_id": BARN, "account_status": "active",
@@ -36,7 +45,7 @@ def _seed(db, *, policy=None):
     db.injuries.insert_one({"id": "inj-1", "barn_id": BARN, "horse_id": "h-2", "status": "active"})
     db.incidents.insert_one({"id": "inc-1", "barn_id": BARN, "horse_id": "h-2", "status": "open"})
     db.service_requests.insert_one({"id": "sr-1", "barn_id": BARN, "status": "pending"})
-    db.lessons.insert_one({"id": "l-1", "barn_id": BARN, "start_time": today + "T15:00:00+00:00"})
+    db.lessons.insert_one({"id": "l-1", "barn_id": BARN, "start_time": at})
     db.tasks.insert_many([
         {"id": "t-feed", "tenant_id": "default", "barn_id": BARN, "category": "feed", "status": "pending", "scheduled_at": at},
         {"id": "t-med", "tenant_id": "default", "barn_id": BARN, "category": "medication", "status": "pending",
@@ -162,3 +171,39 @@ def test_a_staff_member_with_an_ended_row_and_a_current_one_still_reads_the_summ
         "role": "trainer", "membership_status": "ended", "role_status": "active"})
     body = _read(client, "trainer").json()
     assert body["visibility"] == {"scope": "staff"} and body["total_horses"] == 2
+
+
+def test_a_shared_horse_count_leaves_out_a_horse_whose_owner_removed_the_reader(client, isolated_app_database):
+    """FD-27 (lead, #1700, 28 Nov 22:37Z): where the policy shares the horse count, a reader whom a horse's owner
+    removed doesn't count that horse; another reader of the same barn counts it as before."""
+    _seed(isolated_app_database, policy={"mode": "community"})
+    isolated_app_database.horses.update_one({"id": "h-2"}, {"$set": {"removed_custodian_user_ids": ["u-rider"]}})
+    assert _read(client, "rider").json()["total_horses"] == 1
+    assert _read(client, "horse_owner").json()["total_horses"] == 2
+    assert _read(client, "parent").json()["total_horses"] == 2
+
+
+# FF-01-R006 (R006-1c-3): the summary names the zone its figures are counted on. The lead's ruling on the overview's
+# zone (#1770, choice A): "A badge must name the clock of the data it dates, and the overview's data is the summary's, so
+# it should not borrow from another read that can fail on its own"; and "the field is the same for every reader the
+# summary serves, owner-safe roles included (a zone name says nothing about a horse)."
+@pytest.mark.parametrize("role", STAFF + OWNER_SAFE + OTHERS)
+def test_every_reader_is_told_the_zone_the_summary_is_counted_on(client, isolated_app_database, role):
+    _seed(isolated_app_database)
+    isolated_app_database.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Denver"}})
+    assert _read(client, role).json()["timezone"] == "America/Denver"
+
+
+@pytest.mark.parametrize("role", ["barn_manager", "horse_owner", "farrier"])
+def test_a_barn_with_no_zone_set_is_counted_on_the_default_zone_and_says_so(client, isolated_app_database, role):
+    _seed(isolated_app_database)
+    assert _read(client, role).json()["timezone"] == DEFAULT_TIMEZONE
+
+
+def test_a_person_whose_place_in_the_barn_ended_is_told_the_same_zone(client, isolated_app_database):
+    _seed(isolated_app_database)
+    isolated_app_database.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Denver"}})
+    isolated_app_database.account_memberships.update_one({"id": "m-trainer"}, {"$set": {"membership_status": "ended"}})
+    body = _read(client, "trainer").json()
+    assert body["visibility"] == {"scope": "left"}
+    assert body["timezone"] == "America/Denver"

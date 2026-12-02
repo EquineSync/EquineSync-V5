@@ -136,6 +136,7 @@ TEST_ENV_DEFAULTS = {
     # test_a_side_that_agreed_before_a_late_delivery_is_not_asked). Tests that need a pass run the sweep themselves.
     "DISABLE_HANDOVER_NOTICE_RETRY": "true",
     "DISABLE_LESSON_NOTICE_RETRY": "true",
+    "DISABLE_SAFEGUARDING_DECISION_RETRY": "true",  # recovery tests drive each pass explicitly
     "DISABLE_GROUP_WAITLIST_RETRY": "true",
     # Inline AI originals now require explicit encrypted custody before dispatch.
     # Synthetic fixtures only: never a generated or production fallback key.
@@ -446,9 +447,16 @@ def app_client(app):
     later tests reuse a closed handle. Per-test data isolation still comes from
     the function-scoped ``isolated_app_database`` fixture below.
     """
+    from contextlib import ExitStack
+
     from fastapi.testclient import TestClient
 
-    with TestClient(app) as test_client:
+    with ExitStack() as lifespan:
+        # Starting the assembled app provisions the development catalog. An empty
+        # key seeds its local plans without a request to the real Stripe API.
+        with pytest.MonkeyPatch.context() as startup:
+            startup.setenv("STRIPE_API_KEY", "")
+            test_client = lifespan.enter_context(TestClient(app))
         yield test_client
 
 

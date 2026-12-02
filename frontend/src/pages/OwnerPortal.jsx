@@ -361,7 +361,8 @@ function OwnerPortalWorkspace() {
             <div key={s.id} className="py-3 hairline flex items-start gap-4 flex-wrap">
               <div className="flex-1 min-w-[200px]">
                 <div className="text-equine-ink">
-                  {s.horse_name || activeHorse?.name || "Horse"} — <span className="capitalize">{requestType.replace(/_/g, " ")}</span>
+                  {/* FD-27: a request sent as its author sent it names no horse, and never borrows the active horse's name */}
+                  {s.status === "sent" ? "Horse" : (s.horse_name || activeHorse?.name || "Horse")} — <span className="capitalize">{requestType.replace(/_/g, " ")}</span>
                 </div>
                 <div className="text-[12.5px] text-equine-inkMuted">
                   {requestDetails} · {fmtDate(s.created_at)}
@@ -385,8 +386,12 @@ function OwnerPortalWorkspace() {
               </div>
               <StatusPill tone={
                 s.status === "approved" ? "success" :
-                s.status === "declined" ? "neutral" : "warning"
-              }>{requestType === "arena_use"
+                s.status === "declined" || s.status === "sent" ? "neutral" : "warning"
+              }>{s.status === "sent"
+                  // FD-27 (lead, #1700, 29 Nov 00:37Z): the horse's owner removed this reader, so the barn's decision
+                  // isn't theirs to see: the request reads as they sent it, and nothing after it.
+                  ? `Sent on ${fmtDate(s.created_at)}`
+                  : requestType === "arena_use"
                   ? (s.status === "pending" ? "under review" : s.status === "approved" && s.arena_projection?.state === "complete" ? "booked" : s.status)
                   : s.status}</StatusPill>
               {s.status === "pending" && canDecide && (

@@ -36,6 +36,7 @@ import OwnerDormantProvidersPanel from "../components/OwnerDormantProvidersPanel
 import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import TrainingProgramOwnerUpdates from "../components/TrainingProgramOwnerUpdates";
+import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
@@ -191,7 +192,8 @@ export default function OwnerCareLedger({ purpose = null }) {
 }
 
 function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
-  const { user } = useAuth();
+  const scope = useOperationalContext();
+  const { user } = scope;
   const [accessRead, setAccessRead] = useState(0);   // an accepted handover or ended access: Ledger access reads again
   const location = useLocation();
   const cameFrom = returnTargetFor(location);   // FF-06-R009: Back returns to the page this was opened from
@@ -319,6 +321,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mt-4 empty:hidden">
         <TrainingEnrollmentsPanel horseId={horseId} />
       </section>
+      {!staffPreview && <TrainingWeekPanel horseId={horseId} user={user} scope={scope} ownerView />}
       <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}
       <section

@@ -179,10 +179,11 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
     """
 
     group_retry = None
+    safeguarding_retry = None
 
     @app.on_event("startup")
     async def on_startup():
-        nonlocal group_retry
+        nonlocal group_retry, safeguarding_retry
         # Phase 10B: mark process start for the readiness probe (no DB, no secrets).
         runtime_state.mark_started()
         # Optional local reset if empty, disabled by default and never allowed in
@@ -288,6 +289,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await db.safeguarding_reports.create_index([("student_profile_id", 1), ("status", 1)])
                 await db.safeguarding_reports.create_index("about_user_id")         # the unscoped case-party read
                 await db.safeguarding_reports.create_index("reported_by_user_id")
+                await db.safeguarding_decision_effects.create_index([("attempt_at", 1), ("_id", 1)])
                 runtime_state.mark_index_block("minor_safety", True)
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
@@ -608,6 +610,22 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await db.lesson_standing_commitments.create_index([("opening_id", 1), ("ends_on", 1)], name="lesson_commitments_by_opening_only")
             except Exception:
                 logger.exception("trainer-elsewhere index creation failed; reads across barns stay correct, only slower")
+            # #1746: the dashboard's lessons tile and the staff list of a day's lessons read one barn's starts in a
+            # window of dates. Not unique; created only if no index on those keys exists under any name
+            # (_ensure_index_on_keys), so one made by hand cannot stop it. Its own step: a failure costs only speed.
+            try:
+                await _ensure_index_on_keys(db.lessons, [("barn_id", 1), ("start_time", 1)])
+            except Exception:
+                logger.exception("lessons-by-barn index creation failed; the lessons tile and list stay correct, only slower")
+            # core/signed_copy_footing reads each shown lesson's substitution events by lesson (EVENTS_INDEX there), so
+            # the index is made here and a manager's first panel view never starts an index build (#1747, the lead,
+            # 28 Nov 2026). Its own step: a failure costs only speed, so it is logged and never stops a boot.
+            try:
+                await _ensure_index_on_keys(db.lesson_training_events, [("record_id", 1), ("event_type", 1), ("created_at", 1)])
+            except Exception as exc:  # noqa: BLE001 - its type and code only: a message can name the database
+                code = getattr(exc, "code", None)
+                logger.warning("substitution-events index creation failed: %s%s; the panel's reads stay correct, only slower",
+                               type(exc).__name__, f" (code {code})" if code is not None else "")
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")
@@ -793,6 +811,22 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_lesson_notice_retry_loop())
+
+        async def _safeguarding_decision_retry_loop():
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    from core.safeguarding import sweep_decision_effects
+                    counts = await sweep_decision_effects(db)
+                    if counts["failed"]:
+                        runtime_state.mark_job_failure("safeguarding_decision_retry")
+                except Exception:
+                    # Driver exceptions can contain private document values.
+                    logger.error("Safeguarding decision recovery sweep failed")
+                    runtime_state.mark_job_failure("safeguarding_decision_retry")
+
+        if os.environ.get("DISABLE_SAFEGUARDING_DECISION_RETRY", "").lower() not in ("1", "true", "yes"):
+            safeguarding_retry = asyncio.create_task(_safeguarding_decision_retry_loop())
 
         async def _group_waitlist_booking_loop():
             from core import lesson_group_vacancies
@@ -1401,6 +1435,9 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        if safeguarding_retry is not None:
+            safeguarding_retry.cancel()
+            await asyncio.gather(safeguarding_retry, return_exceptions=True)
         if group_retry is not None:
             group_retry.cancel()
             await asyncio.gather(group_retry, return_exceptions=True)

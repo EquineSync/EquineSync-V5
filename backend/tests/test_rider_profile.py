@@ -13,7 +13,7 @@ from core.auth import create_token
 BARN = "barn_rp"
 ROLES = {"trainer_rp": "trainer", "manager_rp": "barn_manager", "rider_rp": "rider", "minor_rp": "rider", "guardian_rp": "parent",
          "payer_rp": "horse_owner", "stranger_rp": "parent", "other_bm": "barn_manager", "groom_rp": "groom",
-         "ws_rp": "working_student", "farrier_rp": "farrier"}
+         "ws_rp": "working_student", "farrier_rp": "farrier", "admin_rp": "admin", "owner_rp": "barn_owner"}
 NOW = datetime.now(timezone.utc)
 
 
@@ -170,9 +170,22 @@ def test_a_deleted_rider_is_gone_for_staff_too(client, db):
 
 
 @pytest.mark.parametrize("user", ["groom_rp", "ws_rp"])
-def test_other_staff_get_the_profile_without_birthdate_or_guardians(client, db, user):
+def test_work_role_alone_gets_the_same_profile_refusal_for_local_absent_and_other_barn_riders(client, db, user):
+    db.riders.insert_one({"id": "r_elsewhere", "barn_id": "barn_rp_other", "full_name": "Other barn rider"})
+    replies = [get(client, rider, user) for rider in ("r_minor", "r_missing", "r_elsewhere")]
+    assert [response.status_code for response in replies] == [404, 404, 404]
+    assert all(response.json() == {"detail": "Rider not found"} for response in replies)
+
+
+@pytest.mark.parametrize("user", ["admin_rp", "manager_rp", "trainer_rp", "owner_rp"])
+def test_directory_staff_read_the_profile_with_only_their_permitted_fields(client, db, user):
     view = ok(get(client, "r_minor", user))
-    assert view["relationship"] == "staff" and "birthdate" not in view["rider"] and "guardians" not in view
+    assert view["relationship"] == "staff" and view["rider"]["id"] == "r_minor"
+    if user == "owner_rp":
+        assert {"birthdate", "minor_status_recorded"}.isdisjoint(view["rider"]) and "guardians" not in view
+    else:
+        assert view["rider"]["birthdate"] == "2011-05-05"
+        assert view["guardians"] == [{"name": "Name guardian_rp", "consent": "granted", "scopes": ["LESSON_PARTICIPATION"]}]
 
 
 def test_only_current_guardians_under_the_central_rule_are_listed(client, db):

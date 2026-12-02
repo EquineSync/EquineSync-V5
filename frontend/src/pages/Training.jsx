@@ -9,6 +9,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import useFinanceEditor from "../hooks/useFinanceEditor";
 import FinanceRecovery from "../components/FinanceRecovery";
 import SoftWarning from "../components/SoftWarning";
+import TrainingWorkQueue from "../components/TrainingWorkQueue";
 import TrainingLogDraft from "../components/TrainingLogDraft";
 import { normalizeStaffDirectory, staffOptions } from "../lib/staffDirectory";
 
@@ -140,14 +141,18 @@ function TrainingWorkspace() {
         }
       />
 
+      {["admin", "barn_manager", "trainer"].includes(scope.user?.role) && (
+        <TrainingWorkQueue user={scope.user} requestConfig={requestConfig} horses={horses} />
+      )}
+
       {sessions.length === 0 ? (
         <Empty>
           <Dumbbell strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No training sessions logged</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Log the work — exercises, ratings, homework — to build each horse's development arc.</div>
+          <div className="font-display text-2xl text-equine-ivory mb-1">No training log entries</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Record exercises, ratings, and homework in the training log.</div>
           {!horsesEmpty && (
             <button onClick={() => setAddOpen(true)} data-testid="training-empty-add" className="btn-primary inline-flex items-center gap-2">
-              <Plus className="w-4 h-4" /> Log first session
+              <Plus className="w-4 h-4" /> Add first log entry
             </button>
           )}
         </Empty>
