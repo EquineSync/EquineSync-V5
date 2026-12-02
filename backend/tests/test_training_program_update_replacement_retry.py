@@ -47,19 +47,19 @@ def test_retry_of_interrupted_replacement_leaves_one_family_revision_and_one_not
         patch.setattr(AsyncIOMotorCollection, "insert_one", interrupt_after_replacement)
         patch.setattr(client._transport, "raise_server_exceptions", False)
         interrupted = submit()
-    assert len(inserted) == 1 and 500 <= interrupted.status_code < 600
+    assert len(inserted) == 1
+    assert interrupted.status_code == 503 and interrupted.json()["detail"]["code"] == "publication_unconfirmed"
+    assert updates.find_one({"barn_id": BARN, "request_id": request_id}) is None
+    assert updates.find_one({"id": first["id"]}) == first_before
+    assert db.training_program_work.find_one(work_key) == work_before
+    path = f"/api/horses/{done['horse_id']}/training-updates"
+    before_retry = ok(client.get(path, headers=h("owner_pu"), params={"view": "family"}))["items"]
+    assert [(row["id"], row["text"]) for row in before_retry] == [(first["id"], first["text"])]
     assert notice_updates() == [first["id"]]
-    logged = updates.find_one({"barn_id": BARN, "request_id": request_id})
-    if logged is None:  # An atomic rollback must also restore the predecessor and work marker.
-        assert updates.find_one({"id": first["id"]}) == first_before
-        assert db.training_program_work.find_one(work_key) == work_before
 
     receipt = ok(submit())
-    if logged is not None:  # A durable replacement keeps its original identity through recovery.
-        assert receipt["id"] == logged["id"] == inserted[0]
     assert receipt["work_id"] == done["id"] and receipt["preview_version"] == shown["preview_version"]
     assert receipt["revision"] == 2 and receipt["text"] == shown["text"]
-    path = f"/api/horses/{done['horse_id']}/training-updates"
     family = ok(client.get(path, headers=h("owner_pu"), params={"view": "family"}))["items"]
     assert [row["id"] for row in family] == [receipt["id"]]
     assert family[0]["text"] == shown["text"] and family[0]["changed_since_shared"] is False

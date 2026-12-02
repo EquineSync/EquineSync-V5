@@ -78,11 +78,16 @@ test("R006 an edited private brief on selected work publishes once on deliberate
   const [, body, config] = writes()[0];
   expect(body).toEqual({ preview_version: preview.preview_version, request_id: expect.any(String) });
   expect(config).toMatchObject({ _expectedUser: "coach", _expectedBarn: "barn" });
+  current = { ...current, completion: { ...current.completion, brief_update: {
+    ...current.completion.brief_update, published: true, published_update_id: receipt.id,
+  } } };
   await act(async () => confirm({ data: receipt }));
   await waitFor(() => {
     const result = screen.getAllByRole("status").find(node => /published/i.test(node.textContent));
     expect(result).toHaveFocus();
   });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Preview owner update" })).toBeNull());
+  expect(screen.getByText("Update published in EquineSync.")).toHaveFocus();
   expect(document.activeElement).not.toHaveTextContent(/queued|delivered|read by/i);
   expect(writes()).toHaveLength(1);
 });

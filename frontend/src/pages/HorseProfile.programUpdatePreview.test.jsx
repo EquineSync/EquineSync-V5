@@ -15,13 +15,22 @@ const shown = { work_id: work.id, text: "Worked on transitions.", preview_versio
   in_app_audience: { owners: [{ user_id: "owner-id", name: "Chris" }], wards: [], reader_count: 1 } };
 const settled = (...items) => ({ data: { date: day, settled_for_this_day: items, truncated: false } });
 const denied = status => ({ response: { status, data: { detail: "Private reason" } } });
-let queue, preview;
+function scopedOptions(id, date, rows, truncated = false) {
+  return { data: { horse_id: id, date, truncated,
+    items: rows.map(({ id, enrollment_id, date, slot }) => ({ id, enrollment_id, date, slot })) } };
+}
+let queue, preview, eligible;
 beforeEach(() => {
+  eligible = date => date === day ? [firstWork] : [];
   queue = jest.fn().mockResolvedValue(settled(work)); preview = jest.fn().mockResolvedValue({ data: shown });
   api.post.mockReset(); api.get.mockReset().mockImplementation((url, config) => {
     if (url === "/horses/juniper") return Promise.resolve({ data: horse });
     if (url === "/training/loggable-horses") return Promise.resolve({ data: { date: day, restricted: false, horse_ids: null } });
     if (url === "/training-work/queue") return queue(config.params.date);
+    if (url === optionsPath) {
+      const date = config.params.date;
+      return queue(date).then(({ data }) => scopedOptions(horse.id, date, eligible(date), data.truncated));
+    }
     if (url === "/training-work/tpw_a/owner-update/preview") return preview();
     if (url.endsWith("horse_id=juniper")) return Promise.resolve({ data: [] });
     return Promise.reject(denied(404));
@@ -48,6 +57,7 @@ test("R006 opens an accepted completion from the horse's Training tab and previe
   expect(api.post).not.toHaveBeenCalled();
 });
 test("R006 only the chosen horse's accepted, unpublished, current session can offer a preview", async () => {
+  eligible = () => [];
   queue.mockResolvedValue(settled({ ...work, horse_id: "other" }, { ...work, slot: 3, completion: { brief_update: { state: "declined" } } },
     { ...work, completion: { brief_update: { state: "accepted", stale: true } } }, { ...work, completion: { brief_update: { state: "accepted", published: true } } }));
   page();
@@ -55,6 +65,7 @@ test("R006 only the chosen horse's accepted, unpublished, current session can of
   expect(screen.queryByRole("button", { name: /preview update for session/i })).toBeNull();
 });
 test("R006 truncation never verifies that no eligible work exists", async () => {
+  eligible = () => [];
   queue.mockResolvedValue({ data: { date: day, truncated: true, settled_for_this_day: [] } });
   page("barn_manager");
   expect(await screen.findByText(/only part of the work queue/i)).toBeInTheDocument();
@@ -181,9 +192,11 @@ test("R006 preview explains guardian counts for each addressed minor and counts 
   const panel = await screen.findByRole("region", { name: "Selected update preview" });
   await within(panel).findByText(shown.text);
   expect(panel).toHaveTextContent(shown.text);
-  expect(panel).toHaveTextContent(/Tia Lee[’']s eligible guardians\s*:\s*1\b/i);
-  expect(panel).toHaveTextContent(/Sam Lee[’']s eligible guardians\s*:\s*2\b/i);
-  expect(panel).toHaveTextContent(/eligible readers\s*:\s*2\b|\b2 eligible readers/i);
+  const guardians = within(panel).getByRole("list", { name: "Eligible guardians by child" });
+  expect(within(guardians).getAllByRole("listitem")).toHaveLength(2);
+  expect(within(guardians).getByText("Tia Lee’s eligible guardians: 1", { selector: "li" })).toBeVisible();
+  expect(within(guardians).getByText("Sam Lee’s eligible guardians: 2", { selector: "li" })).toBeVisible();
+  expect(within(panel).getByText("Eligible readers: 2", { selector: "p" })).toBeVisible();
   const eligibleOwners = within(panel).getByRole("list", { name: /eligible owners/i });
   expect(within(eligibleOwners).getByText("Chris")).toBeVisible();
   expect(eligibleOwners).not.toHaveTextContent(/Tia|Sam/i);
@@ -215,8 +228,10 @@ test("R006 a pending publication cannot carry its receipt into a different activ
 
 test("R006 an unconfirmed publish retries the exact scoped action and focuses the verified receipt", async () => {
   let fail;
+  let confirmed = false;
+  readySessions(() => confirmed ? [] : [firstWork], false, () => confirmed ? [sharedWork(firstWork)] : []);
   api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
-    .mockResolvedValueOnce({ data: publication });
+    .mockImplementationOnce(async () => { confirmed = true; return { data: publication }; });
   page();
   fireEvent.click(await viewButton());
   await screen.findByText(shown.text);
@@ -235,6 +250,8 @@ test("R006 an unconfirmed publish retries the exact scoped action and focuses th
     expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]);
   expect(second).toEqual(first);
   expect(api.post).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(screen.queryByRole("button", { name: /preview update for session 2/i })).toBeNull());
+  expect(screen.getByText("Update published in EquineSync.")).toBeVisible();
 });
 
 test.each(["work_id", "preview_version", "text"])(
@@ -261,4 +278,149 @@ test("R006 a terminal publish 401 clears the work controls and accepted preview"
   expect(await screen.findByRole("link", { name: "Sign in again" })).toBeVisible();
   expect(screen.queryByText(shown.text)).toBeNull();
   expect(screen.queryByLabelText("Session date")).toBeNull();
+});
+
+const optionsPath = "/horses/juniper/training-update-options";
+const firstWork = { ...work, enrollment_id: "enr-foundation", program_id: "prog-foundation", trainer_user_id: "viewer",
+  completion: { ...work.completion, performer_user_id: "viewer", recorded_by_user_id: "viewer",
+    segments: [{ category: "ride", measured_minutes: 20 }], notes_pending: false,
+    brief_update: { state: "accepted", text: shown.text, stale: false, published: false } } };
+const secondWork = { ...firstWork, id: "tpw_b", enrollment_id: "enr-jumping", program_id: "prog-jumping",
+  completion: { ...firstWork.completion, brief_update: { ...firstWork.completion.brief_update, text: "Jumping session." } } };
+
+function sharedWork(row) {
+  return { ...row, completion: { ...row.completion, brief_update: { ...row.completion.brief_update,
+    published: true, published_update_id: publication.id } } };
+}
+
+// The old dated queue and the proposed profile options are different real response shapes.
+// Each scenario supplies exactly the ready records in its synthetic server, including after a commit.
+function readySessions(getRows, truncated = false, shared = () => []) {
+  const ordinary = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => {
+    if (url === "/horses/juniper/feed") return Promise.resolve({ data: { meals: [] } });
+    if (url === optionsPath || url === "/training-work/queue") {
+      const date = config.params.date;
+      const rows = getRows(date);
+      if (url === optionsPath) return Promise.resolve(scopedOptions(horse.id, date, rows, truncated));
+      return Promise.resolve({ data: { date, truncated, open: [], outside_enrollment: [],
+        settled_for_this_day: [...rows, ...shared(date)] } });
+    }
+    if (url === "/training-work/tpw_b/owner-update/preview") {
+      return Promise.resolve({ data: { ...shown, work_id: secondWork.id, text: "Jumping session.", preview_version: "jump-digest" } });
+    }
+    return ordinary(url, config);
+  });
+}
+
+test("R006 profile discovery requests only this horse and selected day", async () => {
+  readySessions(date => date === day ? [firstWork] : []);
+  page();
+  expect(await viewButton()).toBeVisible();
+  const otherDay = "2026-10-09";
+  fireEvent.change(screen.getByLabelText("Session date"), { target: { value: otherDay } });
+  expect(await screen.findByText("No updates are ready to preview for this horse on this day.")).toBeVisible();
+  expect(api.get.mock.calls.filter(([url]) => url === optionsPath).map(([, config]) => config.params))
+    .toEqual([{ date: day }, { date: otherDay }]);
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/training-work/queue");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([["two returned enrollments", false], ["a limited list without its sibling", true]])(
+  "R006 the chooser identifies the chosen enrollment through preview and publish with %s", async (_scenario, limited) => {
+    const rows = limited ? [secondWork] : [firstWork, secondWork];
+    let ready = rows;
+    readySessions(() => ready, limited, () => ready.includes(secondWork) ? [] : [sharedWork(secondWork)]);
+    api.post.mockImplementation(async () => {
+      ready = rows.filter(row => row.id !== secondWork.id);
+      return { data: { ...publication, work_id: secondWork.id, text: "Jumping session.", preview_version: "jump-digest" } };
+    });
+    page();
+    const actions = await screen.findAllByRole("button", { name: /preview update for session/i });
+    expect(actions).toHaveLength(rows.length);
+    const target = screen.queryByRole("button", { name: new RegExp(secondWork.enrollment_id) });
+    expect(target).toBeVisible();
+    expect(target.closest("li")).toHaveTextContent(secondWork.enrollment_id);
+    if (!limited) {
+      const first = screen.getByRole("button", { name: new RegExp(firstWork.enrollment_id) });
+      expect(first.closest("li")).toHaveTextContent(firstWork.enrollment_id);
+    }
+    fireEvent.click(target);
+    const panel = await screen.findByRole("region", { name: "Selected update preview" });
+    expect(await within(panel).findByText("Jumping session.")).toBeVisible();
+    expect(panel).toHaveTextContent(secondWork.enrollment_id);
+    expect(preview).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+    fireEvent.click(within(panel).getByRole("button", { name: "Publish update" }));
+    expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
+    expect(api.post.mock.calls.map(([url, body]) => [url, body])).toEqual([
+      ["/training-work/tpw_b/owner-update", { request_id: expect.any(String), preview_version: "jump-digest" }],
+    ]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /enr-jumping/i })).toBeNull());
+  });
+
+test("R006 a lost result on returning to Training recovers the same approved command even after the candidate left the list", async () => {
+  const otherSession = { ...secondWork, slot: 3 };
+  let ready = [firstWork, otherSession];
+  readySessions(() => ready, false, () => ready.includes(firstWork) ? [] : [sharedWork(firstWork)]);
+  api.post.mockImplementationOnce(async () => {
+    // The server committed A; an unrelated second session is ready on this horse.
+    ready = [otherSession];
+    throw denied(503);
+  }).mockResolvedValueOnce({ data: publication });
+  page();
+  fireEvent.click(await viewButton());
+  fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
+  await screen.findByRole("button", { name: "Retry publication" });
+  fireEvent.click(screen.getByRole("button", { name: "Feed" }));
+  await screen.findByTestId("horse-feed-panel");
+  expect(screen.queryByRole("button", { name: "Retry publication" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Training" }));
+  await screen.findByRole("region", { name: "Owner update previews" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry publication" })).toBeEnabled());
+  const retry = screen.getByRole("button", { name: "Retry publication" });
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(retry);
+  expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
+  const [original, recovered] = api.post.mock.calls;
+  expect(original[0]).toBe(publishPath);
+  expect(original[1]).toEqual({ preview_version: shown.preview_version, request_id: expect.any(String) });
+  expect(recovered).toEqual(original);
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("button", { name: /preview update for session 2/i })).toBeNull();
+});
+
+test("R006 a newly active manager opens a fresh approval after an unconfirmed profile publication", async () => {
+  readySessions(() => [firstWork]);
+  api.post.mockRejectedValueOnce(denied(503)).mockResolvedValueOnce({ data: { ...publication, published_by_user_id: "new-manager" } });
+  const view = page();
+  fireEvent.click(await viewButton());
+  fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
+  await screen.findByRole("button", { name: "Retry publication" });
+  mockPerson = { ...mockPerson, id: "new-manager", role: "barn_manager" };
+  view.rerender(<MemoryRouter initialEntries={["/horses/juniper?tab=training"]}>
+    <Routes><Route path="/horses/:id" element={<HorseProfile />} /></Routes></MemoryRouter>);
+  const opener = await viewButton();
+  expect(screen.queryByRole("button", { name: "Retry publication" })).toBeNull();
+  expect(screen.queryByText(shown.text)).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(opener);
+  fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
+  expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
+  const [original, fresh] = api.post.mock.calls;
+  expect(fresh[0]).toBe(publishPath);
+  expect(fresh[1].request_id).not.toBe(original[1].request_id);
+  expect(fresh[2]).toMatchObject({ _expectedUser: "new-manager", _expectedBarn: "barn" });
+});
+
+test("R006 a no_audience preview offers no publication or delivery claim", async () => {
+  readySessions(() => [firstWork]);
+  preview.mockRejectedValue({ response: { status: 409, data: { detail: { code: "no_audience" } } } });
+  page();
+  fireEvent.click(await viewButton());
+  const panel = await screen.findByRole("region", { name: "Selected update preview" });
+  expect(await within(panel).findByText("This update is no longer ready to preview.")).toBeVisible();
+  expect(within(panel).queryByRole("button", { name: "Publish update" })).toBeNull();
+  expect(panel).not.toHaveTextContent(/published|notice was sent|delivered/i);
+  expect(api.post).not.toHaveBeenCalled();
 });
