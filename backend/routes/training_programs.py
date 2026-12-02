@@ -4,7 +4,7 @@ Every route answers 404 unless ``TRAINING_FEATURES`` names ``programs``.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
@@ -227,9 +227,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             logging.getLogger(__name__).exception("training owner update email event failed for update=%s", update_id)
 
     @router.get("/horses/{horse_id}/training-updates")
-    async def horse_updates(horse_id: str, user=Depends(get_current_user)):
+    async def horse_updates(horse_id: str, user=Depends(get_current_user), view: Optional[Literal["family"]] = None):
         _on()
-        return await updates.owner_updates(db, user, horse_id)
+        return await updates.owner_updates(db, user, horse_id, family=view == "family")
 
     @router.post("/training-work/{work_id}/goals")
     async def link_goals(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
