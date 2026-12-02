@@ -110,3 +110,103 @@ test("a stale brief, a changed session, or a malformed preview cannot be shown a
   expect(await screen.findByText("The preview could not be loaded.")).toBeInTheDocument();
   expect(screen.queryByText(shown.text)).toBeNull();
 });
+
+const familyPath = "/horses/juniper/training-updates";
+const publishPath = "/training-work/tpw_a/owner-update";
+const effectivePreview = {
+  ...shown, in_app_audience: { owners: shown.audience, wards: [], reader_count: 1 },
+};
+const publication = {
+  id: "tou_shared", work_id: work.id, horse_id: horse.id, text: shown.text, date: day, cadence: "weekly",
+  preview_version: shown.preview_version, revision: 1, published_at: "2026-10-10T12:00:00Z",
+  audience_user_ids: ["owner-id"], published_by_user_id: "viewer", corrected: false, changed_since_shared: false,
+  delivery: { state: "published", visible_in_app: true, notice: "not_sent" },
+};
+
+test("R006 an independently owning staff reader sees the published family copy on HorseProfile Training", async () => {
+  const otherReads = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => {
+    if (url !== familyPath) return otherReads(url, config);
+    return Promise.resolve({ data: { horse_id: horse.id, items: config?.params?.view === "family"
+      ? [{ id: "family-rev", horse_id: horse.id, work_id: work.id, text: "Family revision.", revision: 1,
+        date: day, delivery: { state: "published", visible_in_app: true, notice: "not_sent" } }]
+      : [{ ...publication, text: "Previous recipient's revision." }] } });
+  });
+  page("barn_owner");
+  await screen.findByText("No records yet.");
+  await waitFor(() => expect(screen.queryByText("Family revision.")).not.toBeNull());
+  expect(screen.queryByText("Previous recipient's revision.")).toBeNull();
+  expect(screen.queryByRole("button", { name: /publish|preview update for session/i })).toBeNull();
+});
+
+test("R006 a changed preview requires a fresh deliberate publish even when the accepted words are identical", async () => {
+  const newOwners = [{ user_id: "new-owner", name: "Dara" }];
+  const fresh = { ...effectivePreview, preview_version: "changed-audience-digest", audience: newOwners,
+    in_app_audience: { owners: newOwners, wards: [], reader_count: 1 } };
+  preview.mockResolvedValueOnce({ data: effectivePreview }).mockResolvedValue({ data: fresh });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "preview_changed", message: "Preview it again.", current: fresh,
+  } } } }).mockResolvedValue({ data: { ...publication, preview_version: fresh.preview_version, audience_user_ids: ["new-owner"] } });
+  page();
+  fireEvent.click(await viewButton());
+  expect(await screen.findByText(shown.text)).toBeVisible();
+  const publishButton = () => screen.queryByRole("button", { name: /publish.*update/i });
+  expect(publishButton()).not.toBeNull();
+  await act(async () => { fireEvent.click(publishButton()); });
+  // The conflict may supply the new preview itself or ask the operator to reopen it.
+  if (!screen.queryByText("Dara")) fireEvent.click(await viewButton());
+  expect(await screen.findByText("Dara")).toBeVisible();
+  await waitFor(() => expect(publishButton()).toBeEnabled());
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(publishButton());
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const [first, second] = api.post.mock.calls;
+  expect(first[0]).toBe(publishPath);
+  expect(first[1]).toEqual({ request_id: expect.any(String), preview_version: shown.preview_version });
+  expect(second[0]).toBe(publishPath);
+  expect(second[1]).toEqual({ request_id: expect.any(String), preview_version: fresh.preview_version });
+  expect(second[1].request_id).not.toBe(first[1].request_id);
+});
+
+test("R006 preview explains guardian counts for each addressed minor and counts each eligible reader once", async () => {
+  // Chris owns and stands for both. A second guardian stands for Sam. Neither minor may read this publisher.
+  const tia = { user_id: "kid_1", name: "Tia Lee" };
+  const sam = { user_id: "kid_2", name: "Sam Lee" };
+  preview.mockResolvedValue({ data: { ...shown, audience: [...shown.audience, tia, sam],
+    in_app_audience: { owners: shown.audience, wards: [{ ...tia, guardian_count: 1 }, { ...sam, guardian_count: 2 }],
+      reader_count: 2 } } });
+  page("barn_manager");
+  fireEvent.click(await viewButton());
+  const panel = await screen.findByRole("region", { name: "Selected update preview" });
+  expect(panel).toHaveTextContent(shown.text);
+  expect(panel).toHaveTextContent(/Tia Lee[’']s eligible guardians\s*:\s*1\b/i);
+  expect(panel).toHaveTextContent(/Sam Lee[’']s eligible guardians\s*:\s*2\b/i);
+  expect(panel).toHaveTextContent(/eligible readers\s*:\s*2\b|\b2 eligible readers/i);
+  const eligibleOwners = within(panel).getByRole("list", { name: /eligible owners/i });
+  expect(within(eligibleOwners).getByText("Chris")).toBeVisible();
+  expect(eligibleOwners).not.toHaveTextContent(/Tia|Sam/i);
+  expect(panel).not.toHaveTextContent(/delivered|queued|owner-id|kid_[12]|Private notes/i);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("R006 a pending publication cannot carry its receipt into a different active role", async () => {
+  let settle;
+  preview.mockResolvedValue({ data: effectivePreview });
+  api.post.mockImplementation(() => new Promise(resolve => { settle = resolve; }));
+  const view = page();
+  fireEvent.click(await viewButton());
+  await screen.findByText(shown.text);
+  const publish = screen.queryByRole("button", { name: /publish.*update/i });
+  expect(publish).not.toBeNull();
+  fireEvent.click(publish);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  mockPerson = { ...mockPerson, role: "groom" };
+  view.rerender(<MemoryRouter initialEntries={["/horses/juniper?tab=training"]}>
+    <Routes><Route path="/horses/:id" element={<HorseProfile />} /></Routes></MemoryRouter>);
+  await screen.findByText("No records yet.");
+  await act(async () => settle({ data: publication }));
+  expect(screen.queryByText(shown.text)).toBeNull();
+  expect(screen.queryByText(/\bpublished\b/i)).toBeNull();
+  expect(screen.queryByRole("button", { name: /publish.*update/i })).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

@@ -111,3 +111,12 @@ test("R006 a staff history returned on an owner's route cannot expose a previous
   expect(screen.queryByText(shared.text)).toBeNull();
   expect(screen.queryByRole("region", { name: "Training program updates" })).toBeNull();
 });
+
+test("R006 the full family ledger requests the published family projection under its active identity", async () => {
+  updates.mockResolvedValue(listed(shared));
+  page("rider", false);
+  expect(await screen.findByText(shared.text)).toBeVisible();
+  expect(api.get).toHaveBeenCalledWith(updatesPath, expect.objectContaining({
+    _expectedUser: "viewer", _expectedBarn: "barn", params: expect.objectContaining({ view: "family" }),
+  }));
+});
