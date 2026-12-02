@@ -221,3 +221,20 @@ def test_exact_retry_preserves_a_later_private_decision_with_the_predecessor_mar
                                  "payload_snapshot.training_update_id": {"$exists": True}})
     recorded = sorted(event["payload_snapshot"]["training_update_id"] for event in events)
     assert recorded == sorted([first["id"], replacement["id"]])
+
+
+def test_next_decision_replaces_revision_two_when_its_predecessor_was_not_retired(
+        client, done, isolated_app_database):
+    first, accepted, _, second = interrupted_replacement(client, done, isolated_app_database)
+    corrected = ok(act(client, accepted, "correction", "third-correction", field="segments",
+                       value=[{"category": "ride", "measured_minutes": 15}], reason="Correct the minutes"))
+    third_decision = ok(act(client, corrected, "brief-update", "third-accept", decision="accept",
+                            text="Fifteen minutes of riding."))
+    shown = ok(preview(client, third_decision))
+    assert shown["replaces_update_id"] == second["id"]
+    third = ok(publish(client, third_decision, shown["preview_version"], rid="third-publication"))
+    assert third["revision"] == 3
+    assert isolated_app_database.training_owner_updates.find_one({"id": second["id"]})["superseded_by"] == third["id"]
+    assert [r["id"] for r in ok(family(client, h("owner_pu")))["items"]] == [third["id"]]
+    history = ok(client.get(f"/api/horses/{done['horse_id']}/training-updates", headers=h("manager_pu")))["items"]
+    assert [r["id"] for r in history] == [third["id"], second["id"], first["id"]]

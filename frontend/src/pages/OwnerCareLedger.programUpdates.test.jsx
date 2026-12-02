@@ -120,3 +120,26 @@ test("R006 the full family ledger requests the published family projection under
     _expectedUser: "viewer", _expectedBarn: "barn", params: expect.objectContaining({ view: "family" }),
   }));
 });
+
+test.each([["Refresh training notes", true], ["Refresh care", false]])(
+  "R006 %s refreshes the mounted family publication read for this horse and actor", async (action, purpose) => {
+    const corrected = { ...shared, id: "tou_2", text: "Today we practised turns.", revision: 2, corrected: true };
+    updates.mockResolvedValueOnce(listed(shared)).mockResolvedValueOnce(listed(corrected)).mockResolvedValueOnce(listed());
+    page("horse_owner", purpose);
+    expect(await screen.findByText(shared.text)).toBeVisible();
+    expect(updates).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    await waitFor(() => expect(updates).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(corrected.text)).toBeVisible();
+    expect(screen.queryByText(shared.text)).toBeNull();
+    if (purpose) expect(screen.getByText(/No shared training logs, lesson summaries or plan summaries/)).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh updates" }));
+    expect(await screen.findByText("No training program updates have been shared here.")).toBeVisible();
+    const scoped = expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" });
+    const readsOf = path => api.get.mock.calls.filter(([url]) => url === path);
+    expect(readsOf("/horse-ledger/juniper/owner-summary")).toEqual(Array(2).fill(["/horse-ledger/juniper/owner-summary", scoped]));
+    expect(readsOf(updatesPath)).toEqual(Array(3).fill([updatesPath, expect.objectContaining({
+      _expectedUser: "viewer", _expectedBarn: "barn", params: { view: "family" },
+    })]));
+  });

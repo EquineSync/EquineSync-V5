@@ -143,3 +143,97 @@ test("R006 a selected work notes save preserves exact retry of its unconfirmed p
   expect(api.post).toHaveBeenCalledTimes(2);
   expect(api.put).toHaveBeenCalledTimes(1);
 });
+
+function deferredReply() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+test.each(["pending return", "notes conflict", "changed decision"])(
+  "R006 selected work binds its publication retry to the reread decision after %s", async scenario => {
+    const original = { ...completed, completion: { ...completed.completion, notes: null,
+      notes_pending: true, brief_update: decision } };
+    const queue = row => ({ data: { date: day, open: [], outside_enrollment: [],
+      settled_for_this_day: [row], truncated: false } });
+    const reread = deferredReply();
+    const queues = jest.fn().mockResolvedValueOnce(queue(original)).mockReturnValueOnce(reread.promise);
+    const lost = deferredReply();
+    const newer = { ...decision, text: "A different accepted brief.", decided_at: day + "T12:10:00Z" };
+    // A lost reply may follow a committed publish. Another operator can also have
+    // added the notes, or corrected the work and accepted a different brief.
+    let current = { ...original, completion: { ...original.completion, brief_update: {
+      ...decision, published: true, published_update_id: receipt.id,
+    } } };
+    if (scenario === "notes conflict") current = { ...current, version: original.version + 1,
+      completion: { ...current.completion, notes: "Notes already recorded.", notes_pending: false,
+        notes_added_at: day + "T12:03:00Z", notes_added_by_user_id: "coach" } };
+    if (scenario === "changed decision") current = { ...original, version: original.version + 2,
+      completion: { ...original.completion, brief_update: newer } };
+    const freshPreview = { ...preview, text: newer.text, preview_version: "new-decision-digest" };
+    const previews = jest.fn().mockResolvedValueOnce({ data: preview });
+    if (scenario === "changed decision") previews.mockResolvedValue({ data: freshPreview });
+    else previews.mockRejectedValue({ response: { status: 409, data: { detail: { code: "already_published" } } } });
+    api.get.mockImplementation(async url => {
+      if (url === "/training-programs") return { data: { items: [] } };
+      if (url === "/training/loggable-horses") return { data: { date: day, restricted: false, horse_ids: null } };
+      if (url === "/horses") return { data: [{ id: original.horse_id, name: "Comet" }] };
+      if (url === "/training-work/queue") return queues();
+      if (url === publishPath + "/preview") return previews();
+      return { data: [] };
+    });
+    api.post.mockReset().mockReturnValueOnce(lost.promise).mockResolvedValueOnce({ data: receipt });
+    api.put.mockReset().mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+      code: "work_changed", message: "This work changed. Review it again.", current,
+    } } } });
+    render(<MemoryRouter><Training /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "Training work" }));
+    fireEvent.click(await screen.findByRole("button", { name: /review session/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview owner update" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
+    const [approval] = api.post.mock.calls;
+    expect(approval).toEqual([publishPath, { request_id: expect.any(String), preview_version: preview.preview_version },
+      expect.objectContaining({ _expectedUser: "coach", _expectedBarn: "barn" })]);
+
+    const loseResponse = () => act(async () => { lost.reject({ response: { status: 503 } }); });
+    if (scenario !== "pending return") {
+      await loseResponse();
+      expect(await screen.findByRole("button", { name: "Retry publication" })).toBeEnabled();
+    }
+    if (scenario === "notes conflict") {
+      fireEvent.change(screen.getByRole("textbox", { name: "Session notes" }), { target: { value: "My later notes" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save notes" }));
+      expect(await screen.findByText(/The session changed\. Return to the queue/)).toBeVisible();
+      expect(api.put).toHaveBeenCalledWith(workPath + "/notes", expect.objectContaining({ version: original.version }),
+        expect.objectContaining({ _expectedUser: "coach", _expectedBarn: "barn" }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Return to queue" }));
+    await waitFor(() => expect(queues).toHaveBeenCalledTimes(2));
+    if (scenario === "pending return") await loseResponse();
+    expect(screen.queryByRole("button", { name: "Retry publication" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Selected update preview" })).toBeNull();
+    const scopedQueue = ["/training-work/queue", expect.objectContaining({
+      params: { date: day }, _expectedUser: "coach", _expectedBarn: "barn",
+    })];
+    expect(api.get.mock.calls.filter(([url]) => url === scopedQueue[0])).toEqual([scopedQueue, scopedQueue]);
+    await act(async () => reread.resolve(queue(current)));
+    fireEvent.click(await screen.findByRole("button", { name: /review session/i }));
+    expect(api.post).toHaveBeenCalledTimes(1);
+    if (scenario === "changed decision") {
+      expect(screen.queryByRole("button", { name: "Retry publication" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Preview owner update" }));
+      const region = await screen.findByRole("region", { name: "Selected update preview" });
+      expect(await within(region).findByText(newer.text)).toBeVisible();
+      expect(within(region).queryByText(text)).toBeNull();
+      expect(within(region).getByRole("button", { name: "Publish update" })).toBeEnabled();
+      expect(api.post).toHaveBeenCalledTimes(1);
+      return;
+    }
+    if (scenario === "notes conflict") expect(screen.getByText("Notes already recorded.")).toBeVisible();
+    // The marker confirms a publication exists; only replay of this request confirms its own receipt.
+    expect(screen.queryByText("Update published in EquineSync.")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry publication" })).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Retry publication" }));
+    expect(await screen.findByText("Update published in EquineSync.")).toBeVisible();
+    expect(api.post.mock.calls).toEqual([approval, approval]);
+  });

@@ -252,3 +252,62 @@ def test_minor_family_read_finds_the_permitted_update_beyond_200_withheld_sessio
     assert latest["text"] not in str(items)
     new_events = list(db.audit_log.find({**audit, "_id": {"$nin": previous}}))
     assert [e["metadata"] for e in new_events] == [{"kind": "training", "hidden": 201, "shown": 1}]
+
+
+def test_verification_after_publication_does_not_add_a_direct_reader_to_new_copy(
+        client, done, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "true")
+    owners(db, "owner_pu", "owner_b")
+    # Retain a publication with the actual pre-stamp schema, independent of the
+    # internal field name chosen for future direct-reader snapshots.
+    legacy = share(client, done, "legacy")
+    publications = db.training_owner_updates
+    legacy_fields = ("id barn_id work_id horse_id enrollment_id date text revision replaces_update_id superseded_by "
+                     "brief_decided_at audience_user_ids preview_version cadence published_at published_by_user_id "
+                     "delivery request_id author_may_reach_minors").split()
+    old_row = publications.find_one({"id": legacy["id"]}, dict.fromkeys(legacy_fields, 1))
+    publications.replace_one({"_id": old_row["_id"]}, old_row)
+
+    later = next_session(client, done, 2)
+    db.users.update_one({"id": "owner_b"}, {"$set": {"email_verified": False}})
+    shown = ok(preview(client, later))
+    assert {p["user_id"] for p in shown["audience"]} == {"owner_pu", "owner_b"}
+    assert [p["user_id"] for p in shown["in_app_audience"]["owners"]] == ["owner_pu"]
+    assert shown["in_app_audience"]["reader_count"] == 1
+    receipt = ok(publish(client, later, shown["preview_version"], rid="one-direct-reader"))
+    assert set(receipt["audience_user_ids"]) == {"owner_pu", "owner_b"}
+    assert family(client, h("owner_b")).status_code == 403
+    db.users.update_one({"id": "owner_b"}, {"$set": {"email_verified": True}})
+    assert [r["id"] for r in ok(family(client, h("owner_b")))["items"]] == [legacy["id"]]
+    direct = ok(family(client, h("owner_pu")))["items"]
+    assert {r["id"] for r in direct} == {legacy["id"], receipt["id"]}
+    stamp_keys = publications.find_one({"id": receipt["id"]}).keys() - old_row.keys()
+    assert stamp_keys and stamp_keys.isdisjoint(shown)
+    assert all(stamp_keys.isdisjoint(row) and "audience_user_ids" not in row for row in direct)
+    owners(db, "owner_b")
+    assert family(client, h("owner_pu")).status_code == 404
+
+
+def test_later_verified_co_owner_reads_as_guardian_only_for_the_addressed_ward(
+        client, done, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "true")
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    parent = account(db, "parent_a3", "parent", "Kim Lee")
+    account(db, "kid_1", "rider", "Tia Lee", minor=True)
+    account(db, "other_guardian", "parent", "Sam Lee")
+    link(db, "kid_1", "other_guardian")
+    link(db, "kid_1", "parent_a3")
+    owners(db, "parent_a3", "kid_1")
+    db.users.update_one({"id": "parent_a3"}, {"$set": {"email_verified": False}})
+    # The manager cannot address the minor directly. Only the other guardian is eligible today.
+    shown = ok(preview(client, done, "manager_pu"))
+    assert shown["in_app_audience"] == {"owners": [], "reader_count": 1, "wards": [
+        {"user_id": "kid_1", "name": "Tia Lee", "guardian_count": 1}]}
+    receipt = ok(publish(client, done, shown["preview_version"], user="manager_pu"))
+    db.users.update_one({"id": "parent_a3"}, {"$set": {"email_verified": True}})
+    [row] = ok(family(client, parent))["items"]
+    assert (row["id"], row.get("for_child"), row["text"]) == (receipt["id"], "Tia", f"For Tia: {receipt['text']}")
+    db.guardian_links.update_one({"id": "link-kid_1-parent_a3"}, {"$set": {"status": "revoked"}})
+    assert ok(family(client, parent))["items"] == []
