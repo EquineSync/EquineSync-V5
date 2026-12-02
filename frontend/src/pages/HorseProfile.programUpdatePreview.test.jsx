@@ -659,7 +659,7 @@ test("R006 a returning Training visit reports an excluded exact retry after its 
   const outcome = "This update is no longer ready to preview.";
   const firstAction = { name: /preview update for session 2.*enr-foundation/i };
   const secondAction = { name: /preview update for session 2.*enr-jumping/i };
-  let rejectRetry, resolveReturningChoices;
+  let rejectRetry, resolveReturningChoices, resolveFreshChoices;
   let ready = [firstWork];
   readySessions(() => ready, true);
   api.post.mockRejectedValueOnce(denied(503))
@@ -679,7 +679,13 @@ test("R006 a returning Training visit reports an excluded exact retry after its 
   const ordinary = api.get.getMockImplementation();
   api.get.mockImplementation((url, config) => {
     if (url === optionsPath && !resolveReturningChoices) {
-      return new Promise(resolve => { resolveReturningChoices = resolve; });
+      // Capture the already-generated page. Network delivery crosses the exclusion.
+      const oldPage = scopedOptions(horse.id, config.params.date, ready, true);
+      return new Promise(resolve => { resolveReturningChoices = () => resolve(oldPage); });
+    }
+    if (url === optionsPath && !resolveFreshChoices) {
+      const newPage = scopedOptions(horse.id, config.params.date, ready, true);
+      return new Promise(resolve => { resolveFreshChoices = () => resolve(newPage); });
     }
     return ordinary(url, config);
   });
@@ -706,14 +712,28 @@ test("R006 a returning Training visit reports an excluded exact retry after its 
   expectOldPreviewHidden();
   expect(within(chooser).queryByText(outcome)).toBeNull();
 
-  await act(async () => resolveReturningChoices(scopedOptions(horse.id, day, ready, true)));
+  const replacementStarted = Boolean(resolveFreshChoices);
+  await act(async () => resolveReturningChoices());
+  expect(within(chooser).queryByRole("button", firstAction)).toBeNull();
+  expectOldPreviewHidden();
+  expect(within(chooser).queryByText(outcome)).toBeNull();
+  expect(within(chooser).queryByRole("button", secondAction)).toBeNull();
+  const loads = () => api.get.mock.calls.filter(([url]) => url === optionsPath);
+  expect(replacementStarted).toBe(true);
+  expect(loads()).toHaveLength(3);
+  expect(loads()[2]).toEqual([optionsPath,
+    expect.objectContaining({ params: { date: day }, _expectedUser: "viewer", _expectedBarn: "barn" })]);
+  await act(async () => resolveFreshChoices());
   const next = await within(chooser).findByRole("button", secondAction);
-  expect(await within(chooser).findByText(outcome)).toBeVisible();
+  const notice = await within(chooser).findByText(outcome);
+  expect(notice).toBeVisible();
+  expect(notice).toHaveFocus();
   expectOldPreviewHidden();
   expect(within(chooser).queryByRole("button", firstAction)).toBeNull();
   fireEvent.click(next);
   expect(await within(chooser).findByText("Jumping session.")).toBeVisible();
   expect(api.get).toHaveBeenCalledWith(`/training-work/${secondWork.id}/owner-update/preview`,
     expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" }));
+  expect(loads()).toHaveLength(3);
   expect(api.post.mock.calls).toEqual([original, original]);
 });
