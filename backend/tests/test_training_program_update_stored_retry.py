@@ -67,3 +67,78 @@ def test_family_read_before_exact_replay_hides_only_the_replaced_revision(client
     history = ok(client.get(f"/api/horses/{done['horse_id']}/training-updates", headers=h("manager_pu")))["items"]
     assert {r["id"]: r["text"] for r in history} == {r["id"]: r["text"] for r in (independent, first, replacement)}
     assert stored() == before
+
+
+def test_family_read_keeps_one_visible_revision_during_a_same_owner_replacement(
+        client, done, isolated_app_database, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from pymongo.monitoring import CommandListener
+
+    from core import training_program_updates as updates
+    from core.db import mongo_url
+    from core.mongo import mongo_client_kwargs
+
+    independent = share(client, next_session(client, done, 2), "other-work")
+    first = share(client, done, "first-publication")
+    corrected = ok(act(client, done, "correction", "correct-work", field="segments",
+                       value=[{"category": "lunge", "measured_minutes": 20}], reason="Correct the activity"))
+    accepted = ok(act(client, corrected, "brief-update", "accept-correction",
+                      decision="accept", text="Worked on the lunge."))
+    shown = ok(preview(client, accepted))
+    assert shown["replaces_update_id"] == first["id"]
+
+    def read_family():
+        return ok(family(client, h("owner_pu")))["items"]
+
+    before = read_family()
+    assert {row["id"] for row in before} == {independent["id"], first["id"]}
+    publications = isolated_app_database.training_owner_updates
+    read_batch, resume, timed_out = Event(), Event(), Event()
+
+    class FamilyBatch(CommandListener):
+        def started(self, event):
+            pass
+
+        def failed(self, event):
+            pass
+
+        def succeeded(self, event):
+            # Motor runs this callback on its database worker, outside the app loop.
+            cursor = event.reply.get("cursor", {})
+            if (not read_batch.is_set() and cursor.get("ns") == publications.full_name
+                    and any(row.get("id") == first["id"] for row in cursor.get("firstBatch", []))):
+                read_batch.set()
+                if not resume.wait(20):
+                    timed_out.set()
+
+    # Observe the real route's read on the same DB. The writer keeps its ordinary
+    # connection. This watches a server reply for either a find or an aggregation.
+    observer = AsyncIOMotorClient(mongo_url, event_listeners=[FamilyBatch()], **mongo_client_kwargs(mongo_url))
+    family_projection = updates.owner_updates
+
+    async def observed_projection(db, *args, **kwargs):
+        return await family_projection(observer[db.name], *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+            patch.setattr(updates, "owner_updates", observed_projection)
+            pending = pool.submit(read_family)
+            try:
+                assert read_batch.wait(10), "Family GET did not reach its first publication batch"
+                replacement = ok(publish(client, accepted, shown["preview_version"], rid="replace-during-read"))
+                assert publications.find_one({"id": first["id"]})["superseded_by"] == replacement["id"]
+            finally:
+                resume.set()
+            during = pending.result(timeout=10)
+            assert not timed_out.is_set(), "Family GET resumed before the replacement committed"
+    finally:
+        observer.close()
+
+    after = read_family()
+    assert {row["id"] for row in after} == {independent["id"], replacement["id"]}
+    assert [row["text"] for row in after if row["work_id"] == done["id"]] == [shown["text"]]
+    assert [row["text"] for row in during if row["id"] == independent["id"]] == [independent["text"]]
+    assert during in (before, after), "Family history lost a visible revision during replacement"

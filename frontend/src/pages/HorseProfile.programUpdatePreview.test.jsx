@@ -525,3 +525,57 @@ test("R006 a staff co-owner publishing a replacement refreshes the mounted famil
   expect(screen.getByText("Update published in EquineSync.")).toHaveFocus();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+test("R006 a confirmed receipt survives its chooser refresh but waits for access on a returning Training visit", async () => {
+  const receipt = "Update published in EquineSync.";
+  const context = `Enrollment ${firstWork.enrollment_id}`;
+  let finishRefresh, failReturn;
+  readySessions(() => [firstWork, secondWork]);
+  const ordinary = api.get.getMockImplementation();
+  const choices = jest.fn()
+    .mockResolvedValueOnce(scopedOptions(horse.id, day, [firstWork, secondWork]))
+    .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }))
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { failReturn = reject; }))
+    .mockResolvedValueOnce(scopedOptions(horse.id, day, [secondWork]))
+    .mockRejectedValueOnce(denied(404));
+  api.get.mockImplementation((url, config) => url === optionsPath ? choices(config) : ordinary(url, config));
+  api.post.mockResolvedValueOnce({ data: publication });
+
+  page();
+  fireEvent.click(await screen.findByRole("button", { name: new RegExp(context) }));
+  fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
+  await waitFor(() => expect(finishRefresh).toEqual(expect.any(Function)));
+  expect(screen.getByText(receipt)).toHaveFocus();
+  expect(screen.getByText(context)).toBeVisible();
+  await act(async () => finishRefresh(scopedOptions(horse.id, day, [secondWork])));
+  expect(screen.getByText(receipt)).toBeVisible();
+  async function returnToTraining() {
+    fireEvent.click(screen.getByRole("button", { name: "Feed" }));
+    await screen.findByTestId("horse-feed-panel");
+    fireEvent.click(screen.getByRole("button", { name: "Training" }));
+  }
+  await returnToTraining();
+  await waitFor(() => expect(failReturn).toEqual(expect.any(Function)));
+
+  function expectReceiptHidden() {
+    for (const text of [receipt, context]) {
+      for (const copy of screen.queryAllByText(text)) expect(copy).not.toBeVisible();
+    }
+    expect(screen.queryByRole("button", { name: "Publish update" })).toBeNull();
+  }
+  expectReceiptHidden();
+  await act(async () => failReturn(denied(503)));
+  const failure = await screen.findByText("Owner update previews could not be loaded.");
+  expectReceiptHidden();
+  fireEvent.click(within(failure.closest('[role="alert"]')).getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(receipt)).toHaveFocus();
+  expect(screen.getByText(context)).toBeVisible();
+  await returnToTraining();
+  expect(await screen.findByText("These previews are unavailable.")).toBeVisible();
+  expectReceiptHidden();
+  for (const [config] of choices.mock.calls) {
+    expect(config).toMatchObject({ params: { date: day }, _expectedUser: "viewer", _expectedBarn: "barn" });
+  }
+  expect(api.post.mock.calls).toEqual([[publishPath, { preview_version: shown.preview_version, request_id: expect.any(String) },
+    expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]]);
+});
