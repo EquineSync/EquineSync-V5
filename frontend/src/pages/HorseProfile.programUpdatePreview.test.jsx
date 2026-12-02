@@ -643,3 +643,66 @@ test("R006 a confirmed receipt survives its chooser refresh but waits for access
   expect(api.post.mock.calls).toEqual([[publishPath, { preview_version: shown.preview_version, request_id: expect.any(String) },
     expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]]);
 });
+
+test("R006 a returning Training visit reports an excluded exact retry after its dated choices are authorized", async () => {
+  const outcome = "This update is no longer ready to preview.";
+  const firstAction = { name: /preview update for session 2.*enr-foundation/i };
+  const secondAction = { name: /preview update for session 2.*enr-jumping/i };
+  let rejectRetry, resolveReturningChoices;
+  let ready = [firstWork];
+  readySessions(() => ready, true);
+  api.post.mockRejectedValueOnce(denied(503))
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRetry = reject; }));
+
+  page();
+  fireEvent.click(await screen.findByRole("button", firstAction));
+  fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry publication" }));
+  const [original, retry] = api.post.mock.calls;
+  expect(original).toEqual([publishPath, { request_id: expect.any(String), preview_version: shown.preview_version },
+    expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]);
+  expect(retry).toEqual(original);
+  fireEvent.click(screen.getByRole("button", { name: "Feed" }));
+  await screen.findByTestId("horse-feed-panel");
+
+  const ordinary = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => {
+    if (url === optionsPath && !resolveReturningChoices) {
+      return new Promise(resolve => { resolveReturningChoices = resolve; });
+    }
+    return ordinary(url, config);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Training" }));
+  await waitFor(() => expect(resolveReturningChoices).toEqual(expect.any(Function)));
+  const chooser = screen.getByRole("region", { name: "Owner update previews" });
+  const returningOptions = api.get.mock.calls.filter(([url]) => url === optionsPath).at(-1);
+  expect(returningOptions).toEqual([optionsPath,
+    expect.objectContaining({ params: { date: day }, _expectedUser: "viewer", _expectedBarn: "barn" })]);
+
+  function expectOldPreviewHidden() {
+    expect(within(chooser).queryByText(shown.text)).toBeNull();
+    expect(within(chooser).queryByText(`Enrollment ${firstWork.enrollment_id}`)).toBeNull();
+    expect(within(chooser).queryByRole("button", { name: /^(Publish update|Retry publication)$/ })).toBeNull();
+    expect(within(chooser).queryByText("Update published in EquineSync.")).toBeNull();
+  }
+  expectOldPreviewHidden();
+  ready = [secondWork];
+  await act(async () => rejectRetry({ response: { status: 409, data: { detail: {
+    code: "already_published", current: { ...publication, published_by_user_id: "another-manager" },
+  } } } }));
+  expect(within(chooser).getByText("Loading owner update previews…")).toBeVisible();
+  expect(within(chooser).queryByRole("region", { name: "Selected update preview" })).toBeNull();
+  expectOldPreviewHidden();
+  expect(within(chooser).queryByText(outcome)).toBeNull();
+
+  await act(async () => resolveReturningChoices(scopedOptions(horse.id, day, ready, true)));
+  const next = await within(chooser).findByRole("button", secondAction);
+  expect(await within(chooser).findByText(outcome)).toBeVisible();
+  expectOldPreviewHidden();
+  expect(within(chooser).queryByRole("button", firstAction)).toBeNull();
+  fireEvent.click(next);
+  expect(await within(chooser).findByText("Jumping session.")).toBeVisible();
+  expect(api.get).toHaveBeenCalledWith(`/training-work/${secondWork.id}/owner-update/preview`,
+    expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" }));
+  expect(api.post.mock.calls).toEqual([original, original]);
+});
