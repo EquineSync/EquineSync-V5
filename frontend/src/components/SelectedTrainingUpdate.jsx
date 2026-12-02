@@ -1,5 +1,5 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { api, sessionIdentity } from "../lib/api";
+import React, { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { api, sessionIdentity, subscribeAuthorityChanges } from "../lib/api";
 import { readFailure } from "../lib/readFailure";
 import { useRequestIds } from "../lib/riderAssessments";
 import { Cadence, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
@@ -10,6 +10,11 @@ const count = value => Number.isInteger(value) && value >= 0;
 const hasOwnerId = person => nonempty(person?.user_id);
 const ownerLabel = person => nonempty(person.name) ? person.name : "Name unavailable";
 const noop = () => {};
+const noSubscription = () => noop;
+const sessionVersion = () => sessionIdentity?.version() ?? 0;
+export function usePublicationSession() {
+  return useSyncExternalStore(subscribeAuthorityChanges || noSubscription, sessionVersion);
+}
 
 export function hasUnpublishedBrief(row) {
   const brief = row.completion?.brief_update;
@@ -23,7 +28,7 @@ function validPreview(preview, work) {
     Array.isArray(preview.audience) && preview.audience.length > 0 && preview.audience.every(hasOwnerId) &&
     Array.isArray(effective?.owners) && effective.owners.every(hasOwnerId) &&
     Array.isArray(effective.wards) && effective.wards.every(ward => hasOwnerId(ward) && count(ward.guardian_count)) &&
-    count(effective.reader_count);
+    count(effective.reader_count) && effective.reader_count > 0;
 }
 
 function matchesPublication(receipt, work, preview) {
@@ -34,7 +39,8 @@ function matchesPublication(receipt, work, preview) {
     receipt.delivery.notice === (preview.notice || "not_sent");
 }
 
-export function SelectedTrainingUpdate({ work, onSignedOut, onClose, disabled = false, onPendingChange = noop }) {
+export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, onClose, disabled = false,
+  foreground = true, onPublicationChange = noop }) {
   const path = `/training-work/${encodeURIComponent(work.id)}/owner-update`;
   const { id, date } = work;
   const load = useCallback(async config => {
@@ -62,12 +68,13 @@ export function SelectedTrainingUpdate({ work, onSignedOut, onClose, disabled = 
   useLayoutEffect(() => {
     if (read.status === "signedOut") onSignedOut();
   }, [read.status, onSignedOut]);
-  useLayoutEffect(() => { outcome.current?.focus(); }, [result, read.status]);
+  useLayoutEffect(() => { if (foreground) outcome.current?.focus(); }, [foreground, result, read.status]);
 
   const preview = result?.preview || read.data;
   const unresolved = result?.kind === "posting" || result?.kind === "unconfirmed";
   async function publish() {
-    if (disabled || posting.current || read.status !== "ready" || !preview) return;
+    if (disabled || !foreground || posting.current || read.status !== "ready" || !preview ||
+        read.session !== sessionIdentity?.version()) return;
     const current = read.capture();
     const session = sessionIdentity?.version();
     const active = () => mounted.current && current() && session === sessionIdentity?.version();
@@ -75,14 +82,14 @@ export function SelectedTrainingUpdate({ work, onSignedOut, onClose, disabled = 
     const version = preview.preview_version;
     const requestId = idFor([work.id, version]);
     posting.current = true;
-    onPendingChange(true);
+    onPublicationChange("pending");
     setResult({ kind: "posting", preview });
     try {
       const { data } = await api.post(path, { request_id: requestId, preview_version: version }, read.requestConfig);
       if (!active()) return;
       if (!matchesPublication(data, work, preview)) throw new Error("Unconfirmed publication");
       setResult({ kind: "published", receipt: data });
-      onPendingChange(false);
+      onPublicationChange("published");
     } catch (error) {
       if (!active()) return;
       const status = readFailure(error);
@@ -91,14 +98,14 @@ export function SelectedTrainingUpdate({ work, onSignedOut, onClose, disabled = 
         onSignedOut();
       } else if (status === "refused") {
         setResult({ kind: "refused" });
-        onPendingChange(false);
+        onPublicationChange(null);
       } else if (error?.response?.status === 409 || error?.response?.status === 422) {
         reset();
         const fresh = detail?.code === "preview_changed" && validPreview(detail.current, work) &&
           detail.current.preview_version !== version ? detail.current : null;
         setResult({ kind: "changed", preview: fresh });
         if (!fresh) read.retry();
-        onPendingChange(false);
+        onPublicationChange(null);
       } else {
         setResult({ kind: "unconfirmed", preview });
       }
@@ -119,6 +126,16 @@ export function SelectedTrainingUpdate({ work, onSignedOut, onClose, disabled = 
     content = <p ref={outcome} tabIndex={-1} role="status">This preview is unavailable.</p>;
   } else if (!preview) {
     content = <p ref={outcome} tabIndex={-1} role="status">This update is no longer ready to preview.</p>;
+  } else if (unresolved) {
+    content = <>
+      <p>Session {work.slot} · {work.date}</p>
+      {result.kind === "posting" ? <p role="status">Publishing update…</p> : <>
+        <p ref={outcome} tabIndex={-1} role="alert">
+          Publication could not be confirmed. Retry this publication to check its result.
+        </p>
+        <button type="button" className="btn-primary min-h-[44px]" disabled={disabled} onClick={publish}>Retry publication</button>
+      </>}
+    </>;
   } else {
     const audience = preview.in_app_audience;
     content = <>
@@ -136,28 +153,30 @@ export function SelectedTrainingUpdate({ work, onSignedOut, onClose, disabled = 
       <Cadence value={preview.cadence} />
       {preview.will_send_notice === false && <p>No routine notice accompanies publication.</p>}
       {preview.notice === "per_reader_choice" && <p>Routine email follows each reader’s choice of each update, a daily digest or no email.</p>}
-      {result?.kind === "unconfirmed" && <p ref={outcome} tabIndex={-1} role="alert">
-        Publication could not be confirmed. Retry this publication to check its result.
-      </p>}
-      {result?.kind === "posting" && <p role="status">Publishing update…</p>}
-      <button type="button" className="btn-primary min-h-[44px]" disabled={disabled || result?.kind === "posting"} onClick={publish}>
-        {result?.kind === "unconfirmed" ? "Retry publication" : "Publish update"}
-      </button>
+      <button type="button" className="btn-primary min-h-[44px]" disabled={disabled} onClick={publish}>Publish update</button>
     </>;
   }
   return <section aria-label="Selected update preview" className="space-y-2 border-l-2 border-equine-hairline pl-4">
+    {enrollmentContext && preview && read.status === "ready" && result?.kind !== "refused" && <p>{enrollmentContext}</p>}
     {content}
     {onClose && !unresolved && <button type="button" className="btn-secondary min-h-[44px]" onClick={onClose}>Close preview</button>}
   </section>;
 }
 
-export default function WorkUpdatePublication({ work, disabled, onSignedOut }) {
-  const [open, setOpen] = useState(false);
+export default function WorkUpdatePublication(props) {
+  const session = usePublicationSession();
+  return <WorkPublication key={session} {...props} />;
+}
+
+function WorkPublication({ work, disabled, onSignedOut }) {
+  const [status, setStatus] = useState("closed");
   const opener = useRef(null);
-  const close = () => { setOpen(false); opener.current?.focus(); };
+  const close = () => { setStatus("closed"); opener.current?.focus(); };
+  const published = status === "published";
   return <>
-    <button ref={opener} type="button" className="btn-secondary min-h-[44px]" disabled={disabled}
-      aria-expanded={open} onClick={() => setOpen(true)}>Preview owner update</button>
-    {open && <SelectedTrainingUpdate work={work} disabled={disabled} onSignedOut={onSignedOut} onClose={close} />}
+    {!published && <button ref={opener} type="button" className="btn-secondary min-h-[44px]" disabled={disabled}
+      aria-expanded={status === "open"} onClick={() => setStatus("open")}>Preview owner update</button>}
+    {status !== "closed" && <SelectedTrainingUpdate work={work} disabled={disabled} onSignedOut={onSignedOut}
+      onClose={published ? undefined : close} onPublicationChange={phase => { if (phase === "published") setStatus(phase); }} />}
   </>;
 }

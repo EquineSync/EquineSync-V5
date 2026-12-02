@@ -9,7 +9,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: () 
 const day = "2026-10-10";
 const horseId = "horse-a";
 const date = { data: { date: day } };
-const empty = { data: { date: day, truncated: false, settled_for_this_day: [] } };
+const empty = { data: { horse_id: horseId, date: day, truncated: false, items: [] } };
 const denies = (status, detail = "Private reason") => ({ response: { status, data: { detail } } });
 beforeEach(() => api.get.mockReset());
 test.each([403,404])("initial %i owner/horse refusal is neutral and offers no entry", async status => {
@@ -36,8 +36,8 @@ test.each(["owner", "staff"])("the server programs-off answer keeps the %s entry
   await waitFor(() => expect(container).toBeEmptyDOMElement());
 });
 test("a mismatched audience, version or selected text yields no actionable preview", async () => {
-  const row = { id: "w", horse_id: horseId, date: day, slot: 1, state: "completed", completion: { brief_update: { state: "accepted" } } };
-  api.get.mockResolvedValueOnce(date).mockResolvedValueOnce({ data: { ...empty.data, settled_for_this_day: [row] } })
+  const row = { id: "w", enrollment_id: "enr-a", date: day, slot: 1 };
+  api.get.mockResolvedValueOnce(date).mockResolvedValueOnce({ data: { ...empty.data, items: [row] } })
     .mockResolvedValueOnce({ data: { work_id: row.id, date: day, text: "Unconfirmed", audience: [{ user_id: "x", name: "A" }] } });
   render(<TrainingProgramUpdatePreviews horseId={horseId} />);
   fireEvent.click(await screen.findByRole("button", { name: /preview update/i }));

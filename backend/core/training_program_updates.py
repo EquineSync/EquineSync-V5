@@ -151,6 +151,35 @@ async def _family_audience(db, row, owners, sender_ok):
     return display, guardians
 
 
+async def update_options(db, user, horse_id: str, day: str) -> Dict[str, Any]:
+    """Completed, privately accepted decisions for the publisher's selected horse and day."""
+    from core.tenancy import barn_filter
+    tp, work = _tp(), _work()
+    tp._require_program_actor(user)
+    horse = await tp._horse(db, user, horse_id)
+    day = work._day(day, "date")
+    scope = barn_filter(user, {"horse_id": horse["id"], "date": day, "state": work.COMPLETED,
+                               "completion.brief_update.state": "accepted",
+                               "completion.brief_update.stale": {"$in": [False, None]},
+                               "completion.brief_update.published": {"$in": [False, None]}})
+    if not tp._manages(user):
+        scope["trainer_user_id"] = user["id"]
+    # An older publication can be durable even if its work marker was interrupted.
+    # Match the decision, so a freshly accepted replacement is still offered.
+    current_decision = {"from": UPDATES, "localField": "id", "foreignField": "work_id",
+                        "let": {"decision": "$completion.brief_update.decided_at"},
+                        "pipeline": [{"$match": {"barn_id": horse["barn_id"], "superseded_by": None,
+                                                 "$expr": {"$eq": ["$brief_decided_at", "$$decision"]}}},
+                                     {"$project": {"_id": 1}}, {"$limit": 1}], "as": "publication"}
+    limit = work.QUEUE_LIMIT
+    rows = await db[work.WORK].aggregate([
+        {"$match": scope}, {"$sort": {"slot": 1, "id": 1}},
+        {"$lookup": current_decision}, {"$match": {"publication": {"$size": 0}}},
+        {"$limit": limit + 1}, {"$project": {"_id": 0, "id": 1, "enrollment_id": 1, "date": 1, "slot": 1}},
+    ]).to_list(limit + 1)
+    return {"horse_id": horse["id"], "date": day, "items": rows[:limit], "truncated": len(rows) > limit}
+
+
 async def preview(db, user, work_id: str) -> Dict[str, Any]:
     row = await _completed(db, user, work_id)
     shown, _, _ = await _prepare_preview(db, user, row)
@@ -176,6 +205,8 @@ async def _prepare_preview(db, user, row):
     if minor_sender_policy.in_effect():
         sender_ok = await minor_sender_policy.eligible_to_message_minors(db, row["barn_id"], user)
     family, guardians = await _family_audience(db, row, audience, sender_ok)
+    if not family["reader_count"]:
+        raise te._changed("no_audience", "This update has no eligible in-app readers.")
     enrollment = await _tp()._enrollment(db, user, row["enrollment_id"])
     notice = _notice_mode()
     content = {"work_id": row["id"], "barn_id": row["barn_id"], "text": brief["text"], "date": row["date"],
@@ -320,7 +351,7 @@ async def owner_updates(db, user, horse_id: str, *, family: bool = False) -> Dic
     query = {"barn_id": horse["barn_id"], "horse_id": horse["id"]}
     if not staff:
         from core.account_memberships import principal_is_current
-        if family and not principal_is_current(user):
+        if not principal_is_current(user):
             raise HTTPException(404, "Horse not found")
         wards = (await readers.guardian_horses(db, user, care=False)).get(horse["id"], [])
         # Recheck against the owners on the scoped horse used for this read.

@@ -196,6 +196,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await _work_step("training_work.corrected", work.correct, work_id, request, body, user)
 
     # FF-13-R006/R007/R009: owner updates, truthful delivery, goal links.
+    @router.get("/horses/{horse_id}/training-update-options")
+    async def update_options(horse_id: str, date: str, user=Depends(get_current_user)):
+        _on()
+        return await updates.update_options(db, user, horse_id, date)
+
     @router.get("/training-work/{work_id}/owner-update/preview")
     async def update_preview(work_id: str, user=Depends(get_current_user)):
         _on()

@@ -1,60 +1,103 @@
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { Card } from "./Primitives";
 import SignInAgain from "./SignInAgain";
-import { hasUnpublishedBrief, SelectedTrainingUpdate } from "./SelectedTrainingUpdate";
+import { SelectedTrainingUpdate, usePublicationSession } from "./SelectedTrainingUpdate";
 import { ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const noop = () => {};
+const validId = value => typeof value === "string" && value.trim().length > 0;
 
-export default function TrainingProgramUpdatePreviews({ horseId }) {
+// HorseProfile already keys its body by horse, user, role and active barn. Only a
+// started publication (including its receipt) needs to survive leaving Training.
+export function HorseProfileUpdatePreviews({ horseId, active }) {
+  const session = usePublicationSession();
+  const [heldSession, setHeldSession] = useState(null);
+  const retain = useCallback(keep => setHeldSession(keep ? session : null), [session]);
+  if (!active && heldSession !== session) return null;
+  return <div hidden={!active}>
+    <TrainingProgramUpdatePreviews key={session} horseId={horseId} active={active} retain={retain} />
+  </div>;
+}
+
+export default function TrainingProgramUpdatePreviews({ horseId, active = true, retain = noop }) {
   const [selectedDay, setSelectedDay] = useState("");
   const [choice, setChoice] = useState(null);
   const [signedOut, setSignedOut] = useState(false);
   const [publicationPending, setPublicationPending] = useState(false);
   const opener = useRef(null);
+  const dateInput = useRef(null);
+  const workDay = useRef("");
   const endSession = useCallback(() => setSignedOut(true), []);
   function closePreview() {
     setChoice(null);
-    opener.current?.focus();
+    retain(false);
+    (opener.current?.isConnected ? opener.current : dateInput.current)?.focus();
   }
   const load = useCallback(async config => {
-    const day = selectedDay || (await api.get("/training/loggable-horses", config)).data?.date;
+    if (!active) return null;
+    const day = selectedDay || workDay.current || (await api.get("/training/loggable-horses", config)).data?.date;
     if (!DAY.test(day)) throw new Error("Unconfirmed barn date");
-    const { data } = await api.get("/training-work/queue", { ...config, params: { date: day } });
-    if (data?.date !== day || !Array.isArray(data.settled_for_this_day) || typeof data.truncated !== "boolean" ||
-      data.settled_for_this_day.some(row => !row?.id || !row.horse_id || row.date !== day)) {
-      throw new Error("Unconfirmed work queue");
-    }
-    const items = data.settled_for_this_day.filter(row => row.horse_id === horseId && hasUnpublishedBrief(row))
-      .map(({ id, date, slot, horse_id }) => ({ id, date, slot, horse_id }));
-    return { day, items, truncated: data.truncated };
-  }, [selectedDay, horseId]);
+    const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-update-options`,
+      { ...config, params: { date: day } });
+    if (data?.horse_id !== horseId || data.date !== day || typeof data.truncated !== "boolean" ||
+        !Array.isArray(data.items) || data.items.some(row => !validId(row?.id) || !validId(row.enrollment_id) ||
+          row.date !== day || !Number.isInteger(row.slot))) throw new Error("Unconfirmed work options");
+    return data;
+  }, [selectedDay, horseId, active]);
   const read = useProgramRead(load);
+  useLayoutEffect(() => {
+    if (read.status === "signedOut") endSession();
+    if (read.status === "refused" || read.status === "signedOut") {
+      setChoice(null);
+      setPublicationPending(false);
+      retain(false);
+    }
+  }, [read.status, endSession, retain]);
+  function publicationChanged(phase) {
+    setPublicationPending(phase === "pending");
+    retain(Boolean(phase));
+    if (phase === "published") read.retry();
+  }
   if (signedOut) return <SignInAgain testid="work-preview" />;
   const changingDay = read.seen && (read.status === "loading" || read.status === "failed");
   if (read.status !== "ready" && !changingDay) return <ProgramReadStatus read={read} name="Owner update previews"
     unavailable="These previews are unavailable." hideInitialRefusal />;
-  const { day = selectedDay, items = [], truncated } = read.data || {};
-  const work = items.find(row => row.id === choice?.id);
+  const { date: day = selectedDay || workDay.current, items = [], truncated } = read.data || {};
+  // Keep the retry's identity mounted during reauthorization, but don't display
+  // its previous preview until the current visit's options read succeeds.
+  const showChoice = active && (!publicationPending || Boolean(read.data));
+  const slotCounts = new Map();
+  for (const item of items) slotCounts.set(item.slot, (slotCounts.get(item.slot) || 0) + 1);
   return <Card hover={false} role="region" aria-label="Owner update previews" className="mb-4 space-y-3">
     <h2 className="font-display text-2xl">Owner update previews</h2>
     <label className="flex flex-col items-start gap-1">Session date
-      <input type="date" value={day} disabled={publicationPending} className="min-h-[44px] rounded border p-2"
-        onChange={event => { setChoice(null); setSelectedDay(event.target.value); }} />
+      <input ref={dateInput} type="date" value={day} disabled={publicationPending} className="min-h-[44px] rounded border p-2"
+        onChange={event => {
+          setChoice(null); retain(false); workDay.current = ""; setSelectedDay(event.target.value);
+        }} />
     </label>
     {changingDay && <ProgramReadStatus read={read} name="Owner update previews" />}
     {truncated && <p>Only part of the work queue was returned. There may be other sessions.</p>}
-    {read.status === "ready" && !truncated && !items.length && <p>No updates are ready to preview for this horse on this day.</p>}
-    {items.length > 0 && <ul>{items.map(item => <li key={item.id}>
-      <button type="button" className="underline min-h-[44px]" disabled={publicationPending} onClick={event => {
-        opener.current = event.currentTarget;
-        setChoice(previous => ({ id: item.id, attempt: (previous?.attempt || 0) + 1 }));
-      }}>
-        Preview update for session {item.slot} · {item.date}
-      </button>
-    </li>)}</ul>}
-    {work && <SelectedTrainingUpdate key={choice.attempt} work={work} onSignedOut={endSession}
-      onClose={closePreview} onPendingChange={setPublicationPending} />}
+    {read.data && !truncated && !items.length && <p>No updates are ready to preview for this horse on this day.</p>}
+    {items.length > 0 && <ul>{items.map(item => {
+      const context = truncated || slotCounts.get(item.slot) > 1 ? `Enrollment ${item.enrollment_id}` : null;
+      return <li key={item.id}>
+        <button type="button" className="underline min-h-[44px]" disabled={publicationPending} onClick={event => {
+          opener.current = event.currentTarget;
+          workDay.current = item.date;
+          retain(false);
+          setChoice(previous => ({ work: { ...item, horse_id: horseId }, context, attempt: (previous?.attempt || 0) + 1 }));
+        }}>
+          Preview update for session {item.slot} · {item.date}{context && ` · ${context}`}
+        </button>
+      </li>;
+    })}</ul>}
+    {choice && <div hidden={!showChoice}>
+      <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context}
+        foreground={showChoice} disabled={read.status !== "ready"} onSignedOut={endSession}
+        onClose={closePreview} onPublicationChange={publicationChanged} />
+    </div>}
   </Card>;
 }
