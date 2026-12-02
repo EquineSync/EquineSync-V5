@@ -235,6 +235,7 @@ async def _publish_revision(db, user, work_id, request_id, preview_version, upda
     if prior:
         if prior["work_id"] != row["id"] or prior["preview_version"] != preview_version:
             raise te._changed("request_id_reused", "This request id was already used to publish something else.")
+        await _reconcile_predecessor(db, prior)
         if prior.get("superseded_by") is None:
             await _mark_published(db, row["barn_id"], work_id, prior, version=row["version"])
         return update_view(prior, staff=True)  # an exact replay
@@ -257,23 +258,34 @@ async def _publish_revision(db, user, work_id, request_id, preview_version, upda
     else:
         doc[readers.STAMP] = sender_ok
     await db[UPDATES].insert_one(dict(doc))
-    if replaced:
-        retired = await db[UPDATES].update_one(
-            {"id": replaced, "work_id": work_id, "barn_id": row["barn_id"],
-             "revision": predecessor.get("revision"), "superseded_by": None},
-            {"$set": {"superseded_by": doc["id"], "superseded_at": doc["published_at"]}})
-        if not retired.matched_count:
-            raise te._changed("preview_changed", "The earlier publication changed. Preview the update again.")
+    await _reconcile_predecessor(db, doc)
     marked = await _mark_published(db, row["barn_id"], work_id, doc, version=row["version"])
     if not marked.matched_count:
         raise te._changed("preview_changed", "The work changed. Preview the update again.")
     return update_view(doc, staff=True)
 
 
+async def _reconcile_predecessor(db, doc):
+    """Finish this receipt's retirement link, including on replay of a pre-transaction replacement."""
+    replaced = doc.get("replaces_update_id")
+    if not replaced:
+        return
+    previous_revision = doc["revision"] - 1
+    # The publication path treats a missing revision as revision one.
+    revision = {"$in": [1, None]} if previous_revision == 1 else previous_revision
+    retired = await db[UPDATES].update_one(
+        {"id": replaced, "work_id": doc["work_id"], "barn_id": doc["barn_id"], "revision": revision,
+         "superseded_by": {"$in": [None, doc["id"]]}},
+        {"$set": {"superseded_by": doc["id"], "superseded_at": doc["published_at"]}})
+    if not retired.matched_count:
+        raise _te()._changed("preview_changed", "The earlier publication changed. Preview the update again.")
+
+
 async def _mark_published(db, barn_id: str, work_id: str, doc: Dict[str, Any], *, version: int):
     """Note on the session that this exact decision was published; only if the decision is still the one published."""
     return await db[_work().WORK].update_one(
-        {"id": work_id, "barn_id": barn_id, "version": version, "completion.brief_update.decided_at": doc.get("brief_decided_at")},
+        {"id": work_id, "barn_id": barn_id, "version": version, "completion.brief_update.decided_at": doc.get("brief_decided_at"),
+         "completion.brief_update.published_update_id": {"$in": [None, doc["id"]]}},
         {"$set": {"completion.brief_update.published": True, "completion.brief_update.published_update_id": doc["id"]}})
 
 
