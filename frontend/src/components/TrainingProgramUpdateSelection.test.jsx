@@ -9,7 +9,9 @@ const today = "2026-10-10";
 const earlier = "2026-10-09";
 const work = { id: "w", horse_id: "h", date: today, state: "completed", slot: 1, completion: { brief_update: { state: "accepted" } } };
 const queue = (date, items) => ({ data: { date, truncated: false, settled_for_this_day: items } });
-const preview = { work_id: work.id, date: today, text: "Trot work.", preview_version: "digest", audience: [{ user_id: "alex", name: "Alex" }] };
+const owner = { user_id: "alex", name: "Alex" };
+const preview = { work_id: work.id, date: today, text: "Trot work.", preview_version: "digest", audience: [owner],
+  in_app_audience: { owners: [owner], wards: [], reader_count: 1 } };
 beforeEach(() => api.get.mockReset());
 test("changing the session date keeps keyboard focus and clears the older day's preview while the next queue loads", async () => {
   let finish;
@@ -25,6 +27,7 @@ test("changing the session date keeps keyboard focus and clears the older day's 
   expect(date).toHaveValue(earlier);
   expect(screen.queryByText(preview.text)).toBeNull();
   expect(screen.getByText("Loading owner update previews…")).toBeInTheDocument();
+  expect(api.get).toHaveBeenLastCalledWith("/training-work/queue", expect.objectContaining({ params: { date: earlier } }));
   await act(async () => finish(queue(earlier, [])));
   expect(document.activeElement).toBe(date);
   expect(await screen.findByText(/no updates are ready/i)).toBeInTheDocument();

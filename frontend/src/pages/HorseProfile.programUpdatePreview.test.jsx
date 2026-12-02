@@ -179,6 +179,7 @@ test("R006 preview explains guardian counts for each addressed minor and counts 
   page("barn_manager");
   fireEvent.click(await viewButton());
   const panel = await screen.findByRole("region", { name: "Selected update preview" });
+  await within(panel).findByText(shown.text);
   expect(panel).toHaveTextContent(shown.text);
   expect(panel).toHaveTextContent(/Tia Lee[’']s eligible guardians\s*:\s*1\b/i);
   expect(panel).toHaveTextContent(/Sam Lee[’']s eligible guardians\s*:\s*2\b/i);

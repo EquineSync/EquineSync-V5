@@ -67,7 +67,7 @@ test("R006 an edited private brief on selected work publishes once on deliberate
   expect(show).not.toBeNull();
   fireEvent.click(show);
   const previewRegion = await screen.findByRole("region", { name: /selected update preview/i });
-  expect(within(previewRegion).getByText(text)).toBeVisible();
+  expect(await within(previewRegion).findByText(text)).toBeVisible();
   expect(previewRegion).not.toHaveTextContent(completed.completion.notes);
   expect(writes()).toHaveLength(0);
   const publish = within(previewRegion).getByRole("button", { name: /publish.*update/i });
