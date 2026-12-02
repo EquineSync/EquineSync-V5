@@ -5,7 +5,11 @@ import SignInAgain from "./SignInAgain";
 import { SelectedTrainingUpdate, usePublicationSession } from "./SelectedTrainingUpdate";
 import { ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
+function calendarDay(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
 const noop = () => {};
 const validId = value => typeof value === "string" && value.trim().length > 0;
 
@@ -14,15 +18,19 @@ const validId = value => typeof value === "string" && value.trim().length > 0;
 export function HorseProfileUpdatePreviews({ horseId, active, onPublished }) {
   const session = usePublicationSession();
   const [heldSession, setHeldSession] = useState(null);
+  const lastDay = useRef(null);
+  const rememberDay = useCallback(day => { lastDay.current = { session, day }; }, [session]);
   const retain = useCallback(keep => setHeldSession(keep ? session : null), [session]);
   if (!active && heldSession !== session) return null;
   return <div hidden={!active}>
-    <TrainingProgramUpdatePreviews key={session} horseId={horseId} active={active} retain={retain} onPublished={onPublished} />
+    <TrainingProgramUpdatePreviews key={session} horseId={horseId} active={active} retain={retain} onPublished={onPublished}
+      initialDay={lastDay.current?.session === session ? lastDay.current.day : ""} rememberDay={rememberDay} />
   </div>;
 }
 
-export default function TrainingProgramUpdatePreviews({ horseId, active = true, retain = noop, onPublished = noop }) {
-  const [selectedDay, setSelectedDay] = useState("");
+export default function TrainingProgramUpdatePreviews({ horseId, active = true, retain = noop, onPublished = noop,
+  initialDay = "", rememberDay = noop }) {
+  const [selectedDay, setSelectedDay] = useState(initialDay);
   const [choice, setChoice] = useState(null);
   const [signedOut, setSignedOut] = useState(false);
   const [visitAuthorized, setVisitAuthorized] = useState(false);
@@ -39,11 +47,11 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   }
   const load = useCallback(async config => {
     if (!active) return null;
-    const day = selectedDay || workDay.current || (await api.get("/training/loggable-horses", config)).data?.date;
-    if (!DAY.test(day)) throw new Error("Unconfirmed barn date");
+    const requested = selectedDay || workDay.current;
     const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-update-options`,
-      { ...config, params: { date: day } });
-    if (data?.horse_id !== horseId || data.date !== day || typeof data.truncated !== "boolean" ||
+      requested ? { ...config, params: { date: requested } } : config);
+    const day = data?.date;
+    if (data?.horse_id !== horseId || !calendarDay(day) || (requested && day !== requested) || typeof data.truncated !== "boolean" ||
         !Array.isArray(data.items) || data.items.some(row => !validId(row?.id) || !validId(row.enrollment_id) ||
           row.date !== day || !Number.isInteger(row.slot))) throw new Error("Unconfirmed work options");
     return data;
@@ -70,8 +78,9 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
     if (read.status === "refused" || read.status === "signedOut") {
       setChoice(null);
       retain(false);
+      rememberDay("");
     }
-  }, [read.status, endSession, retain]);
+  }, [read.status, endSession, retain, rememberDay]);
   function publicationChanged(phase) {
     setChoice(previous => previous && { ...previous, phase });
     retain(Boolean(phase));
@@ -97,7 +106,8 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
     <label className="flex flex-col items-start gap-1">Session date
       <input ref={dateInput} type="date" value={day} disabled={publicationPending} className="min-h-[44px] rounded border p-2"
         onChange={event => {
-          setChoice(null); retain(false); workDay.current = ""; setSelectedDay(event.target.value);
+          const value = event.target.value;
+          setChoice(null); retain(false); workDay.current = ""; setSelectedDay(value); rememberDay(value);
         }} />
     </label>
     {changingDay && <ProgramReadStatus read={read} name="Owner update previews" />}
@@ -109,6 +119,7 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
         <button type="button" className="underline min-h-[44px]" disabled={publicationPending} onClick={event => {
           opener.current = event.currentTarget;
           workDay.current = item.date;
+          rememberDay(item.date);
           retain(false);
           setChoice(previous => ({ work: { ...item, horse_id: horseId }, context, attempt: (previous?.attempt || 0) + 1 }));
         }}>

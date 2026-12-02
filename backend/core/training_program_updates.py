@@ -153,13 +153,13 @@ async def _family_audience(db, row, owners, sender_ok):
     return display, guardians
 
 
-async def update_options(db, user, horse_id: str, day: str) -> Dict[str, Any]:
+async def update_options(db, user, horse_id: str, day: str | None) -> Dict[str, Any]:
     """Completed, privately accepted decisions for the publisher's selected horse and day."""
     from core.tenancy import barn_filter
     tp, work = _tp(), _work()
     tp._require_program_actor(user)
     horse = await tp._horse(db, user, horse_id)
-    day = work._day(day, "date")
+    day = await work._barn_today(db, horse["barn_id"]) if day is None else work._day(day, "date")
     scope = barn_filter(user, {"horse_id": horse["id"], "date": day, "state": work.COMPLETED,
                                "completion.brief_update.state": "accepted",
                                "completion.brief_update.stale": {"$in": [False, None]},
@@ -188,6 +188,20 @@ async def preview(db, user, work_id: str) -> Dict[str, Any]:
     return shown
 
 
+async def _current_publication(db, row):
+    # A pre-transaction writer could store the successor but miss the forward marker.
+    scope = {"barn_id": row["barn_id"], "work_id": row["id"], "superseded_by": None}
+    cursor = db[UPDATES].find(scope, {"_id": 0}).sort("revision", 1)
+    try:
+        while batch := await cursor.to_list(HISTORY_LIMIT):
+            replaced = await _replaced_ids(db, row["barn_id"], batch)
+            for candidate in batch:
+                if candidate["id"] not in replaced:
+                    return candidate
+    finally:
+        await cursor.close()
+
+
 async def _prepare_preview(db, user, row):
     from core import minor_sender_policy
     te = _te()
@@ -196,7 +210,7 @@ async def _prepare_preview(db, user, row):
         raise te._changed("no_accepted_update", "Accept a brief update for this session first; declined updates are never published.")
     if brief.get("stale"):
         raise te._changed("update_stale", "The session was corrected after the update was accepted. Decide the update again.")
-    current = await db[UPDATES].find_one({"barn_id": row["barn_id"], "work_id": row["id"], "superseded_by": None}, {"_id": 0})
+    current = await _current_publication(db, row)
     if current and current.get("brief_decided_at") == brief.get("decided_at"):
         raise te._changed("already_published", "This update is already published. Correct the session and decide the update again to replace it.",
                           update_view(current, staff=True))
@@ -269,7 +283,7 @@ async def _publish_revision(db, user, work_id, request_id, preview_version, upda
         if prior["work_id"] != row["id"] or prior["preview_version"] != preview_version:
             raise te._changed("request_id_reused", "This request id was already used to publish something else.")
         predecessor_id = await _reconcile_predecessor(db, prior)
-        if prior.get("superseded_by") is None:
+        if prior.get("superseded_by") is None and not await _replaced_ids(db, row["barn_id"], [prior]):
             await _mark_published(db, row["barn_id"], work_id, prior, version=row["version"], predecessor_id=predecessor_id)
         return update_view(prior, staff=True)  # an exact replay
     shown, sender_ok, predecessor = await _prepare_preview(db, user, row)
@@ -282,6 +296,7 @@ async def _publish_revision(db, user, work_id, request_id, preview_version, upda
            "enrollment_id": row["enrollment_id"], "date": row["date"], "text": shown["text"], "revision": revision,
            "replaces_update_id": replaced, "superseded_by": None, "brief_decided_at": brief.get("decided_at"),
            "audience_user_ids": [a["user_id"] for a in shown["audience"]], "preview_version": shown["preview_version"],
+           "direct_reader_ids": [owner["user_id"] for owner in shown["in_app_audience"]["owners"]],
            "cadence": shown["cadence"], "published_at": te._now(), "published_by_user_id": user.get("id"),
            "delivery": {"state": "published", "visible_in_app": True, "notice": shown.get("notice", NOTICE_NONE)},
            "request_id": request_id}
@@ -359,7 +374,14 @@ async def _replaced_ids(db, barn_id, candidates):
     return set(await db[UPDATES].distinct("replaces_update_id", {"barn_id": barn_id, "$or": links}))
 
 
-async def _family_rows(db, query, minor):
+def _addressed_directly(row, owner_id):
+    addressed = row.get("audience_user_ids") or []
+    # Old publications only recorded the addressed owners. An empty new stamp is authoritative.
+    direct = row.get("direct_reader_ids", addressed)
+    return bool(owner_id) and owner_id in addressed and isinstance(direct, list) and owner_id in direct
+
+
+async def _family_rows(db, query, minor, direct_owner, ward_ids):
     from core import owner_update_readers as readers
 
     visible = []
@@ -380,6 +402,8 @@ async def _family_rows(db, query, minor):
                     continue
                 if minor and not await readers.minor_may_read_update(db, row, "published_by_user_id", author_cache):
                     hidden += 1
+                    continue
+                if not _addressed_directly(row, direct_owner) and ward_ids.isdisjoint(row["audience_user_ids"]):
                     continue
                 visible.append(row)
                 if len(visible) == HISTORY_LIMIT:
@@ -424,7 +448,7 @@ async def owner_updates(db, user, horse_id: str, *, family: bool = False) -> Dic
         query = {"barn_id": horse["barn_id"], "horse_id": horse["id"],
                  "superseded_by": None, "audience_user_ids": {"$in": addressed}}
         minor = readers.in_effect() and await readers.is_minor_reader(store, user)
-        rows, hidden = await _family_rows(store, query, minor)
+        rows, hidden = await _family_rows(store, query, minor, direct_owner, {uid for uid, _ in wards})
         history = await _history_view(store, horse, rows, staff=False, direct_owner=direct_owner, wards=wards)
     if hidden:
         await readers.record_hidden_updates(db, horse["barn_id"], "training", hidden, len(rows))
@@ -444,7 +468,7 @@ async def _history_view(db, horse, rows, *, staff, direct_owner=None, wards=()):
     for row in rows:
         item = update_view(row, staff=staff, changed_since=changed(row))
         audience = row.get("audience_user_ids") or []
-        if wards and not (direct_owner and direct_owner in audience):
+        if wards and not _addressed_directly(row, direct_owner):
             children = [(uid, name) for uid, name in wards if uid in audience]
             item = readers.for_child(item, children, "text")
         items.append(item)

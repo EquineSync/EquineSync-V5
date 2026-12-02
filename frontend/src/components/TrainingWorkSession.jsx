@@ -5,7 +5,6 @@ import { useRequestIds } from "../lib/riderAssessments";
 import { workCategories, activityName, workChoiceLabels } from "../lib/trainingWork";
 import { useWorkOptions, OptionPages } from "./TrainingWorkOptions";
 import { StatusPill } from "./Primitives";
-import WorkUpdatePublication, { hasCurrentAcceptedBrief } from "./SelectedTrainingUpdate";
 
 const emptySegment = () => ({ category: "", minutes: "" });
 const button = "underline min-h-[44px] focus-visible:outline";
@@ -151,7 +150,7 @@ function AfterCompletion({ row, busy, save, performerLabel }) {
   </div>;
 }
 
-export default function TrainingWorkSession({ row, requestConfig, horseName, workContext, onUpdate, onUnavailable, onClose, onBusyChange }) {
+export default function TrainingWorkSession({ row, requestConfig, horseName, workContext, onUpdate, onUnavailable, onClose, onBusyChange, onChanged }) {
   const [busy, setBusy] = useState(false);
   const [performerLabel, setPerformerLabel] = useState(null);
   const [outcome, setOutcome] = useState(null);
@@ -171,8 +170,9 @@ export default function TrainingWorkSession({ row, requestConfig, horseName, wor
   const recordedLabel = performerLabel && performerLabel.id === row.completion?.performer_user_id ? performerLabel.text : null;
   const markChanged = useCallback(() => {
     setChanged(true);
+    onChanged?.();
     setOutcome({ ok: false, text: "The session changed. Return to the queue to review the current record again." });
-  }, []);
+  }, [onChanged]);
 
   async function save(action, fields, success, selectedPerformer) {
     if (inFlight.current || changed) return;
@@ -237,10 +237,6 @@ export default function TrainingWorkSession({ row, requestConfig, horseName, wor
     {outcome && <p ref={message} tabIndex={-1} role={outcome.ok ? "status" : "alert"}>{outcome.text}</p>}
     {!changed && (row.state === "open"
       ? <CompletionForm {...{ row, requestConfig, onUnavailable, busy, save }} onChanged={markChanged} />
-      : <>
-        <AfterCompletion row={row} busy={busy} save={save} performerLabel={recordedLabel} />
-        {hasCurrentAcceptedBrief(row) && <WorkUpdatePublication key={row.completion.brief_update.decided_at} work={row} disabled={busy}
-          onSignedOut={() => onUnavailable("signedOut")} />}
-      </>)}
+      : <AfterCompletion row={row} busy={busy} save={save} performerLabel={recordedLabel} />)}
   </section>;
 }

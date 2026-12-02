@@ -21,9 +21,13 @@ export function usePublicationSession() {
   return useSyncExternalStore(subscribeAuthorityChanges || noSubscription, sessionVersion);
 }
 
-export function hasCurrentAcceptedBrief(row) {
-  const brief = row.completion?.brief_update;
-  return row.state === "completed" && brief?.state === "accepted" && !brief.stale;
+// Keep only the selected decision and the fields used to verify its receipt.
+export function publicationChoice(row) {
+  const brief = row?.completion?.brief_update;
+  if (row?.state !== "completed" || brief?.state !== "accepted" || brief.stale) return null;
+  const { id, horse_id, date, slot } = row;
+  return { id, horse_id, date, slot, published: brief.published,
+    key: JSON.stringify([horse_id, id, date, slot, brief.decided_at, brief.decided_by_user_id, brief.text]) };
 }
 
 function validPreview(preview, work) {
@@ -186,22 +190,21 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
   </section>;
 }
 
-export default function WorkUpdatePublication(props) {
-  const session = usePublicationSession();
-  return <WorkPublication key={session} {...props} />;
-}
-
-function WorkPublication({ work, disabled, onSignedOut }) {
+export default function WorkUpdatePublication({ work, foreground, disabled, onSignedOut, retain }) {
   const [status, setStatus] = useState("closed");
   const opener = useRef(null);
   const close = () => { setStatus("closed"); opener.current?.focus(); };
   const published = status === "published";
-  const ready = !work.completion.brief_update.published;
+  const ready = !work.published;
+  function publicationChanged(phase) {
+    setStatus(phase || "open");
+    retain(phase === "pending" || phase === "published" ? work : null);
+  }
   if (!ready && status !== "pending" && !published) return null;
   return <>
-    {ready && !published && status !== "pending" && <button ref={opener} type="button" className="btn-secondary min-h-[44px]" disabled={disabled}
+    {foreground && ready && !published && status !== "pending" && <button ref={opener} type="button" className="btn-secondary min-h-[44px]" disabled={disabled}
       aria-expanded={status === "open"} onClick={() => setStatus("open")}>Preview owner update</button>}
-    {status !== "closed" && <SelectedTrainingUpdate work={work} disabled={disabled} onSignedOut={onSignedOut}
-      onClose={published ? undefined : close} onPublicationChange={phase => setStatus(phase || "open")} />}
+    {status !== "closed" && <SelectedTrainingUpdate work={work} foreground={foreground} disabled={disabled} onSignedOut={onSignedOut}
+      onClose={published ? undefined : close} onPublicationChange={publicationChanged} />}
   </>;
 }
