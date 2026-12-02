@@ -413,6 +413,50 @@ test("R006 a newly active manager opens a fresh approval after an unconfirmed pr
   expect(fresh[2]).toMatchObject({ _expectedUser: "new-manager", _expectedBarn: "barn" });
 });
 
+test.each([
+  ["preview read", { code: "update_stale", message: "The session was corrected after the update was accepted." }],
+  ["deliberate publish", { code: "already_published", message: "This update is already published.", current: publication }],
+])("R006 a typed exclusion on %s refreshes the same dated choices and opens the newly eligible work", async (action, detail) => {
+  let ready = [firstWork];
+  readySessions(() => ready, true);
+  const excludeA = async () => {
+    ready = [secondWork];
+    throw { response: { status: 409, data: { detail } } };
+  };
+  const duringPublish = action === "deliberate publish";
+  if (duringPublish) {
+    api.post.mockImplementationOnce(excludeA);
+    preview.mockResolvedValueOnce({ data: shown });
+  }
+  preview.mockImplementation(excludeA);
+
+  page();
+  const chooser = await screen.findByRole("region", { name: "Owner update previews" });
+  const firstAction = { name: /preview update for session 2.*enr-foundation/i };
+  const secondAction = { name: /preview update for session 2.*enr-jumping/i };
+  fireEvent.click(await within(chooser).findByRole("button", firstAction));
+  if (duringPublish) {
+    expect(await within(chooser).findByText(shown.text)).toBeVisible();
+    fireEvent.click(within(chooser).getByRole("button", { name: "Publish update" }));
+    expect(api.post).toHaveBeenCalledWith(publishPath,
+      { preview_version: shown.preview_version, request_id: expect.any(String) }, expect.any(Object));
+  }
+
+  const scope = expect.objectContaining({ params: { date: day }, _expectedUser: "viewer", _expectedBarn: "barn" });
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === optionsPath))
+    .toEqual([[optionsPath, scope], [optionsPath, scope]]));
+  expect(await within(chooser).findByText("This update is no longer ready to preview.")).toBeVisible();
+  expect(within(chooser).queryByText(shown.text)).toBeNull();
+  expect(within(chooser).queryByText("Update published in EquineSync.")).toBeNull();
+  expect(within(chooser).queryByRole("button", { name: "Publish update" })).toBeNull();
+  expect(within(chooser).queryByRole("button", firstAction)).toBeNull();
+  fireEvent.click(await within(chooser).findByRole("button", secondAction));
+  expect(await within(chooser).findByText("Jumping session.")).toBeVisible();
+  expect(api.get).toHaveBeenCalledWith(`/training-work/${secondWork.id}/owner-update/preview`,
+    expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" }));
+  expect(api.post).toHaveBeenCalledTimes(duringPublish ? 1 : 0);
+});
+
 test("R006 a no_audience preview offers no publication or delivery claim", async () => {
   readySessions(() => [firstWork]);
   preview.mockRejectedValue({ response: { status: 409, data: { detail: { code: "no_audience" } } } });
@@ -422,7 +466,27 @@ test("R006 a no_audience preview offers no publication or delivery claim", async
   expect(await within(panel).findByText("This update is no longer ready to preview.")).toBeVisible();
   expect(within(panel).queryByRole("button", { name: "Publish update" })).toBeNull();
   expect(panel).not.toHaveTextContent(/published|notice was sent|delivered/i);
+  expect(await viewButton()).toBeEnabled();
+  expect(api.get.mock.calls.filter(([url]) => url === optionsPath)).toHaveLength(1);
   expect(api.post).not.toHaveBeenCalled();
+});
+
+test("R006 no_audience on deliberate publish leaves the accepted work in the dated choices", async () => {
+  const noAudience = { response: { status: 409, data: { detail: { code: "no_audience" } } } };
+  readySessions(() => [firstWork], true);
+  preview.mockRejectedValue(noAudience).mockResolvedValueOnce({ data: shown });
+  api.post.mockRejectedValueOnce(noAudience);
+  page();
+  fireEvent.click(await viewButton());
+  fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
+  expect(await screen.findByText("This update is no longer ready to preview.")).toBeVisible();
+  expect(await viewButton()).toBeEnabled();
+  expect(api.get.mock.calls.filter(([url]) => url === optionsPath)).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Publish update" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry publication" })).toBeNull();
+  expect(screen.queryByText("Update published in EquineSync.")).toBeNull();
+  expect(screen.queryByText("No notice was sent.")).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
 
 test("R006 a returning Training visit waits for authorized choices before showing a late changed preview", async () => {
