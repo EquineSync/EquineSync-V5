@@ -382,40 +382,54 @@ async def _family_rows(db, query, minor):
                     break
     finally:
         await cursor.close()
-    if minor:
-        await readers.record_hidden_updates(db, barn_id, "training", hidden, len(visible))
-    return visible
+    return visible, hidden
 
 
 async def owner_updates(db, user, horse_id: str, *, family: bool = False) -> Dict[str, Any]:
     """Published updates on a horse, for its current owners (read now) or staff. With C47 on (row 13), also for a
     guardian of a minor owner (the updates published to that minor, the child named), and never, for a minor owner,
     one whose author may not message minors."""
-    te, tp = _te(), _tp()
     from core import owner_update_readers as readers  # call time: harnesses stub core modules
-    horse = await tp._horse(db, user, horse_id)
-    staff = not family and te.is_staff(user)
-    owner = tp._is_owner(user, horse)
-    wards = []
-    query = {"barn_id": horse["barn_id"], "horse_id": horse["id"]}
-    if not staff:
-        from core.account_memberships import principal_is_current
+    from core.account_memberships import principal_is_current
+    from core.student_contact_authority import Store
+
+    tp = _tp()
+    if not family and _te().is_staff(user):
+        horse = await tp._horse(db, user, horse_id)
+        query = {"barn_id": horse["barn_id"], "horse_id": horse["id"]}
+        rows = await db[UPDATES].find(query, {"_id": 0}).sort(HISTORY_ORDER).to_list(HISTORY_LIMIT)
+        return await _history_view(db, horse, rows, staff=True)
+
+    # The addressed rows, their successors and the work markers must describe
+    # the same revision, even if a replacement commits during this request.
+    async with await db.client.start_session(snapshot=True) as session:
+        store = Store(db, session)
+        horse = await tp._horse(store, user, horse_id)
         if not principal_is_current(user):
             raise HTTPException(404, "Horse not found")
-        wards = (await readers.guardian_horses(db, user, care=False)).get(horse["id"], [])
+        wards = (await readers.guardian_horses(store, user, care=False)).get(horse["id"], [])
         # Recheck against the owners on the scoped horse used for this read.
         owner_ids = tp.owner_ids_of(horse)
         wards = [(uid, name) for uid, name in wards if uid in owner_ids]
         addressed = [uid for uid, _ in wards]
-        if owner:
-            addressed.append(user["id"])
+        direct_owner = user["id"] if tp._is_owner(user, horse) else None
+        if direct_owner:
+            addressed.append(direct_owner)
         if not addressed:
             raise HTTPException(404, "Horse not found")
-        query.update({"superseded_by": None, "audience_user_ids": {"$in": addressed}})
-        minor = readers.in_effect() and await readers.is_minor_reader(db, user)
-        rows = await _family_rows(db, query, minor)
-    else:
-        rows = await db[UPDATES].find(query, {"_id": 0}).sort(HISTORY_ORDER).to_list(HISTORY_LIMIT)
+        query = {"barn_id": horse["barn_id"], "horse_id": horse["id"],
+                 "superseded_by": None, "audience_user_ids": {"$in": addressed}}
+        minor = readers.in_effect() and await readers.is_minor_reader(store, user)
+        rows, hidden = await _family_rows(store, query, minor)
+        history = await _history_view(store, horse, rows, staff=False, direct_owner=direct_owner, wards=wards)
+    if hidden:
+        await readers.record_hidden_updates(db, horse["barn_id"], "training", hidden, len(rows))
+    return history
+
+
+async def _history_view(db, horse, rows, *, staff, direct_owner=None, wards=()):
+    from core import owner_update_readers as readers
+
     sessions = {w["id"]: w for w in await db[_work().WORK].find(
         {"barn_id": horse["barn_id"], "id": {"$in": sorted({r["work_id"] for r in rows})}}, {"_id": 0, "id": 1, "completion": 1}).to_list(len(rows) or 1)}
 
@@ -426,7 +440,7 @@ async def owner_updates(db, user, horse_id: str, *, family: bool = False) -> Dic
     for row in rows:
         item = update_view(row, staff=staff, changed_since=changed(row))
         audience = row.get("audience_user_ids") or []
-        if wards and not (owner and user["id"] in audience):
+        if wards and not (direct_owner and direct_owner in audience):
             children = [(uid, name) for uid, name in wards if uid in audience]
             item = readers.for_child(item, children, "text")
         items.append(item)

@@ -25,6 +25,7 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   const [selectedDay, setSelectedDay] = useState("");
   const [choice, setChoice] = useState(null);
   const [signedOut, setSignedOut] = useState(false);
+  const [visitAuthorized, setVisitAuthorized] = useState(false);
   const publicationPending = choice?.phase === "pending";
   const opener = useRef(null);
   const dateInput = useRef(null);
@@ -48,6 +49,10 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   }, [selectedDay, horseId, active]);
   const read = useProgramRead(load);
   useLayoutEffect(() => {
+    if (!active || read.status === "refused" || read.status === "signedOut") setVisitAuthorized(false);
+    else if (read.data) setVisitAuthorized(true);
+  }, [active, read.status, read.data]);
+  useLayoutEffect(() => {
     if (read.status === "signedOut") endSession();
     if (read.status === "refused" || read.status === "signedOut") {
       setChoice(null);
@@ -67,10 +72,11 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   if (read.status !== "ready" && !changingDay) return <ProgramReadStatus read={read} name="Owner update previews"
     unavailable="These previews are unavailable." hideInitialRefusal />;
   const { date: day = selectedDay || workDay.current, items = [], truncated } = read.data || {};
-  // Keep the retry's identity mounted during reauthorization, but don't display
-  // its previous preview until the current visit's options read succeeds.
+  // A receipt stays visible through its own refresh. Returning to Training
+  // starts a new visit, which must first read this horse's authorized choices.
   const listed = items.some(row => row.id === choice?.work.id);
-  const showChoice = active && (choice?.phase === "published" || (read.data != null && (listed || publicationPending)));
+  const showChoice = active && (choice?.phase === "published"
+    ? visitAuthorized : read.data != null && (listed || publicationPending));
   const slotCounts = new Map();
   for (const item of items) slotCounts.set(item.slot, (slotCounts.get(item.slot) || 0) + 1);
   return <Card hover={false} role="region" aria-label="Owner update previews" className="mb-4 space-y-3">
