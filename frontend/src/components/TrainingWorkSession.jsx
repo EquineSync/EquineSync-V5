@@ -120,11 +120,15 @@ function AfterCompletion({ row, busy, save, performerLabel, user }) {
   const decision = actual.brief_update;
   const performer = nameForDisplay(row.staff_attribution?.performer_name) || performerLabel;
   const recorder = nameForDisplay(row.staff_attribution?.recorder_name) ||
-    (actual.recorded_by_user_id === user?.id && nameForDisplay(user?.full_name));
+    (user?.id && actual.recorded_by_user_id === user.id && nameForDisplay(user.full_name));
+  const nameKey = name => name.replace(/\s+/g, " ").toLowerCase();
+  const sameNameDifferentPeople = performer && recorder && actual.recorded_by_user_id &&
+    actual.performer_user_id !== actual.recorded_by_user_id && nameKey(performer) === nameKey(recorder);
   return <div className="grid gap-3 mt-3">
     <h4 className="font-medium">Actual work</h4>
     <p>Recorded performer · {performer || "Name unavailable"}</p>
     <p>Recorded by · {recorder || "Name unavailable"}</p>
+    {sameNameDifferentPeople && <p>The performer and recorder are different people with the same name.</p>}
     <ul>{actual.segments.map((segment, index) => <li key={index}>
       {activityName(segment.category)}{segment.measured_minutes != null && " · " + segment.measured_minutes + " min"}
     </li>)}</ul>
