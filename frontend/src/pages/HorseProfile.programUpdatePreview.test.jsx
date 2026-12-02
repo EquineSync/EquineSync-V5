@@ -424,3 +424,104 @@ test("R006 a no_audience preview offers no publication or delivery claim", async
   expect(panel).not.toHaveTextContent(/published|notice was sent|delivered/i);
   expect(api.post).not.toHaveBeenCalled();
 });
+
+test("R006 a returning Training visit waits for authorized choices before showing a late changed preview", async () => {
+  const fresh = { ...shown, text: "A revised accepted update.", preview_version: "revised-digest" };
+  let rejectApproval, rejectChoices;
+  let committed = false;
+  readySessions(() => committed ? [] : [firstWork]);
+  preview.mockResolvedValueOnce({ data: shown }).mockResolvedValue({ data: fresh });
+  api.post.mockRejectedValueOnce(denied(503))
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectApproval = reject; }))
+    .mockImplementationOnce(async () => {
+      committed = true;
+      return { data: { ...publication, text: fresh.text, preview_version: fresh.preview_version } };
+    });
+  page();
+  fireEvent.click(await viewButton());
+  fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry publication" }));
+  const [original, retry] = api.post.mock.calls;
+  expect(original).toEqual([publishPath, { request_id: expect.any(String), preview_version: shown.preview_version },
+    expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" })]);
+  expect(retry).toEqual(original);
+  fireEvent.click(screen.getByRole("button", { name: "Feed" }));
+  await screen.findByTestId("horse-feed-panel");
+
+  const ordinary = api.get.getMockImplementation();
+  let delayReturn = true;
+  api.get.mockImplementation((url, config) => {
+    if (url === optionsPath && delayReturn) {
+      delayReturn = false;
+      return new Promise((_resolve, reject) => { rejectChoices = reject; });
+    }
+    return ordinary(url, config);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Training" }));
+  await waitFor(() => expect(rejectChoices).toEqual(expect.any(Function)));
+  await act(async () => rejectApproval({ response: { status: 409, data: { detail: {
+    code: "preview_changed", current: fresh,
+  } } } }));
+  function expectNoNewApproval() {
+    for (const copy of screen.queryAllByText(fresh.text)) expect(copy).not.toBeVisible();
+    expect(screen.queryByRole("button", { name: "Publish update" })).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(2);
+  }
+  expectNoNewApproval();
+  await act(async () => rejectChoices(denied(503)));
+  const failure = await screen.findByText("Owner update previews could not be loaded.");
+  expectNoNewApproval();
+  fireEvent.click(within(failure.closest('[role="alert"]')).getByRole("button", { name: "Try again" }));
+  const authorized = await viewButton();
+  if (!screen.queryByRole("button", { name: "Publish update" })) fireEvent.click(authorized);
+  expect(await screen.findByText(fresh.text)).toBeVisible();
+  expect(api.post).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "Publish update" }));
+  expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
+  const [url, body, config] = api.post.mock.calls[2];
+  expect(url).toBe(publishPath);
+  expect(body).toEqual({ preview_version: fresh.preview_version, request_id: expect.any(String) });
+  expect(body.request_id).not.toBe(original[1].request_id);
+  expect(config).toMatchObject({ _expectedUser: "viewer", _expectedBarn: "barn" });
+});
+
+test("R006 a staff co-owner publishing a replacement refreshes the mounted family copy from its own read", async () => {
+  const previous = { id: "previous", work_id: work.id, horse_id: horse.id, date: day, text: "Earlier shared work.",
+    revision: 1, cadence: "weekly", changed_since_shared: true, delivery: publication.delivery };
+  const updated = { ...previous, id: publication.id, text: shown.text, revision: 2, corrected: true, changed_since_shared: false };
+  const familyAnswer = row => ({ data: { horse_id: horse.id, items: [row] } });
+  let committed = false, answerRead;
+  readySessions(() => committed ? [] : [firstWork]);
+  const ordinary = api.get.getMockImplementation();
+  const familyRead = jest.fn().mockResolvedValueOnce(familyAnswer(previous))
+    .mockImplementation(() => new Promise(resolve => { answerRead = resolve; }));
+  api.get.mockImplementation((url, config) => {
+    if (url !== familyPath) return ordinary(url, config);
+    if (config?.params?.view === "family") return familyRead(config);
+    return Promise.resolve(familyAnswer({ ...publication, text: "Staff history only." }));
+  });
+  const coOwner = { user_id: "viewer", name: "Avery" };
+  preview.mockResolvedValue({ data: { ...shown, audience: [coOwner], replaces_update_id: previous.id,
+    in_app_audience: { owners: [coOwner], wards: [], reader_count: 1 } } });
+  api.post.mockImplementationOnce(async () => {
+    committed = true;
+    return { data: { ...publication, revision: 2, corrected: true, audience_user_ids: ["viewer"] } };
+  });
+  page();
+  expect(await screen.findByText(previous.text)).toBeVisible();
+  fireEvent.click(await viewButton());
+  fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
+  expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
+  await waitFor(() => expect(familyRead).toHaveBeenCalledTimes(2));
+  const awaitingFamily = screen.queryByRole("region", { name: "Training program updates" });
+  if (awaitingFamily) expect(within(awaitingFamily).queryByText(updated.text)).toBeNull();
+  await act(async () => answerRead(familyAnswer(updated)));
+  const panel = screen.getByRole("region", { name: "Training program updates" });
+  expect(within(panel).getByText(updated.text)).toBeVisible();
+  expect(within(panel).getByText("Revision 2")).toBeVisible();
+  expect(within(panel).queryByText(previous.text)).toBeNull();
+  expect(screen.queryByText("Staff history only.")).toBeNull();
+  expect(api.get.mock.calls.filter(([url]) => url === familyPath).every(([, c]) => c.params.view === "family")).toBe(true);
+  expect(screen.getByText("Update published in EquineSync.")).toHaveFocus();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

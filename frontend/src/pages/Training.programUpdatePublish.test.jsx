@@ -91,3 +91,55 @@ test("R006 an edited private brief on selected work publishes once on deliberate
   expect(document.activeElement).not.toHaveTextContent(/queued|delivered|read by/i);
   expect(writes()).toHaveLength(1);
 });
+
+test("R006 a selected work notes save preserves exact retry of its unconfirmed publication", async () => {
+  let current = { ...completed, completion: { ...completed.completion,
+    notes: null, notes_pending: true, brief_update: decision } };
+  api.get.mockImplementation(async url => {
+    if (url === "/training-programs") return { data: { items: [] } };
+    if (url === "/training/loggable-horses") return { data: { date: day, restricted: false, horse_ids: null } };
+    if (url === "/horses") return { data: [{ id: current.horse_id, name: "Comet" }] };
+    if (url === "/training-work/queue") return { data: { date: day, open: [], settled_for_this_day: [current],
+      outside_enrollment: [], truncated: false } };
+    if (url === publishPath + "/preview") return { data: preview };
+    return { data: [] };
+  });
+  api.post.mockReset().mockImplementationOnce(async () => {
+    // Publication commits its marker, without advancing the version used by the notes command.
+    current = { ...current, completion: { ...current.completion, brief_update: {
+      ...decision, published: true, published_update_id: receipt.id,
+    } } };
+    return Promise.reject({ response: { status: 503 } });
+  }).mockResolvedValueOnce({ data: receipt });
+  api.put.mockReset().mockImplementationOnce(async (_url, body) => {
+    current = { ...current, version: current.version + 1, completion: { ...current.completion,
+      notes: body.notes, notes_pending: false } };
+    return { data: current };
+  });
+
+  render(<MemoryRouter><Training /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "Training work" }));
+  fireEvent.click(await screen.findByRole("button", { name: /review session/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Preview owner update" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
+  expect(await screen.findByRole("button", { name: "Retry publication" })).toBeEnabled();
+  const note = "Private notes added afterwards.";
+  fireEvent.change(screen.getByRole("textbox", { name: "Session notes" }), { target: { value: note } });
+  fireEvent.click(screen.getByRole("button", { name: "Save notes" }));
+  expect(await screen.findByText("Session notes saved.")).toBeVisible();
+  expect(screen.getByText(note)).toBeVisible();
+  expect(api.put).toHaveBeenCalledWith(workPath + "/notes", { version: completed.version, request_id: expect.any(String), notes: note },
+    expect.objectContaining({ _expectedUser: "coach", _expectedBarn: "barn" }));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  const retry = screen.queryByRole("button", { name: "Retry publication" });
+  expect(retry).not.toBeNull();
+  expect(retry).toBeEnabled();
+  fireEvent.click(retry);
+  expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
+  const [first, replay] = api.post.mock.calls;
+  expect(first).toEqual([publishPath, { preview_version: preview.preview_version, request_id: expect.any(String) },
+    expect.objectContaining({ _expectedUser: "coach", _expectedBarn: "barn" })]);
+  expect(replay).toEqual(first);
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(api.put).toHaveBeenCalledTimes(1);
+});

@@ -1,4 +1,6 @@
 """R006/R007. Exercise the family projection and preview through the authenticated program routes."""
+from datetime import date, timedelta
+
 import pytest
 
 from core.auth import create_token
@@ -39,9 +41,9 @@ def share(client, work, rid):
     return ok(publish(client, work, ok(preview(client, work))["preview_version"], rid=rid))
 
 
-def next_session(client, first, slot):
+def next_session(client, first, slot, *, work_date=None):
     [row] = ok(client.post(f"/api/training-enrollments/{first['enrollment_id']}/work", headers=h(),
-                           json={"request_id": f"plan-slot-{slot}", "slot": slot, "date": first["date"]}))["items"]
+                           json={"request_id": f"plan-slot-{slot}", "slot": slot, "date": work_date or first["date"]}))["items"]
     row = ok(act(client, row, "complete", f"complete-slot-{slot}", performer_user_id="trainer_pu",
                  segments=[{"category": "ride", "measured_minutes": 15}]))
     return ok(act(client, row, "brief-update", f"accept-slot-{slot}", decision="accept", text=f"Session {slot}."))
@@ -209,3 +211,44 @@ def test_guardians_exchanging_wards_invalidates_preview_with_identical_readers_a
     fresh = ok(preview(client, done))
     assert fresh["in_app_audience"] == shown["in_app_audience"]
     assert fresh["preview_version"] != shown["preview_version"]
+
+
+def test_minor_family_read_finds_the_permitted_update_beyond_200_withheld_sessions(
+        client, done, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    minor = account(db, "kid_1", "rider", "Tia Lee", minor=True)
+    owners(db, "owner_pu", "kid_1")
+    latest_day = date.fromisoformat(done["date"])
+    older_day = (latest_day - timedelta(days=201)).isoformat()
+    db.training_enrollments.update_one({"id": done["enrollment_id"]}, {"$set": {"effective_from": older_day}})
+    readable = share(client, next_session(client, done, 2, work_date=older_day), "older-eligible-author")
+    shown = ok(preview(client, done, "manager_pu"))
+    assert [p["user_id"] for p in shown["in_app_audience"]["owners"]] == ["owner_pu"]
+    latest = ok(publish(client, done, shown["preview_version"], user="manager_pu"))
+
+    # Scale just the stored history. Each snapshot has a different work/date and
+    # request ID. The two actual authors, decisions and stamps come from the routes.
+    template = db.training_owner_updates.find_one({"id": latest["id"]}, {"_id": 0})
+    work = db.training_program_work.find_one({"id": done["id"]}, {"_id": 0})
+    updates, sessions = [], []
+    for offset in range(1, 201):
+        day = (latest_day - timedelta(days=offset)).isoformat()
+        wid, uid = f"work-{day}", f"published-{day}"
+        updates.append({**template, "id": uid, "work_id": wid, "date": day, "request_id": f"share-{day}"})
+        brief = {**work["completion"]["brief_update"], "published_update_id": uid}
+        sessions.append({**work, "id": wid, "date": day, "create_request_id": f"plan-{day}",
+                         "completion": {**work["completion"], "brief_update": brief}})
+    db.training_program_work.insert_many(sessions)
+    db.training_owner_updates.insert_many(updates)
+
+    newest_200 = [latest["id"]] + [u["id"] for u in updates[:199]]
+    assert [r["id"] for r in ok(family(client, h("owner_pu")))["items"]] == newest_200
+    assert [r["id"] for r in ok(client.get(PATH, headers=h("manager_pu")))["items"]] == newest_200
+    audit = {"action": "minor_communication.owner_update_hidden", "barn_id": BARN}
+    previous = db.audit_log.distinct("_id", audit)
+    items = ok(family(client, minor))["items"]
+    assert [(r["id"], r["text"]) for r in items] == [(readable["id"], readable["text"])]
+    assert latest["text"] not in str(items)
+    new_events = list(db.audit_log.find({**audit, "_id": {"$nin": previous}}))
+    assert [e["metadata"] for e in new_events] == [{"kind": "training", "hidden": 201, "shown": 1}]
