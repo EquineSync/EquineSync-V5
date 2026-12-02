@@ -120,6 +120,33 @@ def work_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return view
 
 
+async def _settled_work_views(db, user, rows):
+    """Resolve display names only for staff IDs already recorded on this authorized dated read."""
+    from core.barn_members import member_rows
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+    from core.tenancy import resolve_barn_id
+
+    views = [work_view(row) for row in rows]
+    completed = [view for view in views if view["state"] == COMPLETED and isinstance(view["completion"], dict)]
+    fields = {"performer_name": "performer_user_id", "recorder_name": "recorded_by_user_id"}
+    actor_ids = {
+        actor_id for view in completed for field in fields.values()
+        if isinstance(actor_id := view["completion"].get(field), str) and actor_id
+    }
+    names = {}
+    if actor_ids:
+        people = await member_rows(db, resolve_barn_id(user), STAFF_ASSIGNMENT_TARGET_ROLES, actor_ids,
+                                   {"_id": 0, "id": 1, "full_name": 1})
+        names = {person["id"]: name.strip() for person in people
+                 if isinstance(name := person.get("full_name"), str) and name.strip()}
+    for view in completed:
+        view["staff_attribution"] = {
+            label: names.get(actor_id) if isinstance(actor_id := view["completion"].get(field), str) else None
+            for label, field in fields.items()
+        }
+    return views
+
+
 async def _work(db, user, work_id: str, *, scope=None) -> Dict[str, Any]:
     from core.tenancy import barn_filter
     query = barn_filter(user, {**(scope or {}), "id": _te()._id(work_id, "work_id")})
@@ -262,7 +289,7 @@ async def queue(db, user, day: str) -> Dict[str, Any]:
             "open": [{**work_view(r), "carried_from_earlier_day": r["date"] < day} for r in current],
             # Planned before the enrollment ended: record an exception for each; it is never marked missed.
             "outside_enrollment": [work_view(r) for r in lapsed],
-            "settled_for_this_day": [work_view(r) for r in settled],
+            "settled_for_this_day": await _settled_work_views(db, user, settled),
             "truncated": truncated,
             "note": "Work stays open until someone records an outcome; time passing never marks it missed."}
 
