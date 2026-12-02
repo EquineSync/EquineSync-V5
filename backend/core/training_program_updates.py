@@ -91,10 +91,12 @@ async def _family_principal(db, account, barn_id):
     from core.auth import pending_account_blocked
     from core.config import user_verification_ok
     from core.guardian_managed_login import guardian_managed
+    from core.student_contact_authority import Store
     from core.tenancy import make_require_active_facility, resolve_barn_id
 
     if (not principal_is_current(account) or pending_account_blocked(account, None)
-            or not user_verification_ok(account) or await guardian_managed(db, account)):
+            or not user_verification_ok(account)
+            or await guardian_managed(db, account, in_transaction=isinstance(db, Store))):
         return None
     reader = {**account, "barn_id": resolve_barn_id(account)}
     try:
@@ -151,7 +153,7 @@ async def _family_audience(db, row, owners, sender_ok):
 
 async def preview(db, user, work_id: str) -> Dict[str, Any]:
     row = await _completed(db, user, work_id)
-    shown, _ = await _prepare_preview(db, user, row)
+    shown, _, _ = await _prepare_preview(db, user, row)
     return shown
 
 
@@ -192,31 +194,57 @@ async def _prepare_preview(db, user, row):
              "cadence": enrollment["terms"]["update_cadence"], "will_send_notice": notice == NOTICE_PER_CHOICE, "note": note}
     if notice != NOTICE_NONE:
         shown["notice"] = notice
-    return shown, sender_ok
+    return shown, sender_ok, current
 
 
 async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    from pymongo.errors import DuplicateKeyError
-    te, work = _te(), _work()
-    request_id = te.request_id_of(body.get("request_id"))
+    from core.student_contact_authority import Store
+    from pymongo.errors import DuplicateKeyError, PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+
+    request_id = _te().request_id_of(body.get("request_id"))
+    await _completed(db, user, work_id)  # check authority before provisioning the collection
+    update_id = _te()._new("tou")
+    preview_version = body.get("preview_version")
+
+    async def apply(session):
+        return await _publish_revision(Store(db, session), user, work_id, request_id, preview_version, update_id)
+
+    try:
+        await db[UPDATES].create_index([("barn_id", 1), ("request_id", 1)], unique=True, name="training_owner_updates_once")
+        await db[UPDATES].create_index([("barn_id", 1), ("work_id", 1), ("revision", 1)], unique=True, name="training_owner_updates_one_per_revision")
+        async with await db.client.start_session() as session:
+            # A concurrent insert may win a unique key. Read its committed decision in a fresh transaction.
+            for attempt in range(2):
+                try:
+                    return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                                          write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+                except DuplicateKeyError:
+                    if attempt:
+                        raise
+    except PyMongoError:
+        raise HTTPException(503, {"code": "publication_unconfirmed", "message": (
+            "The owner update publication could not be confirmed. Retry the same preview with the same request ID.")}) from None
+
+
+async def _publish_revision(db, user, work_id, request_id, preview_version, update_id):
+    te = _te()
     row = await _completed(db, user, work_id)
-    await db[UPDATES].create_index([("barn_id", 1), ("request_id", 1)], unique=True, name="training_owner_updates_once")
-    await db[UPDATES].create_index([("barn_id", 1), ("work_id", 1), ("revision", 1)], unique=True, name="training_owner_updates_one_per_revision")
     prior = await db[UPDATES].find_one({"barn_id": row["barn_id"], "request_id": request_id}, {"_id": 0})
     if prior:
-        if prior["work_id"] != row["id"] or prior["preview_version"] != body.get("preview_version"):
+        if prior["work_id"] != row["id"] or prior["preview_version"] != preview_version:
             raise te._changed("request_id_reused", "This request id was already used to publish something else.")
-        await _mark_published(db, row["barn_id"], row["id"], prior)  # repair the work row if an earlier attempt stopped short
+        if prior.get("superseded_by") is None:
+            await _mark_published(db, row["barn_id"], work_id, prior, version=row["version"])
         return update_view(prior, staff=True)  # an exact replay
-    shown, sender_ok = await _prepare_preview(db, user, row)
-    if body.get("preview_version") != shown["preview_version"]:
+    shown, sender_ok, predecessor = await _prepare_preview(db, user, row)
+    if preview_version != shown["preview_version"]:
         raise te._changed("preview_changed", "The update or its audience changed since the preview. Preview it again.", shown)
     replaced = shown.get("replaces_update_id")
-    revision = 1
-    if replaced:
-        revision = (await db[UPDATES].find_one({"id": replaced, "barn_id": row["barn_id"]}, {"_id": 0, "revision": 1}) or {}).get("revision", 1) + 1
+    revision = predecessor.get("revision", 1) + 1 if predecessor else 1
     brief = row["completion"]["brief_update"]
-    doc = {"id": te._new("tou"), "barn_id": row["barn_id"], "work_id": row["id"], "horse_id": row["horse_id"],
+    doc = {"id": update_id, "barn_id": row["barn_id"], "work_id": row["id"], "horse_id": row["horse_id"],
            "enrollment_id": row["enrollment_id"], "date": row["date"], "text": shown["text"], "revision": revision,
            "replaces_update_id": replaced, "superseded_by": None, "brief_decided_at": brief.get("decided_at"),
            "audience_user_ids": [a["user_id"] for a in shown["audience"]], "preview_version": shown["preview_version"],
@@ -228,21 +256,24 @@ async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any
         doc.update(await readers.stamp(db, row["barn_id"], user.get("id")))
     else:
         doc[readers.STAMP] = sender_ok
-    try:
-        await db[UPDATES].insert_one(dict(doc))
-    except DuplicateKeyError:
-        raise te._changed("already_published", "Another update for this session was published at the same moment. Preview it again.") from None
+    await db[UPDATES].insert_one(dict(doc))
     if replaced:
-        await db[UPDATES].update_one({"id": replaced, "barn_id": row["barn_id"], "superseded_by": None},
-                                     {"$set": {"superseded_by": doc["id"], "superseded_at": doc["published_at"]}})
-    await _mark_published(db, row["barn_id"], row["id"], doc)
+        retired = await db[UPDATES].update_one(
+            {"id": replaced, "work_id": work_id, "barn_id": row["barn_id"],
+             "revision": predecessor.get("revision"), "superseded_by": None},
+            {"$set": {"superseded_by": doc["id"], "superseded_at": doc["published_at"]}})
+        if not retired.matched_count:
+            raise te._changed("preview_changed", "The earlier publication changed. Preview the update again.")
+    marked = await _mark_published(db, row["barn_id"], work_id, doc, version=row["version"])
+    if not marked.matched_count:
+        raise te._changed("preview_changed", "The work changed. Preview the update again.")
     return update_view(doc, staff=True)
 
 
-async def _mark_published(db, barn_id: str, work_id: str, doc: Dict[str, Any]) -> None:
+async def _mark_published(db, barn_id: str, work_id: str, doc: Dict[str, Any], *, version: int):
     """Note on the session that this exact decision was published; only if the decision is still the one published."""
-    await db[_work().WORK].update_one(
-        {"id": work_id, "barn_id": barn_id, "completion.brief_update.decided_at": doc.get("brief_decided_at")},
+    return await db[_work().WORK].update_one(
+        {"id": work_id, "barn_id": barn_id, "version": version, "completion.brief_update.decided_at": doc.get("brief_decided_at")},
         {"$set": {"completion.brief_update.published": True, "completion.brief_update.published_update_id": doc["id"]}})
 
 
