@@ -194,21 +194,27 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
   </section>;
 }
 
-export default function WorkUpdatePublication({ work, foreground, disabled, onSignedOut, retain }) {
+export default function WorkUpdatePublication({ work, foreground, disabled, otherPending, onSignedOut, retain }) {
   const [status, setStatus] = useState("closed");
   const opener = useRef(null);
   const close = () => { setStatus("closed"); opener.current?.focus(); };
   const published = status === "published";
   const ready = !work.published;
   function publicationChanged(phase) {
-    setStatus(phase || "open");
-    retain(phase === "pending" || phase === "published" ? work : null);
+    setStatus(phase || "settled");
+    if (phase === "pending" || phase === "published") {
+      retain({ ...work, pending: phase === "pending" });
+    } else {
+      retain(held => held?.key === work.key ? null : held);
+    }
   }
-  if (!ready && status !== "pending" && !published) return null;
+  // A marker can close an unsubmitted preview, but a submitted command has its own outcome.
+  if (!ready && status === "open") return null;
   return <>
     {foreground && ready && !published && status !== "pending" && <button ref={opener} type="button" className="btn-secondary min-h-[44px]" disabled={disabled}
-      aria-expanded={status === "open"} onClick={() => setStatus("open")}>Preview owner update</button>}
-    {status !== "closed" && <SelectedTrainingUpdate work={work} foreground={foreground} disabled={disabled} onSignedOut={onSignedOut}
+      aria-expanded={status === "open" || status === "settled"} onClick={() => setStatus("open")}>Preview owner update</button>}
+    {status !== "closed" && <SelectedTrainingUpdate work={work} foreground={foreground} disabled={disabled || otherPending || (!ready && status === "settled")}
+      onSignedOut={onSignedOut}
       onClose={published ? undefined : close} onPublicationChange={publicationChanged} />}
   </>;
 }
