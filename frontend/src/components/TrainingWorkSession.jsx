@@ -121,7 +121,7 @@ function AfterCompletion({ row, busy, save, performerLabel, user }) {
   const performer = nameForDisplay(row.staff_attribution?.performer_name) || performerLabel;
   const recorder = nameForDisplay(row.staff_attribution?.recorder_name) ||
     (user?.id && actual.recorded_by_user_id === user.id && nameForDisplay(user.full_name));
-  const nameKey = name => name.replace(/\s+/g, " ").toLowerCase();
+  const nameKey = name => name.normalize("NFC").replace(/\s+/g, " ").toLowerCase();
   const sameNameDifferentPeople = performer && recorder && actual.recorded_by_user_id &&
     actual.performer_user_id !== actual.recorded_by_user_id && nameKey(performer) === nameKey(recorder);
   return <div className="grid gap-3 mt-3">
