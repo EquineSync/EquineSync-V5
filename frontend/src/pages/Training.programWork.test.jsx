@@ -18,7 +18,8 @@ const workRow = { id: "work1", version: 3, horse_id: "h1", trainer_user_id: "tr1
   slot: 2, planned_category: "ride" };
 const openRow = { ...workRow, state: "open", carried_from_earlier_day: true };
 const completed = { ...workRow, state: "completed", version: 4, suggested_update: earlier + ": lunge 15 min, hand walk.",
-  completion: { performer_user_id: "tr2", segments: [{ category: "lunge", measured_minutes: 15 }, { category: "hand_walk", measured_minutes: null }],
+  staff_attribution: { performer_name: "Robin", recorder_name: "Avery" },
+  completion: { performer_user_id: "tr2", recorded_by_user_id: "tr1", segments: [{ category: "lunge", measured_minutes: 15 }, { category: "hand_walk", measured_minutes: null }],
     notes: null, notes_pending: true, brief_update: null } };
 const coach = { role: "trainer", id: "tr1", barn_id: "barn1", full_name: "Avery" };
 const bound = { _expectedUser: "tr1", _expectedBarn: "barn1" };
@@ -619,13 +620,13 @@ test.each([["user", { ...coach, id: "other-trainer" }], ["barn", { ...coach, bar
 
 test("R005 a notes receipt that changes only the performer cannot replace the recorded attribution", async () => {
   await seeCompleted();
-  expect(screen.queryByText("Recorded performer · tr2")).toBeVisible();
+  expect(screen.queryByText("Recorded performer · Robin")).toBeVisible();
   change("Session notes", "Kept a steady tempo.");
   api.put.mockResolvedValue({ data: { ...completed, version: 5, completion: { ...completed.completion,
     performer_user_id: "tr1", notes_pending: false, notes: "Kept a steady tempo." } } });
   await act(async () => click("Save notes"));
   expect(screen.queryByText("The save could not be confirmed. Try again.")).toBeInTheDocument();
-  expect(screen.getByText("Recorded performer · tr2")).toBeVisible();
+  expect(screen.getByText("Recorded performer · Robin")).toBeVisible();
   expect(screen.getByDisplayValue("Kept a steady tempo.")).toBeVisible();
   expect(screen.queryByText("Session notes saved.")).toBeNull();
 });

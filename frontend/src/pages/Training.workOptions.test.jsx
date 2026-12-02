@@ -493,6 +493,22 @@ test("R004 the same person can still be displayed in each separately labelled ro
   await click(await findButton(/review session for comet.*slot 1/i));
   expect(screen.getByText("Recorded performer · Avery")).toBeVisible();
   expect(screen.getByText("Recorded by · Avery")).toBeVisible();
+  expect(screen.queryByText(/different people with the same name/i)).not.toBeInTheDocument();
+});
+
+test("R004 different recorded identities with the same display name are distinguished", async () => {
+  const completed = {
+    ...completedWork(guest),
+    staff_attribution: { performer_name: "Avery Stone", recorder_name: "avery  stone" },
+  };
+  mount(() => { throw new Error("Unexpected options read"); }, { queue: date => ({
+    date, open: [], outside_enrollment: [], settled_for_this_day: completed.date === date ? [completed] : [], truncated: false,
+  }) });
+  await openQueue();
+  await click(await findButton(/review session for comet.*slot 1/i));
+  expect(screen.getByText("Recorded performer · Avery Stone")).toBeVisible();
+  expect(screen.getByText("Recorded by · avery stone")).toBeVisible();
+  expect(screen.getByText("The performer and recorder are different people with the same name.")).toBeVisible();
 });
 
 test("R005 missing labels keep the notes draft independent of any directory read", async () => {
