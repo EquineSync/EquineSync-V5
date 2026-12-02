@@ -1,6 +1,6 @@
 """A retained program-work publication receipt from before atomic replacement."""
 from tests.test_training_program_update_family import family, next_session, owners, share
-from tests.test_training_program_updates import _dates_now, act, done, h, ok, preview, publish
+from tests.test_training_program_updates import EMAIL_ON, _dates_now, act, done, h, ok, preview, publish, sends
 
 
 def interrupted_replacement(client, done, db, *, readdress=False):
@@ -165,3 +165,59 @@ def test_replacement_rolls_back_when_the_work_marker_names_another_publication(c
     assert ok(refused, 409)["detail"]["code"] == "preview_changed"
     assert publications() == before
     assert db.training_program_work.find_one(work) == work_before
+
+
+def test_exact_retry_advances_a_retained_predecessor_marker(client, done, isolated_app_database):
+    db = isolated_app_database
+    first, accepted, version, replacement = interrupted_replacement(client, done, db)
+    work = {"id": accepted["id"]}
+    db.training_program_work.update_one(work, {"$set": {
+        "completion.brief_update.published": True, "completion.brief_update.published_update_id": first["id"],
+    }})
+
+    assert ok(publish(client, accepted, version, rid="stored-replacement")) == replacement
+    assert db.training_owner_updates.find_one({"id": first["id"]})["superseded_by"] == replacement["id"]
+    brief = db.training_program_work.find_one(work)["completion"]["brief_update"]
+    assert brief["published_update_id"] == replacement["id"]
+    assert brief["published"] is True
+    assert ok(publish(client, done, first["preview_version"])) == first
+    assert db.training_program_work.find_one(work)["completion"]["brief_update"] == brief
+
+
+def test_exact_retry_preserves_an_unrelated_publication_marker(client, done, isolated_app_database):
+    db = isolated_app_database
+    other = share(client, next_session(client, done, 2), "other-session")
+    first, accepted, version, replacement = interrupted_replacement(client, done, db)
+    work = {"id": accepted["id"]}
+    db.training_program_work.update_one(work, {"$set": {"completion.brief_update.published_update_id": other["id"]}})
+    before = db.training_program_work.find_one(work)
+
+    assert ok(publish(client, accepted, version, rid="stored-replacement")) == replacement
+    assert db.training_owner_updates.find_one({"id": first["id"]})["superseded_by"] == replacement["id"]
+    assert db.training_program_work.find_one(work) == before
+
+
+def test_exact_retry_preserves_a_later_private_decision_with_the_predecessor_marker(
+        client, done, isolated_app_database, monkeypatch, sends):
+    db = isolated_app_database
+    monkeypatch.setenv("COMMS_FEATURES", EMAIL_ON)
+    first, accepted, version, replacement = interrupted_replacement(client, done, db)
+    corrected = ok(act(client, accepted, "correction", "later-correction", field="segments",
+                       value=[{"category": "ride", "measured_minutes": 25}], reason="Correct the activity"))
+    later = ok(act(client, corrected, "brief-update", "later-accept", decision="accept", text="New private decision."))
+    assert later["completion"]["brief_update"]["decided_at"] != accepted["completion"]["brief_update"]["decided_at"]
+    work = {"id": accepted["id"]}
+    db.training_program_work.update_one(work, {"$set": {"completion.brief_update.published_update_id": first["id"]}})
+    before = db.training_program_work.find_one(work)
+
+    assert ok(publish(client, accepted, version, rid="stored-replacement")) == replacement
+    assert db.training_program_work.find_one(work) == before
+    [visible] = ok(family(client, h("owner_pu")))["items"]
+    assert (visible["id"], visible["text"]) == (replacement["id"], replacement["text"])
+    assert visible["changed_since_shared"] is True
+    history = ok(client.get(f"/api/horses/{done['horse_id']}/training-updates", headers=h("manager_pu")))["items"]
+    assert [(row["id"], row["text"]) for row in history] == [(r["id"], r["text"]) for r in (replacement, first)]
+    events = db.task_events.find({"subject_horse_ids": done["horse_id"],
+                                 "payload_snapshot.training_update_id": {"$exists": True}})
+    recorded = sorted(event["payload_snapshot"]["training_update_id"] for event in events)
+    assert recorded == sorted([first["id"], replacement["id"]])
