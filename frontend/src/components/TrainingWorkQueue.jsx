@@ -7,6 +7,7 @@ import { Card, StatusPill } from "./Primitives";
 import SignInAgain from "./SignInAgain";
 import TrainingWorkPlan from "./TrainingWorkPlan";
 import TrainingWorkSession from "./TrainingWorkSession";
+import WorkUpdatePublication, { publicationChoice, usePublicationSession } from "./SelectedTrainingUpdate";
 import { isRow } from "../hooks/useWidgetRead";
 import { activityName, workChoiceLabels } from "../lib/trainingWork";
 
@@ -74,13 +75,17 @@ function WorkList({ title, items, empty, truncated, horseName, contexts, onSelec
   </section>;
 }
 
-function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChange }) {
+// A new queue read may confirm the same decision with newer notes or a publication marker.
+function matchingPublication(held, row) {
+  return held && held.id === row?.id && held.key === publicationChoice(row)?.key ? held : null;
+}
+
+function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChange, selected, setSelected, setHeldPublication }) {
   const [today, setToday] = useState("");
   const [day, setDay] = useState("");
   const [read, setRead] = useState({ status: "loading" });
   const [retry, setRetry] = useState(0);
   const [planning, setPlanning] = useState(false);
-  const [selected, setSelected] = useState(null);
   const generation = useRef(0);
   const heading = useRef(null);
   const returning = useRef(false);
@@ -89,6 +94,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     let live = true;
     const isStale = () => !live || generation.current !== current;
     async function load() {
+      setSelected(null);
       setRead({ status: "loading" });
       try {
         let requested = day;
@@ -103,6 +109,11 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
         if (isStale()) return;
         if (data?.date !== requested || ![data.open, data.outside_enrollment, data.settled_for_this_day]
           .every(rows => Array.isArray(rows) && rows.every(validWork))) throw new Error();
+        setHeldPublication(held => {
+          if (!held || held.date !== requested) return held;
+          const row = data.settled_for_this_day.find(item => item.id === held.id);
+          return !row && data.truncated === true ? held : matchingPublication(held, row);
+        });
         setRead({ status: "ready", data });
       } catch (error) {
         if (isStale()) return;
@@ -113,7 +124,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     }
     load();
     return () => { live = false; };
-  }, [day, requestConfig, retry, onUnavailable]);
+  }, [day, requestConfig, retry, onUnavailable, setHeldPublication, setSelected]);
 
   useEffect(() => {
     if (returning.current && read.status !== "loading") {
@@ -129,8 +140,9 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     }
     returning.current = true;
     setSelected(null);
+    setHeldPublication(held => held?.id === selected?.row.id ? null : held);
     setRead({ status: "workRefused" });
-  }, [onUnavailable]);
+  }, [onUnavailable, selected, setSelected, setHeldPublication]);
 
   function refreshQueue() {
     setRead({ status: "loading" });
@@ -150,6 +162,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     setDay(next);
   }
   function update(row) {
+    setHeldPublication(held => held?.id === row.id ? matchingPublication(held, row) : held);
     setSelected(previous => ({ ...previous, row }));
     setRead(previous => {
       if (previous.status !== "ready") return previous;
@@ -163,12 +176,15 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     setSelected({ row, context });
     setPlanning(false);
   }
+  const requireReread = useCallback(() => {
+    setSelected(previous => previous && { ...previous, needsReread: true });
+  }, [setSelected]);
   const data = read.data;
   const queueRows = data ? [...data.open, ...data.outside_enrollment, ...data.settled_for_this_day] : [];
   const contexts = workContexts(queueRows);
   const horseLabels = workChoiceLabels(horses.map(horse => [horse.id, horse.name]), "horse", data?.truncated === true);
   const horseName = id => horseLabels.get(id) || id;
-  return <Card hover={false} className="mb-5" data-sentry-block>
+  return <>
     <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">Training work</h2>
     <fieldset disabled={busy}>
       {today && <label className="flex flex-wrap items-center gap-2 mt-3">Review day
@@ -188,7 +204,7 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
       {data && <>
         {selected ? <TrainingWorkSession key={selected.row.id} row={selected.row} user={user} workContext={selected.context} requestConfig={requestConfig}
           horseName={horseName(selected.row.horse_id)} onBusyChange={onBusyChange} onUpdate={update} onUnavailable={handleWorkUnavailable}
-          onClose={returnToQueue} /> : <>
+          onClose={returnToQueue} onChanged={requireReread} /> : <>
           <button type="button" className={actionClass} aria-expanded={planning}
             onClick={() => setPlanning(!planning)}>{planning ? "Close work planner" : "Plan day-assigned work"}</button>
           {data.truncated && <p role="status">This queue is limited. More work may be recorded.</p>}
@@ -204,14 +220,26 @@ function DayQueue({ user, requestConfig, horses, onUnavailable, busy, onBusyChan
     </fieldset>
     {planning && <TrainingWorkPlan user={user} requestConfig={requestConfig} today={day || today}
       queueReady={read.status === "ready"} onSaved={refreshQueue} onUnavailable={onUnavailable} onBusyChange={onBusyChange} />}
-  </Card>;
+  </>;
 }
 
-export default function TrainingWorkQueue({ user, requestConfig, horses }) {
+export default function TrainingWorkQueue(props) {
+  const session = usePublicationSession();
+  return <WorkQueue key={session} {...props} />;
+}
+
+function WorkQueue({ user, requestConfig, horses }) {
   const [status, setStatus] = useState("checking");
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [selected, setSelected] = useState(null);
+  const [heldPublication, setHeldPublication] = useState(null);
+  const unavailable = useCallback(kind => {
+    setSelected(null);
+    setHeldPublication(null);
+    setStatus(kind);
+  }, []);
   useEffect(() => {
     let live = true;
     api.get("/training-programs", requestConfig).then(({ data }) => {
@@ -227,10 +255,25 @@ export default function TrainingWorkQueue({ user, requestConfig, horses }) {
   if (status === "refused" || status === "signedOut") return <Unavailable kind={status} focus={open} />;
   if (status === "failed") return <p role="alert">Training work could not be checked.{" "}
     <button className={actionClass} onClick={() => { setStatus("checking"); setAttempt(n => n + 1); }}>Try again</button></p>;
+  const current = open && !selected?.needsReread ? publicationChoice(selected?.row) : null;
+  // Keep the approved publisher mounted. Only the selection from the open queue can show it.
+  const publishers = current ? [current] : [];
+  if (heldPublication && heldPublication.key !== current?.key) publishers.push(heldPublication);
   return <>
-    <button type="button" className={actionClass} disabled={busy} aria-expanded={open} onClick={() => setOpen(!open)}>
+    <button type="button" className={actionClass} disabled={busy} aria-expanded={open} onClick={() => {
+      setSelected(null);
+      setOpen(!open);
+    }}>
       {open ? "Close training work" : "Training work"}
     </button>
-    {open && <DayQueue user={user} requestConfig={requestConfig} horses={horses} onUnavailable={setStatus} busy={busy} onBusyChange={setBusy} />}
+    <Card hidden={!open} hover={false} className="mb-5" data-sentry-block>
+      {open && <DayQueue user={user} requestConfig={requestConfig} horses={horses} onUnavailable={unavailable} busy={busy}
+        onBusyChange={setBusy} selected={selected} setSelected={setSelected} setHeldPublication={setHeldPublication} />}
+      {publishers.length > 0 && <fieldset disabled={busy}>
+        {publishers.map(work => <WorkUpdatePublication key={work.key} work={work} foreground={work.key === current?.key}
+          disabled={busy} otherPending={heldPublication?.pending && heldPublication.key !== work.key}
+          retain={setHeldPublication} onSignedOut={() => unavailable("signedOut")} />)}
+      </fieldset>}
+    </Card>
   </>;
 }

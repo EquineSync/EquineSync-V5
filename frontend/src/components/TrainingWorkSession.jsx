@@ -162,7 +162,7 @@ function AfterCompletion({ row, busy, save, performerLabel, user }) {
   </div>;
 }
 
-export default function TrainingWorkSession({ row, user, requestConfig, horseName, workContext, onUpdate, onUnavailable, onClose, onBusyChange }) {
+export default function TrainingWorkSession({ row, user, requestConfig, horseName, workContext, onUpdate, onUnavailable, onClose, onBusyChange, onChanged }) {
   const [busy, setBusy] = useState(false);
   const [performerLabel, setPerformerLabel] = useState(null);
   const [outcome, setOutcome] = useState(null);
@@ -182,8 +182,9 @@ export default function TrainingWorkSession({ row, user, requestConfig, horseNam
   const recordedLabel = performerLabel && performerLabel.id === row.completion?.performer_user_id ? performerLabel.text : null;
   const markChanged = useCallback(() => {
     setChanged(true);
+    onChanged?.();
     setOutcome({ ok: false, text: "The session changed. Return to the queue to review the current record again." });
-  }, []);
+  }, [onChanged]);
 
   async function save(action, fields, success, selectedPerformer) {
     if (inFlight.current || changed) return;
